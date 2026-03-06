@@ -1,0 +1,525 @@
+package tui
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/task"
+)
+
+type PendingApproval struct {
+	TaskID    task.TaskID
+	RequestID string
+	Tool      string
+	Reason    string
+	Action    string
+	Input     map[string]any
+}
+
+// Projection is a UI-focused read model built purely from events.
+// It doesn't depend on runtime internals, so it's replay/tail friendly.
+//
+// Thread-safety: all methods are safe for concurrent use.
+type Projection struct {
+	mu sync.RWMutex
+
+	graph *task.Graph
+
+	// ring buffers
+	events []event.Event
+
+	maxEvents int
+
+	selectedTask         task.TaskID
+	pendingUserApprovals map[string]PendingApproval
+
+	// Dedup guard: when tailers reconnect or files are re-read, we may see the
+	// same historical events again. Since event logs are append-only and seq is
+	// monotonic, drop anything we've already applied.
+	lastSeq event.Seq
+}
+
+func NewProjection(maxEvents, _ int) *Projection {
+	if maxEvents <= 0 {
+		maxEvents = 200
+	}
+	return &Projection{
+		graph:                task.NewGraph(),
+		maxEvents:            maxEvents,
+		pendingUserApprovals: map[string]PendingApproval{},
+	}
+}
+
+func (p *Projection) Apply(evt event.Event) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	// Dedupe: ignore events older than or equal to what we've already applied.
+	// Seq starts at 1 in runtime and is stable during replay.
+	if evt.Seq != 0 && evt.Seq <= p.lastSeq {
+		return
+	}
+	if evt.Seq != 0 {
+		p.lastSeq = evt.Seq
+	}
+
+	p.events = appendRing(p.events, evt, p.maxEvents)
+
+	switch evt.Type {
+	case event.TypeTaskCreated:
+		var pl struct {
+			Task task.Task `json:"task"`
+		}
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		if pl.Task.ID == 0 && evt.TaskID != nil {
+			pl.Task.ID = task.TaskID(*evt.TaskID)
+		}
+		_ = p.graph.Add(&pl.Task)
+
+		// Maintain parent/child links best-effort.
+		if pl.Task.Parent != nil {
+			if parent, ok := p.graph.Tasks[*pl.Task.Parent]; ok {
+				parent.Children = appendUnique(parent.Children, pl.Task.ID)
+			}
+		}
+		for _, cid := range pl.Task.Children {
+			if child, ok := p.graph.Tasks[cid]; ok {
+				pid := pl.Task.ID
+				child.Parent = &pid
+			}
+		}
+
+	case event.TypeTaskStatusChanged:
+		if evt.TaskID == nil {
+			return
+		}
+		t, ok := p.graph.Get(task.TaskID(*evt.TaskID))
+		if !ok {
+			return
+		}
+		var pl event.TaskStatusChangedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		t.Status = task.Status(pl.To)
+
+	case event.TypeTaskBlocked:
+		if evt.TaskID == nil {
+			return
+		}
+		t, ok := p.graph.Get(task.TaskID(*evt.TaskID))
+		if !ok {
+			return
+		}
+		t.Status = task.StatusBlocked
+
+	case event.TypeTaskUnblocked:
+		if evt.TaskID == nil {
+			return
+		}
+		t, ok := p.graph.Get(task.TaskID(*evt.TaskID))
+		if !ok {
+			return
+		}
+		t.Status = task.StatusRunning
+
+	case event.TypePatchApplied:
+		if evt.TaskID == nil {
+			return
+		}
+		var pl struct {
+			Patch task.Patch `json:"patch"`
+		}
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		_ = p.graph.PatchTask(task.TaskID(*evt.TaskID), pl.Patch)
+
+		// NOTE: current task.Patch doesn't include parent/children, so nothing extra to link here.
+	case event.TypeUserApprovalRequested:
+		var pl event.UserApprovalRequestedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		if strings.TrimSpace(pl.RequestID) == "" {
+			return
+		}
+		var tid task.TaskID
+		if evt.TaskID != nil {
+			tid = task.TaskID(*evt.TaskID)
+		}
+		p.pendingUserApprovals[pl.RequestID] = PendingApproval{
+			TaskID:    tid,
+			RequestID: pl.RequestID,
+			Tool:      strings.TrimSpace(pl.Tool),
+			Reason:    strings.TrimSpace(pl.Reason),
+			Action:    summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
+			Input:     cloneMap(pl.Input),
+		}
+	case event.TypeUserApprovalGranted:
+		var pl event.UserApprovalGrantedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		delete(p.pendingUserApprovals, strings.TrimSpace(pl.RequestID))
+	case event.TypeUserApprovalRejected:
+		var pl event.UserApprovalRejectedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		delete(p.pendingUserApprovals, strings.TrimSpace(pl.RequestID))
+	}
+}
+
+func (p *Projection) SelectTask(tid task.TaskID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.selectedTask = tid
+}
+
+func (p *Projection) SelectedTask() task.TaskID {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.selectedTask
+}
+
+func (p *Projection) SnapshotTasks() []*task.Task {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	out := make([]*task.Task, 0, len(p.graph.Tasks))
+	for _, t := range p.graph.Tasks {
+		cp := *t
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (p *Projection) SnapshotEvents() []event.Event {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]event.Event, len(p.events))
+	copy(out, p.events)
+	return out
+}
+
+func (p *Projection) SnapshotTasksTreeLines() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	// Build child index from tasks. Prefer explicit Children, fallback to Parent links.
+	children := map[task.TaskID][]task.TaskID{}
+	parents := map[task.TaskID]*task.TaskID{}
+	for id, t := range p.graph.Tasks {
+		if t.Parent != nil {
+			pid := *t.Parent
+			parents[id] = &pid
+			children[pid] = appendUnique(children[pid], id)
+		}
+		for _, c := range t.Children {
+			children[id] = appendUnique(children[id], c)
+		}
+	}
+	for pid := range children {
+		sort.Slice(children[pid], func(i, j int) bool { return children[pid][i] < children[pid][j] })
+	}
+
+	// Roots are tasks with nil Parent (semantic tree roots). If nothing is rooted, fall back to sorted IDs.
+	var roots []task.TaskID
+	for id, t := range p.graph.Tasks {
+		if t.Parent == nil {
+			roots = append(roots, id)
+		}
+	}
+	sort.Slice(roots, func(i, j int) bool { return roots[i] < roots[j] })
+	if len(roots) == 0 {
+		for id := range p.graph.Tasks {
+			roots = append(roots, id)
+		}
+		sort.Slice(roots, func(i, j int) bool { return roots[i] < roots[j] })
+	}
+
+	// DFS render with cycle guard.
+	var out []string
+	seen := map[task.TaskID]bool{}
+	renderLabel := func(t *task.Task) string {
+		return fmt.Sprintf("%d (%s) %s", t.ID, t.Status, t.Summary)
+	}
+	var walk func(id task.TaskID, prefix string, isLast bool, isRoot bool)
+	walk = func(id task.TaskID, prefix string, isLast bool, isRoot bool) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		t, ok := p.graph.Tasks[id]
+		if !ok {
+			return
+		}
+
+		line := renderLabel(t)
+		if !isRoot {
+			branch := "├── "
+			if isLast {
+				branch = "└── "
+			}
+			line = prefix + branch + line
+		}
+		out = append(out, line)
+
+		childPrefix := prefix
+		if !isRoot {
+			if isLast {
+				childPrefix += "    "
+			} else {
+				childPrefix += "│   "
+			}
+		}
+		for i, cid := range children[id] {
+			walk(cid, childPrefix, i == len(children[id])-1, false)
+		}
+	}
+	for _, r := range roots {
+		walk(r, "", true, true)
+	}
+
+	// Include any disconnected nodes.
+	var rest []task.TaskID
+	for id := range p.graph.Tasks {
+		if !seen[id] {
+			rest = append(rest, id)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool { return rest[i] < rest[j] })
+	for _, id := range rest {
+		walk(id, "", true, true)
+	}
+
+	_ = parents // reserved for future (breadcrumbs)
+	return out
+}
+
+func (p *Projection) SnapshotPendingApprovals() []PendingApproval {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.pendingUserApprovals) == 0 {
+		return nil
+	}
+	out := make([]PendingApproval, 0, len(p.pendingUserApprovals))
+	for _, item := range p.pendingUserApprovals {
+		cp := item
+		cp.Input = cloneMap(item.Input)
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TaskID != out[j].TaskID {
+			return out[i].TaskID < out[j].TaskID
+		}
+		return out[i].RequestID < out[j].RequestID
+	})
+	return out
+}
+
+func FormatEventOneLine(evt event.Event) string {
+	ts := evt.TS
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	tid := "-"
+	if evt.TaskID != nil {
+		tid = fmt.Sprintf("%d", *evt.TaskID)
+	}
+	aid := "-"
+	if evt.AgentID != nil {
+		aid = fmt.Sprintf("%d", *evt.AgentID)
+	}
+	msg := payloadMessageSnippet(evt)
+	if msg != "" {
+		msg = " | " + msg
+	}
+	return fmt.Sprintf("%s  %-18s t=%s a=%s%s", ts.Format("15:04:05"), evt.Type, tid, aid, msg)
+}
+
+func payloadMessageSnippet(evt event.Event) string {
+	switch evt.Type {
+	case event.TypeSayRequested, event.TypeSayDelivered:
+		var p event.SayRequestedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Message)
+	case event.TypeStatusUpdated:
+		var p event.StatusUpdatedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		var parts []string
+		for tid, st := range p.ChildStatus {
+			parts = append(parts, strings.TrimSpace(tid+":"+string(st.State)+" "+st.Summary))
+		}
+		sort.Strings(parts)
+		return strings.Join(parts, "; ")
+	case event.TypeStopRequested, event.TypeStopApplied:
+		var p event.StopRequestedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Reason)
+	case event.TypeKillRequested, event.TypeKillApplied:
+		var p event.KillRequestedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Reason)
+	case event.TypeUserApprovalRequested:
+		var p event.UserApprovalRequestedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Tool + " " + p.RequestID + " " + p.Reason)
+	case event.TypeUserApprovalGranted:
+		var p event.UserApprovalGrantedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Tool + " approved " + p.RequestID + " " + p.Reason)
+	case event.TypeUserApprovalRejected:
+		var p event.UserApprovalRejectedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Tool + " rejected " + p.RequestID + " " + p.Reason)
+	case event.TypePermissionRequested:
+		var p event.PermissionRequestedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Target + " " + p.Tool + " " + p.Reason)
+	case event.TypePermissionRejected:
+		var p event.PermissionRejectedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Tool + " " + p.Reason)
+	case event.TypeToolResult:
+		var p event.ToolResultPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		return strings.TrimSpace(p.Tool + " " + p.Summary)
+	case event.TypeToolStart, event.TypeToolEnd:
+		var p event.ToolStartPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		if p.Tool != "" {
+			return p.Tool
+		}
+		var p2 event.ToolEndPayload
+		_ = json.Unmarshal(evt.Payload, &p2)
+		if p2.Tool != "" {
+			return p2.Tool + " " + p2.Status
+		}
+	}
+	return ""
+}
+
+func appendRing[T any](buf []T, v T, max int) []T {
+	if max <= 0 {
+		return buf
+	}
+	if len(buf) < max {
+		return append(buf, v)
+	}
+	copy(buf[0:], buf[1:])
+	buf[len(buf)-1] = v
+	return buf
+}
+
+func appendUnique(xs []task.TaskID, v task.TaskID) []task.TaskID {
+	for _, x := range xs {
+		if x == v {
+			return xs
+		}
+	}
+	return append(xs, v)
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func summarizeApprovalInput(toolName string, input map[string]any) string {
+	toolName = strings.TrimSpace(strings.ToLower(toolName))
+	switch toolName {
+	case "terminal_input":
+		pid, _ := numberToIntLike(input["pid"])
+		text, _ := input["text"].(string)
+		text = compactSnippet(text, 140)
+		if pid > 0 && text != "" {
+			return fmt.Sprintf("send to pid=%d: %s", pid, strconv.Quote(text))
+		}
+		if pid > 0 {
+			return fmt.Sprintf("send to pid=%d", pid)
+		}
+		if text != "" {
+			return strconv.Quote(text)
+		}
+	case "terminal":
+		shell, _ := input["shell"].(string)
+		shell = strings.TrimSpace(shell)
+		if shell != "" {
+			return "start shell " + shell
+		}
+		return "start interactive terminal"
+	case "filesystem":
+		method, _ := input["method"].(string)
+		path, _ := input["path"].(string)
+		method = strings.TrimSpace(method)
+		path = strings.TrimSpace(path)
+		if method != "" && path != "" {
+			return method + " " + path
+		}
+		if method != "" {
+			return method
+		}
+	}
+	if len(input) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(input))
+	for k := range input {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%s", k, compactSnippet(fmt.Sprint(input[k]), 48)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func compactSnippet(s string, max int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	if max <= 3 {
+		return s[:max]
+	}
+	return s[:max-3] + "..."
+}
+
+func numberToIntLike(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(i), true
+	default:
+		return 0, false
+	}
+}

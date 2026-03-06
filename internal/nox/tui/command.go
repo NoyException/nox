@@ -1,0 +1,153 @@
+package tui
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/nox/internal/nox/task"
+)
+
+type CommandKind string
+
+const (
+	CmdSAY     CommandKind = "SAY"
+	CmdPATCH   CommandKind = "PATCH"
+	CmdSTOP    CommandKind = "STOP"
+	CmdKILL    CommandKind = "KILL"
+	CmdAPPROVE CommandKind = "APPROVE"
+	CmdREJECT  CommandKind = "REJECT"
+	CmdCHECK   CommandKind = "CHECK"
+
+	// Local-only commands (handled by the TUI itself).
+	CmdHELP CommandKind = "HELP"
+	CmdEXIT CommandKind = "EXIT"
+)
+
+type Command struct {
+	Kind      CommandKind
+	TaskID    task.TaskID
+	Text      string
+	Patch     *task.Patch
+	RequestID string
+}
+
+func ParseCommand(input string) (Command, error) {
+	in := strings.TrimSpace(input)
+	if in == "" {
+		return Command{}, fmt.Errorf("empty command")
+	}
+
+	// Support both `SAY ...` and `:say ...`
+	if strings.HasPrefix(in, ":") {
+		in = strings.TrimSpace(in[1:])
+	}
+
+	// Single-token commands.
+	// Keep the fast-path refusal for random single tokens to avoid surprise behavior and keep UI responsive.
+	if !strings.ContainsAny(in, " \t\n") {
+		switch strings.ToLower(in) {
+		case "?", "help":
+			return Command{Kind: CmdHELP}, nil
+		case "exit", "quit":
+			return Command{Kind: CmdEXIT}, nil
+		default:
+			return Command{}, fmt.Errorf("expected: <CMD> <task_id> ...")
+		}
+	}
+
+	parts := splitFirstN(in, 3)
+	if len(parts) < 2 {
+		return Command{}, fmt.Errorf("expected: <CMD> <task_id> ...")
+	}
+
+	kind := strings.ToUpper(parts[0])
+	tid64, err := strconv.ParseUint(parts[1], 10, 64)
+	if err != nil {
+		return Command{}, fmt.Errorf("invalid task id: %w", err)
+	}
+	cmd := Command{Kind: CommandKind(kind), TaskID: task.TaskID(tid64)}
+
+	rest := ""
+	if len(parts) >= 3 {
+		rest = strings.TrimSpace(parts[2])
+	}
+
+	switch cmd.Kind {
+	case CmdSAY:
+		if rest == "" {
+			return Command{}, fmt.Errorf("%s requires a message", cmd.Kind)
+		}
+		cmd.Text = rest
+		return cmd, nil
+	case CmdSTOP, CmdKILL, CmdCHECK:
+		cmd.Text = rest
+		return cmd, nil
+	case CmdAPPROVE:
+		cmd.RequestID, cmd.Text = parseApprovalArgs(rest)
+		if cmd.RequestID == "" {
+			return Command{}, fmt.Errorf("APPROVE requires a request ID or ALL")
+		}
+		return cmd, nil
+	case CmdREJECT:
+		cmd.RequestID, cmd.Text = parseApprovalArgs(rest)
+		if cmd.RequestID == "" {
+			return Command{}, fmt.Errorf("REJECT requires a request ID or ALL")
+		}
+		return cmd, nil
+	case CmdPATCH:
+		if rest == "" {
+			return Command{}, fmt.Errorf("PATCH requires json payload for task.Patch")
+		}
+		// Avoid very large JSON payloads locking up the UI if pasted accidentally.
+		if len(rest) > 256*1024 {
+			return Command{}, fmt.Errorf("patch json too large (%d bytes)", len(rest))
+		}
+		var p task.Patch
+		if err := json.Unmarshal([]byte(rest), &p); err != nil {
+			return Command{}, fmt.Errorf("invalid patch json: %w", err)
+		}
+		cmd.Patch = &p
+		return cmd, nil
+	default:
+		return Command{}, fmt.Errorf("unknown command: %s", kind)
+	}
+}
+
+func parseApprovalArgs(rest string) (string, string) {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return "", ""
+	}
+	parts := splitFirstN(rest, 2)
+	if len(parts) == 1 {
+		return parts[0], ""
+	}
+	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+}
+
+func splitFirstN(s string, n int) []string {
+	if n <= 1 {
+		return []string{s}
+	}
+	out := make([]string, 0, n)
+	for len(out) < n-1 {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return out
+		}
+		sp := strings.IndexAny(s, " \t\n")
+		if sp == -1 {
+			out = append(out, s)
+			return out
+		}
+		out = append(out, s[:sp])
+		s = s[sp+1:]
+	}
+	s = strings.TrimSpace(s)
+	if s != "" {
+		out = append(out, s)
+	}
+	return out
+}

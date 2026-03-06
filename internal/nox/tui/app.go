@@ -1,0 +1,582 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+	"github.com/nox/internal/nox/action/actionlog"
+	"github.com/rivo/tview"
+
+	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/task"
+)
+
+type actionSource interface {
+	actionlog.Source
+}
+
+type runtimeLogBuffer struct {
+	mu    sync.Mutex
+	items []CmdLogEntry
+	max   int
+}
+
+func newRuntimeLogBuffer(max int) *runtimeLogBuffer {
+	if max <= 0 {
+		max = 512
+	}
+	return &runtimeLogBuffer{max: max}
+}
+
+func (b *runtimeLogBuffer) Append(entry CmdLogEntry) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.items = appendRing(b.items, entry, b.max)
+}
+
+func (b *runtimeLogBuffer) Drain() []CmdLogEntry {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.items) == 0 {
+		return nil
+	}
+	out := make([]CmdLogEntry, len(b.items))
+	copy(out, b.items)
+	b.items = nil
+	return out
+}
+
+type App struct {
+	ctrl Controller
+	proj *Projection
+
+	actionsBuf *ActionBuffer
+	runtimeLog *runtimeLogBuffer
+
+	ui              *tview.Application
+	rightColumn     *tview.Flex
+	approvalsHeight int
+
+	tasks     *tview.List
+	actions   *tview.TextView
+	events    *tview.TextView
+	input     *tview.InputField
+	approvals *tview.TextView
+
+	cmdlogView       *tview.TextView
+	cmdlog           *CmdLog
+	cmdlogFollowTail bool
+
+	minRuntimeLevel LogLevel
+}
+
+func NewApp(ctrl Controller, proj *Projection) *App {
+	if proj == nil {
+		proj = NewProjection(300, 0)
+	}
+
+	a := &App{ctrl: ctrl, proj: proj, actionsBuf: NewActionBuffer(300), runtimeLog: newRuntimeLogBuffer(800)}
+	a.ui = tview.NewApplication()
+
+	a.cmdlog = NewCmdLog(800)
+	a.cmdlogFollowTail = true
+
+	a.tasks = tview.NewList().ShowSecondaryText(true)
+	a.tasks.SetBorder(true).SetTitle("Tasks")
+	a.tasks.SetChangedFunc(func(index int, mainText, secondaryText string, shortcut rune) {
+		tid := parseTaskIDFromMain(mainText)
+		if tid != 0 {
+			a.proj.SelectTask(tid)
+			a.refreshRight()
+		}
+	})
+
+	a.actions = tview.NewTextView().SetDynamicColors(true)
+	a.actions.SetBorder(true).SetTitle("Actions")
+	a.actions.SetScrollable(true)
+
+	a.events = tview.NewTextView().SetDynamicColors(true)
+	a.events.SetBorder(true).SetTitle("Events")
+	a.events.SetScrollable(true)
+
+	a.input = tview.NewInputField().SetLabel("> ")
+	a.input.SetDoneFunc(func(key tcell.Key) {
+		debugPrintf("input.done key=%v text=%q", key, a.input.GetText())
+		if key != tcell.KeyEnter {
+			return
+		}
+
+		// Watchdog: if the UI thread gets stuck after Enter, dump goroutines.
+		if debugEnabled() {
+			go func() {
+				t := time.NewTimer(800 * time.Millisecond)
+				defer t.Stop()
+				<-t.C
+				debugDumpGoroutines("enter watchdog")
+			}()
+		}
+
+		// Always clear to avoid repeated Enter triggers on whitespace-only input.
+		lineRaw := a.input.GetText()
+		a.input.SetText("")
+		debugPrintf("input.enter raw=%q", lineRaw)
+
+		line := strings.TrimSpace(lineRaw)
+		debugPrintf("input.enter trimmed=%q", line)
+		if line == "" {
+			// We're on the tview event loop goroutine; don't call QueueUpdateDraw here.
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "no command (empty input)"})
+			return
+		}
+		debugPrintf("handleCommand begin line=%q", line)
+		a.handleCommand(line)
+		debugPrintf("handleCommand returned line=%q", line)
+	})
+
+	// Command log is an append-only, scrollable view.
+	a.cmdlogView = tview.NewTextView().SetDynamicColors(true)
+	a.cmdlogView.SetBorder(true).SetTitle("Log")
+	a.cmdlogView.SetScrollable(true)
+	// Wrap long lines to the available width so long messages don't distort the layout.
+	a.cmdlogView.SetWordWrap(true)
+	a.cmdlogView.SetWrap(true)
+
+	a.approvals = tview.NewTextView().SetDynamicColors(true)
+	a.approvals.SetBorder(true).SetTitle("Pending approvals")
+	a.approvals.SetScrollable(true)
+	a.approvals.SetWordWrap(true)
+	a.approvals.SetWrap(true)
+	a.approvals.SetText("")
+
+	// Seed with help so it isn't empty.
+	for _, line := range tuiHelpLines() {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: line})
+	}
+	a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "Keys: Tab=tasks/input, Ctrl+L=log, PgUp/PgDn/↑/↓ scroll log, End=follow"})
+
+	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(a.actions, 0, 1, false).
+		AddItem(a.events, 0, 1, false).
+		AddItem(a.cmdlogView, 0, 2, false).
+		AddItem(a.approvals, 0, 0, false).
+		AddItem(a.input, 1, 0, true)
+
+	root := tview.NewFlex().
+		AddItem(a.tasks, 0, 1, true).
+		AddItem(a.rightColumn, 0, 2, false)
+
+	a.ui.SetRoot(root, true)
+
+	// Default focus on input so keyboard works out of the box.
+	a.ui.SetFocus(a.input)
+
+	// Global key bindings.
+	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		// Tab toggles focus between command input and command log.
+		if ev.Key() == tcell.KeyTAB {
+			if a.ui.GetFocus() == a.input {
+				a.ui.SetFocus(a.cmdlogView)
+			} else {
+				a.ui.SetFocus(a.input)
+				// When leaving the log, resume auto-follow so new entries stay visible.
+				a.cmdlogFollowTail = true
+				a.cmdlogView.ScrollToEnd()
+			}
+			return nil
+		}
+
+		// Ctrl+L focuses the command log.
+		if ev.Key() == tcell.KeyCtrlL {
+			a.ui.SetFocus(a.cmdlogView)
+			return nil
+		}
+
+		// When command log is focused, handle scrolling keys.
+		if a.ui.GetFocus() == a.cmdlogView {
+			scrolled := false
+			scrollBy := func(deltaRows int) {
+				row, col := a.cmdlogView.GetScrollOffset()
+				row += deltaRows
+				if row < 0 {
+					row = 0
+				}
+				// Keep col as-is.
+				a.cmdlogView.ScrollTo(row, col)
+			}
+			pageRows := func() int {
+				// Best-effort: use inner rect height.
+				_, _, _, h := a.cmdlogView.GetInnerRect()
+				if h <= 0 {
+					return 10
+				}
+				if h-1 < 1 {
+					return 1
+				}
+				return h - 1
+			}
+
+			switch ev.Key() {
+			case tcell.KeyPgUp:
+				a.cmdlogFollowTail = false
+				scrollBy(-pageRows())
+				scrolled = true
+			case tcell.KeyPgDn:
+				a.cmdlogFollowTail = false
+				scrollBy(pageRows())
+				scrolled = true
+			case tcell.KeyUp:
+				a.cmdlogFollowTail = false
+				scrollBy(-1)
+				scrolled = true
+			case tcell.KeyDown:
+				a.cmdlogFollowTail = false
+				scrollBy(1)
+				scrolled = true
+			case tcell.KeyHome:
+				a.cmdlogFollowTail = false
+				a.cmdlogView.ScrollToBeginning()
+				scrolled = true
+			case tcell.KeyEnd:
+				a.cmdlogFollowTail = true
+				a.cmdlogView.ScrollToEnd()
+				scrolled = true
+			default:
+				// no-op
+			}
+			if scrolled {
+				return nil
+			}
+		}
+
+		// If we're not focused on the log, always keep it following the tail (like actions/events).
+		if a.cmdlogFollowTail && a.ui.GetFocus() != a.cmdlogView {
+			a.cmdlogView.ScrollToEnd()
+		}
+
+		return ev
+	})
+
+	a.minRuntimeLevel = LogInfo
+
+	return a
+}
+
+func (a *App) appendCmdLog(e CmdLogEntry) {
+	if a.cmdlog == nil {
+		a.cmdlog = NewCmdLog(800)
+	}
+	a.cmdlog.Append(e)
+	if a.cmdlogView != nil {
+		_, _ = fmt.Fprintln(a.cmdlogView, FormatCmdLogEntry(e))
+		if a.cmdlogFollowTail {
+			a.cmdlogView.ScrollToEnd()
+		}
+	}
+}
+
+func (a *App) Run(ctx context.Context, eventLogPath string) error {
+	debugPrintf("app.run start log=%s", eventLogPath)
+	eventCh := make(chan event.Event, 1024)
+	errCh := make(chan error, 1)
+
+	go func() {
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				entries := a.runtimeLog.Drain()
+				if len(entries) == 0 {
+					continue
+				}
+				a.ui.QueueUpdateDraw(func() {
+					for _, entry := range entries {
+						a.appendCmdLog(entry)
+					}
+				})
+			}
+		}
+	}()
+
+	if src, ok := a.ctrl.(actionSource); ok {
+		actionCh, unsubscribe := src.SubscribeActions(256)
+		defer unsubscribe()
+		go func() {
+			for entry := range actionCh {
+				e := entry
+				a.actionsBuf.Append(e)
+				a.ui.QueueUpdateDraw(func() {
+					a.refreshRight()
+				})
+			}
+		}()
+	}
+
+	go func() {
+		defer close(eventCh)
+		errCh <- TailEvents(ctx, eventLogPath, 200*time.Millisecond, eventCh)
+	}()
+
+	go func() {
+		for evt := range eventCh {
+			e := evt
+			a.proj.Apply(e)
+			a.ui.QueueUpdateDraw(func() {
+				// Append human-facing log entries derived from events.
+				for _, ce := range EventToCmdLogEntries(e) {
+					a.appendCmdLog(ce)
+				}
+
+				a.refreshLeft()
+				a.refreshRight()
+			})
+		}
+	}()
+
+	// stop UI on ctx cancel
+	go func() {
+		<-ctx.Done()
+		a.ui.Stop()
+	}()
+
+	if err := a.ui.Run(); err != nil {
+		return err
+	}
+
+	select {
+	case err := <-errCh:
+		if err == context.Canceled {
+			return nil
+		}
+		return err
+	default:
+		return nil
+	}
+}
+
+func (a *App) refreshLeft() {
+	lines := a.proj.SnapshotTasksTreeLines()
+	a.tasks.Clear()
+	for _, line := range lines {
+		a.tasks.AddItem(line, "", 0, nil)
+	}
+}
+
+func (a *App) refreshRight() {
+	selected := a.proj.SelectedTask()
+
+	// actions
+	a.actions.Clear()
+	for _, entry := range a.actionsBuf.Snapshot() {
+		if !matchesActionTask(entry, selected) {
+			continue
+		}
+		_, _ = fmt.Fprintln(a.actions, FormatActionEntryOneLine(entry))
+	}
+	a.actions.ScrollToEnd()
+
+	// events
+	a.events.Clear()
+	for _, evt := range a.proj.SnapshotEvents() {
+		if selected != 0 && (evt.TaskID == nil || task.TaskID(*evt.TaskID) != selected) {
+			continue
+		}
+		_, _ = fmt.Fprintln(a.events, FormatEventOneLine(evt))
+	}
+	a.events.ScrollToEnd()
+
+	a.renderPendingApprovals(selected)
+
+	// Command log is append-only; don't Clear()/rewrite it here.
+	// We keep selection info as a hint entry when the selected task changes.
+	if selected != 0 {
+		// This is called often; only add the hint if it differs from the last line.
+		// Best-effort: avoid extra state, just add a lightweight hint occasionally.
+	}
+}
+
+func (a *App) renderPendingApprovals(selected task.TaskID) {
+	if a.approvals == nil {
+		return
+	}
+	items := a.proj.SnapshotPendingApprovals()
+	a.approvals.Clear()
+	visible := 0
+	for _, item := range items {
+		if selected != 0 && item.TaskID != selected {
+			continue
+		}
+		visible++
+		label := fmt.Sprintf("task %d", item.TaskID)
+		if item.TaskID == 0 {
+			label = "task ?"
+		}
+		line := fmt.Sprintf("[yellow]%s[-]  [white]%s[-]  [aqua]%s[-]", label, item.Tool, item.RequestID)
+		if strings.TrimSpace(item.Action) != "" {
+			line += fmt.Sprintf("\n  [white]action:[-] %s", strings.TrimSpace(item.Action))
+		}
+		if strings.TrimSpace(item.Reason) != "" {
+			line += fmt.Sprintf("\n  [white]reason:[-] %s", strings.TrimSpace(item.Reason))
+		}
+		line += fmt.Sprintf("\n  [green]APPROVE %d %s [reason][-]  |  [red]REJECT %d %s [reason][-]\n", item.TaskID, item.RequestID, item.TaskID, item.RequestID)
+		_, _ = fmt.Fprint(a.approvals, line)
+	}
+	if visible == 0 {
+		a.approvals.SetTitle("Pending approvals")
+		a.setApprovalsHeight(0)
+		return
+	}
+	title := fmt.Sprintf("Pending approvals (%d)", visible)
+	if selected != 0 {
+		title = fmt.Sprintf("Pending approvals for task %d (%d)", selected, visible)
+	}
+	a.approvals.SetTitle(title)
+	a.setApprovalsHeight(visible*4 + 2)
+}
+
+func (a *App) setApprovalsHeight(height int) {
+	if a == nil || a.rightColumn == nil || a.approvals == nil {
+		return
+	}
+	if height < 0 {
+		height = 0
+	}
+	a.approvalsHeight = height
+	a.rightColumn.ResizeItem(a.approvals, height, 0)
+}
+
+func (a *App) handleCommand(line string) {
+	// Always log the raw user input (after trimming done in caller).
+	a.appendCmdLog(CmdLogEntry{Kind: CmdLogInput, Text: line})
+
+	debugPrintf("parseCommand begin line=%q", line)
+	cmd, err := ParseCommand(line)
+	if err != nil {
+		debugPrintf("parseCommand end line=%q err=%v", line, err)
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: fmt.Sprintf("parse error: %v (type '?' or 'help')", err)})
+		return
+	}
+	debugPrintf("parseCommand end line=%q err=nil kind=%s tid=%d", line, cmd.Kind, cmd.TaskID)
+
+	// Local TUI commands (do not require a controller).
+	switch cmd.Kind {
+	case CmdHELP:
+		for _, line := range tuiHelpLines() {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: line})
+		}
+		return
+	case CmdEXIT:
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "exiting..."})
+		if a.ui != nil {
+			a.ui.Stop()
+		}
+		return
+	}
+
+	if a.ctrl == nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "no controller connected"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var callErr error
+	switch cmd.Kind {
+	case CmdSAY:
+		callErr = a.ctrl.SayTask(ctx, cmd.TaskID, cmd.Text)
+	case CmdPATCH:
+		callErr = a.ctrl.PatchTask(ctx, cmd.TaskID, *cmd.Patch)
+	case CmdSTOP:
+		callErr = a.ctrl.StopTask(ctx, cmd.TaskID, cmd.Text)
+	case CmdKILL:
+		callErr = a.ctrl.KillTask(ctx, cmd.TaskID, cmd.Text)
+	case CmdAPPROVE:
+		callErr = a.ctrl.ApproveUserTool(ctx, cmd.TaskID, cmd.RequestID, cmd.Text)
+	case CmdREJECT:
+		callErr = a.ctrl.RejectUserTool(ctx, cmd.TaskID, cmd.RequestID, cmd.Text)
+	case CmdCHECK:
+		callErr = a.ctrl.CheckTask(ctx, cmd.TaskID)
+	default:
+		callErr = fmt.Errorf("unsupported command: %s", cmd.Kind)
+	}
+	if callErr != nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: callErr.Error()})
+		return
+	}
+	if cmd.Kind == CmdCHECK {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogOK, Text: fmt.Sprintf("CHECK requested for task %d; diagnostics will appear in runtime logs", cmd.TaskID)})
+		return
+	}
+	a.appendCmdLog(CmdLogEntry{Kind: CmdLogOK, Text: fmt.Sprintf("%s applied to task %d", cmd.Kind, cmd.TaskID)})
+}
+
+func (a *App) SetRuntimeLogLevel(min LogLevel) {
+	a.minRuntimeLevel = min
+}
+
+func tuiHelpLines() []string {
+	return []string{
+		"Commands: ? | help | exit",
+		"Commands (task): SAY <tid> <msg> | PATCH <tid> <json> | STOP <tid> [reason] | KILL <tid> [reason] | CHECK <tid>",
+		"Dangerous tools: APPROVE <tid> <request_id|ALL> [reason] | REJECT <tid> <request_id|ALL> [reason]",
+		"Tip: child status is shown via StatusSummary; use :say <tid> <msg> to reply and unblock.",
+		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled).",
+		"Keys: Tab=tasks/input, Ctrl+L=log, PgUp/PgDn/↑/↓ scroll log, End=follow",
+	}
+}
+
+// RuntimeLogWriter returns an io.Writer suitable for stdlib log.SetOutput.
+// Level is the level assigned to each write (stdlib log doesn't carry levels).
+func (a *App) RuntimeLogWriter(level LogLevel) io.Writer {
+	return &appLogWriter{a: a, level: level}
+}
+
+type appLogWriter struct {
+	a     *App
+	level LogLevel
+}
+
+func (w *appLogWriter) Write(p []byte) (int, error) {
+	if w == nil || w.a == nil {
+		return len(p), nil
+	}
+	// Filter by configured minimum level.
+	if w.level < w.a.minRuntimeLevel {
+		return len(p), nil
+	}
+
+	msg := strings.TrimRight(string(p), "\r\n")
+	if strings.TrimSpace(msg) == "" {
+		return len(p), nil
+	}
+
+	entry := CmdLogEntry{Kind: CmdLogRuntime, Level: w.level, Text: msg}
+	w.a.runtimeLog.Append(entry)
+	return len(p), nil
+}
+
+func parseTaskIDFromMain(main string) task.TaskID {
+	// format: "<id> [<status>] ..."
+	sp := strings.IndexByte(main, ' ')
+	if sp <= 0 {
+		return 0
+	}
+	idPart := main[:sp]
+	var id uint64
+	_, _ = fmt.Sscanf(idPart, "%d", &id)
+	return task.TaskID(id)
+}

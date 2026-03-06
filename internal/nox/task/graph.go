@@ -1,0 +1,145 @@
+package task
+
+import "fmt"
+
+// Graph combines a semantic Task Tree (parent/children) and an execution-dependency DAG (Deps).
+//
+// The DAG must remain acyclic. Any patch introducing cycles must be rejected.
+type Graph struct {
+	Tasks map[TaskID]*Task
+}
+
+func NewGraph() *Graph {
+	return &Graph{Tasks: map[TaskID]*Task{}}
+}
+
+func (g *Graph) Get(id TaskID) (*Task, bool) {
+	t, ok := g.Tasks[id]
+	return t, ok
+}
+
+func (g *Graph) Add(t *Task) error {
+	if t == nil {
+		return fmt.Errorf("task is nil")
+	}
+	if t.ID == 0 {
+		return fmt.Errorf("task id is 0")
+	}
+	if _, exists := g.Tasks[t.ID]; exists {
+		return fmt.Errorf("task %d already exists", t.ID)
+	}
+	cp := *t
+	g.Tasks[t.ID] = &cp
+	if err := g.ValidateAcyclic(); err != nil {
+		delete(g.Tasks, t.ID)
+		return err
+	}
+	return nil
+}
+
+type Patch struct {
+	Summary     *string   `json:"summary,omitempty"`
+	Acceptance  *string   `json:"acceptance,omitempty"`
+	Priority    *Priority `json:"priority,omitempty"`
+	Deps        *[]TaskID `json:"deps,omitempty"`
+	Scope       *Scope    `json:"scope,omitempty"`
+	AppendNotes []string  `json:"append_notes,omitempty"`
+}
+
+func (g *Graph) PatchTask(id TaskID, p Patch) error {
+	t, ok := g.Tasks[id]
+	if !ok {
+		return fmt.Errorf("unknown task %d", id)
+	}
+	before := *t
+
+	if p.Summary != nil {
+		t.Summary = *p.Summary
+	}
+	if p.Acceptance != nil {
+		t.Acceptance = *p.Acceptance
+	}
+	if p.Priority != nil {
+		t.Priority = *p.Priority
+	}
+	if p.Deps != nil {
+		// replace deps
+		deps := make([]TaskID, 0, len(*p.Deps))
+		deps = append(deps, (*p.Deps)...)
+		t.Deps = deps
+	}
+	if p.Scope != nil {
+		sc := *p.Scope
+		t.Scope = sc
+	}
+	if len(p.AppendNotes) > 0 {
+		t.Notes = append(t.Notes, p.AppendNotes...)
+	}
+
+	if err := g.ValidateAcyclic(); err != nil {
+		*t = before
+		return err
+	}
+	return nil
+}
+
+// ValidateAcyclic checks the deps DAG for cycles.
+func (g *Graph) ValidateAcyclic() error {
+	const (
+		white = 0
+		gray  = 1
+		black = 2
+	)
+	color := map[TaskID]int{}
+	var visit func(TaskID) error
+	visit = func(id TaskID) error {
+		s := color[id]
+		if s == gray {
+			return fmt.Errorf("deps cycle detected at task %d", id)
+		}
+		if s == black {
+			return nil
+		}
+		color[id] = gray
+		t, ok := g.Tasks[id]
+		if ok {
+			for _, dep := range t.Deps {
+				if _, exists := g.Tasks[dep]; !exists {
+					// Unknown deps are allowed at graph-level; readiness checks will handle it.
+					continue
+				}
+				if err := visit(dep); err != nil {
+					return err
+				}
+			}
+		}
+		color[id] = black
+		return nil
+	}
+
+	for id := range g.Tasks {
+		if color[id] == white {
+			if err := visit(id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// DepsFinished returns true if all deps exist and are finished.
+func (g *Graph) DepsFinished(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	for _, depID := range t.Deps {
+		dep, ok := g.Tasks[depID]
+		if !ok {
+			return false
+		}
+		if dep.Status != StatusFinished {
+			return false
+		}
+	}
+	return true
+}

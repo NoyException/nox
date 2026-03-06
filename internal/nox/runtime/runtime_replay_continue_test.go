@@ -1,0 +1,78 @@
+package runtime
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/nox/internal/nox/task"
+)
+
+func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	log1 := filepath.Join(dir, "events1.jsonl")
+	log2 := filepath.Join(dir, "events2.jsonl")
+
+	rt1, err := New(log1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt1.Close() }()
+
+	a, err := rt1.CreateTask(ctx, "A", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rt1.CreateTask(ctx, "B", []task.TaskID{a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		_ = rt1.Tick(ctx)
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = rt1.Close()
+
+	rt2, err := New(log2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt2.Close() }()
+
+	if _, err := rt2.Replay(ctx, log1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create another task after replay; ID should be >2 (monotonic).
+	c, err := rt2.CreateTask(ctx, "C", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c <= 2 {
+		t.Fatalf("expected task id > 2 after replay, got %d", c)
+	}
+
+	for i := 0; i < 3; i++ {
+		_ = rt2.Tick(ctx)
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = rt2.Close()
+
+	// Replay the continuation log and ensure task C exists.
+	rt3, err := New(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt3.Close() }()
+
+	s3, err := rt3.Replay(ctx, log2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s3.Graph.Get(c); !ok {
+		t.Fatalf("expected replay of continuation log to include task %d", c)
+	}
+}

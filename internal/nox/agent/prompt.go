@@ -1,0 +1,473 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/tool"
+)
+
+// BuildSystemPrompt constructs the system prompt used when the agent decides it needs LLM.
+//
+// It should contain:
+// - Task tree and the current task
+// - LocalContext (cheap-loop memory)
+// - Available actions
+// - Required return format
+func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSet *ActionSet, tools *tool.Registry) string {
+	var b strings.Builder
+	b.WriteString("You are a MicroAgent running inside the nox runtime kernel.\n")
+	b.WriteString("Your job is to decide the next actions to make progress on the assigned task.\n\n")
+
+	b.WriteString("## Task Tree\n")
+	b.WriteString("The task marked **FOCUS** is the task you are directly responsible for.\n")
+	b.WriteString("In the tree, square brackets contain the task id, and parentheses contain the task status.\n")
+	b.WriteString("You should either implement that task yourself, decompose it into child tasks when helpful, assign agents to suitable child tasks, and supervise child execution until the focused task can be completed.\n")
+	b.WriteString("You can only spawn agent when a child task status is ready to make it advance.\n")
+	b.WriteString("Use the tree to understand semantic structure; use task status, dependencies, and child progress to decide what to do next.\n\n")
+	b.WriteString(RenderTaskTree(g, tid))
+	b.WriteString("\n\n")
+
+	b.WriteString("## Local Context\n") // cheap-loop memory
+	b.WriteString(RenderLocalContext(lc))
+	b.WriteString("\n\n")
+
+	b.WriteString("## Available Actions\n")
+	b.WriteString(RenderAvailableActions(actionSet, tools))
+	b.WriteString("\n\n")
+
+	b.WriteString("## Return Format\n")
+	b.WriteString("You MUST output FOUR parts in this order:\n")
+	b.WriteString("1) A status summary block wrapped exactly as <status_summary>...</status_summary>.\n")
+	b.WriteString("   Inside that block, you MUST output exactly two lines:\n")
+	b.WriteString("   state: working|idle|request_parent_decision\n")
+	b.WriteString("   summary: state-specific Chinese summary only, no bullets, no extra lines\n")
+	b.WriteString("   Summary requirements by state:\n")
+	b.WriteString("   - working: 50-100 Chinese characters. Clearly state what you just completed and what you are preparing to do next.\n")
+	b.WriteString("   - idle: 100-400 Chinese characters. Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
+	b.WriteString("   - request_parent_decision: 100-200 Chinese characters. Explain what decision is needed now and what impact different choices would have.\n")
+	b.WriteString("   Meanings:\n")
+	b.WriteString("   - working: you can keep making progress without parent input.\n")
+	b.WriteString("   - idle: you currently have no useful work and are entering status-based blocking until a new SAY arrives.\n")
+	b.WriteString("   - request_parent_decision: you need supervisor/user input and are entering status-based blocking until a new SAY arrives.\n")
+	b.WriteString("2) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
+	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 1m. Use 0 to wake ASAP.\n")
+	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
+	b.WriteString("   Do not assume idle/request_parent_decision must output 0; if the agent becomes blocked, the runtime will pause and later resume/clamp wake according to the blocking contract.\n")
+	b.WriteString("   Also note: once the runtime starts an LLM request for this turn, the agent enters temporary in-flight blocking until the matching LLM response arrives.\n")
+	b.WriteString("3) A log cleanup block wrapped exactly as <log_cleanup>...</log_cleanup>.\n")
+	b.WriteString("   Use this block to declare which numbered Local Context logs are no longer needed.\n")
+	b.WriteString("   Numbering rules already used by the runtime:\n")
+	b.WriteString("   - Tool Deltas entries use d1, d2, ...\n")
+	b.WriteString("   - Tool Results entries use r1, r2, ...\n")
+	b.WriteString("   - Reasoning Memory entries use m1, m2, ...\n")
+	b.WriteString("   Inside the block, output exactly one line:\n")
+	b.WriteString("   none\n")
+	b.WriteString("   or\n")
+	b.WriteString("   d1, d3, r2, m4\n")
+	b.WriteString("   Only include ids that are already present in Local Context and are truly no longer useful for future reasoning.\n")
+	b.WriteString("4) One or more action blocks as markdown fenced code blocks.\n")
+	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (tool, finish, patch, say, stop, kill, spawn).\n")
+	b.WriteString("   Do not wrap actions in an outer JSON envelope.\n")
+	b.WriteString("   If you are idle or waiting for parent decision, you can omit actions.\n")
+	b.WriteString("Do NOT output any other prose outside <status_summary>, <next_wake>, <log_cleanup>, and action code blocks.\n")
+	b.WriteString("Exact example:\n")
+	b.WriteString("<status_summary>\n")
+	b.WriteString("state: idle\n")
+	b.WriteString("summary: 初次启动未被分派任务，等待进一步指定\n")
+	b.WriteString("</status_summary>\n")
+	b.WriteString("<next_wake>5s</next_wake>\n")
+	b.WriteString("<log_cleanup>d1, m2</log_cleanup>\n")
+	b.WriteString("```patch\n")
+	b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
+	b.WriteString("```\n")
+
+	return b.String()
+}
+
+// RenderTaskTree returns a stable, readable tree view.
+// For now this is a best-effort renderer over the in-memory graph.
+func RenderTaskTree(g *task.Graph, focus task.TaskID) string {
+	if g == nil || g.Tasks == nil {
+		return "(no tasks)"
+	}
+
+	// Find roots by parent pointer.
+	tasks := make([]*task.Task, 0, len(g.Tasks))
+	for _, t := range g.Tasks {
+		tasks = append(tasks, t)
+	}
+	// stable order
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
+
+	visibleIDs := map[task.TaskID]bool{focus: true}
+	for _, t := range tasks {
+		if t.Parent != nil && *t.Parent == focus {
+			visibleIDs[t.ID] = true
+		}
+	}
+	if ft, ok := g.Tasks[focus]; ok {
+		for _, childID := range ft.Children {
+			visibleIDs[childID] = true
+		}
+	}
+
+	// MVP: if the graph isn't wired as a tree yet (no parent/children pointers),
+	// render a stable linear list so the focused task is still visible.
+	allNoTree := true
+	for _, t := range tasks {
+		if t.Parent != nil || len(t.Children) > 0 {
+			allNoTree = false
+			break
+		}
+	}
+	if allNoTree {
+		var fb strings.Builder
+		for _, t := range tasks {
+			fb.WriteString(renderTaskLine(t, focus, visibleIDs, 0))
+			fb.WriteString("\n")
+		}
+		return strings.TrimRight(fb.String(), "\n")
+	}
+
+	isChild := map[task.TaskID]bool{}
+	for _, t := range tasks {
+		for _, c := range t.Children {
+			isChild[c] = true
+		}
+	}
+
+	roots := make([]*task.Task, 0)
+	for _, t := range tasks {
+		if t.Parent != nil {
+			continue
+		}
+		if isChild[t.ID] {
+			// parent pointer should be authoritative, but be tolerant.
+			continue
+		}
+		roots = append(roots, t)
+	}
+	if len(roots) == 0 {
+		// Fallback: render all tasks linearly.
+		var fb strings.Builder
+		for _, t := range tasks {
+			fb.WriteString(renderTaskLine(t, focus, visibleIDs, 0))
+			fb.WriteString("\n")
+		}
+		return strings.TrimRight(fb.String(), "\n")
+	}
+
+	childrenOf := map[task.TaskID][]*task.Task{}
+	for _, t := range tasks {
+		if t.Parent != nil {
+			childrenOf[*t.Parent] = append(childrenOf[*t.Parent], t)
+		}
+	}
+	for id := range childrenOf {
+		cs := childrenOf[id]
+		sort.Slice(cs, func(i, j int) bool { return cs[i].ID < cs[j].ID })
+		childrenOf[id] = cs
+	}
+
+	var b strings.Builder
+	var walk func(t *task.Task, depth int)
+	walk = func(t *task.Task, depth int) {
+		b.WriteString(renderTaskLine(t, focus, visibleIDs, depth))
+		b.WriteString("\n")
+		for _, c := range childrenOf[t.ID] {
+			walk(c, depth+1)
+		}
+	}
+	for _, r := range roots {
+		walk(r, 0)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func renderTaskLine(t *task.Task, focus task.TaskID, visibleIDs map[task.TaskID]bool, depth int) string {
+	if t == nil {
+		return ""
+	}
+	indent := strings.Repeat("  ", depth)
+	mark := ""
+	if t.ID == focus {
+		mark = "**FOCUS** "
+	}
+	idText := "?"
+	if visibleIDs[t.ID] {
+		idText = fmt.Sprintf("%d", t.ID)
+	}
+	return fmt.Sprintf("%s- [%s] %s(%s) %s", indent, idText, mark, t.Status, oneLine(t.Summary))
+}
+
+func oneLine(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.Join(strings.Fields(s), " ")
+	return s
+}
+
+func RenderLocalContext(lc LocalContext) string {
+	sections := make([]string, 0, 6)
+
+	if self := renderStatusBlock("Self Status", lc.SelfStatus); self != "" {
+		sections = append(sections, self)
+	}
+	if child := renderChildStatuses(lc.ChildStatus); child != "" {
+		sections = append(sections, child)
+	}
+	if block := renderStringListSection("Tool Deltas", lc.ToolDeltas); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderStringListSection("Tool Results", lc.ToolResults); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderStringListSection("Reasoning Memory", lc.ReasoningMem); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors); block != "" {
+		sections = append(sections, block)
+	}
+
+	if len(sections) == 0 {
+		return "- (empty)"
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func renderStringListSection(title string, items []string) string {
+	items = filterNonEmpty(items)
+	if len(items) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("### ")
+	b.WriteString(title)
+	for _, item := range items {
+		b.WriteString("\n- ")
+		b.WriteString(renderLocalContextItem(item))
+	}
+	return b.String()
+}
+
+func renderLocalContextItem(item string) string {
+	kind, id, body, ok := parseNumberedLog(item)
+	if !ok {
+		return oneLine(item)
+	}
+	return fmt.Sprintf("`%s%d` %s", kind, id, oneLine(body))
+}
+
+func renderStatusBlock(title string, st event.Status) string {
+	if st.State == "" && strings.TrimSpace(st.Summary) == "" {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("### ")
+	b.WriteString(title)
+	if st.State != "" {
+		b.WriteString("\n- state: `")
+		b.WriteString(string(st.State))
+		b.WriteString("`")
+	}
+	if summary := oneLine(st.Summary); summary != "" {
+		b.WriteString("\n- summary: ")
+		b.WriteString(summary)
+	}
+	return b.String()
+}
+
+func renderChildStatuses(children map[string]event.Status) string {
+	if len(children) == 0 {
+		return ""
+	}
+
+	keys := make([]string, 0, len(children))
+	for k := range children {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var b strings.Builder
+	b.WriteString("### Child Status")
+	for _, k := range keys {
+		st := children[k]
+		parts := make([]string, 0, 2)
+		if st.State != "" {
+			parts = append(parts, fmt.Sprintf("state=`%s`", st.State))
+		}
+		if summary := oneLine(st.Summary); summary != "" {
+			parts = append(parts, fmt.Sprintf("summary=%s", summary))
+		}
+		b.WriteString("\n- task ")
+		b.WriteString(k)
+		if len(parts) > 0 {
+			b.WriteString(": ")
+			b.WriteString(strings.Join(parts, "; "))
+		}
+	}
+	return b.String()
+}
+
+func filterNonEmpty(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s := oneLine(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
+	if actionSet == nil {
+		return "(no action set)"
+	}
+
+	ids := actionSet.List()
+	if len(ids) == 0 {
+		return "(no actions allowed)"
+	}
+
+	// Stable output.
+	sort.Slice(ids, func(i, j int) bool {
+		if ids[i].Kind != ids[j].Kind {
+			return ids[i].Kind < ids[j].Kind
+		}
+		return ids[i].Name < ids[j].Name
+	})
+
+	var b strings.Builder
+	for i, id := range ids {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		switch id.Kind {
+		case action.KindTool:
+			desc := "invoke a registered tool"
+			var sp tool.Spec
+			var hasSpec bool
+			if tools != nil {
+				sp, hasSpec = tools.GetSpec(id.Name)
+				if hasSpec {
+					desc = oneLine(sp.Description)
+				}
+			}
+			b.WriteString(fmt.Sprintf("- tool/%s: %s\n", id.Name, desc))
+			if hasSpec && len(sp.Methods) > 0 {
+				for _, m := range sp.Methods {
+					b.WriteString(fmt.Sprintf("  - method %s: %s\n", m.Name, oneLine(m.Description)))
+					if strings.TrimSpace(m.InputSchema) != "" {
+						b.WriteString(fmt.Sprintf("    input: %s\n", oneLine(m.InputSchema)))
+					}
+					if strings.TrimSpace(m.Notes) != "" {
+						b.WriteString(fmt.Sprintf("    notes: %s\n", oneLine(m.Notes)))
+					}
+				}
+			}
+			b.WriteString("  example:\n")
+			b.WriteString("```tool\n")
+			b.WriteString(renderToolJSONExample(id.Name, sp, hasSpec) + "\n")
+			b.WriteString("```\n")
+		case action.KindFinish:
+			b.WriteString("- finish: mark your current task finished with a reason\n")
+			b.WriteString("  you need to mark your state as `idle` when using this action.\n")
+			b.WriteString("  example:\n")
+			b.WriteString("```finish\n")
+			b.WriteString("{\"reason\":\"...\"}\n")
+			b.WriteString("```\n")
+		case action.KindSpawn:
+			b.WriteString("- spawn: spawn a new agent bound to an existing child task_id\n")
+			b.WriteString("  example:\n")
+			b.WriteString("```spawn\n")
+			b.WriteString("{\"task_id\": 123}\n")
+			b.WriteString("```\n")
+		case action.KindPatch:
+			b.WriteString("- patch: request a patch to the task graph\n")
+			b.WriteString("  patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, append_notes\n")
+			b.WriteString("  example:\n")
+			b.WriteString("```patch\n")
+			b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"...\"]}}\n")
+			b.WriteString("```\n")
+		case action.KindSay:
+			b.WriteString("- say: send a non-blocking message to a child task's agent\n")
+			b.WriteString("  example:\n")
+			b.WriteString("```say\n")
+			b.WriteString("{\"target_task_id\": 123, \"message\": \"...\"}\n")
+			b.WriteString("```\n")
+		case action.KindStop:
+			b.WriteString("- stop: gracefully stop/pause this agent at a safe point\n")
+			b.WriteString("  example:\n")
+			b.WriteString("```stop\n")
+			b.WriteString("{\"reason\": \"...\"}\n")
+			b.WriteString("```\n")
+		case action.KindKill:
+			b.WriteString("- kill: emergency terminate this agent\n")
+			b.WriteString("  example:\n")
+			b.WriteString("```kill\n")
+			b.WriteString("{\"reason\": \"...\"}\n")
+			b.WriteString("```\n")
+		default:
+			b.WriteString(fmt.Sprintf("- %s/%s\n", id.Kind, id.Name))
+			b.WriteString("  example:\n")
+			b.WriteString(fmt.Sprintf("```%s\n", id.Kind))
+			b.WriteString("{}\n")
+			b.WriteString("```\n")
+		}
+	}
+	return strings.TrimRight(b.String(), "\\n")
+}
+
+func renderToolJSONExample(name string, sp tool.Spec, hasSpec bool) string {
+	example := map[string]any{"name": name, "input": map[string]any{}}
+	if hasSpec && len(sp.Methods) > 0 {
+		method := sp.Methods[0]
+		input := map[string]any{}
+		switch name {
+		case "echo":
+			input["message"] = "hello"
+		case "sleep":
+			input["ms"] = 10
+		case "filesystem":
+			input["path"] = "."
+			input["method"] = method.Name
+		case "terminal":
+			input["shell"] = defaultPromptTerminalShell()
+		case "terminal_input":
+			input["pid"] = 1234
+			input["text"] = "dir"
+			input["append_newline"] = true
+		}
+		example["input"] = input
+	}
+	b, err := json.Marshal(example)
+	if err != nil {
+		return fmt.Sprintf(`{"name":%q,"input":{}}`, name)
+	}
+	return string(b)
+}
+
+func toolExampleUsesMethodField(name string) bool {
+	switch name {
+	case "terminal", "terminal_input":
+		return false
+	default:
+		return true
+	}
+}
+
+func defaultPromptTerminalShell() string {
+	if strings.EqualFold(strings.TrimSpace(runtime.GOOS), "windows") {
+		return "powershell.exe"
+	}
+	return "/bin/sh"
+}

@@ -1,0 +1,48 @@
+package runtime
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/nox/internal/nox/task"
+)
+
+func TestRuntime_PatchTask_WritesAppliedEventAndReplays(t *testing.T) {
+	ctx := context.Background()
+	logPath := "test_events_patch.jsonl"
+	_ = os.Remove(logPath)
+	defer os.Remove(logPath)
+
+	rt, err := New(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	tid, err := rt.CreateTask(ctx, "before", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := "after"
+	if err := rt.PatchTask(ctx, tid, task.Patch{Summary: &s}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2, err := New(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt2.Close()
+
+	replayed, err := rt2.Replay(ctx, logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := replayed.Graph.Tasks[tid].Summary
+	if got != "after" {
+		t.Fatalf("expected summary 'after', got %q", got)
+	}
+}
