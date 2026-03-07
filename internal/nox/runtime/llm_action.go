@@ -29,10 +29,7 @@ func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, t
 	}
 	a := act.LLM
 
-	// Refresh child status for prompt building: keep agent.LocalContext.ChildStatus current.
-	r.deliverChildStatusUpdateToAgent(ctx, aid, tid)
-
-	// Messages can now be assembled by the agent loop.
+	// Messages are assembled by the agent loop directly from overviewProvider + LocalContext.
 	var (
 		msgs    []llm.Message
 		msgRaws []json.RawMessage

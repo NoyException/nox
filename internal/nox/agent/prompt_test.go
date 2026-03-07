@@ -19,7 +19,6 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 		SelfStatus:    llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
 		ActionDeltas:  []string{"d1 recent delta"},
 		ActionResults: []string{"r1 filesystem.list . -> 3 entries: cmd/, go.mod, internal/", "r2 echo"},
-		ChildStatus:   map[string]llmreply.Status{"3": {State: llmreply.StateIdle, Summary: "waiting"}},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{{
 				Kind:     llmreply.ReasoningMemEntryKindUser,
@@ -34,7 +33,7 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	_ = tReg.Register(tool.Filesystem{})
 	as := NewActionSetDefault(tReg)
 
-	s := BuildSystemPrompt(g, 2, lc, as, tReg)
+	s := BuildSystemPrompt(&task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Summary: "waiting"}}}, 2, lc, as, tReg)
 	want := []string{"## Task Tree", "## Local Context", "## Available Actions", "## Return Format"}
 	for _, w := range want {
 		if !strings.Contains(s, w) {
@@ -91,7 +90,7 @@ func TestRenderTaskTree_MasksNonFocusAndNonChildIDs(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 4, Status: task.StatusAborted, Summary: "sibling", Parent: ptrTaskID(1)})
 	_ = g.Add(&task.Task{ID: 5, Status: task.StatusPending, Summary: "other root"})
 
-	rendered := RenderTaskTree(g, 2)
+	rendered := RenderTaskTree(&task.Overview{Graph: g}, 2)
 	want := []string{
 		"- [?] (pending) root",
 		"- [2] **FOCUS** (running) focus",
@@ -110,12 +109,12 @@ func TestRenderTaskTree_MasksNonFocusAndNonChildIDs(t *testing.T) {
 }
 
 func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Children: []task.TaskID{3, 9}})
+	_ = g.Add(&task.Task{ID: 3, Status: task.StatusRunning, Summary: "queued", Parent: ptrTaskID(1)})
+	_ = g.Add(&task.Task{ID: 9, Status: task.StatusPending, Summary: "running child", Parent: ptrTaskID(1)})
 	lc := LocalContext{
-		SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
-		ChildStatus: map[string]llmreply.Status{
-			"9": {State: llmreply.StateWorking, Summary: "running child"},
-			"3": {State: llmreply.StateIdle, Summary: "queued"},
-		},
+		SelfStatus:    llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
 		ActionDeltas:  []string{"d1 delta one", ""},
 		ActionResults: []string{"r1 result line"},
 		ReasoningMem: llmreply.ReasoningMem{
@@ -128,14 +127,14 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		LLMParseErrors: []string{"bad format"},
 	}
 
-	rendered := RenderLocalContext(lc)
+	rendered := RenderLocalContext(&task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateWorking}}}, 1, lc)
 	want := []string{
 		"### Self Status",
 		"- state: `idle`",
 		"- summary: done with current step\\nwaiting",
 		"### Child Status",
-		"- task 3: state=`idle`; summary=queued",
-		"- task 9: state=`working`; summary=running child",
+		"- task 3: state=`working`; summary=queued",
+		"- task 9: state=`pending`; summary=running child",
 		"### Action Deltas",
 		"- `d1` delta one",
 		"### Action Results",
@@ -149,7 +148,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 			t.Fatalf("rendered LocalContext missing %q in:\n%s", w, rendered)
 		}
 	}
-	if strings.Contains(rendered, `"self_status"`) || strings.Contains(rendered, `{`) {
+	if strings.Contains(rendered, `{"`) {
 		t.Fatalf("rendered LocalContext should be markdown-style, got:\n%s", rendered)
 	}
 }

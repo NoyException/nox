@@ -3,23 +3,19 @@ package event
 import (
 	"encoding/json"
 	"time"
-
-	"github.com/nox/internal/nox/llmreply"
 )
 
 type Seq uint64
 
 type Event struct {
-	Seq      Seq             `json:"seq"`
-	ID       string          `json:"id"`
-	TS       time.Time       `json:"ts"`
-	Type     string          `json:"type"`
-	Actor    string          `json:"actor"`
-	TaskID   *uint64         `json:"task_id,omitempty"`
-	AgentID  *uint64         `json:"agent_id,omitempty"`
-	Payload  json.RawMessage `json:"payload,omitempty"`
-	CorrelID string          `json:"correl_id,omitempty"`
-	CauselID string          `json:"causel_id,omitempty"`
+	Seq     Seq             `json:"seq"`
+	ID      string          `json:"id"`
+	TS      time.Time       `json:"ts"`
+	Type    string          `json:"type"`
+	Actor   string          `json:"actor"`
+	TaskID  *uint64         `json:"task_id,omitempty"`
+	AgentID *uint64         `json:"agent_id,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 // Helper for structured payload encoding.
@@ -37,13 +33,7 @@ const (
 	TypeTaskBlocked       = "task_blocked"
 	TypeTaskUnblocked     = "task_unblocked"
 
-	// Task snapshot pushed to agents for prompt building / cheap-loop decisions.
-	TypeTaskSnapshot = "task_snapshot"
-
 	TypeAgentDiagnosticRequested = "agent_diagnostic_requested"
-
-	// Agent-local capabilities / allowed actions updates.
-	TypeAgentActionSetUpdated = "agent_actionset_updated"
 
 	TypeAgentSpawned    = "agent_spawned"
 	TypeAgentExit       = "agent_exit"
@@ -64,9 +54,6 @@ const (
 
 	TypeSayRequested = "say_requested"
 	TypeSayDelivered = "say_delivered"
-
-	// Agent-local status update (delivered to mailbox, not a SAY).
-	TypeStatusUpdated = "status_updated"
 
 	TypeStopRequested = "stop_requested"
 	TypeStopApplied   = "stop_applied"
@@ -202,14 +189,6 @@ type SayRequestedPayload struct {
 	Message      string `json:"message"`
 }
 
-// StatusUpdatedPayload is delivered to an agent when the runtime has fresh child status.
-// It is intended to be stored in LocalContext.ChildStatus.
-//
-// Map key is task_id as a string for stability in JSON/prompt rendering.
-type StatusUpdatedPayload struct {
-	ChildStatus map[string]llmreply.Status `json:"child_status,omitempty"`
-}
-
 type StopRequestedPayload struct {
 	Reason string `json:"reason"`
 }
@@ -318,12 +297,6 @@ type LLMFailedPayload struct {
 type LLMResultReadyPayload struct {
 	RequestID string `json:"request_id"`
 	Text      string `json:"text"`
-}
-
-type TaskSnapshotPayload struct {
-	// Graph is a read-only snapshot of the current task graph.
-	// For MVP we ship the full graph; this can be narrowed later.
-	Graph any `json:"graph"`
 }
 
 type AgentDiagnosticRequestedPayload struct {

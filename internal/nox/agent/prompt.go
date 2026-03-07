@@ -20,7 +20,7 @@ import (
 // - LocalContext (cheap-loop memory)
 // - Available actions
 // - Required return format
-func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSet *ActionSet, tools *tool.Registry) string {
+func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext, actionSet *ActionSet, tools *tool.Registry) string {
 	var b strings.Builder
 	b.WriteString("You are a MicroAgent running inside the nox runtime kernel.\n")
 	b.WriteString("Your job is to decide the next actions to make progress on the assigned task.\n\n")
@@ -28,11 +28,11 @@ func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSe
 	b.WriteString("## Task Tree\n")
 	b.WriteString("The task marked **FOCUS** is the task you are directly responsible for.\n")
 	b.WriteString("In the tree, square brackets contain the task id, and parentheses contain the task status.\n")
-	b.WriteString(RenderTaskTree(g, tid))
+	b.WriteString(RenderTaskTree(overview, tid))
 	b.WriteString("\n\n")
 
-	b.WriteString("## Local Context\n") // cheap-loop memory
-	b.WriteString(RenderLocalContext(lc))
+	b.WriteString("## Local Context\n")
+	b.WriteString(RenderLocalContext(overview, tid, lc))
 	b.WriteString("\n\n")
 
 	b.WriteString("## Available Actions\n")
@@ -96,14 +96,14 @@ func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSe
 
 // RenderTaskTree returns a stable, readable tree view.
 // For now this is a best-effort renderer over the in-memory graph.
-func RenderTaskTree(g *task.Graph, focus task.TaskID) string {
-	if g == nil || g.Tasks == nil {
+func RenderTaskTree(g *task.Overview, focus task.TaskID) string {
+	if g == nil || g.Graph.Tasks == nil {
 		return "(no tasks)"
 	}
 
 	// Find roots by parent pointer.
-	tasks := make([]*task.Task, 0, len(g.Tasks))
-	for _, t := range g.Tasks {
+	tasks := make([]*task.Task, 0, len(g.Graph.Tasks))
+	for _, t := range g.Graph.Tasks {
 		tasks = append(tasks, t)
 	}
 	// stable order
@@ -115,7 +115,7 @@ func RenderTaskTree(g *task.Graph, focus task.TaskID) string {
 			visibleIDs[t.ID] = true
 		}
 	}
-	if ft, ok := g.Tasks[focus]; ok {
+	if ft, ok := g.Graph.Tasks[focus]; ok {
 		for _, childID := range ft.Children {
 			visibleIDs[childID] = true
 		}
@@ -133,7 +133,7 @@ func RenderTaskTree(g *task.Graph, focus task.TaskID) string {
 	if allNoTree {
 		var fb strings.Builder
 		for _, t := range tasks {
-			fb.WriteString(renderTaskLine(t, focus, visibleIDs, 0))
+			fb.WriteString(renderTaskLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
 			fb.WriteString("\n")
 		}
 		return strings.TrimRight(fb.String(), "\n")
@@ -161,7 +161,7 @@ func RenderTaskTree(g *task.Graph, focus task.TaskID) string {
 		// Fallback: render all tasks linearly.
 		var fb strings.Builder
 		for _, t := range tasks {
-			fb.WriteString(renderTaskLine(t, focus, visibleIDs, 0))
+			fb.WriteString(renderTaskLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
 			fb.WriteString("\n")
 		}
 		return strings.TrimRight(fb.String(), "\n")
@@ -182,7 +182,7 @@ func RenderTaskTree(g *task.Graph, focus task.TaskID) string {
 	var b strings.Builder
 	var walk func(t *task.Task, depth int)
 	walk = func(t *task.Task, depth int) {
-		b.WriteString(renderTaskLine(t, focus, visibleIDs, depth))
+		b.WriteString(renderTaskLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, depth))
 		b.WriteString("\n")
 		for _, c := range childrenOf[t.ID] {
 			walk(c, depth+1)
@@ -194,7 +194,7 @@ func RenderTaskTree(g *task.Graph, focus task.TaskID) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func renderTaskLine(t *task.Task, focus task.TaskID, visibleIDs map[task.TaskID]bool, depth int) string {
+func renderTaskLine(t *task.Task, focus task.TaskID, status string, visibleIDs map[task.TaskID]bool, depth int) string {
 	if t == nil {
 		return ""
 	}
@@ -207,7 +207,7 @@ func renderTaskLine(t *task.Task, focus task.TaskID, visibleIDs map[task.TaskID]
 	if visibleIDs[t.ID] {
 		idText = fmt.Sprintf("%d", t.ID)
 	}
-	return fmt.Sprintf("%s- [%s] %s(%s) %s", indent, idText, mark, t.Status, oneLine(t.Summary))
+	return fmt.Sprintf("%s- [%s] %s(%s) %s", indent, idText, mark, status, oneLine(t.Summary))
 }
 
 func oneLine(s string) string {
@@ -217,13 +217,13 @@ func oneLine(s string) string {
 	return s
 }
 
-func RenderLocalContext(lc LocalContext) string {
+func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalContext) string {
 	sections := make([]string, 0, 7)
 
 	if self := renderStatusBlock("Self Status", lc.SelfStatus); self != "" {
 		sections = append(sections, self)
 	}
-	if child := renderChildStatuses(lc.ChildStatus); child != "" {
+	if child := renderOverviewChildStatuses(overview, focus); child != "" {
 		sections = append(sections, child)
 	}
 	if block := renderStringListSection("Action Deltas", lc.ActionDeltas); block != "" {
@@ -292,34 +292,36 @@ func renderStatusBlock(title string, st llmreply.Status) string {
 	return b.String()
 }
 
-func renderChildStatuses(children map[string]llmreply.Status) string {
-	if len(children) == 0 {
+func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) string {
+	if overview == nil || overview.Graph == nil {
+		return ""
+	}
+	ft, ok := overview.Graph.Get(focus)
+	if !ok {
+		return ""
+	}
+	if len(ft.Children) == 0 {
 		return "### Child Status\n(no child tasks yet)"
 	}
 
-	keys := make([]string, 0, len(children))
-	for k := range children {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	childIDs := append([]task.TaskID(nil), ft.Children...)
+	sort.Slice(childIDs, func(i, j int) bool { return childIDs[i] < childIDs[j] })
 
 	var b strings.Builder
 	b.WriteString("### Child Status")
-	for _, k := range keys {
-		st := children[k]
-		parts := make([]string, 0, 2)
-		if st.State != "" {
-			parts = append(parts, fmt.Sprintf("state=`%s`", st.State))
+	for _, cid := range childIDs {
+		ct, ok := overview.Graph.Get(cid)
+		if !ok || ct == nil {
+			continue
 		}
-		if summary := oneLine(st.Summary); summary != "" {
+		parts := []string{fmt.Sprintf("state=`%s`", overview.DisplayStatus(cid))}
+		if summary := oneLine(ct.Summary); summary != "" {
 			parts = append(parts, fmt.Sprintf("summary=%s", summary))
 		}
 		b.WriteString("\n- task ")
-		b.WriteString(k)
-		if len(parts) > 0 {
-			b.WriteString(": ")
-			b.WriteString(strings.Join(parts, "; "))
-		}
+		b.WriteString(fmt.Sprintf("%d", cid))
+		b.WriteString(": ")
+		b.WriteString(strings.Join(parts, "; "))
 	}
 	return b.String()
 }

@@ -3,7 +3,6 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -22,7 +21,6 @@ const (
 	CmdLogOK      CmdLogKind = "ok"
 	CmdLogError   CmdLogKind = "error"
 	CmdLogReply   CmdLogKind = "reply"
-	CmdLogEvent   CmdLogKind = "event"   // fallback/diagnostic (derived from events)
 	CmdLogRuntime CmdLogKind = "runtime" // non-event, application/runtime logs
 )
 
@@ -175,18 +173,14 @@ func EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			msg = "(delivered)"
 		}
 		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: "SAY delivered: " + msg}}
-	case event.TypeStatusUpdated:
-		var p event.StatusUpdatedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		var parts []string
-		for tid, st := range p.ChildStatus {
-			parts = append(parts, tid+":"+string(st.State)+" "+strings.TrimSpace(st.Summary))
+	case event.TypeActionRequested, event.TypeActionResult:
+		if st, ok := statusFromActionEvent(evt); ok {
+			text := strings.TrimSpace(string(st.State) + " " + st.Summary)
+			if text == "" {
+				text = "status updated"
+			}
+			return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogHint, Tid: tid, Text: text}}
 		}
-		if len(parts) == 0 {
-			parts = append(parts, "child status updated")
-		}
-		sort.Strings(parts)
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogHint, Tid: tid, Text: strings.Join(parts, "; ")}}
 	case event.TypeLLMResponded:
 		var p event.LLMRespondedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
@@ -234,4 +228,5 @@ func EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	default:
 		return nil
 	}
+	return nil
 }

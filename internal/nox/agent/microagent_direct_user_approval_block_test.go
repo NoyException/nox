@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/task"
 	"github.com/nox/internal/nox/tool"
 )
 
@@ -16,14 +17,15 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 		t.Fatalf("register terminal_input: %v", err)
 	}
 
-	a := NewAgentWithTools(1, 1, reg)
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, reg)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan llmreply.Action, 16)
 	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: map[string]any{"tasks": map[string]any{"1": map[string]any{"id": 1, "status": "running", "summary": "t"}}}})}
 	time.Sleep(50 * time.Millisecond)
 	for {
 		select {
@@ -79,12 +81,13 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 		t.Fatalf("register terminal_input: %v", err)
 	}
 
-	a := NewAgentWithTools(1, 1, reg)
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, reg)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	go a.Run(ctx, func(llmreply.Action) {})
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: map[string]any{"tasks": map[string]any{"1": map[string]any{"id": 1, "status": "running", "summary": "t"}}}})}
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: need approval and guidance\nreasoning: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```tool\n{\"name\":\"terminal_input\",\"input\":{\"pid\":1234,\"text\":\"dir\"}}\n```"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)

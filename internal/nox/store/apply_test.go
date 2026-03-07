@@ -39,43 +39,30 @@ func TestApply_ReplayTaskFinishKeepsDependentsPendingButMakesThemSpawnable(t *te
 	}
 }
 
-func TestApply_TaskBlockedThenUnblocked_MapsToAbortedThenRunning(t *testing.T) {
+func TestApply_TaskBlockedAndUnblocked_DoNotMutatePrimaryTaskStatus(t *testing.T) {
 	s := NewMemStore()
 
 	mk := func(seq uint64, typ string, tid uint64, payload any) event.Event {
 		return event.Event{Seq: event.Seq(seq), ID: "x", TS: time.Now(), Type: typ, Actor: "t", TaskID: &tid, Payload: event.MustMarshalPayload(payload)}
 	}
 
-	// dep(1) finished
-	if err := s.Apply(mk(1, event.TypeTaskCreated, 1, struct {
+	if err := s.Apply(mk(1, event.TypeTaskCreated, 2, struct {
 		Task task.Task `json:"task"`
-	}{Task: task.Task{ID: 1, Status: task.StatusPending, Summary: "dep"}})); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Apply(mk(2, event.TypeTaskStatusChanged, 1, event.TaskStatusChangedPayload{From: string(task.StatusPending), To: string(task.StatusFinished)})); err != nil {
+	}{Task: task.Task{ID: 2, Status: task.StatusRunning, Summary: "t"}})); err != nil {
 		t.Fatal(err)
 	}
 
-	// task(2) depends on 1
-	if err := s.Apply(mk(3, event.TypeTaskCreated, 2, struct {
-		Task task.Task `json:"task"`
-	}{Task: task.Task{ID: 2, Status: task.StatusPending, Summary: "t", Deps: []task.TaskID{1}}})); err != nil {
-		t.Fatal(err)
-	}
-
-	// block it
-	if err := s.Apply(mk(4, event.TypeTaskBlocked, 2, event.TaskBlockedPayload{Reason: "manual"})); err != nil {
-		t.Fatal(err)
-	}
-	if s.Graph.Tasks[2].Status != task.StatusAborted {
-		t.Fatalf("expected aborted, got %s", s.Graph.Tasks[2].Status)
-	}
-
-	// unblock resumes running
-	if err := s.Apply(mk(5, event.TypeTaskUnblocked, 2, event.TaskUnblockedPayload{Reason: "manual"})); err != nil {
+	if err := s.Apply(mk(2, event.TypeTaskBlocked, 2, event.TaskBlockedPayload{Reason: "manual"})); err != nil {
 		t.Fatal(err)
 	}
 	if s.Graph.Tasks[2].Status != task.StatusRunning {
-		t.Fatalf("expected running after unblock, got %s", s.Graph.Tasks[2].Status)
+		t.Fatalf("expected running to remain unchanged while blocked, got %s", s.Graph.Tasks[2].Status)
+	}
+
+	if err := s.Apply(mk(3, event.TypeTaskUnblocked, 2, event.TaskUnblockedPayload{Reason: "manual"})); err != nil {
+		t.Fatal(err)
+	}
+	if s.Graph.Tasks[2].Status != task.StatusRunning {
+		t.Fatalf("expected running to remain unchanged after unblock, got %s", s.Graph.Tasks[2].Status)
 	}
 }

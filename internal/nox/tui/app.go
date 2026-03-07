@@ -94,13 +94,6 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 	a.tasks = tview.NewList().ShowSecondaryText(true)
 	a.tasks.SetBorder(true).SetTitle("Tasks")
-	a.tasks.SetChangedFunc(func(index int, mainText, secondaryText string, shortcut rune) {
-		tid := parseTaskIDFromMain(mainText)
-		if tid != 0 {
-			a.proj.SelectTask(tid)
-			a.refreshRight()
-		}
-	})
 
 	a.actions = tview.NewTextView().SetDynamicColors(true)
 	a.actions.SetBorder(true).SetTitle("Actions")

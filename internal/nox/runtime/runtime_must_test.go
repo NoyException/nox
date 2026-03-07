@@ -145,8 +145,8 @@ func TestRuntime_MUST4_PermissionQueue_BlockThenGrantUnblocksAndResumesTool(t *t
 	_ = rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "remote_fetch", Input: map[string]any{"url": "https://example.test"}}})
 
 	st, _ := rt.store.Graph.Get(tid)
-	if st.Status != task.StatusAborted {
-		t.Fatalf("expected aborted after permission denied, got %s", st.Status)
+	if st.Status != task.StatusRunning {
+		t.Fatalf("expected running to remain unchanged during permission wait, got %s", st.Status)
 	}
 
 	// Grant permission: allow network (MVP uses this as the gate).
@@ -158,16 +158,16 @@ func TestRuntime_MUST4_PermissionQueue_BlockThenGrantUnblocksAndResumesTool(t *t
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusAborted {
+		if tt, _ := rt.store.Graph.Get(tid); tt.Status == task.StatusRunning {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// After grant + unblock, status should be running again.
+	// After grant + unblock, task status should still be the lifecycle-running state.
 	st2, _ := rt.store.Graph.Get(tid)
-	if st2.Status == task.StatusAborted {
-		t.Fatalf("expected resumed state after grant")
+	if st2.Status != task.StatusRunning {
+		t.Fatalf("expected running after grant, got %s", st2.Status)
 	}
 
 	_ = rt.Close() // release file lock on Windows
@@ -219,22 +219,22 @@ func TestRuntime_DangerousTerminalInputRequiresDirectUserApproval(t *testing.T) 
 		t.Fatalf("terminal_input action: %v", err)
 	}
 	st, _ := rt.store.Graph.Get(tid)
-	if st.Status != task.StatusAborted {
-		t.Fatalf("expected aborted waiting for user approval, got %s", st.Status)
+	if st.Status != task.StatusRunning {
+		t.Fatalf("expected running while waiting for user approval, got %s", st.Status)
 	}
 	if err := rt.ApproveUserTool(ctx, tid, "ALL", "approved by user"); err != nil {
 		t.Fatalf("ApproveUserTool: %v", err)
 	}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusAborted {
+		if tt, _ := rt.store.Graph.Get(tid); tt.Status == task.StatusRunning {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	st2, _ := rt.store.Graph.Get(tid)
-	if st2.Status == task.StatusAborted {
-		t.Fatalf("expected resumed state after direct user approval")
+	if st2.Status != task.StatusRunning {
+		t.Fatalf("expected running after direct user approval, got %s", st2.Status)
 	}
 	_ = rt.Close()
 	nevts, err := event.ReadFile(logPath)
@@ -283,14 +283,14 @@ func TestRuntime_DangerousTerminalInputRejectCarriesReason(t *testing.T) {
 	}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusAborted {
+		if tt, _ := rt.store.Graph.Get(tid); tt.Status == task.StatusRunning {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	st2, _ := rt.store.Graph.Get(tid)
-	if st2.Status == task.StatusAborted {
-		t.Fatalf("expected resumed state after direct user rejection")
+	if st2.Status != task.StatusRunning {
+		t.Fatalf("expected running after direct user rejection, got %s", st2.Status)
 	}
 	_ = rt.Close()
 	evts, err := event.ReadFile(logPath)

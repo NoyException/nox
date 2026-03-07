@@ -113,42 +113,24 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		t.Status = task.Status(pl.To)
+		// 只要不是running都清除agent状态
 		if t.Status != task.StatusRunning {
 			delete(p.agentStatusByTask, t.ID)
 		}
-
 	case event.TypeTaskBlocked:
 		if evt.TaskID == nil {
 			return
 		}
-		t, ok := p.graph.Get(task.TaskID(*evt.TaskID))
-		if !ok {
+		if _, ok := p.graph.Get(task.TaskID(*evt.TaskID)); !ok {
 			return
 		}
-		t.Status = task.StatusAborted
-		delete(p.agentStatusByTask, t.ID)
 
 	case event.TypeTaskUnblocked:
 		if evt.TaskID == nil {
 			return
 		}
-		t, ok := p.graph.Get(task.TaskID(*evt.TaskID))
-		if !ok {
+		if _, ok := p.graph.Get(task.TaskID(*evt.TaskID)); !ok {
 			return
-		}
-		t.Status = task.StatusRunning
-
-	case event.TypeStatusUpdated:
-		var pl event.StatusUpdatedPayload
-		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
-			return
-		}
-		for tid, st := range pl.ChildStatus {
-			id64, err := strconv.ParseUint(strings.TrimSpace(tid), 10, 64)
-			if err != nil {
-				continue
-			}
-			p.agentStatusByTask[task.TaskID(id64)] = st
 		}
 
 	case event.TypePatchApplied:
@@ -196,6 +178,16 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		delete(p.pendingUserApprovals, strings.TrimSpace(pl.RequestID))
+	case event.TypeActionRequested, event.TypeActionResult:
+		if evt.TaskID == nil {
+			return
+		}
+		st, ok := statusFromActionEvent(evt)
+		if !ok || st.State == "" {
+			delete(p.agentStatusByTask, task.TaskID(*evt.TaskID))
+			return
+		}
+		p.agentStatusByTask[task.TaskID(*evt.TaskID)] = st
 	}
 }
 
@@ -271,16 +263,26 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 	// DFS render with cycle guard.
 	var out []string
 	seen := map[task.TaskID]bool{}
+	overview := task.Overview{Graph: p.graph, AgentStatuses: p.agentStatusByTask}
 	renderLabel := func(t *task.Task) string {
-		labelStatus := string(t.Status)
-		if t.Status == task.StatusRunning {
-			if st, ok := p.agentStatusByTask[t.ID]; ok {
-				labelStatus = string(st.State)
-			} else {
-				labelStatus = "running without agent"
-			}
+		status := overview.DisplayStatus(t.ID)
+		color := "[white]"
+		// 状态颜色映射
+		switch status {
+		case "working":
+			color = "[yellow]"
+		case "idle":
+			color = "[blue]"
+		case "request_decision":
+			color = "[magenta]"
+		case "finished":
+			color = "[green]"
+		case "aborted":
+			color = "[red]"
+		case "pending":
+			color = "[white]"
 		}
-		return fmt.Sprintf("%d (%s) %s", t.ID, labelStatus, t.Summary)
+		return fmt.Sprintf("%d %s(%s)[-] %s", t.ID, color, status, t.Summary)
 	}
 	var walk func(id task.TaskID, prefix string, isLast bool, isRoot bool)
 	walk = func(id task.TaskID, prefix string, isLast bool, isRoot bool) {
@@ -382,15 +384,6 @@ func payloadMessageSnippet(evt event.Event) string {
 		var p event.SayRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Message)
-	case event.TypeStatusUpdated:
-		var p event.StatusUpdatedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		var parts []string
-		for tid, st := range p.ChildStatus {
-			parts = append(parts, strings.TrimSpace(tid+":"+string(st.State)+" "+st.Summary))
-		}
-		sort.Strings(parts)
-		return strings.Join(parts, "; ")
 	case event.TypeStopRequested, event.TypeStopApplied:
 		var p event.StopRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
@@ -420,9 +413,16 @@ func payloadMessageSnippet(evt event.Event) string {
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Tool + " " + p.Reason)
 	case event.TypeActionResult:
+		if st, ok := statusFromActionEvent(evt); ok {
+			return strings.TrimSpace(string(st.State) + " " + st.Summary)
+		}
 		var p event.ActionResultPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Name + " " + p.Summary)
+	case event.TypeActionRequested:
+		if st, ok := statusFromActionEvent(evt); ok {
+			return strings.TrimSpace(string(st.State) + " " + st.Summary)
+		}
 	case event.TypeActionStart, event.TypeActionEnd:
 		var p event.ActionStartPayload
 		_ = json.Unmarshal(evt.Payload, &p)
@@ -436,6 +436,27 @@ func payloadMessageSnippet(evt event.Event) string {
 		}
 	}
 	return ""
+}
+
+func statusFromActionEvent(evt event.Event) (llmreply.Status, bool) {
+	var raw struct {
+		Kind    string          `json:"kind"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(evt.Payload, &raw); err != nil {
+		return llmreply.Status{}, false
+	}
+	if strings.TrimSpace(raw.Kind) != string(llmreply.KindStatus) || len(raw.Payload) == 0 {
+		return llmreply.Status{}, false
+	}
+	var p llmreply.StatusUpdatePayload
+	if err := json.Unmarshal(raw.Payload, &p); err != nil {
+		return llmreply.Status{}, false
+	}
+	if p.Status.State == "" {
+		return llmreply.Status{}, false
+	}
+	return p.Status, true
 }
 
 func appendRing[T any](buf []T, v T, max int) []T {

@@ -26,6 +26,7 @@ type MicroAgent interface {
 	ID() AgentID
 	TaskID() task.TaskID
 	Mailbox() chan<- event.Event
+	Status() llmreply.Status
 	Run(ctx context.Context, emit func(llmreply.Action))
 }
 
@@ -53,8 +54,7 @@ type Agent struct {
 	// Buffered parent SAY/user prompts. Cleared only when we actually issue an LLMRequestAction.
 	pendingUserSay []string
 
-	// Latest task graph snapshot delivered by runtime.
-	lastSnapshot *task.Graph
+	overviewProvider task.OverviewProvider
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
@@ -65,24 +65,38 @@ type Agent struct {
 }
 
 // NewAgent creates a unified agent.
-func NewAgent(id AgentID, taskID task.TaskID) *Agent {
-	return NewAgentWithTools(id, taskID, nil)
+func NewAgent(id AgentID, taskID task.TaskID, overviewProvider ...task.OverviewProvider) *Agent {
+	var provider task.OverviewProvider
+	if len(overviewProvider) > 0 {
+		provider = overviewProvider[0]
+	}
+	return NewAgentWithTools(id, taskID, provider)
 }
 
 // NewAgentWithTools wires the tool registry for prompt rendering.
 // Passing nil keeps the agent functional but with a reduced prompt.
-func NewAgentWithTools(id AgentID, taskID task.TaskID, tools *tool.Registry) *Agent {
+func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
+	var provider task.OverviewProvider
+	var tools *tool.Registry
+	for _, arg := range args {
+		switch v := arg.(type) {
+		case task.OverviewProvider:
+			provider = v
+		case *tool.Registry:
+			tools = v
+		}
+	}
 	return &Agent{
-		id:            id,
-		taskID:        taskID,
-		mb:            make(chan event.Event, 64),
-		tools:         tools,
-		actionSet:     NewActionSetDefault(tools),
-		blocked:       true,
-		statusBlocked: true,
+		id:               id,
+		taskID:           taskID,
+		mb:               make(chan event.Event, 64),
+		tools:            tools,
+		actionSet:        NewActionSetDefault(tools),
+		blocked:          true,
+		statusBlocked:    true,
+		overviewProvider: provider,
 		local: LocalContext{
-			ChildStatus: map[string]llmreply.Status{},
-			SelfStatus:  llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
+			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
 		},
 	}
 }
@@ -90,6 +104,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, tools *tool.Registry) *Ag
 func (a *Agent) ID() AgentID                 { return a.id }
 func (a *Agent) TaskID() task.TaskID         { return a.taskID }
 func (a *Agent) Mailbox() chan<- event.Event { return a.mb }
+func (a *Agent) Status() llmreply.Status     { return a.local.SelfStatus }
 
 func (a *Agent) LocalContextSnapshot() LocalContext {
 	return cloneLocalContext(a.local)
@@ -105,9 +120,25 @@ func (a *Agent) flushUserPrompt() string {
 	return msg
 }
 
+func (a *Agent) overview() *task.Overview {
+	if a.overviewProvider != nil {
+		if overview := a.overviewProvider.Overview(); overview != nil {
+			if overview.Graph == nil {
+				overview.Graph = task.NewGraph()
+			}
+			if overview.AgentStatuses == nil {
+				overview.AgentStatuses = map[task.TaskID]llmreply.Status{}
+			}
+			return overview
+		}
+	}
+	return &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}
+}
+
 func (a *Agent) buildLLMAction() llmreply.Action {
+	a.refreshActionSet()
 	// Assemble the real system prompt, including LocalContext action logs and parse errors.
-	sys := BuildSystemPrompt(a.lastSnapshot, a.taskID, a.local, a.actionSet, a.tools)
+	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
 	user := a.flushUserPrompt()
 	a.local.LLMParseErrors = nil
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
@@ -158,12 +189,6 @@ func cloneLocalContext(in LocalContext) LocalContext {
 		}
 	}
 	out.LLMParseErrors = append([]string(nil), in.LLMParseErrors...)
-	if in.ChildStatus != nil {
-		out.ChildStatus = make(map[string]llmreply.Status, len(in.ChildStatus))
-		for k, v := range in.ChildStatus {
-			out.ChildStatus[k] = v
-		}
-	}
 	return out
 }
 
@@ -194,16 +219,15 @@ func formatActionFailedSummary(p event.ActionFailedPayload) string {
 	return fmt.Sprintf("%s failed: %s", name, reason)
 }
 
-func (a *Agent) refreshActionSetFromSnapshot() {
+func (a *Agent) refreshActionSet() {
+	o := a.overview()
 	base := NewActionSetDefault(a.tools)
-	if a.lastSnapshot != nil {
-		if t, ok := a.lastSnapshot.Get(a.taskID); ok && !t.Splittable {
-			base.Deny(ActionID{Kind: llmreply.KindPatch, Name: "patch"})
-			base.Deny(ActionID{Kind: llmreply.KindAddChild, Name: "add_child"})
-			base.Deny(ActionID{Kind: llmreply.KindSay, Name: "say"})
-			base.Deny(ActionID{Kind: llmreply.KindStop, Name: "stop"})
-			base.Deny(ActionID{Kind: llmreply.KindKill, Name: "kill"})
-		}
+	if t, ok := o.Graph.Get(a.taskID); ok && !t.Splittable {
+		base.Deny(ActionID{Kind: llmreply.KindPatch, Name: "patch"})
+		base.Deny(ActionID{Kind: llmreply.KindAddChild, Name: "add_child"})
+		base.Deny(ActionID{Kind: llmreply.KindSay, Name: "say"})
+		base.Deny(ActionID{Kind: llmreply.KindStop, Name: "stop"})
+		base.Deny(ActionID{Kind: llmreply.KindKill, Name: "kill"})
 	}
 	a.actionSet = base
 }
@@ -361,7 +385,7 @@ func (a *Agent) Run(ctx context.Context, emit func(llmreply.Action)) {
 				a.pendingPreempt = true
 				continue
 			}
-			if a.lastSnapshot == nil || a.taskID == 0 {
+			if a.taskID == 0 {
 				a.pendingPreempt = true
 				setWakeMin(250 * time.Millisecond)
 				continue
@@ -395,36 +419,6 @@ func (a *Agent) Run(ctx context.Context, emit func(llmreply.Action)) {
 			case event.TypeUserApprovalGranted, event.TypeUserApprovalRejected, event.TypePermissionGranted, event.TypePermissionRejected:
 				setApprovalBlocked(false)
 				preempt = true
-
-			case event.TypeStatusUpdated:
-				var p event.StatusUpdatedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if a.local.ChildStatus == nil {
-						a.local.ChildStatus = map[string]llmreply.Status{}
-					}
-					childNeedsAttention := false
-					for k, v := range p.ChildStatus {
-						if strings.TrimSpace(k) == "" {
-							continue
-						}
-						a.local.ChildStatus[k] = v
-						if v.State != llmreply.StateWorking {
-							childNeedsAttention = true
-						}
-					}
-					preempt = childNeedsAttention
-				}
-
-			case event.TypeTaskSnapshot:
-				var p event.TaskSnapshotPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					var g task.Graph
-					if b, err := json.Marshal(p.Graph); err == nil {
-						_ = json.Unmarshal(b, &g)
-						a.lastSnapshot = &g
-						a.refreshActionSetFromSnapshot()
-					}
-				}
 
 			case event.TypeActionLogDelta:
 				var p event.ActionLogDeltaPayload
@@ -489,6 +483,7 @@ func (a *Agent) Run(ctx context.Context, emit func(llmreply.Action)) {
 					emit(llmreply.NewStatusUpdateAction(a.local.SelfStatus, false))
 					schedulePendingPreempt()
 				}
+				a.refreshActionSet() // In case the new reply enables/disables actions via status or tools.
 				for _, act := range reply.Actions {
 					emit(act)
 				}

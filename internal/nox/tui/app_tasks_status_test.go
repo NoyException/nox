@@ -35,7 +35,7 @@ func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 	if main == "" {
 		t.Fatal("expected task main text")
 	}
-	if !strings.Contains(main, "1 (aborted) root") {
+	if !strings.Contains(main, "1 [red](aborted)[-] root") {
 		t.Fatalf("main text = %q, want inline status", main)
 	}
 	if secondary != "" {
@@ -68,10 +68,10 @@ func TestProjection_SnapshotTasksTreeLines_UsesTreeStyleBranches(t *testing.T) {
 
 	lines := proj.SnapshotTasksTreeLines()
 	want := []string{
-		"1 (running) root",
-		"├── 2 (pending) child-a",
-		"└── 3 (pending) child-b",
-		"    └── 4 (finished) grandchild",
+		"1 [white](running)[-] root",
+		"├── 2 [white](pending)[-] child-a",
+		"└── 3 [white](pending)[-] child-b",
+		"    └── 4 [green](finished)[-] grandchild",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("len(lines)=%d want %d; lines=%v", len(lines), len(want), lines)
@@ -90,15 +90,13 @@ func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *tes
 	_ = proj.graph.Add(&task.Task{ID: task.TaskID(rootID), Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{task.TaskID(childID)}})
 	_ = proj.graph.Add(&task.Task{ID: task.TaskID(childID), Parent: uint64TaskIDPtr(rootID), Summary: "child", Status: task.StatusRunning})
 
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{ChildStatus: map[string]llmreply.Status{
-		"1": {State: llmreply.StateIdle, Summary: "waiting"},
-		"2": {State: llmreply.StateRequestDecision, Summary: "needs approval"},
-	}})})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionResult, TaskID: &rootID, Payload: event.MustMarshalPayload(event.ActionResultPayload{Kind: string(llmreply.KindStatus), Payload: llmreply.StatusUpdatePayload{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "waiting"}}})})
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionResult, TaskID: &childID, Payload: event.MustMarshalPayload(event.ActionResultPayload{Kind: string(llmreply.KindStatus), Payload: llmreply.StatusUpdatePayload{Status: llmreply.Status{State: llmreply.StateRequestDecision, Summary: "needs approval"}}})})
 
 	lines := proj.SnapshotTasksTreeLines()
 	want := []string{
-		"1 (idle) root",
-		"└── 2 (request decision) child",
+		"1 [blue](idle)[-] root",
+		"└── 2 [magenta](request_decision)[-] child",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("len(lines)=%d want %d; lines=%v", len(lines), len(want), lines)
@@ -107,6 +105,21 @@ func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *tes
 		if lines[i] != want[i] {
 			t.Fatalf("lines[%d]=%q want %q (all=%v)", i, lines[i], want[i], lines)
 		}
+	}
+}
+
+func TestProjection_SnapshotTasksTreeLines_WorkingAgentStateDisplaysWorking(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(1)
+	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionResult, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionResultPayload{Kind: string(llmreply.KindStatus), Payload: llmreply.StatusUpdatePayload{Status: llmreply.Status{State: llmreply.StateWorking, Summary: "actively progressing"}}})})
+
+	lines := proj.SnapshotTasksTreeLines()
+	if len(lines) != 1 {
+		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
+	}
+	if lines[0] != "1 [yellow](working)[-] root" {
+		t.Fatalf("line=%q want working display", lines[0])
 	}
 }
 

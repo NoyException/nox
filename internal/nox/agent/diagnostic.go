@@ -3,7 +3,6 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -50,17 +49,16 @@ func formatDiagnosticLocalContext(local any) []string {
 		return []string{fmt.Sprintf("local_context: %v", local)}
 	}
 	var ctx struct {
-		TaskID         uint64                     `json:"task_id,omitempty"`
-		TaskSummary    string                     `json:"task_summary,omitempty"`
-		TaskAcceptance string                     `json:"task_acceptance,omitempty"`
-		ParentTaskID   uint64                     `json:"parent_task_id,omitempty"`
-		ParentSummary  string                     `json:"parent_summary,omitempty"`
-		UserMessages   []string                   `json:"user_messages,omitempty"`
-		StatusState    string                     `json:"status_state,omitempty"`
-		StatusSummary  string                     `json:"status_summary,omitempty"`
-		SelfStatus     llmreply.Status            `json:"self_status,omitempty"`
-		ChildStatus    map[string]llmreply.Status `json:"child_status,omitempty"`
-		LLMParseErrors []string                   `json:"llm_parse_errors,omitempty"`
+		TaskID         uint64          `json:"task_id,omitempty"`
+		TaskSummary    string          `json:"task_summary,omitempty"`
+		TaskAcceptance string          `json:"task_acceptance,omitempty"`
+		ParentTaskID   uint64          `json:"parent_task_id,omitempty"`
+		ParentSummary  string          `json:"parent_summary,omitempty"`
+		UserMessages   []string        `json:"user_messages,omitempty"`
+		StatusState    string          `json:"status_state,omitempty"`
+		StatusSummary  string          `json:"status_summary,omitempty"`
+		SelfStatus     llmreply.Status `json:"self_status,omitempty"`
+		LLMParseErrors []string        `json:"llm_parse_errors,omitempty"`
 	}
 	if err := json.Unmarshal(b, &ctx); err != nil {
 		return []string{fmt.Sprintf("local_context: %s", string(b))}
@@ -104,21 +102,6 @@ func formatDiagnosticLocalContext(local any) []string {
 				continue
 			}
 			lines = append(lines, fmt.Sprintf("user_message[%d]: %s", i+1, msg))
-		}
-	}
-	if len(ctx.ChildStatus) > 0 {
-		keys := make([]string, 0, len(ctx.ChildStatus))
-		for k := range ctx.ChildStatus {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			st := ctx.ChildStatus[k]
-			line := fmt.Sprintf("child[%s]: %s", k, st.State)
-			if s := strings.TrimSpace(st.Summary); s != "" {
-				line += " - " + s
-			}
-			lines = append(lines, line)
 		}
 	}
 	if len(ctx.LLMParseErrors) > 0 {

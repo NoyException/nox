@@ -11,7 +11,9 @@ import (
 )
 
 func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
-	a := NewAgent(1, 1)
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning})
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -56,8 +58,6 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 		}
 	}
 
-	graphReady := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning}}}
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: graphReady})}
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	nextLLM(800 * time.Millisecond)
 

@@ -22,8 +22,10 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	}
 }
 
-func TestAgent_TaskSnapshotHidesPatchAndAddChildWhenNotSplittable(t *testing.T) {
-	a := NewAgentWithTools(1, 1, nil)
+func TestAgent_TaskOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Splittable: false})
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -35,9 +37,6 @@ func TestAgent_TaskSnapshotHidesPatchAndAddChildWhenNotSplittable(t *testing.T) 
 		}
 	})
 
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Splittable: false})
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: g})}
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {

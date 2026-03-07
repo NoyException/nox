@@ -94,22 +94,18 @@ func (s *MemStore) Apply(evt event.Event) error {
 		if evt.TaskID == nil {
 			return fmt.Errorf("task_blocked missing task_id")
 		}
-		t, ok := s.Graph.Get(task.TaskID(*evt.TaskID))
-		if !ok {
+		if _, ok := s.Graph.Get(task.TaskID(*evt.TaskID)); !ok {
 			return fmt.Errorf("unknown task %d", *evt.TaskID)
 		}
-		t.Status = task.StatusAborted
 		return nil
 
 	case event.TypeTaskUnblocked:
 		if evt.TaskID == nil {
 			return fmt.Errorf("task_unblocked missing task_id")
 		}
-		t, ok := s.Graph.Get(task.TaskID(*evt.TaskID))
-		if !ok {
+		if _, ok := s.Graph.Get(task.TaskID(*evt.TaskID)); !ok {
 			return fmt.Errorf("unknown task %d", *evt.TaskID)
 		}
-		t.Status = task.StatusRunning
 		return nil
 
 	case event.TypePatchApplied:

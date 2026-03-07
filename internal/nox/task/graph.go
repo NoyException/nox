@@ -178,3 +178,26 @@ func (g *Graph) AddChild(parentID TaskID, child *Task) error {
 	}
 	return nil
 }
+
+func (g *Graph) Clone() *Graph {
+	out := NewGraph()
+	if g == nil {
+		return out
+	}
+	for id, t := range g.Tasks {
+		if t == nil {
+			continue
+		}
+		cp := *t
+		cp.Scope.Paths = append([]string(nil), t.Scope.Paths...)
+		cp.Deps = append([]TaskID(nil), t.Deps...)
+		cp.Children = append([]TaskID(nil), t.Children...)
+		cp.Notes = append([]string(nil), t.Notes...)
+		if t.Parent != nil {
+			pid := *t.Parent
+			cp.Parent = &pid
+		}
+		out.Tasks[id] = &cp
+	}
+	return out
+}

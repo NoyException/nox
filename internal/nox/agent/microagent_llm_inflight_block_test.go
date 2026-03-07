@@ -7,7 +7,6 @@ import (
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
 )
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
@@ -18,8 +17,6 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 	got := make(chan llmreply.Action, 8)
 	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
-	graphReady := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning}}}
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: graphReady})}
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {
@@ -49,8 +46,6 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	got := make(chan llmreply.Action, 8)
 	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
-	graphReady := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning}}}
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: graphReady})}
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
 	case <-got:
@@ -84,8 +79,6 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	got := make(chan llmreply.Action, 8)
 	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
-	graphReady := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning}}}
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: graphReady})}
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
 	case <-got:

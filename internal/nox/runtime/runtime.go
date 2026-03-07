@@ -57,6 +57,25 @@ type Runtime struct {
 	actionSubs []chan actionlog.Entry
 }
 
+func (r *Runtime) Overview() *task.Overview {
+	graph := task.NewGraph()
+	if r != nil && r.store != nil && r.store.Graph != nil {
+		graph = r.store.Graph.Clone()
+	}
+	agentStatuses := make(map[task.TaskID]llmreply.Status)
+	if r != nil {
+		r.mu.Lock()
+		for _, a := range r.agentObjs {
+			agentStatuses[a.TaskID()] = a.Status()
+		}
+		r.mu.Unlock()
+	}
+	return &task.Overview{
+		Graph:         graph,
+		AgentStatuses: agentStatuses,
+	}
+}
+
 type permissionTarget string
 
 const (
@@ -190,14 +209,13 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 	projectRoot = filepath.Clean(projectRoot)
 
 	return &Runtime{
-		store:       store.NewMemStore(),
-		bus:         NewEventBus(),
-		scheduler:   NewScheduler(8),
-		log:         w,
-		tools:       reg,
-		terminals:   &toolTerminalBundle{manager: terminalManager},
-		projectRoot: projectRoot,
-		// actions:      nil,
+		store:           store.NewMemStore(),
+		bus:             NewEventBus(),
+		scheduler:       NewScheduler(8),
+		log:             w,
+		tools:           reg,
+		terminals:       &toolTerminalBundle{manager: terminalManager},
+		projectRoot:     projectRoot,
 		agents:          map[agent.AgentID]context.CancelFunc{},
 		agentObjs:       map[agent.AgentID]agent.MicroAgent{},
 		nextTID:         1,
@@ -325,9 +343,6 @@ func (r *Runtime) CreateTaskWithIDDetailed(ctx context.Context, id task.TaskID, 
 	if err != nil {
 		return 0, err
 	}
-	if parent != nil {
-		r.pushTaskSnapshotForTask(*parent)
-	}
 	return id, nil
 }
 
@@ -347,9 +362,6 @@ func (r *Runtime) PatchTask(ctx context.Context, tid task.TaskID, patch task.Pat
 	if err != nil {
 		return err
 	}
-
-	// Push updated graph snapshot to relevant agents.
-	r.pushTaskSnapshotForTask(tid)
 	return nil
 }
 
@@ -469,7 +481,7 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 
 	// Unified agent: cheap loop + conditional expensive (LLM) loop.
 	// Prompt/messages are assembled by the agent.
-	a := agent.NewAgentWithTools(aid, tid, r.tools)
+	a := agent.NewAgentWithTools(aid, tid, r, r.tools)
 	r.bus.Register(aid, a.Mailbox())
 
 	// Store the instance in runtime (not in EventBus).
@@ -488,9 +500,6 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 	if _, err := r.emit(ctx, event.TypeAgentSpawned, "runtime", &tid, &aid, event.AgentSpawnedPayload{TaskID: uint64(tid)}); err != nil {
 		return 0, err
 	}
-
-	// Immediately push a snapshot so the agent can build prompts right away.
-	r.pushTaskSnapshotToAgent(aid)
 
 	go a.Run(ctxA, func(act llmreply.Action) {
 		_ = r.handleAction(context.Background(), aid, tid, act)
@@ -688,19 +697,6 @@ func (r *Runtime) execAction(ctx context.Context, tid task.TaskID, aid agent.Age
 	r.bus.Deliver(aid, event.Event{Type: event.TypeActionResult, Payload: event.MustMarshalPayload(actionResultPayload)})
 	_, _ = r.emit(ctx, event.TypeActionEnd, "runtime", &tid, &aid, event.ActionEndPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Status: "ok"})
 	r.bus.Deliver(aid, event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(event.ActionEndPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Status: "ok"})})
-}
-
-func (r *Runtime) pushTaskSnapshotForTask(tid task.TaskID) {
-	aid, ok := r.store.AgentForTask(tid)
-	if !ok || aid == 0 {
-		return
-	}
-	r.pushTaskSnapshotToAgent(aid)
-}
-
-func (r *Runtime) pushTaskSnapshotToAgent(aid agent.AgentID) {
-	snap := r.Snapshot()
-	r.bus.Deliver(aid, event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: snap.Graph})})
 }
 
 type Snapshot struct {

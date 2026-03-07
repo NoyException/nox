@@ -10,8 +10,10 @@ import (
 	"github.com/nox/internal/nox/task"
 )
 
-func TestAgent_SayAndSnapshot_DoNotCrash(t *testing.T) {
-	a := NewAgent(1, 1)
+func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -23,12 +25,8 @@ func TestAgent_SayAndSnapshot_DoNotCrash(t *testing.T) {
 		}
 	})
 
-	// SAY and snapshot are Runtime concern for prompt assembly; agent should tolerate events.
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "hello from parent"})}
-	g := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning, Summary: "t"}}}
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: g})}
 
-	// After SAY + snapshot, agent-owned timer should trigger an action soon.
 	select {
 	case act := <-got:
 		if act.Kind != llmreply.KindLLM || act.LLM == nil {
@@ -39,7 +37,7 @@ func TestAgent_SayAndSnapshot_DoNotCrash(t *testing.T) {
 	}
 }
 
-func TestAgent_Wake_WaitsForSnapshotWithoutPanicking(t *testing.T) {
+func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
 	a := NewAgent(1, task.TaskID(1))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -54,13 +52,15 @@ func TestAgent_Wake_WaitsForSnapshotWithoutPanicking(t *testing.T) {
 
 	select {
 	case act := <-got:
-		t.Fatalf("expected no action before snapshot, got %T", act)
+		t.Fatalf("expected no action before say, got %T", act)
 	case <-time.After(400 * time.Millisecond):
 	}
 }
 
-func TestAgent_Wake_StaysIdleAfterSnapshotUntilSay(t *testing.T) {
-	a := NewAgent(1, task.TaskID(1))
+func TestAgent_Wake_StaysIdleUntilSay(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgent(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -71,19 +71,18 @@ func TestAgent_Wake_StaysIdleAfterSnapshotUntilSay(t *testing.T) {
 		default:
 		}
 	})
-
-	g := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning, Summary: "t"}}}
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: g})}
 
 	select {
 	case act := <-got:
-		t.Fatalf("expected no action after snapshot while startup remains idle, got %T", act)
+		t.Fatalf("expected no action while startup remains idle, got %T", act)
 	case <-time.After(400 * time.Millisecond):
 	}
 }
 
-func TestAgent_Wake_RequestsLLMAfterSnapshotAndSay(t *testing.T) {
-	a := NewAgent(1, task.TaskID(1))
+func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgent(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -95,8 +94,6 @@ func TestAgent_Wake_RequestsLLMAfterSnapshotAndSay(t *testing.T) {
 		}
 	})
 
-	g := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning, Summary: "t"}}}
-	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: g})}
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {

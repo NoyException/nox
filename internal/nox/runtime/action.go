@@ -40,12 +40,6 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 			return nil
 		}
 		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Status})
-		if t, ok := r.store.Graph.Get(tid); ok && t.Parent != nil {
-			if parentAID, ok := r.store.AgentForTask(*t.Parent); ok && parentAID != 0 {
-				pl := event.StatusUpdatedPayload{ChildStatus: map[string]llmreply.Status{fmt.Sprintf("%d", tid): {State: act.Status.Status.State, Summary: strings.TrimSpace(act.Status.Status.Summary)}}}
-				r.bus.Deliver(parentAID, event.Event{Type: event.TypeStatusUpdated, Payload: event.MustMarshalPayload(pl)})
-			}
-		}
 		emitActionResult(strings.TrimSpace(act.Status.Status.Summary), act.Status)
 		return nil
 	case llmreply.KindFinish:
@@ -235,7 +229,6 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 				return nil
 			}
 		}
-		r.pushTaskSnapshotForTask(childID)
 		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskCreated, Payload: event.MustMarshalPayload(event.TaskCreatedPayload{TaskID: uint64(childID)})})
 		emitActionResult(fmt.Sprintf("add child task %d", childID), map[string]any{"task_id": childID})
 		return nil
