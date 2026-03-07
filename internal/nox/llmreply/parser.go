@@ -1,4 +1,4 @@
-package agent
+package llmreply
 
 import (
 	"encoding/json"
@@ -6,14 +6,11 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/event"
 )
 
 const (
-	statusSummaryStart = "<status_summary>"
-	statusSummaryEnd   = "</status_summary>"
+	statusStart = "<status>"
+	statusEnd   = "</status>"
 
 	nextWakeStart = "<next_wake>"
 	nextWakeEnd   = "</next_wake>"
@@ -22,38 +19,81 @@ const (
 	logCleanupEnd   = "</log_cleanup>"
 )
 
-type StatusSummary struct {
-	State   event.StatusState
-	Summary string
+type LLMReply struct {
+	Status   Status        `json:"status,omitempty"`
+	NextWake time.Duration `json:"next_wake,omitempty"`
+	DropIDs  []string      `json:"drop_ids,omitempty"`
+	Actions  []Action      `json:"actions,omitempty"`
+
+	ParseErrors []string `json:"parse_errors,omitempty"`
 }
 
-// ExtractStatusSummary extracts the required status summary part from an LLM reply.
-// Expected body format:
-// state: working|idle|request_parent_decision
-// summary: ...
-// It returns the parsed payload and the remaining text with the summary removed.
-func ExtractStatusSummary(text string) (StatusSummary, string, error) {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	start := strings.Index(text, statusSummaryStart)
-	end := strings.Index(text, statusSummaryEnd)
-	if start < 0 || end < 0 || end < start {
-		return StatusSummary{}, text, fmt.Errorf("missing <status_summary>...</status_summary>")
+func ParseLLMReply(text string) *LLMReply {
+	var out LLMReply
+	var errs []string
+
+	status, rest, err := ExtractStatus(text)
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("status: %v", err))
 	}
-	start += len(statusSummaryStart)
+	out.Status = status
+
+	nextWake, rest, err := ExtractNextWake(rest)
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("next_wake: %v", err))
+		out.NextWake = 5 * time.Second // default next wake duration on parse failure
+	} else {
+		out.NextWake = nextWake
+	}
+
+	dropIDs, rest, err := ExtractLogCleanup(rest)
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("log_cleanup: %v", err))
+	}
+	out.DropIDs = dropIDs
+
+	actions, err := ParseLLMReplyToActions(rest)
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("actions: %v", err))
+	}
+	out.Actions = actions
+
+	if status.State == StateWorking && len(actions) == 0 {
+		errs = append(errs, fmt.Sprintf("actions: at least one action is required when status is working"))
+	}
+
+	out.ParseErrors = errs
+	return &out
+}
+
+// ExtractStatus extracts the required status part from an LLM reply.
+// Expected body format:
+// state: working|idle|request_decision
+// summary: ...
+// reasoning: ...
+// It returns the parsed payload and the remaining text with the status block removed.
+func ExtractStatus(text string) (Status, string, error) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	start := strings.Index(text, statusStart)
+	end := strings.Index(text, statusEnd)
+	if start < 0 || end < 0 || end < start {
+		return Status{}, text, fmt.Errorf("missing <status>...</status>")
+	}
+	start += len(statusStart)
 	body := strings.TrimSpace(text[start:end])
 	if body == "" {
-		return StatusSummary{}, text, fmt.Errorf("empty status summary")
+		return Status{}, text, fmt.Errorf("empty status")
 	}
-	parsed, err := parseStatusSummary(body)
+	parsed, err := parseStatus(body)
 	if err != nil {
-		return StatusSummary{}, text, err
+		return Status{}, text, err
 	}
-	rest := strings.TrimSpace(text[:start-len(statusSummaryStart)] + text[end+len(statusSummaryEnd):])
+	rest := strings.TrimSpace(text[:start-len(statusStart)] + text[end+len(statusEnd):])
 	return parsed, rest, nil
 }
 
-func parseStatusSummary(body string) (StatusSummary, error) {
-	var out StatusSummary
+func parseStatus(body string) (Status, error) {
+	var out Status
 	for _, ln := range strings.Split(body, "\n") {
 		ln = strings.TrimSpace(ln)
 		if ln == "" {
@@ -67,20 +107,25 @@ func parseStatusSummary(body string) (StatusSummary, error) {
 		val := strings.TrimSpace(parts[1])
 		switch key {
 		case "state":
-			parsed, err := event.ParseStatusState(strings.ToLower(val))
+			parsed, err := ParseStatusState(strings.ToLower(val))
 			if err != nil {
-				return StatusSummary{}, fmt.Errorf("invalid status_summary.state %q", val)
+				return Status{}, fmt.Errorf("invalid status.state %q", val)
 			}
 			out.State = parsed
 		case "summary":
 			out.Summary = val
+		case "reasoning":
+			out.Reasoning = val
 		}
 	}
 	if out.State == "" {
-		return StatusSummary{}, fmt.Errorf("status_summary.state is required")
+		return Status{}, fmt.Errorf("status.state is required")
 	}
 	if strings.TrimSpace(out.Summary) == "" {
-		return StatusSummary{}, fmt.Errorf("status_summary.summary is required")
+		return Status{}, fmt.Errorf("status.summary is required")
+	}
+	if strings.TrimSpace(out.Reasoning) == "" {
+		return Status{}, fmt.Errorf("status.reasoning is required")
 	}
 	return out, nil
 }
@@ -163,7 +208,7 @@ func parseLogCleanup(body string) ([]string, error) {
 		if token == "" {
 			continue
 		}
-		kind, id, _, ok := parseNumberedLog(token + " x")
+		kind, id, _, ok := ParseNumberedLog(token + " x")
 		if !ok {
 			return nil, fmt.Errorf("invalid log_cleanup id %q", token)
 		}
@@ -189,11 +234,11 @@ func parseLogCleanup(body string) ([]string, error) {
 // ```tool
 // {"name":"echo","input":{"method":"echo","message":"hi"}}
 // ```
-func ParseLLMReplyToActions(text string) ([]action.Action, error) {
+func ParseLLMReplyToActions(text string) ([]Action, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return make([]action.Action, 0), nil
+		return make([]Action, 0), nil
 	}
 
 	blocks := extractFencedBlocks(text)
@@ -201,7 +246,7 @@ func ParseLLMReplyToActions(text string) ([]action.Action, error) {
 		return nil, fmt.Errorf("no fenced action blocks found")
 	}
 
-	out := make([]action.Action, 0, len(blocks))
+	out := make([]Action, 0, len(blocks))
 	var errs []string
 	for _, b := range blocks {
 		act, err := parseActionBlock(b.kind, b.json)
@@ -254,7 +299,7 @@ func extractFencedBlocks(s string) []fencedBlock {
 	return out
 }
 
-func parseActionBlock(kind, jsonText string) (action.Action, error) {
+func parseActionBlock(kind, jsonText string) (Action, error) {
 	kind = strings.TrimSpace(strings.ToLower(kind))
 	jsonText = strings.TrimSpace(jsonText)
 	if kind == "" {
@@ -264,29 +309,29 @@ func parseActionBlock(kind, jsonText string) (action.Action, error) {
 		jsonText = "{}"
 	}
 
-	switch action.Kind(kind) {
-	case action.KindFinish:
-		var a action.FinishAction
+	switch ActionKind(kind) {
+	case KindFinish:
+		var a FinishAction
 		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
 			return nil, fmt.Errorf("finish json: %w", err)
 		}
 		return a, nil
-	case action.KindTool:
+	case KindTool:
 		return parseToolAction(jsonText)
-	case action.KindSpawn:
-		var a action.SpawnAction
+	case KindSpawn:
+		var a SpawnAction
 		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
 			return nil, fmt.Errorf("spawn json: %w", err)
 		}
 		return a, nil
-	case action.KindPatch:
-		var a action.PatchAction
+	case KindPatch:
+		var a PatchAction
 		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
 			return nil, fmt.Errorf("patch json: %w", err)
 		}
 		return a, nil
-	case action.KindSay:
-		var a action.SayAction
+	case KindSay:
+		var a SayAction
 		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
 			return nil, fmt.Errorf("say json: %w", err)
 		}
@@ -297,14 +342,14 @@ func parseActionBlock(kind, jsonText string) (action.Action, error) {
 			return nil, fmt.Errorf("say.message is empty")
 		}
 		return a, nil
-	case action.KindStop:
-		var a action.StopAction
+	case KindStop:
+		var a StopAction
 		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
 			return nil, fmt.Errorf("stop json: %w", err)
 		}
 		return a, nil
-	case action.KindKill:
-		var a action.KillAction
+	case KindKill:
+		var a KillAction
 		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
 			return nil, fmt.Errorf("kill json: %w", err)
 		}
@@ -314,8 +359,8 @@ func parseActionBlock(kind, jsonText string) (action.Action, error) {
 	}
 }
 
-func parseToolAction(jsonText string) (action.Action, error) {
-	var req action.ToolRequest
+func parseToolAction(jsonText string) (Action, error) {
+	var req ToolRequest
 	if err := json.Unmarshal([]byte(jsonText), &req); err != nil {
 		return nil, fmt.Errorf("tool json: %w", err)
 	}
@@ -325,5 +370,5 @@ func parseToolAction(jsonText string) (action.Action, error) {
 	if req.Input == nil {
 		req.Input = map[string]any{}
 	}
-	return action.ToolAction{Request: req}, nil
+	return ToolAction{Request: req}, nil
 }

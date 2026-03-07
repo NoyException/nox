@@ -3,11 +3,13 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"github.com/nox/internal/nox/llmreply"
 )
 
-func TestExtractStatusSummary(t *testing.T) {
-	in := "<status_summary>\nstate: idle\nsummary: hello\n</status_summary>\n```finish\n{}\n```"
-	s, rest, err := ExtractStatusSummary(in)
+func TestExtractStatus(t *testing.T) {
+	in := "<status>\nstate: idle\nsummary: hello\nreasoning: finished current step and waiting for more input\n</status>\n```finish\n{}\n```"
+	s, rest, err := llmreply.ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -17,15 +19,18 @@ func TestExtractStatusSummary(t *testing.T) {
 	if s.Summary != "hello" {
 		t.Fatalf("summary=%q", s.Summary)
 	}
+	if s.Reasoning != "finished current step and waiting for more input" {
+		t.Fatalf("reasoning=%q", s.Reasoning)
+	}
 	if rest == "" {
 		t.Fatalf("rest empty")
 	}
 }
 
-func TestExtractStatusSummary_InvalidState(t *testing.T) {
-	in := "<status_summary>\nstate: blocked\nsummary: hello\n</status_summary>"
-	_, _, err := ExtractStatusSummary(in)
-	if err == nil || !strings.Contains(err.Error(), "invalid status_summary.state") {
+func TestExtractStatus_InvalidState(t *testing.T) {
+	in := "<status>\nstate: blocked\nsummary: hello\nreasoning: need help\n</status>"
+	_, _, err := llmreply.ExtractStatus(in)
+	if err == nil || !strings.Contains(err.Error(), "invalid status.state") {
 		t.Fatalf("expected invalid state error, got %v", err)
 	}
 }

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 	"github.com/nox/internal/nox/tool"
 	"go.uber.org/zap"
@@ -27,7 +27,7 @@ type MicroAgent interface {
 	ID() AgentID
 	TaskID() task.TaskID
 	Mailbox() chan<- event.Event
-	Run(ctx context.Context, emit func(action.Action))
+	Run(ctx context.Context, emit func(llmreply.Action))
 }
 
 // Agent is the unified MicroAgent implementation.
@@ -57,6 +57,10 @@ type Agent struct {
 	// Latest task graph snapshot delivered by runtime.
 	lastSnapshot *task.Graph
 
+	// Timestamp of the latest LLM request issued by this agent; used when recording
+	// structured reply memory so the reply inherits the request start time.
+	lastLLMRequestUnix int64
+
 	// Local-only state.
 	local LocalContext
 }
@@ -78,8 +82,8 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, tools *tool.Registry) *Ag
 		blocked:       true,
 		statusBlocked: true,
 		local: LocalContext{
-			ChildStatus: map[string]event.Status{},
-			SelfStatus:  event.Status{State: event.StatusStateIdle, Summary: "Agent initialized and idle"},
+			ChildStatus: map[string]llmreply.Status{},
+			SelfStatus:  llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
 		},
 	}
 }
@@ -102,28 +106,29 @@ func (a *Agent) flushUserPrompt() string {
 	return msg
 }
 
-func (a *Agent) buildLLMAction() action.LLMRequestAction {
+func (a *Agent) buildLLMAction() llmreply.LLMRequestAction {
 	// Assemble the real system prompt, including LocalContext (tool deltas/results, parse errors, etc.).
 	sys := BuildSystemPrompt(a.lastSnapshot, a.taskID, a.local, a.actionSet, a.tools)
 	user := a.flushUserPrompt()
 	a.local.LLMParseErrors = nil
+	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]action.LLMMessage, 0, 2)
+	msgs := make([]llmreply.LLMMessage, 0, 2)
 	if strings.TrimSpace(sys) != "" {
-		msgs = append(msgs, action.LLMMessage{Role: "system", Content: sys})
+		msgs = append(msgs, llmreply.LLMMessage{Role: "system", Content: sys})
 	}
 	if strings.TrimSpace(user) != "" {
-		msgs = append(msgs, action.LLMMessage{Role: "user", Content: user})
+		msgs = append(msgs, llmreply.LLMMessage{Role: "user", Content: user})
 	}
-	return action.LLMRequestAction{Messages: msgs}
+	return llmreply.LLMRequestAction{Messages: msgs}
 }
 
-func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
+func (a *Agent) hasDirectUserApprovalAction(acts []llmreply.Action) bool {
 	if a.tools == nil {
 		return false
 	}
 	for _, act := range acts {
-		toolAct, ok := act.(action.ToolAction)
+		toolAct, ok := act.(llmreply.ToolAction)
 		if !ok {
 			continue
 		}
@@ -143,10 +148,19 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	out := in
 	out.ToolDeltas = append([]string(nil), in.ToolDeltas...)
 	out.ToolResults = append([]string(nil), in.ToolResults...)
-	out.ReasoningMem = append([]string(nil), in.ReasoningMem...)
+	if len(in.ReasoningMem.Entries) > 0 {
+		out.ReasoningMem.Entries = make([]llmreply.ReasoningMemEntry, len(in.ReasoningMem.Entries))
+		copy(out.ReasoningMem.Entries, in.ReasoningMem.Entries)
+		for i := range out.ReasoningMem.Entries {
+			if in.ReasoningMem.Entries[i].LLMReply != nil {
+				reply := *in.ReasoningMem.Entries[i].LLMReply
+				out.ReasoningMem.Entries[i].LLMReply = &reply
+			}
+		}
+	}
 	out.LLMParseErrors = append([]string(nil), in.LLMParseErrors...)
 	if in.ChildStatus != nil {
-		out.ChildStatus = make(map[string]event.Status, len(in.ChildStatus))
+		out.ChildStatus = make(map[string]llmreply.Status, len(in.ChildStatus))
 		for k, v := range in.ChildStatus {
 			out.ChildStatus[k] = v
 		}
@@ -191,17 +205,17 @@ func formatDiagnosticLocalContext(local any) []string {
 		return []string{fmt.Sprintf("local_context: %v", local)}
 	}
 	var ctx struct {
-		TaskID         uint64                  `json:"task_id,omitempty"`
-		TaskSummary    string                  `json:"task_summary,omitempty"`
-		TaskAcceptance string                  `json:"task_acceptance,omitempty"`
-		ParentTaskID   uint64                  `json:"parent_task_id,omitempty"`
-		ParentSummary  string                  `json:"parent_summary,omitempty"`
-		UserMessages   []string                `json:"user_messages,omitempty"`
-		StatusState    string                  `json:"status_state,omitempty"`
-		StatusSummary  string                  `json:"status_summary,omitempty"`
-		SelfStatus     event.Status            `json:"self_status,omitempty"`
-		ChildStatus    map[string]event.Status `json:"child_status,omitempty"`
-		LLMParseErrors []string                `json:"llm_parse_errors,omitempty"`
+		TaskID         uint64                     `json:"task_id,omitempty"`
+		TaskSummary    string                     `json:"task_summary,omitempty"`
+		TaskAcceptance string                     `json:"task_acceptance,omitempty"`
+		ParentTaskID   uint64                     `json:"parent_task_id,omitempty"`
+		ParentSummary  string                     `json:"parent_summary,omitempty"`
+		UserMessages   []string                   `json:"user_messages,omitempty"`
+		StatusState    string                     `json:"status_state,omitempty"`
+		StatusSummary  string                     `json:"status_summary,omitempty"`
+		SelfStatus     llmreply.Status            `json:"self_status,omitempty"`
+		ChildStatus    map[string]llmreply.Status `json:"child_status,omitempty"`
+		LLMParseErrors []string                   `json:"llm_parse_errors,omitempty"`
 	}
 	if err := json.Unmarshal(b, &ctx); err != nil {
 		return []string{fmt.Sprintf("local_context: %s", string(b))}
@@ -351,7 +365,7 @@ func formatToolFailedSummary(p event.ToolFailedPayload) string {
 	return fmt.Sprintf("%s failed: %s", toolName, reason)
 }
 
-func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
+func (a *Agent) Run(ctx context.Context, emit func(llmreply.Action)) {
 	// Agent-owned wake timer (downstream of LLM <next_wake>).
 	var wakeTimer *time.Timer
 	var wakeC <-chan time.Time
@@ -496,7 +510,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 		select {
 		case <-ctx.Done():
 			stopWake()
-			emit(action.FinishAction{Reason: "context canceled"})
+			emit(llmreply.FinishAction{Reason: "context canceled"})
 			return
 
 		case <-wakeC:
@@ -527,8 +541,9 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeSayRequested:
 				var p event.SayRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if strings.TrimSpace(p.Message) != "" {
-						a.pendingUserSay = append(a.pendingUserSay, p.Message)
+					if msg := strings.TrimSpace(p.Message); msg != "" {
+						a.pendingUserSay = append(a.pendingUserSay, msg)
+						a.local.ReasoningMem.AppendUserSay(msg, time.Now().UnixMilli())
 						setStatusBlocked(false)
 						preempt = true
 					}
@@ -542,7 +557,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.StatusUpdatedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					if a.local.ChildStatus == nil {
-						a.local.ChildStatus = map[string]event.Status{}
+						a.local.ChildStatus = map[string]llmreply.Status{}
 					}
 					childNeedsAttention := false
 					for k, v := range p.ChildStatus {
@@ -550,7 +565,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							continue
 						}
 						a.local.ChildStatus[k] = v
-						if v.State != event.StatusStateWorking {
+						if v.State != llmreply.StateWorking {
 							childNeedsAttention = true
 						}
 					}
@@ -572,7 +587,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					Delta string `json:"delta"`
 				}
 				if err := json.Unmarshal(e.Payload, &p); err == nil && p.Delta != "" {
-					a.local.ToolDeltas = appendNumberedLog(a.local.ToolDeltas, localLogKindToolDelta, p.Delta)
+					a.local.ToolDeltas = llmreply.AppendNumberedLog(a.local.ToolDeltas, llmreply.LocalLogKindToolDelta, p.Delta)
 					preempt = true
 				}
 
@@ -580,7 +595,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.ToolResultPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					if summary := strings.TrimSpace(formatToolResultSummary(p)); summary != "" {
-						a.local.ToolResults = appendNumberedLog(a.local.ToolResults, localLogKindToolResult, summary)
+						a.local.ToolResults = llmreply.AppendNumberedLog(a.local.ToolResults, llmreply.LocalLogKindToolResult, summary)
 						preempt = true
 					}
 				}
@@ -589,64 +604,49 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.ToolFailedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					if summary := strings.TrimSpace(formatToolFailedSummary(p)); summary != "" {
-						a.local.ToolResults = appendNumberedLog(a.local.ToolResults, localLogKindToolResult, summary)
+						a.local.ToolResults = llmreply.AppendNumberedLog(a.local.ToolResults, llmreply.LocalLogKindToolResult, summary)
 						preempt = true
 					}
 				}
 
 			case event.TypeLLMResultReady:
 				var p event.LLMResultReadyPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil && p.Text != "" {
-					a.local.ReasoningMem = appendNumberedLog(a.local.ReasoningMem, localLogKindReasoning, p.Text)
-				}
-				setLLMInFlight(false)
-				status, rest, err := ExtractStatusSummary(p.Text)
-				if err != nil {
-					a.local.LLMParseErrors = append(a.local.LLMParseErrors, err.Error())
-					setWakeMin(250 * time.Millisecond)
+				if err := json.Unmarshal(e.Payload, &p); err != nil {
+					zap.L().Error("Failed to parse LLMResultReady payload", zap.Error(err), zap.ByteString("payload", e.Payload))
 					continue
 				}
-				a.local.SelfStatus = event.Status{State: status.State, Summary: status.Summary}
-				nw, rest, err := ExtractNextWake(rest)
-				if err != nil {
-					a.local.LLMParseErrors = append(a.local.LLMParseErrors, err.Error())
-					nw = 5 * time.Second
-				}
-				dropIDs, rest, cleanupErr := ExtractLogCleanup(rest)
-				if cleanupErr != nil {
-					a.local.LLMParseErrors = append(a.local.LLMParseErrors, cleanupErr.Error())
-				} else if len(dropIDs) > 0 {
-					removable := make(map[string]struct{}, len(dropIDs))
-					for _, id := range dropIDs {
+				setLLMInFlight(false)
+				reply := llmreply.ParseLLMReply(p.Text)
+				a.local.SelfStatus = reply.Status
+				a.local.ReasoningMem.AppendLLMReply(reply, a.lastLLMRequestUnix)
+				scheduleWake(reply.NextWake)
+				if len(reply.DropIDs) > 0 {
+					removable := make(map[string]struct{}, len(reply.DropIDs))
+					for _, id := range reply.DropIDs {
 						removable[id] = struct{}{}
 					}
-					a.local.ToolDeltas = pruneNumberedLogs(a.local.ToolDeltas, removable)
-					a.local.ToolResults = pruneNumberedLogs(a.local.ToolResults, removable)
-					a.local.ReasoningMem = pruneNumberedLogs(a.local.ReasoningMem, removable)
+					a.local.ToolDeltas = llmreply.PruneNumberedLogs(a.local.ToolDeltas, removable)
+					a.local.ToolResults = llmreply.PruneNumberedLogs(a.local.ToolResults, removable)
 				}
-				scheduleWake(nw)
-				acts, err := ParseLLMReplyToActions(rest)
-				if a.local.SelfStatus.State == event.StatusStateWorking && len(acts) == 0 {
-					err = fmt.Errorf("at least one action is required when status is working")
-				}
-				if err != nil {
-					a.local.LLMParseErrors = append(a.local.LLMParseErrors, err.Error())
-					t := 250 * time.Duration(math.Pow(2, float64(len(a.local.LLMParseErrors)-1))) * time.Millisecond
+				a.local.LLMParseErrors = reply.ParseErrors
+				if len(reply.ParseErrors) > 0 {
+					setWakeMin(250 * time.Millisecond)
+					t := 250 * time.Duration(math.Pow(2, float64(len(reply.ParseErrors)-1))) * time.Millisecond
 					setWakeMin(t)
 					continue
 				}
 
-				statusBlocks := a.local.SelfStatus.State == event.StatusStateIdle || a.local.SelfStatus.State == event.StatusStateRequestParentDecision
-				approvalBlocks := a.hasDirectUserApprovalAction(acts)
+				statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateRequestDecision
+				approvalBlocks := a.hasDirectUserApprovalAction(reply.Actions)
 				setStatusBlocked(statusBlocks)
 				setApprovalBlocked(approvalBlocks)
 				if a.blocked {
-					emit(action.StatusUpdateAction{Status: a.local.SelfStatus, Blocked: true})
+					emit(llmreply.StatusUpdateAction{Status: a.local.SelfStatus, Blocked: true})
 				} else {
-					emit(action.StatusUpdateAction{Status: a.local.SelfStatus})
+					emit(llmreply.StatusUpdateAction{Status: a.local.SelfStatus})
 					schedulePendingPreempt()
 				}
-				for _, act := range acts {
+				for _, act := range reply.Actions {
 					emit(act)
 				}
 			}

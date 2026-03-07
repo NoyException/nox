@@ -1,38 +1,36 @@
-package action
+package llmreply
 
-import "github.com/nox/internal/nox/event"
-
-type Kind string
+type ActionKind string
 
 const (
-	KindFinish Kind = "finish"
-	KindTool   Kind = "tool"
-	KindSpawn  Kind = "spawn"
-	KindPatch  Kind = "patch"
-	KindStatus Kind = "status"
+	KindFinish ActionKind = "finish"
+	KindTool   ActionKind = "tool"
+	KindSpawn  ActionKind = "spawn"
+	KindPatch  ActionKind = "patch"
+	KindStatus ActionKind = "status"
 
 	// HACP (Agent Control Protocol) actions.
-	KindSay  Kind = "say"
-	KindStop Kind = "stop"
-	KindKill Kind = "kill"
+	KindSay  ActionKind = "say"
+	KindStop ActionKind = "stop"
+	KindKill ActionKind = "kill"
 
-	KindLLM Kind = "llm"
+	KindLLM ActionKind = "llm"
 )
 
 type Action interface {
-	Kind() Kind
+	Kind() ActionKind
 }
 
 type FinishAction struct {
 	Reason string
 }
 
-func (FinishAction) Kind() Kind { return KindFinish }
+func (FinishAction) Kind() ActionKind { return KindFinish }
 
 func (a FinishAction) Audit() any {
 	return struct {
-		Kind   Kind   `json:"kind"`
-		Reason string `json:"reason"`
+		Kind   ActionKind `json:"kind"`
+		Reason string     `json:"reason"`
 	}{Kind: KindFinish, Reason: a.Reason}
 }
 
@@ -68,11 +66,11 @@ type ToolAction struct {
 	Request ToolRequest `json:"request"`
 }
 
-func (ToolAction) Kind() Kind { return KindTool }
+func (ToolAction) Kind() ActionKind { return KindTool }
 
 func (a ToolAction) Audit() any {
 	return struct {
-		Kind    Kind        `json:"kind"`
+		Kind    ActionKind  `json:"kind"`
 		Request ToolRequest `json:"request"`
 	}{Kind: KindTool, Request: a.Request}
 }
@@ -83,12 +81,12 @@ type SpawnAction struct {
 	TaskID uint64 `json:"task_id"`
 }
 
-func (SpawnAction) Kind() Kind { return KindSpawn }
+func (SpawnAction) Kind() ActionKind { return KindSpawn }
 
 func (a SpawnAction) Audit() any {
 	return struct {
-		Kind   Kind   `json:"kind"`
-		TaskID uint64 `json:"task_id"`
+		Kind   ActionKind `json:"kind"`
+		TaskID uint64     `json:"task_id"`
 	}{Kind: KindSpawn, TaskID: a.TaskID}
 }
 
@@ -101,13 +99,13 @@ type PatchAction struct {
 	Patch  any    `json:"patch"`
 }
 
-func (PatchAction) Kind() Kind { return KindPatch }
+func (PatchAction) Kind() ActionKind { return KindPatch }
 
 func (a PatchAction) Audit() any {
 	return struct {
-		Kind   Kind   `json:"kind"`
-		TaskID uint64 `json:"task_id"`
-		Patch  any    `json:"patch"`
+		Kind   ActionKind `json:"kind"`
+		TaskID uint64     `json:"task_id"`
+		Patch  any        `json:"patch"`
 	}{Kind: KindPatch, TaskID: a.TaskID, Patch: a.Patch}
 }
 
@@ -123,30 +121,30 @@ type SayAction struct {
 	Message      string `json:"message"`
 }
 
-func (SayAction) Kind() Kind { return KindSay }
+func (SayAction) Kind() ActionKind { return KindSay }
 
 func (a SayAction) Audit() any {
 	return struct {
-		Kind         Kind   `json:"kind"`
-		TargetTaskID uint64 `json:"target_task_id,omitempty"`
-		Message      string `json:"message"`
+		Kind         ActionKind `json:"kind"`
+		TargetTaskID uint64     `json:"target_task_id,omitempty"`
+		Message      string     `json:"message"`
 	}{Kind: KindSay, TargetTaskID: a.TargetTaskID, Message: a.Message}
 }
 
 // StatusUpdateAction publishes the agent's externally visible status to runtime.
 // Runtime can use it to refresh parent-visible child status and trigger cheap-loop preemption.
 type StatusUpdateAction struct {
-	Status  event.Status `json:"status"`
-	Blocked bool         `json:"blocked,omitempty"`
+	Status  Status `json:"status"`
+	Blocked bool   `json:"blocked,omitempty"`
 }
 
-func (StatusUpdateAction) Kind() Kind { return KindStatus }
+func (StatusUpdateAction) Kind() ActionKind { return KindStatus }
 
 func (a StatusUpdateAction) Audit() any {
 	return struct {
-		Kind    Kind         `json:"kind"`
-		Status  event.Status `json:"status"`
-		Blocked bool         `json:"blocked,omitempty"`
+		Kind    ActionKind `json:"kind"`
+		Status  Status     `json:"status"`
+		Blocked bool       `json:"blocked,omitempty"`
 	}{Kind: KindStatus, Status: a.Status, Blocked: a.Blocked}
 }
 
@@ -156,12 +154,12 @@ type StopAction struct {
 	Reason string `json:"reason"`
 }
 
-func (StopAction) Kind() Kind { return KindStop }
+func (StopAction) Kind() ActionKind { return KindStop }
 
 func (a StopAction) Audit() any {
 	return struct {
-		Kind   Kind   `json:"kind"`
-		Reason string `json:"reason"`
+		Kind   ActionKind `json:"kind"`
+		Reason string     `json:"reason"`
 	}{Kind: KindStop, Reason: a.Reason}
 }
 
@@ -171,12 +169,12 @@ type KillAction struct {
 	Reason string `json:"reason"`
 }
 
-func (KillAction) Kind() Kind { return KindKill }
+func (KillAction) Kind() ActionKind { return KindKill }
 
 func (a KillAction) Audit() any {
 	return struct {
-		Kind   Kind   `json:"kind"`
-		Reason string `json:"reason"`
+		Kind   ActionKind `json:"kind"`
+		Reason string     `json:"reason"`
 	}{Kind: KindKill, Reason: a.Reason}
 }
 
@@ -217,11 +215,11 @@ type LLMRequestAction struct {
 	TimeoutMS   int64          `json:"timeout_ms,omitempty"`
 }
 
-func (LLMRequestAction) Kind() Kind { return KindLLM }
+func (LLMRequestAction) Kind() ActionKind { return KindLLM }
 
 func (a LLMRequestAction) Audit() any {
 	return struct {
-		Kind        Kind           `json:"kind"`
+		Kind        ActionKind     `json:"kind"`
 		RequestID   string         `json:"request_id,omitempty"`
 		Provider    string         `json:"provider,omitempty"`
 		Model       string         `json:"model,omitempty"`

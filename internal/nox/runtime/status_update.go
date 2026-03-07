@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -21,20 +22,20 @@ func (r *Runtime) deliverChildStatusUpdateToAgent(ctx context.Context, aid agent
 		return
 	}
 
-	childStatus := map[string]event.Status{}
+	childStatus := map[string]llmreply.Status{}
 	var lines []string
 	if t, ok := r.store.Graph.Get(tid); ok {
 		for _, cid := range t.Children {
 			ct, _ := r.store.Graph.Get(cid)
-			st := event.StatusStateWorking
+			st := llmreply.StateWorking
 			sum := ""
 			if ct != nil {
 				sum = strings.TrimSpace(ct.Summary)
 				if ct.Status == task.StatusBlocked {
-					st = event.StatusStateIdle
+					st = llmreply.StateIdle
 				}
 			}
-			childStatus[fmt.Sprintf("%d", cid)] = event.Status{State: st, Summary: sum}
+			childStatus[fmt.Sprintf("%d", cid)] = llmreply.Status{State: st, Summary: sum}
 			if strings.TrimSpace(sum) != "" {
 				lines = append(lines, fmt.Sprintf("child %d: %s (%s)", cid, st, sum))
 			} else {

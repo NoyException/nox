@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -52,11 +52,11 @@ func TestRuntime_LLMAction_RefreshesChildStatusBeforeCall(t *testing.T) {
 	// Trigger llm action; in replayNoLLM mode we don't hit real providers.
 	rt.replayNoLLM = true
 	rt.llmReplay = map[string]event.LLMRespondedPayload{
-		"req": {RequestID: "req", Text: "<status_summary>ok</status_summary>\n```finish\n{\"reason\":\"done\"}\n```"},
+		"req": {RequestID: "req", Text: "<status>\nstate: working\nsummary: replayed response\nreasoning: replay mode already has a deterministic response, so the runtime can continue without calling a provider\n</status>\n<next_wake>0</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{\"reason\":\"done\"}\n```"},
 	}
 
 	// Use an explicit request id so the fake replay table isn't needed for this test.
-	_ = rt.runLLMForAgentAction(ctx, parentAID, parentTID, action.LLMRequestAction{RequestID: "req", Messages: []action.LLMMessage{{Role: "system", Content: "x"}}})
+	_ = rt.runLLMForAgentAction(ctx, parentAID, parentTID, llmreply.LLMRequestAction{RequestID: "req", Messages: []llmreply.LLMMessage{{Role: "system", Content: "x"}}})
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {

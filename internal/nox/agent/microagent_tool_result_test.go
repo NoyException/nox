@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestAgent_ToolResult_StoresFilesystemSummaryIntoLocalContext(t *testing.T) {
@@ -15,8 +15,8 @@ func TestAgent_ToolResult_StoresFilesystemSummaryIntoLocalContext(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 8)
+	go a.Run(ctx, func(act llmreply.Action) {
 		got <- act
 	})
 
@@ -54,8 +54,8 @@ func TestAgent_ToolResult_FailedResultStoredIntoLocalContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 8)
+	go a.Run(ctx, func(act llmreply.Action) {
 		got <- act
 	})
 
@@ -88,8 +88,8 @@ func TestAgent_ToolFailed_StoredIntoLocalContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 8)
+	go a.Run(ctx, func(act llmreply.Action) {
 		got <- act
 	})
 
@@ -120,18 +120,19 @@ func TestAgent_LLMResultReady_PrunesObsoleteNumberedLogs(t *testing.T) {
 	a := NewAgent(1, 1)
 	a.local.ToolDeltas = []string{"d1 old delta", "d2 keep delta"}
 	a.local.ToolResults = []string{"r1 old result", "r2 keep result"}
-	a.local.ReasoningMem = []string{"m1 old memory"}
+	a.local.ReasoningMem = llmreply.ReasoningMem{}
+	a.lastLLMRequestUnix = 1710000100
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 8)
+	go a.Run(ctx, func(act llmreply.Action) {
 		got <- act
 	})
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		Text: "" +
-			"<status_summary>\nstate: idle\nsummary: 已完成关键整理并确认仅需保留最新日志供后续参考。\n</status_summary>\n" +
+			"<status>\nstate: idle\nsummary: 已完成关键整理。\nreasoning: 已完成关键整理并确认仅需保留最新日志供后续参考，因此清理旧日志并进入空闲等待下一步输入。\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<log_cleanup>d1, r1, m1</log_cleanup>\n",
 	})}
@@ -142,8 +143,9 @@ func TestAgent_LLMResultReady_PrunesObsoleteNumberedLogs(t *testing.T) {
 		case <-got:
 		default:
 		}
-		if len(a.local.ToolDeltas) == 1 && len(a.local.ToolResults) == 1 && len(a.local.ReasoningMem) == 1 {
-			if a.local.ToolDeltas[0] == "d2 keep delta" && a.local.ToolResults[0] == "r2 keep result" && strings.HasPrefix(a.local.ReasoningMem[0], "m2 ") {
+		if len(a.local.ToolDeltas) == 1 && len(a.local.ToolResults) == 1 && len(a.local.ReasoningMem.Entries) == 1 {
+			entry := a.local.ReasoningMem.Entries[0]
+			if a.local.ToolDeltas[0] == "d2 keep delta" && a.local.ToolResults[0] == "r2 keep result" && entry.UnixTime == 1710000100 && entry.LLMReply != nil && entry.LLMReply.Status.Reasoning != "" {
 				return
 			}
 		}

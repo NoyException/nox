@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nox/internal/nox/llmreply"
 	"go.uber.org/zap"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
@@ -23,7 +23,7 @@ import (
 //   - Agent decides *when* to call LLM and emits action.LLMRequestAction.
 //   - Runtime renders messages (PromptSystem), executes the call, audits via events,
 //     and delivers event.TypeLLMResultReady back to the agent.
-func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, a action.LLMRequestAction) error {
+func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, a llmreply.LLMRequestAction) error {
 	// Refresh child status for prompt building: keep agent.LocalContext.ChildStatus current.
 	r.deliverChildStatusUpdateToAgent(ctx, aid, tid)
 

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/nox/internal/nox/action/actionlog"
+	"github.com/nox/internal/nox/actionlog"
 	"github.com/rivo/tview"
 
 	"github.com/nox/internal/nox/event"
@@ -533,7 +533,7 @@ func tuiHelpLines() []string {
 		"Commands: ? | help | exit",
 		"Commands (task): SAY <tid> <msg> | PATCH <tid> <json> | STOP <tid> [reason] | KILL <tid> [reason] | CHECK <tid>",
 		"Dangerous tools: APPROVE <tid> <request_id|ALL> [reason] | REJECT <tid> <request_id|ALL> [reason]",
-		"Tip: child status is shown via StatusSummary; use :say <tid> <msg> to reply and unblock.",
+		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
 		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled).",
 		"Keys: Tab=tasks/input, Ctrl+L=log, PgUp/PgDn/↑/↓ scroll log, End=follow",
 	}

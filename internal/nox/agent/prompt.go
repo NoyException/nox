@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
-	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 	"github.com/nox/internal/nox/tool"
 )
@@ -44,44 +44,48 @@ func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSe
 
 	b.WriteString("## Return Format\n")
 	b.WriteString("You MUST output FOUR parts in this order:\n")
-	b.WriteString("1) A status summary block wrapped exactly as <status_summary>...</status_summary>.\n")
-	b.WriteString("   Inside that block, you MUST output exactly two lines:\n")
-	b.WriteString("   state: working|idle|request_parent_decision\n")
-	b.WriteString("   summary: state-specific Chinese summary only, no bullets, no extra lines\n")
-	b.WriteString("   Summary requirements by state:\n")
-	b.WriteString("   - working: 50-100 Chinese characters. Clearly state what you just completed and what you are preparing to do next.\n")
-	b.WriteString("   - idle: 100-400 Chinese characters. Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
-	b.WriteString("   - request_parent_decision: 100-200 Chinese characters. Explain what decision is needed now and what impact different choices would have.\n")
+	b.WriteString("1) A status block wrapped exactly as <status>...</status>.\n")
+	b.WriteString("   Inside that block, you MUST output exactly three lines:\n")
+	b.WriteString("   - state: working|idle|request_decision\n")
+	b.WriteString("   - summary: one-sentence Chinese summary only, no bullets, no extra lines\n")
+	b.WriteString("   - reasoning: state-specific Chinese reasoning only, no bullets, no extra lines\n")
 	b.WriteString("   Meanings:\n")
-	b.WriteString("   - working: you can keep making progress without parent input.\n")
+	b.WriteString("   - working: you can keep making progress without supervisor input.\n")
 	b.WriteString("   - idle: you currently have no useful work and are entering status-based blocking until a new SAY arrives.\n")
-	b.WriteString("   - request_parent_decision: you need supervisor/user input and are entering status-based blocking until a new SAY arrives.\n")
+	b.WriteString("   - request_decision: you need supervisor/user input and are entering status-based blocking until a new SAY arrives.\n")
+	b.WriteString("   Summary requirements:\n")
+	b.WriteString("   - Keep it to exactly one sentence that concisely states the current situation.\n")
+	b.WriteString("   Reasoning requirements by state:\n")
+	b.WriteString("   - working: 50-100 words. Clearly state what you just completed and what you are preparing to do next.\n")
+	b.WriteString("   - idle: 100-400 words. Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
+	b.WriteString("   - request_decision: 100-200 words. Explain what decision is needed now and what impact different choices would have.\n")
 	b.WriteString("2) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
 	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 1m. Use 0 to wake ASAP.\n")
 	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
-	b.WriteString("   Do not assume idle/request_parent_decision must output 0; if the agent becomes blocked, the runtime will pause and later resume/clamp wake according to the blocking contract.\n")
+	b.WriteString("   If you want to wait for the sub-agent to make progress, it is recommended to wait for more than 5 seconds.\n")
 	b.WriteString("   Also note: once the runtime starts an LLM request for this turn, the agent enters temporary in-flight blocking until the matching LLM response arrives.\n")
 	b.WriteString("3) A log cleanup block wrapped exactly as <log_cleanup>...</log_cleanup>.\n")
 	b.WriteString("   Use this block to declare which numbered Local Context logs are no longer needed.\n")
 	b.WriteString("   Numbering rules already used by the runtime:\n")
 	b.WriteString("   - Tool Deltas entries use d1, d2, ...\n")
 	b.WriteString("   - Tool Results entries use r1, r2, ...\n")
-	b.WriteString("   - Reasoning Memory entries use m1, m2, ...\n")
 	b.WriteString("   Inside the block, output exactly one line:\n")
 	b.WriteString("   none\n")
 	b.WriteString("   or\n")
-	b.WriteString("   d1, d3, r2, m4\n")
+	b.WriteString("   d1, d3, r2\n")
 	b.WriteString("   Only include ids that are already present in Local Context and are truly no longer useful for future reasoning.\n")
 	b.WriteString("4) One or more action blocks as markdown fenced code blocks.\n")
 	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (tool, finish, patch, say, stop, kill, spawn).\n")
 	b.WriteString("   Do not wrap actions in an outer JSON envelope.\n")
-	b.WriteString("   If you are idle or waiting for parent decision, you can omit actions.\n")
-	b.WriteString("Do NOT output any other prose outside <status_summary>, <next_wake>, <log_cleanup>, and action code blocks.\n")
+	b.WriteString("   If you are idle or waiting for supervisor decision, you can omit actions.\n")
+	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
+	b.WriteString("Do NOT output any other prose outside <status>, <next_wake>, <log_cleanup>, and action code blocks.\n")
 	b.WriteString("Exact example:\n")
-	b.WriteString("<status_summary>\n")
+	b.WriteString("<status>\n")
 	b.WriteString("state: idle\n")
-	b.WriteString("summary: 初次启动未被分派任务，等待进一步指定\n")
-	b.WriteString("</status_summary>\n")
+	b.WriteString("summary: 初次启动，当前等待进一步指定。\n")
+	b.WriteString("reasoning: 初次启动尚未获得可执行任务或父级补充说明，因此先保持空闲并等待新的 SAY，再依据新输入决定下一步行动。\n")
+	b.WriteString("</status>\n")
 	b.WriteString("<next_wake>5s</next_wake>\n")
 	b.WriteString("<log_cleanup>d1, m2</log_cleanup>\n")
 	b.WriteString("```patch\n")
@@ -209,8 +213,8 @@ func renderTaskLine(t *task.Task, focus task.TaskID, visibleIDs map[task.TaskID]
 
 func oneLine(s string) string {
 	s = strings.TrimSpace(s)
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.ReplaceAll(s, "\n", "\\n")
+	//s = strings.Join(strings.Fields(s), " ")
 	return s
 }
 
@@ -229,7 +233,7 @@ func RenderLocalContext(lc LocalContext) string {
 	if block := renderStringListSection("Tool Results", lc.ToolResults); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Reasoning Memory", lc.ReasoningMem); block != "" {
+	if block := renderReasoningMemories(lc.ReasoningMem.Entries); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors); block != "" {
@@ -259,14 +263,14 @@ func renderStringListSection(title string, items []string) string {
 }
 
 func renderLocalContextItem(item string) string {
-	kind, id, body, ok := parseNumberedLog(item)
+	kind, id, body, ok := llmreply.ParseNumberedLog(item)
 	if !ok {
 		return oneLine(item)
 	}
 	return fmt.Sprintf("`%s%d` %s", kind, id, oneLine(body))
 }
 
-func renderStatusBlock(title string, st event.Status) string {
+func renderStatusBlock(title string, st llmreply.Status) string {
 	if st.State == "" && strings.TrimSpace(st.Summary) == "" {
 		return ""
 	}
@@ -286,9 +290,9 @@ func renderStatusBlock(title string, st event.Status) string {
 	return b.String()
 }
 
-func renderChildStatuses(children map[string]event.Status) string {
+func renderChildStatuses(children map[string]llmreply.Status) string {
 	if len(children) == 0 {
-		return ""
+		return "### Child Status\n(no child tasks yet)"
 	}
 
 	keys := make([]string, 0, len(children))
@@ -313,6 +317,26 @@ func renderChildStatuses(children map[string]event.Status) string {
 		if len(parts) > 0 {
 			b.WriteString(": ")
 			b.WriteString(strings.Join(parts, "; "))
+		}
+	}
+	return b.String()
+}
+
+func renderReasoningMemories(entries []llmreply.ReasoningMemEntry) string {
+	if len(entries) == 0 {
+		return "### Reasoning Memories\n(empty)"
+	}
+	var b strings.Builder
+	b.WriteString("### Reasoning Memories")
+	for _, e := range entries {
+		b.WriteString(fmt.Sprintf("\n%s ", time.UnixMilli(e.UnixTime).Format("15:04:05.000")))
+		switch e.Kind {
+		case llmreply.ReasoningMemEntryKindAgent:
+			b.WriteString("You: ")
+			b.WriteString(oneLine(e.LLMReply.Status.Reasoning))
+		case llmreply.ReasoningMemEntryKindUser:
+			b.WriteString("User: ")
+			b.WriteString(oneLine(e.UserSay))
 		}
 	}
 	return b.String()
@@ -352,7 +376,7 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("\n")
 		}
 		switch id.Kind {
-		case action.KindTool:
+		case llmreply.KindTool:
 			desc := "invoke a registered tool"
 			var sp tool.Spec
 			var hasSpec bool
@@ -378,39 +402,39 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("```tool\n")
 			b.WriteString(renderToolJSONExample(id.Name, sp, hasSpec) + "\n")
 			b.WriteString("```\n")
-		case action.KindFinish:
+		case llmreply.KindFinish:
 			b.WriteString("- finish: mark your current task finished with a reason\n")
 			b.WriteString("  you need to mark your state as `idle` when using this action.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```finish\n")
 			b.WriteString("{\"reason\":\"...\"}\n")
 			b.WriteString("```\n")
-		case action.KindSpawn:
+		case llmreply.KindSpawn:
 			b.WriteString("- spawn: spawn a new agent bound to an existing child task_id\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```spawn\n")
 			b.WriteString("{\"task_id\": 123}\n")
 			b.WriteString("```\n")
-		case action.KindPatch:
+		case llmreply.KindPatch:
 			b.WriteString("- patch: request a patch to the task graph\n")
-			b.WriteString("  patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, append_notes\n")
+			b.WriteString("  patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, append_notes\n") // TODO: 如何让模型理解这个结构体的语义和使用场景？是否具有划分子任务的能力？
 			b.WriteString("  example:\n")
 			b.WriteString("```patch\n")
 			b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"...\"]}}\n")
 			b.WriteString("```\n")
-		case action.KindSay:
+		case llmreply.KindSay:
 			b.WriteString("- say: send a non-blocking message to a child task's agent\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```say\n")
 			b.WriteString("{\"target_task_id\": 123, \"message\": \"...\"}\n")
 			b.WriteString("```\n")
-		case action.KindStop:
+		case llmreply.KindStop:
 			b.WriteString("- stop: gracefully stop/pause this agent at a safe point\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```stop\n")
 			b.WriteString("{\"reason\": \"...\"}\n")
 			b.WriteString("```\n")
-		case action.KindKill:
+		case llmreply.KindKill:
 			b.WriteString("- kill: emergency terminate this agent\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```kill\n")
@@ -454,15 +478,6 @@ func renderToolJSONExample(name string, sp tool.Spec, hasSpec bool) string {
 		return fmt.Sprintf(`{"name":%q,"input":{}}`, name)
 	}
 	return string(b)
-}
-
-func toolExampleUsesMethodField(name string) bool {
-	switch name {
-	case "terminal", "terminal_input":
-		return false
-	default:
-		return true
-	}
 }
 
 func defaultPromptTerminalShell() string {

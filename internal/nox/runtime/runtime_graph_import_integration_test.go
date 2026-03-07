@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -43,7 +43,7 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	if !ok || a1 == 0 {
 		t.Fatalf("expected agent for task 1")
 	}
-	rt.bus.Deliver(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status_summary>\nstate: working\nsummary: done\n</status_summary>\n<next_wake>0</next_wake>\n```finish\n{\"reason\":\"done\"}\n```"})})
+	rt.bus.Deliver(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status>\nstate: working\nsummary: done\nreasoning: dependency work is complete so the agent can finish this task immediately\n</status>\n<next_wake>0</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{\"reason\":\"done\"}\n```"})})
 
 	deadlineDone := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadlineDone) {
@@ -92,6 +92,6 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	if _, ok := s.Graph.Get(2); !ok {
 		t.Fatalf("expected task 2 in replay")
 	}
-	_ = action.KindFinish
+	_ = llmreply.KindFinish
 	_ = agent.AgentID(0)
 }

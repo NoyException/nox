@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -15,8 +15,8 @@ func TestAgent_SayAndSnapshot_DoNotCrash(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 1)
+	go a.Run(ctx, func(act llmreply.Action) {
 		select {
 		case got <- act:
 		default:
@@ -32,7 +32,7 @@ func TestAgent_SayAndSnapshot_DoNotCrash(t *testing.T) {
 	select {
 	case act := <-got:
 		switch act.(type) {
-		case action.LLMRequestAction:
+		case llmreply.LLMRequestAction:
 		default:
 			t.Fatalf("unexpected action %T", act)
 		}
@@ -46,8 +46,8 @@ func TestAgent_Wake_WaitsForSnapshotWithoutPanicking(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 1)
+	go a.Run(ctx, func(act llmreply.Action) {
 		select {
 		case got <- act:
 		default:
@@ -66,8 +66,8 @@ func TestAgent_Wake_StaysIdleAfterSnapshotUntilSay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 1)
+	go a.Run(ctx, func(act llmreply.Action) {
 		select {
 		case got <- act:
 		default:
@@ -89,8 +89,8 @@ func TestAgent_Wake_RequestsLLMAfterSnapshotAndSay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
+	got := make(chan llmreply.Action, 1)
+	go a.Run(ctx, func(act llmreply.Action) {
 		select {
 		case got <- act:
 		default:
@@ -103,7 +103,7 @@ func TestAgent_Wake_RequestsLLMAfterSnapshotAndSay(t *testing.T) {
 
 	select {
 	case act := <-got:
-		if _, ok := act.(action.LLMRequestAction); !ok {
+		if _, ok := act.(llmreply.LLMRequestAction); !ok {
 			t.Fatalf("expected LLMRequestAction, got %T", act)
 		}
 	case <-time.After(750 * time.Millisecond):

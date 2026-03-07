@@ -6,8 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -15,7 +14,7 @@ type Entry struct {
 	TS      time.Time
 	TaskID  task.TaskID
 	AgentID uint64
-	Kind    action.Kind
+	Kind    llmreply.ActionKind
 	Text    string
 }
 
@@ -23,33 +22,33 @@ type Source interface {
 	SubscribeActions(buffer int) (<-chan Entry, func())
 }
 
-func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Entry {
+func Summarize(ts time.Time, tid task.TaskID, aid uint64, act llmreply.Action) Entry {
 	entry := Entry{TS: ts, TaskID: tid, AgentID: aid}
 	if act == nil {
-		entry.Kind = action.Kind("unknown")
+		entry.Kind = llmreply.ActionKind("unknown")
 		entry.Text = "nil action"
 		return entry
 	}
 	entry.Kind = act.Kind()
 
 	switch a := act.(type) {
-	case action.ToolAction:
+	case llmreply.ToolAction:
 		entry.Text = summarizeToolRequest(a.Request)
-	case action.PatchAction:
+	case llmreply.PatchAction:
 		entry.Text = summarizePatchAction(tid, a)
-	case action.SayAction:
+	case llmreply.SayAction:
 		entry.Text = summarizeSayAction(a)
-	case action.FinishAction:
+	case llmreply.FinishAction:
 		entry.Text = summarizeReason("finish", a.Reason)
-	case action.SpawnAction:
+	case llmreply.SpawnAction:
 		entry.Text = fmt.Sprintf("spawn task %d", a.TaskID)
-	case action.LLMRequestAction:
+	case llmreply.LLMRequestAction:
 		entry.Text = summarizeLLMAction(a)
-	case action.StatusUpdateAction:
+	case llmreply.StatusUpdateAction:
 		entry.Text = summarizeStatusAction(a)
-	case action.StopAction:
+	case llmreply.StopAction:
 		entry.Text = summarizeReason("stop", a.Reason)
-	case action.KillAction:
+	case llmreply.KillAction:
 		entry.Text = summarizeReason("kill", a.Reason)
 	default:
 		entry.Text = strings.TrimSpace(string(act.Kind()))
@@ -57,7 +56,7 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 	return entry
 }
 
-func summarizeToolRequest(req action.ToolRequest) string {
+func summarizeToolRequest(req llmreply.ToolRequest) string {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = "<unknown>"
@@ -75,7 +74,7 @@ func summarizeToolRequest(req action.ToolRequest) string {
 	return strings.Join(parts, " ")
 }
 
-func summarizePatchAction(current task.TaskID, a action.PatchAction) string {
+func summarizePatchAction(current task.TaskID, a llmreply.PatchAction) string {
 	target := a.TaskID
 	if target == 0 {
 		target = uint64(current)
@@ -87,7 +86,7 @@ func summarizePatchAction(current task.TaskID, a action.PatchAction) string {
 	return fmt.Sprintf("patch task %d [%s]", target, strings.Join(keys, ", "))
 }
 
-func summarizeSayAction(a action.SayAction) string {
+func summarizeSayAction(a llmreply.SayAction) string {
 	msg := strings.TrimSpace(a.Message)
 	if a.TargetTaskID != 0 {
 		if msg == "" {
@@ -101,7 +100,7 @@ func summarizeSayAction(a action.SayAction) string {
 	return "say: " + truncateSummary(msg, 72)
 }
 
-func summarizeLLMAction(a action.LLMRequestAction) string {
+func summarizeLLMAction(a llmreply.LLMRequestAction) string {
 	parts := []string{"request"}
 	if s := strings.TrimSpace(a.Provider); s != "" {
 		parts = append(parts, s)
@@ -115,7 +114,7 @@ func summarizeLLMAction(a action.LLMRequestAction) string {
 	return strings.Join(parts, " ")
 }
 
-func summarizeStatusAction(a action.StatusUpdateAction) string {
+func summarizeStatusAction(a llmreply.StatusUpdateAction) string {
 	parts := []string{string(a.Status.State)}
 	if s := strings.TrimSpace(a.Status.Summary); s != "" {
 		parts = append(parts, truncateSummary(s, 72))
@@ -161,4 +160,4 @@ func truncateSummary(s string, max int) string {
 	return s[:max-1] + "…"
 }
 
-var _ = event.Status{}
+var _ = llmreply.Status{}

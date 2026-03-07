@@ -1,0 +1,80 @@
+package llmreply
+
+import (
+	"fmt"
+	"strings"
+)
+
+type LocalLogKind string
+
+const (
+	LocalLogKindToolDelta  LocalLogKind = "d"
+	LocalLogKindToolResult LocalLogKind = "r"
+	LocalLogKindReasoning  LocalLogKind = "m"
+)
+
+func oneLine(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.Join(strings.Fields(s), " ")
+	return s
+}
+
+func AppendNumberedLog(items []string, kind LocalLogKind, text string) []string {
+	text = oneLine(text)
+	if text == "" {
+		return items
+	}
+	return append(items, fmt.Sprintf("%s%d %s", kind, nextLocalLogIndex(items, kind), text))
+}
+
+func nextLocalLogIndex(items []string, kind LocalLogKind) int {
+	maxID := 0
+	for _, item := range items {
+		parsedKind, parsedID, _, ok := ParseNumberedLog(item)
+		if !ok || parsedKind != kind {
+			continue
+		}
+		if parsedID > maxID {
+			maxID = parsedID
+		}
+	}
+	return maxID + 1
+}
+
+func ParseNumberedLog(s string) (kind LocalLogKind, id int, body string, ok bool) {
+	s = strings.TrimSpace(s)
+	if len(s) < 3 {
+		return "", 0, "", false
+	}
+	prefix := s[0]
+	if prefix != 'd' && prefix != 'r' && prefix != 'm' {
+		return "", 0, "", false
+	}
+	space := strings.IndexByte(s, ' ')
+	if space <= 1 {
+		return "", 0, "", false
+	}
+	var parsed int
+	if _, err := fmt.Sscanf(s[1:space], "%d", &parsed); err != nil || parsed <= 0 {
+		return "", 0, "", false
+	}
+	return LocalLogKind(prefix), parsed, strings.TrimSpace(s[space+1:]), true
+}
+
+func PruneNumberedLogs(items []string, removable map[string]struct{}) []string {
+	if len(items) == 0 || len(removable) == 0 {
+		return items
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		kind, id, _, ok := ParseNumberedLog(item)
+		if ok {
+			if _, drop := removable[fmt.Sprintf("%s%d", kind, id)]; drop {
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}

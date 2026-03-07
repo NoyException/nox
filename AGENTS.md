@@ -196,7 +196,7 @@ dropped
 
 - `task.status` 描述**任务级**生命周期
 - `LocalContext.StatusState/StatusSummary` 描述**agent 级**执行状态
-- LLM 提供的 `working | idle | request_parent_decision` 只能更新 agent 状态，**不能直接回写 `task.status` 或 `task.summary`**
+- LLM 提供的 `working | idle | request_decision` 只能更新 agent 状态，**不能直接回写 `task.status` 或 `task.summary`**
 
 ---
 
@@ -266,7 +266,7 @@ Agent 的局部记忆，例如：
 对外状态至少包含：
 
 ```
-state: working | idle | request_parent_decision
+state: working | idle | request_decision
 summary: string   # 百字内说明当前进展、阻塞原因或所需决策
 ```
 
@@ -382,13 +382,13 @@ Runtime 必须验证：
 
 父 agent 或 user 对子 agent 的回复消息。
 
-`SAY` 可以提供补充信息、策略选择或简单确认；它**只解除状态型阻塞**（`idle` / `request_parent_decision`），**不能解除危险操作审批阻塞**。
+`SAY` 可以提供补充信息、策略选择或简单确认；它**只解除状态型阻塞**（`idle` / `request_decision`），**不能解除危险操作审批阻塞**。
 
 ### APPROVE / REJECT
 
 user 对危险操作审批队列的裁决。
 
-`APPROVE` / `REJECT` **只解除危险操作审批阻塞**，不会替代 `SAY` 去解除 `idle` / `request_parent_decision` 造成的状态型阻塞。
+`APPROVE` / `REJECT` **只解除危险操作审批阻塞**，不会替代 `SAY` 去解除 `idle` / `request_decision` 造成的状态型阻塞。
 
 ### KILL
 
@@ -399,7 +399,7 @@ user 对危险操作审批队列的裁决。
 子 agent 与父 agent 的协作不再依赖 `ASK` 这种显式上行控制消息，而改为以下机制：
 
 1. 子 agent 在每次关键决策点更新 `LocalContext.StatusState` 与 `LocalContext.StatusSummary`
-2. 当状态为 `idle` 或 `request_parent_decision` 时，子 agent 打开 **状态型阻塞**
+2. 当状态为 `idle` 或 `request_decision` 时，子 agent 打开 **状态型阻塞**
 3. 当 LLM 规划出需要 user 审批的危险操作时，子 agent 打开 **审批型阻塞**
 4. 当 agent 已发出 LLM 请求、正在等待结果时，子 agent 打开 **LLM in-flight 阻塞**
 5. agent 的有效阻塞状态为：`blocked = statusBlocked || approvalBlocked || llmInFlight`
@@ -431,7 +431,7 @@ status_summary.summary
 其中：
 
 ```
-status_summary.state = working | idle | request_parent_decision
+status_summary.state = working | idle | request_decision
 status_summary.summary = 百字内说明
 ```
 
@@ -439,9 +439,9 @@ status_summary.summary = 百字内说明
 
 - `working`：agent 正在推进任务，可继续设置自己的下一次 wake
 - `idle`：agent 当前没有可执行工作，正在等待外部信息、子任务变化或父级提示
-- `request_parent_decision`：agent 已识别出需要父 agent 或 user 决策的分叉点、风险点或信息缺口
+- `request_decision`：agent 已识别出需要父 agent 或 user 决策的分叉点、风险点或信息缺口
 
-当 LLM 返回 `idle` 或 `request_parent_decision` 时：
+当 LLM 返回 `idle` 或 `request_decision` 时：
 
 - 当前子 agent 打开 **状态型阻塞**
 - agent loop 暂停自己的 wake timer
@@ -534,7 +534,7 @@ Expensive Loop（调用 LLM）：
 - 生成新 Action
 - 规划 Task
 - 决策复杂策略
-- 输出 `working | idle | request_parent_decision` 与百字摘要
+- 输出 `working | idle | request_decision` 与百字摘要
 
 判定函数：
 
@@ -829,7 +829,7 @@ tool_heartbeat_missing
 - 强制 STOP
 - 自动 KILL
 
-对于非异常但需要协作的情形，系统不使用 `ASK`。相反，agent 应通过 `StatusState/StatusSummary` 报告 `idle` 或 `request_parent_decision`，由父 agent 或 user 使用 `SAY` 回复。
+对于非异常但需要协作的情形，系统不使用 `ASK`。相反，agent 应通过 `StatusState/StatusSummary` 报告 `idle` 或 `request_decision`，由父 agent 或 user 使用 `SAY` 回复。
 
 ---
 

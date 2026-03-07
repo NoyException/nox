@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestParseLLMReplyToActions_MultipleBlocks(t *testing.T) {
@@ -17,28 +17,28 @@ func TestParseLLMReplyToActions_MultipleBlocks(t *testing.T) {
 		"{\"reason\":\"done\"}\n" +
 		"```\n"
 
-	acts, err := ParseLLMReplyToActions(reply)
+	acts, err := llmreply.ParseLLMReplyToActions(reply)
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	if len(acts) != 2 {
 		t.Fatalf("expected 2 actions, got %d", len(acts))
 	}
-	toolAct, ok := acts[0].(action.ToolAction)
+	toolAct, ok := acts[0].(llmreply.ToolAction)
 	if !ok {
 		t.Fatalf("expected ToolAction, got %T", acts[0])
 	}
 	if toolAct.Request.Name != "echo" {
 		t.Fatalf("expected tool name echo, got %q", toolAct.Request.Name)
 	}
-	if _, ok := acts[1].(action.FinishAction); !ok {
+	if _, ok := acts[1].(llmreply.FinishAction); !ok {
 		t.Fatalf("expected FinishAction, got %T", acts[1])
 	}
 }
 
 func TestParseLLMReplyToActions_ToolRequiresTopLevelName(t *testing.T) {
 	reply := "```tool\n{\"input\":{\"method\":\"list\"}}\n```"
-	_, err := ParseLLMReplyToActions(reply)
+	_, err := llmreply.ParseLLMReplyToActions(reply)
 	if err == nil {
 		t.Fatal("expected error for missing name")
 	}
@@ -49,7 +49,7 @@ func TestParseLLMReplyToActions_ToolRequiresTopLevelName(t *testing.T) {
 
 func TestParseLLMReplyToActions_ToolRejectsWrappedRequestShape(t *testing.T) {
 	reply := "```tool\n{\"request\":{\"name\":\"echo\",\"input\":{}}}\n```"
-	_, err := ParseLLMReplyToActions(reply)
+	_, err := llmreply.ParseLLMReplyToActions(reply)
 	if err == nil {
 		t.Fatal("expected error for wrapped request shape")
 	}
@@ -60,12 +60,12 @@ func TestParseLLMReplyToActions_ToolRejectsWrappedRequestShape(t *testing.T) {
 
 func TestExtractLogCleanup_RemovesBlockAndParsesIDs(t *testing.T) {
 	reply := "" +
-		"<status_summary>\nstate: working\nsummary: 已完成整理并准备继续执行下一步动作。\n</status_summary>\n" +
+		"<status>\nstate: working\nsummary: 已完成整理。\nreasoning: 已完成整理并准备继续执行下一步动作。\n</status>\n" +
 		"<next_wake>2s</next_wake>\n" +
 		"<log_cleanup>d2, r1, m3, d2</log_cleanup>\n" +
 		"```finish\n{\"reason\":\"done\"}\n```\n"
 
-	dropIDs, rest, err := ExtractLogCleanup(reply)
+	dropIDs, rest, err := llmreply.ExtractLogCleanup(reply)
 	if err != nil {
 		t.Fatalf("ExtractLogCleanup: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestExtractLogCleanup_RemovesBlockAndParsesIDs(t *testing.T) {
 }
 
 func TestExtractLogCleanup_AcceptsNone(t *testing.T) {
-	dropIDs, rest, err := ExtractLogCleanup("<log_cleanup>none</log_cleanup>\n```finish\n{}\n```")
+	dropIDs, rest, err := llmreply.ExtractLogCleanup("<log_cleanup>none</log_cleanup>\n```finish\n{}\n```")
 	if err != nil {
 		t.Fatalf("ExtractLogCleanup: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestExtractLogCleanup_AcceptsNone(t *testing.T) {
 }
 
 func TestExtractLogCleanup_AcceptsLegacyDropPrefix(t *testing.T) {
-	dropIDs, _, err := ExtractLogCleanup("<log_cleanup>drop: d2, r1, m3, d2</log_cleanup>")
+	dropIDs, _, err := llmreply.ExtractLogCleanup("<log_cleanup>drop: d2, r1, m3, d2</log_cleanup>")
 	if err != nil {
 		t.Fatalf("ExtractLogCleanup legacy compatibility: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestExtractLogCleanup_AcceptsLegacyDropPrefix(t *testing.T) {
 }
 
 func TestExtractLogCleanup_RejectsInvalidID(t *testing.T) {
-	_, _, err := ExtractLogCleanup("<log_cleanup>x1</log_cleanup>")
+	_, _, err := llmreply.ExtractLogCleanup("<log_cleanup>x1</log_cleanup>")
 	if err == nil {
 		t.Fatal("expected error for invalid cleanup id")
 	}

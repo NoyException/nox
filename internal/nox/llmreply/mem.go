@@ -1,0 +1,50 @@
+package llmreply
+
+type ReasoningMemEntryKind string
+
+const (
+	ReasoningMemEntryKindAgent ReasoningMemEntryKind = "agent"
+	ReasoningMemEntryKindUser  ReasoningMemEntryKind = "user"
+)
+
+type ReasoningMemEntry struct {
+	Kind     ReasoningMemEntryKind `json:"kind"`
+	UnixTime int64                 `json:"unix_time"`
+	UserSay  string                `json:"user_say,omitempty"`
+	LLMReply *LLMReply             `json:"llm_reply,omitempty"`
+}
+
+type ReasoningMem struct {
+	Entries []ReasoningMemEntry `json:"entries,omitempty"`
+}
+
+func (m *ReasoningMem) appendEntry(entry ReasoningMemEntry) {
+	if len(m.Entries) == 0 {
+		m.Entries = append(m.Entries, entry)
+		return
+	}
+	// 保持小的时间在前面，大的时间在后面，冒泡
+	for i := len(m.Entries) - 1; i >= 0; i-- {
+		if m.Entries[i].UnixTime <= entry.UnixTime {
+			m.Entries = append(m.Entries[:i+1], m.Entries[i:]...)
+			m.Entries[i+1] = entry
+			return
+		}
+	}
+}
+
+func (m *ReasoningMem) AppendUserSay(say string, timestamp int64) {
+	m.appendEntry(ReasoningMemEntry{
+		Kind:     ReasoningMemEntryKindUser,
+		UnixTime: timestamp,
+		UserSay:  say,
+	})
+}
+
+func (m *ReasoningMem) AppendLLMReply(reply *LLMReply, timestamp int64) {
+	m.appendEntry(ReasoningMemEntry{
+		Kind:     ReasoningMemEntryKindAgent,
+		UnixTime: timestamp,
+		LLMReply: reply,
+	})
+}

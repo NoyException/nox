@@ -2,36 +2,12 @@ package event
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
+
+	"github.com/nox/internal/nox/llmreply"
 )
 
 type Seq uint64
-
-type StatusState string
-
-const (
-	StatusStateWorking               StatusState = "working"
-	StatusStateIdle                  StatusState = "idle"
-	StatusStateRequestParentDecision StatusState = "request_parent_decision"
-)
-
-func (s StatusState) IsValid() bool {
-	switch s {
-	case StatusStateWorking, StatusStateIdle, StatusStateRequestParentDecision:
-		return true
-	default:
-		return false
-	}
-}
-
-func ParseStatusState(v string) (StatusState, error) {
-	s := StatusState(v)
-	if !s.IsValid() {
-		return "", fmt.Errorf("invalid status state %q", v)
-	}
-	return s, nil
-}
 
 type Event struct {
 	Seq      Seq             `json:"seq"`
@@ -197,17 +173,12 @@ type SayRequestedPayload struct {
 	Message      string `json:"message"`
 }
 
-type Status struct {
-	State   StatusState `json:"state"`
-	Summary string      `json:"summary,omitempty"`
-}
-
 // StatusUpdatedPayload is delivered to an agent when the runtime has fresh child status.
 // It is intended to be stored in LocalContext.ChildStatus.
 //
 // Map key is task_id as a string for stability in JSON/prompt rendering.
 type StatusUpdatedPayload struct {
-	ChildStatus map[string]Status `json:"child_status,omitempty"`
+	ChildStatus map[string]llmreply.Status `json:"child_status,omitempty"`
 }
 
 type StopRequestedPayload struct {

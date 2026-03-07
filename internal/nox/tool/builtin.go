@@ -107,7 +107,7 @@ func (Filesystem) Spec() Spec {
 				Name:        "read_range",
 				Description: "Read inclusive line range [start_line, end_line] from a text file.",
 				InputSchema: `{"method":"read_range","path":"go.mod","start_line":0,"end_line":20}`,
-				Notes:       "Read-only. Returns 1-based display line numbers in the payload. Keep the requested range within 300 lines; if start_line..end_line spans more than 300 lines, the result will be truncated.",
+				Notes:       "Read-only. Returns 1-based display line numbers in the payload. Keep the requested range within 300 lines; if start_line..end_line spans more than 300 lines, the result will be truncated. It is recommended to perform multiple read_range actions simultaneously to achieve rapid reading.",
 			},
 			{
 				Name:        "search",

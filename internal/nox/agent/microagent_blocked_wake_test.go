@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -15,8 +15,8 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 16)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	got := make(chan llmreply.Action, 16)
+	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
 	waitForBlocked := func(want bool, wait time.Duration) {
 		deadline := time.Now().Add(wait)
@@ -30,12 +30,12 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 			t.Fatalf("expected blocked=%v, got %v", want, a.blocked)
 		}
 	}
-	nextLLM := func(wait time.Duration) action.Action {
+	nextLLM := func(wait time.Duration) llmreply.Action {
 		deadline := time.Now().Add(wait)
 		for time.Now().Before(deadline) {
 			select {
 			case act := <-got:
-				if _, ok := act.(action.LLMRequestAction); ok {
+				if _, ok := act.(llmreply.LLMRequestAction); ok {
 					return act
 				}
 			default:
@@ -61,7 +61,7 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	nextLLM(800 * time.Millisecond)
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status_summary>\nstate: request_parent_decision\nsummary: waiting for approval to continue processing safely\n</status_summary>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{\"reason\":\"done\"}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: waiting for approval to continue processing safely\nreasoning: the next step could proceed soon but still depends on external approval, so the wake should stay paused while blocked\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{\"reason\":\"done\"}\n```"})}
 	waitForBlocked(true, 500*time.Millisecond)
 	time.Sleep(300 * time.Millisecond)
 	if a.blockedWakeFor < 900*time.Millisecond || a.blockedWakeFor > 1100*time.Millisecond {

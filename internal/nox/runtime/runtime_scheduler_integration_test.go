@@ -77,7 +77,7 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 	}
 
 	// Trigger the agent loop and then deliver a synthetic LLM result that asks it to finish.
-	rt.bus.Deliver(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status_summary>\nstate: working\nsummary: done\n</status_summary>\n<next_wake>0</next_wake>\n```finish\n{\"reason\":\"done\"}\n```"})})
+	rt.bus.Deliver(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status>\nstate: working\nsummary: done\nreasoning: current work completed successfully so the agent can finish and free the scheduler slot\n</status>\n<next_wake>0</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{\"reason\":\"done\"}\n```"})})
 
 	deadlineFinish := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadlineFinish) {

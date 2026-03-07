@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 	"github.com/nox/internal/nox/tool"
 )
@@ -16,11 +16,17 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 3, Status: task.StatusReady, Summary: "grandchild", Parent: ptrTaskID(2)})
 
 	lc := LocalContext{
-		SelfStatus:   event.Status{State: event.StatusStateWorking, Summary: "implemented prompt wording"},
-		ToolDeltas:   []string{"d1 recent delta"},
-		ToolResults:  []string{"r1 filesystem.list . -> 3 entries: cmd/, go.mod, internal/", "r2 echo"},
-		ChildStatus:  map[string]event.Status{"3": {State: event.StatusStateIdle, Summary: "waiting"}},
-		ReasoningMem: []string{"m1 previous reasoning"},
+		SelfStatus:  llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
+		ToolDeltas:  []string{"d1 recent delta"},
+		ToolResults: []string{"r1 filesystem.list . -> 3 entries: cmd/, go.mod, internal/", "r2 echo"},
+		ChildStatus: map[string]llmreply.Status{"3": {State: llmreply.StateIdle, Summary: "waiting"}},
+		ReasoningMem: llmreply.ReasoningMem{
+			Entries: []llmreply.ReasoningMemEntry{{
+				Kind:     llmreply.ReasoningMemEntryKindUser,
+				UnixTime: 1710000000,
+				UserSay:  "please continue",
+			}},
+		},
 	}
 
 	tReg := tool.NewRegistry()
@@ -59,11 +65,11 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	if !strings.Contains(s, "### Self Status") || !strings.Contains(s, "### Tool Results") || !strings.Contains(s, "### Child Status") {
 		t.Fatalf("system prompt should render LocalContext as markdown sections")
 	}
-	if !strings.Contains(s, "<log_cleanup>") || !strings.Contains(s, "d1, d3, r2, m4") || strings.Contains(s, "drop: d1, d3, r2, m4") {
-		t.Fatalf("system prompt should document compact numbered log cleanup protocol")
+	if !strings.Contains(s, "<status>") || !strings.Contains(s, "reasoning:") || strings.Contains(s, "<status_summary>") {
+		t.Fatalf("system prompt should document the new status protocol")
 	}
-	if !strings.Contains(s, "`r1` filesystem.list . -> 3 entries") || !strings.Contains(s, "`m1` previous reasoning") {
-		t.Fatalf("system prompt should render numbered local context ids for later cleanup")
+	if !strings.Contains(s, "`r1` filesystem.list . -> 3 entries") {
+		t.Fatalf("system prompt should render numbered logs")
 	}
 	actions := RenderAvailableActions(as, tReg)
 	if !strings.Contains(actions, `"name":"filesystem"`) || !strings.Contains(actions, `"method":"list"`) || !strings.Contains(actions, `"path":"."`) || strings.Contains(actions, `"request":`) {
@@ -108,14 +114,20 @@ func TestRenderTaskTree_MasksNonFocusAndNonChildIDs(t *testing.T) {
 
 func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	lc := LocalContext{
-		SelfStatus: event.Status{State: event.StatusStateIdle, Summary: "done with current step\nwaiting"},
-		ChildStatus: map[string]event.Status{
-			"9": {State: event.StatusStateWorking, Summary: "running child"},
-			"3": {State: event.StatusStateIdle, Summary: "queued"},
+		SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
+		ChildStatus: map[string]llmreply.Status{
+			"9": {State: llmreply.StateWorking, Summary: "running child"},
+			"3": {State: llmreply.StateIdle, Summary: "queued"},
 		},
-		ToolDeltas:     []string{"d1 delta one", ""},
-		ToolResults:    []string{"r1 result line"},
-		ReasoningMem:   []string{"m1 thought"},
+		ToolDeltas:  []string{"d1 delta one", ""},
+		ToolResults: []string{"r1 result line"},
+		ReasoningMem: llmreply.ReasoningMem{
+			Entries: []llmreply.ReasoningMemEntry{{
+				Kind:     llmreply.ReasoningMemEntryKindAgent,
+				UnixTime: 1710000001,
+				LLMReply: &llmreply.LLMReply{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "queued", Reasoning: "waiting for parent reply"}},
+			}},
+		},
 		LLMParseErrors: []string{"bad format"},
 	}
 
@@ -123,7 +135,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	want := []string{
 		"### Self Status",
 		"- state: `idle`",
-		"- summary: done with current step waiting",
+		"- summary: done with current step\\nwaiting",
 		"### Child Status",
 		"- task 3: state=`idle`; summary=queued",
 		"- task 9: state=`working`; summary=running child",
@@ -131,8 +143,8 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"- `d1` delta one",
 		"### Tool Results",
 		"- `r1` result line",
-		"### Reasoning Memory",
-		"- `m1` thought",
+		"### Reasoning Memories",
+		"03:00:00.001 You: waiting for parent reply",
 		"### Parse Errors",
 	}
 	for _, w := range want {

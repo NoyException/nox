@@ -7,16 +7,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/action/actionlog"
+	"github.com/nox/internal/nox/actionlog"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 	"github.com/nox/internal/nox/tool"
 	"go.uber.org/zap"
 )
 
-func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, act action.Action) error {
+func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, act llmreply.Action) error {
 	r.publishAction(actionlog.Summarize(time.Now(), tid, uint64(aid), act))
 
 	_, _ = r.emit(ctx, event.TypeActionPlanned, fmt.Sprintf("agent:%d", aid), &tid, &aid, struct {
@@ -25,14 +25,14 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 
 	zap.L().Info("handling action", zap.String("kind", string(act.Kind())), zap.Uint64("task_id", uint64(tid)), zap.Uint64("agent_id", uint64(aid)))
 	switch a := act.(type) {
-	case action.LLMRequestAction:
+	case llmreply.LLMRequestAction:
 		return r.runLLMForAgentAction(ctx, aid, tid, a)
-	case action.StatusUpdateAction:
+	case llmreply.StatusUpdateAction:
 		if t, ok := r.store.Graph.Get(tid); ok {
 			if t.Parent != nil {
 				if parentAID, ok := r.store.AgentForTask(*t.Parent); ok && parentAID != 0 {
 					pl := event.StatusUpdatedPayload{
-						ChildStatus: map[string]event.Status{
+						ChildStatus: map[string]llmreply.Status{
 							fmt.Sprintf("%d", tid): {State: a.Status.State, Summary: strings.TrimSpace(a.Status.Summary)},
 						},
 					}
@@ -41,7 +41,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 			}
 		}
 		return nil
-	case action.FinishAction:
+	case llmreply.FinishAction:
 		t, ok := r.store.Graph.Get(tid)
 		if !ok {
 			return fmt.Errorf("unknown task %d", tid)
@@ -70,7 +70,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		}
 		r.mu.Unlock()
 		return nil
-	case action.ToolAction:
+	case llmreply.ToolAction:
 		req := a.Request
 		if req.Name == "" {
 			payload := event.ToolFailedPayload{RequestID: req.ID, Tool: req.Name, Reason: "missing tool name"}
@@ -144,7 +144,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		go r.execTool(context.Background(), tid, aid, toolRequest{RequestID: reqID, Name: req.Name, Input: req.Input, Timeout: timeout})
 		return nil
 
-	case action.SpawnAction:
+	case llmreply.SpawnAction:
 		// Request spawn of a new agent for a child task.
 		child := task.TaskID(a.TaskID)
 		if child == 0 {
@@ -152,7 +152,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		}
 		_, _ = r.SpawnAgent(ctx, child)
 		return nil
-	case action.PatchAction:
+	case llmreply.PatchAction:
 		target := task.TaskID(a.TaskID)
 		if target == 0 {
 			return nil
@@ -167,7 +167,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		_ = r.PatchTask(ctx, target, p)
 		return nil
 
-	case action.SayAction:
+	case llmreply.SayAction:
 		// SAY is parent/supervisor -> child agent.
 		// Protocol is task-id based so it can flow through the same control plane as the TUI.
 		msg := strings.TrimSpace(a.Message)

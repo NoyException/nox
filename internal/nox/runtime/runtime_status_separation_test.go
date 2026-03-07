@@ -4,8 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -36,8 +35,8 @@ func TestRuntime_StatusUpdateAction_DoesNotMutateTaskStateOrSummary(t *testing.T
 	beforeSummary := before.Summary
 	beforeStatus := before.Status
 
-	if err := rt.handleAction(ctx, aid, tid, action.StatusUpdateAction{
-		Status:  event.Status{State: event.StatusStateRequestParentDecision, Summary: "agent is waiting for parent"},
+	if err := rt.handleAction(ctx, aid, tid, llmreply.StatusUpdateAction{
+		Status:  llmreply.Status{State: llmreply.StateRequestDecision, Summary: "agent is waiting for parent"},
 		Blocked: true,
 	}); err != nil {
 		t.Fatal(err)

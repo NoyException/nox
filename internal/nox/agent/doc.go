@@ -2,7 +2,7 @@
 //
 // Blocking contract:
 //   - Agents have three independent blocking sources:
-//     1. status blocking: triggered by LLM status `idle` or `request_parent_decision`
+//     1. status blocking: triggered by LLM status `idle` or `request_decision`
 //     2. approval blocking: triggered when planned actions require direct user approval
 //     3. in-flight LLM blocking: triggered when an LLM request has been issued and no response has arrived yet
 //   - Effective blocking is `statusBlocked || approvalBlocked || llmInFlight`.

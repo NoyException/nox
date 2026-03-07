@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -15,8 +15,8 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	got := make(chan llmreply.Action, 8)
+	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
 	graphReady := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning}}}
 	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: graphReady})}
@@ -24,7 +24,7 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 
 	select {
 	case act := <-got:
-		if _, ok := act.(action.LLMRequestAction); !ok {
+		if _, ok := act.(llmreply.LLMRequestAction); !ok {
 			t.Fatalf("expected initial LLMRequestAction, got %T", act)
 		}
 	case <-time.After(800 * time.Millisecond):
@@ -46,8 +46,8 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	got := make(chan llmreply.Action, 8)
+	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
 	graphReady := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning}}}
 	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: graphReady})}
@@ -65,7 +65,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 		t.Fatalf("expected non-LLM events not to clear llmInFlight blocking, got blocked=%v llmInFlight=%v", a.blocked, a.llmInFlight)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-1", Text: "<status_summary>\nstate: working\nsummary: resumed after llm response\n</status_summary>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-1", Text: "<status>\nstate: working\nsummary: resumed after llm response\nreasoning: the response removed the temporary uncertainty, so execution can continue immediately with the next planned step\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if !a.llmInFlight && !a.blocked {
@@ -81,8 +81,8 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	got := make(chan llmreply.Action, 8)
+	go a.Run(ctx, func(act llmreply.Action) { got <- act })
 
 	graphReady := task.Graph{Tasks: map[task.TaskID]*task.Task{1: {ID: 1, Status: task.StatusRunning}}}
 	a.Mailbox() <- event.Event{Type: event.TypeTaskSnapshot, Payload: event.MustMarshalPayload(event.TaskSnapshotPayload{Graph: graphReady})}
@@ -93,7 +93,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 		t.Fatal("expected initial LLMRequestAction")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-2", Text: "<status_summary>\nstate: request_parent_decision\nsummary: need parent choice\n</status_summary>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-2", Text: "<status>\nstate: request_decision\nsummary: need parent choice\nreasoning: the next step depends on a parent decision between multiple valid paths, so the agent should block after the response\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.statusBlocked && a.blocked {

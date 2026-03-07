@@ -11,14 +11,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/action/actionlog"
+	"github.com/nox/internal/nox/actionlog"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llm/chatgpt"
 	"github.com/nox/internal/nox/llm/deepseek"
 	llmmock "github.com/nox/internal/nox/llm/mock"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/store"
 	"github.com/nox/internal/nox/task"
 	"github.com/nox/internal/nox/tool"
@@ -131,19 +131,22 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 
 	llmReg := llm.NewRegistry()
 	_ = llmReg.Register(llmmock.New([]string{
-		"<status_summary>\nstate: request_parent_decision\nsummary: mock response waiting for supervisor guidance\n</status_summary>\n" +
+		"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nreasoning: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
 			"<log_cleanup>none</log_cleanup>\n" +
+			"```patch\n" +
+			"{\"task_id\": 2, \"patch\": {\"summary\": \"生成1.md文件，随机写入石头剪刀布选项\", \"acceptance\": \"文件1.md存在且包含石头、剪刀或布之一\", \"priority\": \"normal\", \"deps\": []}}\n" +
+			"```\n" +
 			"```tool\n" +
 			"{\"name\":\"filesystem\",\"input\":{\"method\":\"list\",\"path\":\"!@#$\"}}\n" +
 			"```",
-		"<status_summary>\nstate: working\nsummary: mock response 2\n</status_summary>\n" +
+		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<log_cleanup>none</log_cleanup>\n" +
 			"```tool\n" +
 			"{\"input\":{\"shell\":\"powershell.exe\"},\"name\":\"terminal\"}\n" +
 			"```",
-		"<status_summary>\nstate: working\nsummary: mock response 2\n</status_summary>\n" +
+		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
 			"<log_cleanup>none</log_cleanup>\n" +
 			"```tool\n" +
@@ -482,7 +485,7 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 	// Immediately push a snapshot so the agent can build prompts right away.
 	r.pushTaskSnapshotToAgent(aid)
 
-	go a.Run(ctxA, func(act action.Action) {
+	go a.Run(ctxA, func(act llmreply.Action) {
 		_ = r.handleAction(context.Background(), aid, tid, act)
 	})
 

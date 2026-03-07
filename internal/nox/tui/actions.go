@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nox/internal/nox/action/actionlog"
+	"github.com/nox/internal/nox/actionlog"
 	"github.com/nox/internal/nox/task"
 )
 
