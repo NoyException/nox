@@ -203,22 +203,6 @@ func EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			reason = "llm failed"
 		}
 		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
-	case event.TypeToolError:
-		// ToolError doesn't have a dedicated payload type in model.go, but ToolFailed does.
-		// We'll show a generic line to avoid brittle decoding.
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: "tool error"}}
-	case event.TypeToolFailed:
-		var p event.ToolFailedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		reason := strings.TrimSpace(p.Reason)
-		if reason == "" {
-			reason = "tool failed"
-		}
-		tool := strings.TrimSpace(p.Tool)
-		if tool != "" {
-			reason = tool + ": " + reason
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
 	case event.TypePermissionDenied:
 		var p event.PermissionDeniedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
@@ -233,6 +217,18 @@ func EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		reason := strings.TrimSpace(p.Reason)
 		if reason == "" {
 			reason = "patch rejected"
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+	case event.TypeActionFailed:
+		var p event.ActionFailedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		reason := strings.TrimSpace(p.Reason)
+		if reason == "" {
+			reason = "action failed"
+		}
+		name := strings.TrimSpace(p.Name)
+		if name != "" {
+			reason = name + ": " + reason
 		}
 		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
 	default:

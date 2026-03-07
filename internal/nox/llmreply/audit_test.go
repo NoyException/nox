@@ -6,7 +6,7 @@ import (
 )
 
 func TestMarshalAudit_FinishAction(t *testing.T) {
-	b, err := MarshalAudit(FinishAction{Reason: "ok"})
+	b, err := MarshalAudit(Action{Kind: KindFinish, Finish: &FinishPayload{Reason: "ok"}})
 	if err != nil {
 		t.Fatalf("MarshalAudit: %v", err)
 	}
@@ -17,13 +17,14 @@ func TestMarshalAudit_FinishAction(t *testing.T) {
 	if m["kind"] != string(KindFinish) {
 		t.Fatalf("expected kind %q, got %v", KindFinish, m["kind"])
 	}
-	if m["reason"] != "ok" {
-		t.Fatalf("expected reason ok")
+	finish, ok := m["finish"].(map[string]any)
+	if !ok || finish["reason"] != "ok" {
+		t.Fatalf("expected finish.reason ok, got %#v", m["finish"])
 	}
 }
 
 func TestMarshalAudit_ToolAction(t *testing.T) {
-	b, err := MarshalAudit(ToolAction{Request: ToolRequest{Name: "echo", Input: map[string]any{"x": 1}}})
+	b, err := MarshalAudit(Action{Kind: KindTool, Tool: &ToolPayload{Name: "echo", Input: map[string]any{"x": 1}}})
 	if err != nil {
 		t.Fatalf("MarshalAudit: %v", err)
 	}

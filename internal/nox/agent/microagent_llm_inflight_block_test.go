@@ -24,11 +24,11 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 
 	select {
 	case act := <-got:
-		if _, ok := act.(llmreply.LLMRequestAction); !ok {
-			t.Fatalf("expected initial LLMRequestAction, got %T", act)
+		if act.Kind != llmreply.KindLLM || act.LLM == nil {
+			t.Fatalf("expected initial LLM action, got %#v", act)
 		}
 	case <-time.After(800 * time.Millisecond):
-		t.Fatal("expected initial LLMRequestAction")
+		t.Fatal("expected initial LLM action")
 	}
 
 	deadline := time.Now().Add(300 * time.Millisecond)
@@ -55,7 +55,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	select {
 	case <-got:
 	case <-time.After(800 * time.Millisecond):
-		t.Fatal("expected initial LLMRequestAction")
+		t.Fatal("expected initial LLM action")
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
@@ -90,7 +90,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	select {
 	case <-got:
 	case <-time.After(800 * time.Millisecond):
-		t.Fatal("expected initial LLMRequestAction")
+		t.Fatal("expected initial LLM action")
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-2", Text: "<status>\nstate: request_decision\nsummary: need parent choice\nreasoning: the next step depends on a parent decision between multiple valid paths, so the agent should block after the response\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}

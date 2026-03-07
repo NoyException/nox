@@ -11,15 +11,15 @@ import (
 
 func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusReady, Summary: "root"})
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusPending, Summary: "root"})
 	_ = g.Add(&task.Task{ID: 2, Status: task.StatusRunning, Summary: "child", Parent: ptrTaskID(1)})
-	_ = g.Add(&task.Task{ID: 3, Status: task.StatusReady, Summary: "grandchild", Parent: ptrTaskID(2)})
+	_ = g.Add(&task.Task{ID: 3, Status: task.StatusPending, Summary: "grandchild", Parent: ptrTaskID(2)})
 
 	lc := LocalContext{
-		SelfStatus:  llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
-		ToolDeltas:  []string{"d1 recent delta"},
-		ToolResults: []string{"r1 filesystem.list . -> 3 entries: cmd/, go.mod, internal/", "r2 echo"},
-		ChildStatus: map[string]llmreply.Status{"3": {State: llmreply.StateIdle, Summary: "waiting"}},
+		SelfStatus:    llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
+		ActionDeltas:  []string{"d1 recent delta"},
+		ActionResults: []string{"r1 filesystem.list . -> 3 entries: cmd/, go.mod, internal/", "r2 echo"},
+		ChildStatus:   map[string]llmreply.Status{"3": {State: llmreply.StateIdle, Summary: "waiting"}},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{{
 				Kind:     llmreply.ReasoningMemEntryKindUser,
@@ -47,22 +47,16 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	if !strings.Contains(s, "square brackets contain the task id") || !strings.Contains(s, "parentheses contain the task status") {
 		t.Fatalf("system prompt should explain tree notation")
 	}
-	if !strings.Contains(s, "decompose it into child tasks") || !strings.Contains(s, "assign agents to suitable child tasks") || !strings.Contains(s, "supervise child execution") {
-		t.Fatalf("system prompt should explain decomposition, assignment, and supervision responsibilities")
-	}
-	if !strings.Contains(s, "You can only spawn agent when a child task status is ready to make it advance.") {
-		t.Fatalf("system prompt should explain spawn guidance for ready child tasks")
-	}
 	if !strings.Contains(s, "[2]") {
 		t.Fatalf("system prompt should mention focused task")
 	}
 	if !strings.Contains(s, "[3]") {
 		t.Fatalf("system prompt should expose direct child task ids")
 	}
-	if !strings.Contains(s, "[?] (ready) root") {
+	if !strings.Contains(s, "[?] (pending) root") {
 		t.Fatalf("system prompt should mask unrelated task ids")
 	}
-	if !strings.Contains(s, "### Self Status") || !strings.Contains(s, "### Tool Results") || !strings.Contains(s, "### Child Status") {
+	if !strings.Contains(s, "### Self Status") || !strings.Contains(s, "### Action Results") || !strings.Contains(s, "### Child Status") {
 		t.Fatalf("system prompt should render LocalContext as markdown sections")
 	}
 	if !strings.Contains(s, "<status>") || !strings.Contains(s, "reasoning:") || strings.Contains(s, "<status_summary>") {
@@ -84,22 +78,25 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	if !strings.Contains(s, "```finish") {
 		t.Fatalf("system prompt should include finish JSON protocol code blocks")
 	}
+	if !strings.Contains(s, "```add_child") {
+		t.Fatalf("system prompt should include add_child JSON protocol code blocks")
+	}
 }
 
 func TestRenderTaskTree_MasksNonFocusAndNonChildIDs(t *testing.T) {
 	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusReady, Summary: "root", Children: []task.TaskID{2, 4}})
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusPending, Summary: "root", Children: []task.TaskID{2, 4}})
 	_ = g.Add(&task.Task{ID: 2, Status: task.StatusRunning, Summary: "focus", Parent: ptrTaskID(1), Children: []task.TaskID{3}})
-	_ = g.Add(&task.Task{ID: 3, Status: task.StatusReady, Summary: "child ready", Parent: ptrTaskID(2)})
-	_ = g.Add(&task.Task{ID: 4, Status: task.StatusBlocked, Summary: "sibling", Parent: ptrTaskID(1)})
+	_ = g.Add(&task.Task{ID: 3, Status: task.StatusPending, Summary: "child pending", Parent: ptrTaskID(2)})
+	_ = g.Add(&task.Task{ID: 4, Status: task.StatusAborted, Summary: "sibling", Parent: ptrTaskID(1)})
 	_ = g.Add(&task.Task{ID: 5, Status: task.StatusPending, Summary: "other root"})
 
 	rendered := RenderTaskTree(g, 2)
 	want := []string{
-		"- [?] (ready) root",
+		"- [?] (pending) root",
 		"- [2] **FOCUS** (running) focus",
-		"- [3] (ready) child ready",
-		"- [?] (blocked) sibling",
+		"- [3] (pending) child pending",
+		"- [?] (aborted) sibling",
 		"- [?] (pending) other root",
 	}
 	for _, w := range want {
@@ -119,8 +116,8 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 			"9": {State: llmreply.StateWorking, Summary: "running child"},
 			"3": {State: llmreply.StateIdle, Summary: "queued"},
 		},
-		ToolDeltas:  []string{"d1 delta one", ""},
-		ToolResults: []string{"r1 result line"},
+		ActionDeltas:  []string{"d1 delta one", ""},
+		ActionResults: []string{"r1 result line"},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{{
 				Kind:     llmreply.ReasoningMemEntryKindAgent,
@@ -139,13 +136,13 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"### Child Status",
 		"- task 3: state=`idle`; summary=queued",
 		"- task 9: state=`working`; summary=running child",
-		"### Tool Deltas",
+		"### Action Deltas",
 		"- `d1` delta one",
-		"### Tool Results",
+		"### Action Results",
 		"- `r1` result line",
 		"### Reasoning Memories",
 		"03:00:00.001 You: waiting for parent reply",
-		"### Parse Errors",
+		"### Parse Errors of Your Last Output",
 	}
 	for _, w := range want {
 		if !strings.Contains(rendered, w) {

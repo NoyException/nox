@@ -112,7 +112,7 @@ func TestRuntime_MUST3_ToolAction_IsNonBlocking(t *testing.T) {
 	_, _ = rt.SpawnAgent(ctx, t2)
 
 	start := time.Now()
-	_ = rt.handleAction(ctx, a1, t1, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "sleep", Input: map[string]any{"ms": float64(1500)}}})
+	_ = rt.handleAction(ctx, a1, t1, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "sleep", Input: map[string]any{"ms": float64(1500)}}})
 	elapsed := time.Since(start)
 	if elapsed > 200*time.Millisecond {
 		t.Fatalf("expected ToolAction dispatch to be non-blocking, took %s", elapsed)
@@ -142,11 +142,11 @@ func TestRuntime_MUST4_PermissionQueue_BlockThenGrantUnblocksAndResumesTool(t *t
 	}
 
 	// Trigger permission denied via a network-requiring ToolAction (network denied by default in CreateTask).
-	_ = rt.handleAction(ctx, aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "remote_fetch", Input: map[string]any{"url": "https://example.test"}}})
+	_ = rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "remote_fetch", Input: map[string]any{"url": "https://example.test"}}})
 
 	st, _ := rt.store.Graph.Get(tid)
-	if st.Status != task.StatusBlocked {
-		t.Fatalf("expected blocked after permission denied, got %s", st.Status)
+	if st.Status != task.StatusAborted {
+		t.Fatalf("expected aborted after permission denied, got %s", st.Status)
 	}
 
 	// Grant permission: allow network (MVP uses this as the gate).
@@ -158,16 +158,16 @@ func TestRuntime_MUST4_PermissionQueue_BlockThenGrantUnblocksAndResumesTool(t *t
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusBlocked {
+		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusAborted {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// After grant + unblock, status should be pending/ready/running depending on deps/agent.
+	// After grant + unblock, status should be running again.
 	st2, _ := rt.store.Graph.Get(tid)
-	if st2.Status == task.StatusBlocked {
-		t.Fatalf("expected unblocked after grant")
+	if st2.Status == task.StatusAborted {
+		t.Fatalf("expected resumed state after grant")
 	}
 
 	_ = rt.Close() // release file lock on Windows
@@ -210,31 +210,31 @@ func TestRuntime_DangerousTerminalInputRequiresDirectUserApproval(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.handleAction(ctx, aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "terminal", Input: map[string]any{}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "terminal", Input: map[string]any{}}}); err != nil {
 		t.Fatalf("terminal create action: %v", err)
 	}
 	time.Sleep(150 * time.Millisecond)
 
-	if err := rt.handleAction(ctx, aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "terminal_input", Input: map[string]any{"pid": float64(1234), "text": "dir"}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "terminal_input", Input: map[string]any{"pid": float64(1234), "text": "dir"}}}); err != nil {
 		t.Fatalf("terminal_input action: %v", err)
 	}
 	st, _ := rt.store.Graph.Get(tid)
-	if st.Status != task.StatusBlocked {
-		t.Fatalf("expected blocked waiting for user approval, got %s", st.Status)
+	if st.Status != task.StatusAborted {
+		t.Fatalf("expected aborted waiting for user approval, got %s", st.Status)
 	}
 	if err := rt.ApproveUserTool(ctx, tid, "ALL", "approved by user"); err != nil {
 		t.Fatalf("ApproveUserTool: %v", err)
 	}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusBlocked {
+		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusAborted {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	st2, _ := rt.store.Graph.Get(tid)
-	if st2.Status == task.StatusBlocked {
-		t.Fatalf("expected unblocked after direct user approval")
+	if st2.Status == task.StatusAborted {
+		t.Fatalf("expected resumed state after direct user approval")
 	}
 	_ = rt.Close()
 	nevts, err := event.ReadFile(logPath)
@@ -275,7 +275,7 @@ func TestRuntime_DangerousTerminalInputRejectCarriesReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.handleAction(ctx, aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "terminal_input", Input: map[string]any{"pid": float64(999), "text": "Remove-Item * -Recurse"}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "terminal_input", Input: map[string]any{"pid": float64(999), "text": "Remove-Item * -Recurse"}}}); err != nil {
 		t.Fatalf("terminal_input action: %v", err)
 	}
 	if err := rt.RejectUserTool(ctx, tid, "ALL", "command is too risky"); err != nil {
@@ -283,14 +283,14 @@ func TestRuntime_DangerousTerminalInputRejectCarriesReason(t *testing.T) {
 	}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusBlocked {
+		if tt, _ := rt.store.Graph.Get(tid); tt.Status != task.StatusAborted {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	st2, _ := rt.store.Graph.Get(tid)
-	if st2.Status == task.StatusBlocked {
-		t.Fatalf("expected unblocked after direct user rejection")
+	if st2.Status == task.StatusAborted {
+		t.Fatalf("expected resumed state after direct user rejection")
 	}
 	_ = rt.Close()
 	evts, err := event.ReadFile(logPath)
@@ -321,7 +321,7 @@ func TestRuntime_DangerousTerminalInputRejectCarriesReason(t *testing.T) {
 	}
 }
 
-func TestRuntime_ToolSideFailedResultStoredInLocalContextToolResults(t *testing.T) {
+func TestRuntime_ToolSideFailedResultStoredInLocalContextActionLogs(t *testing.T) {
 	ctx := context.Background()
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
 	rt, err := New(logPath)
@@ -342,7 +342,7 @@ func TestRuntime_ToolSideFailedResultStoredInLocalContextToolResults(t *testing.
 		t.Fatal(err)
 	}
 
-	if err := rt.handleAction(ctx, aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "fail_with_result", Input: map[string]any{}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "fail_with_result", Input: map[string]any{}}}); err != nil {
 		t.Fatalf("fail_with_result action: %v", err)
 	}
 
@@ -355,23 +355,23 @@ func TestRuntime_ToolSideFailedResultStoredInLocalContextToolResults(t *testing.
 			if a, ok := agentObj.(*agent.Agent); ok {
 				snap := a.LocalContextSnapshot()
 				foundResult := false
-				for _, line := range snap.ToolResults {
-					if strings.Contains(line, "fail_with_result failed") && strings.Contains(line, "synthetic tool-side failure") {
+				for _, line := range snap.ActionResults {
+					if strings.Contains(line, "synthetic tool-side failure") {
 						foundResult = true
 						break
 					}
 				}
-				foundDelta := false
-				for _, line := range snap.ToolDeltas {
+				foundError := false
+				for _, line := range snap.ActionErrors {
 					if strings.Contains(line, "synthetic tool-side failure") {
-						foundDelta = true
+						foundError = true
 						break
 					}
 				}
-				if foundDelta {
-					t.Fatalf("expected tool-side failure text in ToolResults, not ToolDeltas; got %#v", snap.ToolDeltas)
-				}
 				if foundResult {
+					t.Fatalf("expected tool-side failure result payload to stay in ActionErrors, got results=%#v", snap.ActionResults)
+				}
+				if foundError {
 					return
 				}
 			}
@@ -384,7 +384,7 @@ func TestRuntime_ToolSideFailedResultStoredInLocalContextToolResults(t *testing.
 	rt.mu.Unlock()
 	if a, ok := agentObj.(*agent.Agent); ok {
 		snap := a.LocalContextSnapshot()
-		t.Fatalf("expected tool-side failure in ToolResults, got results=%#v deltas=%#v", snap.ToolResults, snap.ToolDeltas)
+		t.Fatalf("expected tool-side failure in ActionErrors, got results=%#v errors=%#v deltas=%#v", snap.ActionResults, snap.ActionErrors, snap.ActionDeltas)
 	}
 	t.Fatalf("agent %d not found", aid)
 }

@@ -17,7 +17,7 @@ func TestApply_PatchApplied_UpdatesTask(t *testing.T) {
 
 	if err := s.Apply(mk(1, event.TypeTaskCreated, 1, struct {
 		Task task.Task `json:"task"`
-	}{Task: task.Task{ID: 1, Status: task.StatusReady, Summary: "old"}})); err != nil {
+	}{Task: task.Task{ID: 1, Status: task.StatusPending, Summary: "old"}})); err != nil {
 		t.Fatal(err)
 	}
 

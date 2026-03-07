@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -25,7 +26,7 @@ func (noopController) CheckTask(_ context.Context, _ task.TaskID) error { return
 
 func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 	proj := NewProjection(10, 10)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusBlocked})
+	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusAborted})
 	app := NewApp(noopController{}, proj)
 
 	app.refreshLeft()
@@ -34,7 +35,7 @@ func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 	if main == "" {
 		t.Fatal("expected task main text")
 	}
-	if !strings.Contains(main, "1 (blocked) root") {
+	if !strings.Contains(main, "1 (aborted) root") {
 		t.Fatalf("main text = %q, want inline status", main)
 	}
 	if secondary != "" {
@@ -60,7 +61,7 @@ func TestProjection_SnapshotTasksTreeLines_UsesTreeStyleBranches(t *testing.T) {
 	proj := NewProjection(10, 10)
 	rootID := task.TaskID(1)
 	_ = proj.graph.Add(&task.Task{ID: rootID, Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{2, 3}})
-	_ = proj.graph.Add(&task.Task{ID: 2, Parent: &rootID, Summary: "child-a", Status: task.StatusReady})
+	_ = proj.graph.Add(&task.Task{ID: 2, Parent: &rootID, Summary: "child-a", Status: task.StatusPending})
 	_ = proj.graph.Add(&task.Task{ID: 3, Parent: &rootID, Summary: "child-b", Status: task.StatusPending, Children: []task.TaskID{4}})
 	childBID := task.TaskID(3)
 	_ = proj.graph.Add(&task.Task{ID: 4, Parent: &childBID, Summary: "grandchild", Status: task.StatusFinished})
@@ -68,9 +69,36 @@ func TestProjection_SnapshotTasksTreeLines_UsesTreeStyleBranches(t *testing.T) {
 	lines := proj.SnapshotTasksTreeLines()
 	want := []string{
 		"1 (running) root",
-		"├── 2 (ready) child-a",
+		"├── 2 (pending) child-a",
 		"└── 3 (pending) child-b",
 		"    └── 4 (finished) grandchild",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("len(lines)=%d want %d; lines=%v", len(lines), len(want), lines)
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Fatalf("lines[%d]=%q want %q (all=%v)", i, lines[i], want[i], lines)
+		}
+	}
+}
+
+func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *testing.T) {
+	proj := NewProjection(10, 10)
+	rootID := uint64(1)
+	childID := uint64(2)
+	_ = proj.graph.Add(&task.Task{ID: task.TaskID(rootID), Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{task.TaskID(childID)}})
+	_ = proj.graph.Add(&task.Task{ID: task.TaskID(childID), Parent: uint64TaskIDPtr(rootID), Summary: "child", Status: task.StatusRunning})
+
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{ChildStatus: map[string]llmreply.Status{
+		"1": {State: llmreply.StateIdle, Summary: "waiting"},
+		"2": {State: llmreply.StateRequestDecision, Summary: "needs approval"},
+	}})})
+
+	lines := proj.SnapshotTasksTreeLines()
+	want := []string{
+		"1 (idle) root",
+		"└── 2 (request decision) child",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("len(lines)=%d want %d; lines=%v", len(lines), len(want), lines)
@@ -242,3 +270,7 @@ func TestApp_RenderPendingApprovalsAdjustsTemporaryPanelHeight(t *testing.T) {
 }
 
 func uint64Ptr(v uint64) *uint64 { return &v }
+func uint64TaskIDPtr(id uint64) *task.TaskID {
+	tid := task.TaskID(id)
+	return &tid
+}

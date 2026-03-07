@@ -24,39 +24,71 @@ type Source interface {
 
 func Summarize(ts time.Time, tid task.TaskID, aid uint64, act llmreply.Action) Entry {
 	entry := Entry{TS: ts, TaskID: tid, AgentID: aid}
-	if act == nil {
-		entry.Kind = llmreply.ActionKind("unknown")
+	if act.Kind == "" {
+		entry.Kind = "unknown"
 		entry.Text = "nil action"
 		return entry
 	}
-	entry.Kind = act.Kind()
+	entry.Kind = act.Kind
 
-	switch a := act.(type) {
-	case llmreply.ToolAction:
-		entry.Text = summarizeToolRequest(a.Request)
-	case llmreply.PatchAction:
-		entry.Text = summarizePatchAction(tid, a)
-	case llmreply.SayAction:
-		entry.Text = summarizeSayAction(a)
-	case llmreply.FinishAction:
-		entry.Text = summarizeReason("finish", a.Reason)
-	case llmreply.SpawnAction:
-		entry.Text = fmt.Sprintf("spawn task %d", a.TaskID)
-	case llmreply.LLMRequestAction:
-		entry.Text = summarizeLLMAction(a)
-	case llmreply.StatusUpdateAction:
-		entry.Text = summarizeStatusAction(a)
-	case llmreply.StopAction:
-		entry.Text = summarizeReason("stop", a.Reason)
-	case llmreply.KillAction:
-		entry.Text = summarizeReason("kill", a.Reason)
-	default:
-		entry.Text = strings.TrimSpace(string(act.Kind()))
+	switch act.Kind {
+	case llmreply.KindTool:
+		if act.Tool != nil {
+			entry.Text = summarizeToolRequest(*act.Tool)
+			break
+		}
+	case llmreply.KindPatch:
+		if act.Patch != nil {
+			entry.Text = summarizePatchAction(tid, *act.Patch)
+			break
+		}
+	case llmreply.KindSay:
+		if act.Say != nil {
+			entry.Text = summarizeSayAction(*act.Say)
+			break
+		}
+	case llmreply.KindFinish:
+		if act.Finish != nil {
+			entry.Text = summarizeReason("finish", act.Finish.Reason)
+			break
+		}
+	case llmreply.KindSpawn:
+		if act.Spawn != nil {
+			entry.Text = fmt.Sprintf("spawn task %d", act.Spawn.TaskID)
+			break
+		}
+	case llmreply.KindLLM:
+		if act.LLM != nil {
+			entry.Text = summarizeLLMAction(*act.LLM)
+			break
+		}
+	case llmreply.KindStatus:
+		if act.Status != nil {
+			entry.Text = summarizeStatusAction(*act.Status)
+			break
+		}
+	case llmreply.KindStop:
+		if act.Stop != nil {
+			entry.Text = summarizeReason(fmt.Sprintf("stop %d", act.Stop.TargetTaskID), act.Stop.Reason)
+			break
+		}
+	case llmreply.KindKill:
+		if act.Kill != nil {
+			entry.Text = summarizeReason(fmt.Sprintf("kill %d", act.Stop.TargetTaskID), act.Kill.Reason)
+			break
+		}
+	}
+	if strings.TrimSpace(entry.Text) == "" {
+		if raw := strings.TrimSpace(act.RawText); raw != "" {
+			entry.Text = truncateSummary(raw, 72)
+		} else {
+			entry.Text = strings.TrimSpace(string(act.Kind))
+		}
 	}
 	return entry
 }
 
-func summarizeToolRequest(req llmreply.ToolRequest) string {
+func summarizeToolRequest(req llmreply.ToolPayload) string {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = "<unknown>"
@@ -74,7 +106,7 @@ func summarizeToolRequest(req llmreply.ToolRequest) string {
 	return strings.Join(parts, " ")
 }
 
-func summarizePatchAction(current task.TaskID, a llmreply.PatchAction) string {
+func summarizePatchAction(current task.TaskID, a llmreply.PatchPayload) string {
 	target := a.TaskID
 	if target == 0 {
 		target = uint64(current)
@@ -86,7 +118,7 @@ func summarizePatchAction(current task.TaskID, a llmreply.PatchAction) string {
 	return fmt.Sprintf("patch task %d [%s]", target, strings.Join(keys, ", "))
 }
 
-func summarizeSayAction(a llmreply.SayAction) string {
+func summarizeSayAction(a llmreply.SayPayload) string {
 	msg := strings.TrimSpace(a.Message)
 	if a.TargetTaskID != 0 {
 		if msg == "" {
@@ -100,7 +132,7 @@ func summarizeSayAction(a llmreply.SayAction) string {
 	return "say: " + truncateSummary(msg, 72)
 }
 
-func summarizeLLMAction(a llmreply.LLMRequestAction) string {
+func summarizeLLMAction(a llmreply.LLMPayload) string {
 	parts := []string{"request"}
 	if s := strings.TrimSpace(a.Provider); s != "" {
 		parts = append(parts, s)
@@ -114,7 +146,7 @@ func summarizeLLMAction(a llmreply.LLMRequestAction) string {
 	return strings.Join(parts, " ")
 }
 
-func summarizeStatusAction(a llmreply.StatusUpdateAction) string {
+func summarizeStatusAction(a llmreply.StatusUpdatePayload) string {
 	parts := []string{string(a.Status.State)}
 	if s := strings.TrimSpace(a.Status.Summary); s != "" {
 		parts = append(parts, truncateSummary(s, 72))

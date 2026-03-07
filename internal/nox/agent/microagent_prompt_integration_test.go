@@ -31,10 +31,8 @@ func TestAgent_SayAndSnapshot_DoNotCrash(t *testing.T) {
 	// After SAY + snapshot, agent-owned timer should trigger an action soon.
 	select {
 	case act := <-got:
-		switch act.(type) {
-		case llmreply.LLMRequestAction:
-		default:
-			t.Fatalf("unexpected action %T", act)
+		if act.Kind != llmreply.KindLLM || act.LLM == nil {
+			t.Fatalf("unexpected action %#v", act)
 		}
 	case <-time.After(750 * time.Millisecond):
 		t.Fatalf("timed out waiting for action")
@@ -103,8 +101,8 @@ func TestAgent_Wake_RequestsLLMAfterSnapshotAndSay(t *testing.T) {
 
 	select {
 	case act := <-got:
-		if _, ok := act.(llmreply.LLMRequestAction); !ok {
-			t.Fatalf("expected LLMRequestAction, got %T", act)
+		if act.Kind != llmreply.KindLLM || act.LLM == nil {
+			t.Fatalf("unexpected action %#v", act)
 		}
 	case <-time.After(750 * time.Millisecond):
 		t.Fatalf("timed out waiting for action")

@@ -10,7 +10,7 @@ type LocalLogKind string
 const (
 	LocalLogKindToolDelta  LocalLogKind = "d"
 	LocalLogKindToolResult LocalLogKind = "r"
-	LocalLogKindReasoning  LocalLogKind = "m"
+	LocalLogKindToolError  LocalLogKind = "e"
 )
 
 func oneLine(s string) string {
@@ -48,7 +48,7 @@ func ParseNumberedLog(s string) (kind LocalLogKind, id int, body string, ok bool
 		return "", 0, "", false
 	}
 	prefix := s[0]
-	if prefix != 'd' && prefix != 'r' && prefix != 'm' {
+	if prefix != 'd' && prefix != 'r' && prefix != 'e' && prefix != 'm' {
 		return "", 0, "", false
 	}
 	space := strings.IndexByte(s, ' ')

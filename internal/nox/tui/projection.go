@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -29,7 +30,8 @@ type PendingApproval struct {
 type Projection struct {
 	mu sync.RWMutex
 
-	graph *task.Graph
+	graph             *task.Graph
+	agentStatusByTask map[task.TaskID]llmreply.Status
 
 	// ring buffers
 	events []event.Event
@@ -51,6 +53,7 @@ func NewProjection(maxEvents, _ int) *Projection {
 	}
 	return &Projection{
 		graph:                task.NewGraph(),
+		agentStatusByTask:    map[task.TaskID]llmreply.Status{},
 		maxEvents:            maxEvents,
 		pendingUserApprovals: map[string]PendingApproval{},
 	}
@@ -110,6 +113,9 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		t.Status = task.Status(pl.To)
+		if t.Status != task.StatusRunning {
+			delete(p.agentStatusByTask, t.ID)
+		}
 
 	case event.TypeTaskBlocked:
 		if evt.TaskID == nil {
@@ -119,7 +125,8 @@ func (p *Projection) Apply(evt event.Event) {
 		if !ok {
 			return
 		}
-		t.Status = task.StatusBlocked
+		t.Status = task.StatusAborted
+		delete(p.agentStatusByTask, t.ID)
 
 	case event.TypeTaskUnblocked:
 		if evt.TaskID == nil {
@@ -130,6 +137,19 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		t.Status = task.StatusRunning
+
+	case event.TypeStatusUpdated:
+		var pl event.StatusUpdatedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		for tid, st := range pl.ChildStatus {
+			id64, err := strconv.ParseUint(strings.TrimSpace(tid), 10, 64)
+			if err != nil {
+				continue
+			}
+			p.agentStatusByTask[task.TaskID(id64)] = st
+		}
 
 	case event.TypePatchApplied:
 		if evt.TaskID == nil {
@@ -252,7 +272,15 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 	var out []string
 	seen := map[task.TaskID]bool{}
 	renderLabel := func(t *task.Task) string {
-		return fmt.Sprintf("%d (%s) %s", t.ID, t.Status, t.Summary)
+		labelStatus := string(t.Status)
+		if t.Status == task.StatusRunning {
+			if st, ok := p.agentStatusByTask[t.ID]; ok {
+				labelStatus = string(st.State)
+			} else {
+				labelStatus = "running without agent"
+			}
+		}
+		return fmt.Sprintf("%d (%s) %s", t.ID, labelStatus, t.Summary)
 	}
 	var walk func(id task.TaskID, prefix string, isLast bool, isRoot bool)
 	walk = func(id task.TaskID, prefix string, isLast bool, isRoot bool) {
@@ -391,20 +419,20 @@ func payloadMessageSnippet(evt event.Event) string {
 		var p event.PermissionRejectedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Tool + " " + p.Reason)
-	case event.TypeToolResult:
-		var p event.ToolResultPayload
+	case event.TypeActionResult:
+		var p event.ActionResultPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		return strings.TrimSpace(p.Tool + " " + p.Summary)
-	case event.TypeToolStart, event.TypeToolEnd:
-		var p event.ToolStartPayload
+		return strings.TrimSpace(p.Name + " " + p.Summary)
+	case event.TypeActionStart, event.TypeActionEnd:
+		var p event.ActionStartPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		if p.Tool != "" {
-			return p.Tool
+		if p.Name != "" {
+			return p.Name
 		}
-		var p2 event.ToolEndPayload
+		var p2 event.ActionEndPayload
 		_ = json.Unmarshal(evt.Payload, &p2)
-		if p2.Tool != "" {
-			return p2.Tool + " " + p2.Status
+		if p2.Name != "" {
+			return p2.Name + " " + p2.Status
 		}
 	}
 	return ""

@@ -93,7 +93,7 @@ func TestHandleAction_FilesystemListUsesConfiguredProjectRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.handleAction(context.Background(), aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 }
@@ -131,7 +131,7 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.handleAction(context.Background(), aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 	tsk, ok := rt.store.Graph.Get(tid)
@@ -160,7 +160,7 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.handleAction(context.Background(), aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -171,22 +171,22 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	var hasSummary, hasEnd bool
 	for _, e := range evts {
 		switch e.Type {
-		case event.TypeToolResult:
-			var p event.ToolResultPayload
+		case event.TypeActionResult:
+			var p event.ActionResultPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
-				t.Fatalf("unmarshal tool_result: %v", err)
+				t.Fatalf("unmarshal action_result: %v", err)
 			}
 			if strings.Contains(p.Summary, `filesystem.list "."`) {
 				hasSummary = true
 			}
-		case event.TypeToolEnd:
+		case event.TypeActionEnd:
 			hasEnd = true
 		}
 	}
 	if !hasSummary {
-		t.Fatal("expected tool_result event with filesystem summary")
+		t.Fatal("expected action_result event with filesystem summary")
 	}
 	if !hasEnd {
-		t.Fatal("expected tool_end event")
+		t.Fatal("expected action_end event")
 	}
 }

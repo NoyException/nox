@@ -35,15 +35,15 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 		for time.Now().Before(deadline) {
 			select {
 			case act := <-got:
-				if _, ok := act.(llmreply.LLMRequestAction); ok {
+				if act.Kind == llmreply.KindLLM && act.LLM != nil {
 					return act
 				}
 			default:
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
-		t.Fatal("expected LLMRequestAction")
-		return nil
+		t.Fatal("expected LLM action")
+		return llmreply.Action{}
 	}
 	drain := func(wait time.Duration) {
 		deadline := time.Now().Add(wait)

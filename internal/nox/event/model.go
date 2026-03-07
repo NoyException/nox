@@ -45,19 +45,16 @@ const (
 	// Agent-local capabilities / allowed actions updates.
 	TypeAgentActionSetUpdated = "agent_actionset_updated"
 
-	TypeAgentSpawned  = "agent_spawned"
-	TypeAgentExit     = "agent_exit"
-	TypeToolStart     = "tool_start"
-	TypeToolLogDelta  = "tool_log_delta"
-	TypeToolEnd       = "tool_end"
-	TypeToolError     = "tool_error"
-	TypeToolTimeout   = "tool_timeout"
-	TypeActionPlanned = "action_planned"
-
-	// Tool request/response (auditable, replay-friendly).
-	TypeToolRequested = "tool_requested"
-	TypeToolResult    = "tool_result"
-	TypeToolFailed    = "tool_failed"
+	TypeAgentSpawned    = "agent_spawned"
+	TypeAgentExit       = "agent_exit"
+	TypeActionStart     = "action_start"
+	TypeActionLogDelta  = "action_log_delta"
+	TypeActionEnd       = "action_end"
+	TypeActionTimeout   = "action_timeout"
+	TypeActionPlanned   = "action_planned"
+	TypeActionRequested = "action_requested"
+	TypeActionResult    = "action_result"
+	TypeActionFailed    = "action_failed"
 
 	// Control plane / consistency.
 	TypePatchRequested   = "patch_requested"
@@ -93,7 +90,7 @@ const (
 )
 
 type TaskCreatedPayload struct {
-	Task any `json:"task"`
+	TaskID uint64 `json:"task_id"`
 }
 
 type TaskStatusChangedPayload struct {
@@ -117,35 +114,67 @@ type AgentExitPayload struct {
 	Reason string `json:"reason"`
 }
 
-type ToolStartPayload struct {
-	Tool string `json:"tool"`
+type ActionStartPayload struct {
+	Kind      string `json:"kind,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Name      string `json:"name,omitempty"`
 }
 
-type ToolEndPayload struct {
-	Tool   string `json:"tool"`
-	Status string `json:"status"`
+type ActionEndPayload struct {
+	Kind      string `json:"kind,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Status    string `json:"status,omitempty"`
 }
 
-type ToolRequestedPayload struct {
-	RequestID string         `json:"request_id"`
-	Tool      string         `json:"tool"`
+type ActionLogDeltaPayload struct {
+	Kind      string `json:"kind,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Delta     string `json:"delta"`
+}
+
+type ActionRequestedPayload struct {
+	Kind      string         `json:"kind"`
+	RequestID string         `json:"request_id,omitempty"`
+	Name      string         `json:"name,omitempty"`
 	Input     map[string]any `json:"input,omitempty"`
 	TimeoutMS int64          `json:"timeout_ms,omitempty"`
+	RawText   string         `json:"raw_text,omitempty"`
+	Payload   any            `json:"payload,omitempty"`
 }
 
-type ToolResultPayload struct {
-	RequestID string         `json:"request_id"`
-	Tool      string         `json:"tool"`
-	OK        bool           `json:"ok"`
+type ActionResultPayload struct {
+	Kind      string         `json:"kind"`
+	RequestID string         `json:"request_id,omitempty"`
+	Name      string         `json:"name,omitempty"`
 	Output    map[string]any `json:"output,omitempty"`
 	Summary   string         `json:"summary,omitempty"`
+	RawText   string         `json:"raw_text,omitempty"`
+	Payload   any            `json:"payload,omitempty"`
 }
 
-type ToolFailedPayload struct {
-	RequestID string `json:"request_id"`
-	Tool      string `json:"tool"`
+type ActionFailedPayload struct {
+	Kind      string `json:"kind"`
+	RequestID string `json:"request_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Reason    string `json:"reason"`
+	RawText   string `json:"raw_text,omitempty"`
+}
+
+type ActionTimeoutPayload struct {
+	Kind      string `json:"kind,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Name      string `json:"name,omitempty"`
 	Reason    string `json:"reason"`
 }
+
+// Legacy tool payload aliases kept for compatibility.
+type ToolStartPayload = ActionStartPayload
+type ToolEndPayload = ActionEndPayload
+type ToolRequestedPayload = ActionRequestedPayload
+type ToolResultPayload = ActionResultPayload
+type ToolFailedPayload = ActionFailedPayload
 
 type PatchRequestedPayload struct {
 	Patch any `json:"patch"`

@@ -1,0 +1,127 @@
+package runtime
+
+import (
+	"context"
+	"testing"
+
+	"github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/task"
+)
+
+func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
+	ctx := context.Background()
+	rt, err := New("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateTask(ctx, "root", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	root, ok := rt.store.Graph.Get(rootID)
+	if !ok {
+		t.Fatalf("missing root task")
+	}
+	if !root.Splittable {
+		t.Fatalf("root task should default to splittable")
+	}
+
+	childID, err := rt.CreateChildTask(ctx, rootID, "child", nil, false)
+	if err != nil {
+		t.Fatalf("CreateChildTask: %v", err)
+	}
+	child, ok := rt.store.Graph.Get(childID)
+	if !ok {
+		t.Fatalf("missing child task")
+	}
+	if child.Splittable {
+		t.Fatalf("child task should default to non-splittable when requested false")
+	}
+	if child.Parent == nil || *child.Parent != rootID {
+		t.Fatalf("child parent = %#v", child.Parent)
+	}
+	if len(root.Children) != 1 || root.Children[0] != childID {
+		t.Fatalf("root children = %#v", root.Children)
+	}
+}
+
+func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
+	ctx := context.Background()
+	rt, err := New("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateTask(ctx, "root", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	depID, err := rt.CreateTask(ctx, "dep", nil)
+	if err != nil {
+		t.Fatalf("CreateTask dep: %v", err)
+	}
+	act := llmreply.Action{
+		Kind: llmreply.KindAddChild,
+		AddChild: &llmreply.AddChildPayload{
+			Summary:    "实现子任务",
+			Acceptance: "测试通过",
+			Priority:   string(task.P1),
+			Deps:       []uint64{uint64(depID)},
+			Notes:      []string{"拆分得到"},
+		},
+	}
+	if err := rt.handleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
+		t.Fatalf("handleAction: %v", err)
+	}
+	root, _ := rt.store.Graph.Get(rootID)
+	if len(root.Children) != 1 {
+		t.Fatalf("expected one child, got %#v", root.Children)
+	}
+	child, ok := rt.store.Graph.Get(root.Children[0])
+	if !ok {
+		t.Fatalf("child task missing")
+	}
+	if child.Parent == nil || *child.Parent != rootID {
+		t.Fatalf("child parent = %#v", child.Parent)
+	}
+	if child.Acceptance != "测试通过" {
+		t.Fatalf("acceptance = %q", child.Acceptance)
+	}
+	if child.Priority != task.P1 {
+		t.Fatalf("priority = %q", child.Priority)
+	}
+	if len(child.Deps) != 1 || child.Deps[0] != depID {
+		t.Fatalf("deps = %#v", child.Deps)
+	}
+	if len(child.Notes) != 1 || child.Notes[0] != "拆分得到" {
+		t.Fatalf("notes = %#v", child.Notes)
+	}
+	if child.Splittable {
+		t.Fatalf("new child should default to non-splittable")
+	}
+}
+
+func TestRuntime_CreateChildTask_RejectsNonSplittableParent(t *testing.T) {
+	ctx := context.Background()
+	rt, err := New("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateTask(ctx, "root", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	f := false
+	if err := rt.PatchTask(ctx, rootID, task.Patch{Splittable: &f}); err != nil {
+		t.Fatalf("PatchTask: %v", err)
+	}
+	if _, err := rt.CreateChildTask(ctx, rootID, "child", nil, false); err == nil {
+		t.Fatalf("expected non-splittable parent rejection")
+	}
+}

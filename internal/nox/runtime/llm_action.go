@@ -23,7 +23,12 @@ import (
 //   - Agent decides *when* to call LLM and emits action.LLMRequestAction.
 //   - Runtime renders messages (PromptSystem), executes the call, audits via events,
 //     and delivers event.TypeLLMResultReady back to the agent.
-func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, a llmreply.LLMRequestAction) error {
+func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, act llmreply.Action) error {
+	if act.Kind != llmreply.KindLLM || act.LLM == nil {
+		return fmt.Errorf("action is not an llm request")
+	}
+	a := act.LLM
+
 	// Refresh child status for prompt building: keep agent.LocalContext.ChildStatus current.
 	r.deliverChildStatusUpdateToAgent(ctx, aid, tid)
 
@@ -37,7 +42,7 @@ func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, t
 
 	if len(a.Messages) == 0 {
 		// Agent loop owns wake timing; if messages are empty we simply drop this attempt.
-		zap.L().Warn("LLMRequestAction has no messages; skip request", zap.Uint64("agent_id", uint64(aid)))
+		zap.L().Warn("LLM action has no messages; skip request", zap.Uint64("agent_id", uint64(aid)))
 		return nil
 	}
 

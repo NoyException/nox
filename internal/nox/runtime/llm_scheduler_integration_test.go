@@ -56,7 +56,7 @@ func TestRuntime_LLMAction_RefreshesChildStatusBeforeCall(t *testing.T) {
 	}
 
 	// Use an explicit request id so the fake replay table isn't needed for this test.
-	_ = rt.runLLMForAgentAction(ctx, parentAID, parentTID, llmreply.LLMRequestAction{RequestID: "req", Messages: []llmreply.LLMMessage{{Role: "system", Content: "x"}}})
+	_ = rt.runLLMForAgentAction(ctx, parentAID, parentTID, llmreply.Action{Kind: llmreply.KindLLM, LLM: &llmreply.LLMPayload{RequestID: "req", Messages: []llmreply.LLMMessage{{Role: "system", Content: "x"}}}})
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {

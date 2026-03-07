@@ -8,9 +8,9 @@ import (
 	"github.com/nox/internal/nox/task"
 )
 
-func TestApply_ReplayTaskFinishMakesDependentsReady(t *testing.T) {
+func TestApply_ReplayTaskFinishKeepsDependentsPendingButMakesThemSpawnable(t *testing.T) {
 	s := NewMemStore()
-	a := task.Task{ID: 1, Status: task.StatusReady, Summary: "A"}
+	a := task.Task{ID: 1, Status: task.StatusPending, Summary: "A"}
 	b := task.Task{ID: 2, Status: task.StatusPending, Summary: "B", Deps: []task.TaskID{1}}
 
 	mk := func(seq uint64, typ string, tid uint64, payload any) event.Event {
@@ -27,15 +27,19 @@ func TestApply_ReplayTaskFinishMakesDependentsReady(t *testing.T) {
 	}{Task: b})); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(mk(3, event.TypeTaskStatusChanged, 1, event.TaskStatusChangedPayload{From: string(task.StatusReady), To: string(task.StatusFinished)})); err != nil {
+	if err := s.Apply(mk(3, event.TypeTaskStatusChanged, 1, event.TaskStatusChangedPayload{From: string(task.StatusPending), To: string(task.StatusFinished)})); err != nil {
 		t.Fatal(err)
 	}
-	if s.Graph.Tasks[2].Status != task.StatusReady {
-		t.Fatalf("expected B ready, got %s", s.Graph.Tasks[2].Status)
+	if s.Graph.Tasks[2].Status != task.StatusPending {
+		t.Fatalf("expected B pending, got %s", s.Graph.Tasks[2].Status)
+	}
+	ready := s.ReadyTasks()
+	if len(ready) != 1 || ready[0].ID != 2 {
+		t.Fatalf("expected task 2 to be spawnable, got %+v", ready)
 	}
 }
 
-func TestApply_TaskBlockedThenUnblocked_RecomputesReadinessFromDeps(t *testing.T) {
+func TestApply_TaskBlockedThenUnblocked_MapsToAbortedThenRunning(t *testing.T) {
 	s := NewMemStore()
 
 	mk := func(seq uint64, typ string, tid uint64, payload any) event.Event {
@@ -45,10 +49,10 @@ func TestApply_TaskBlockedThenUnblocked_RecomputesReadinessFromDeps(t *testing.T
 	// dep(1) finished
 	if err := s.Apply(mk(1, event.TypeTaskCreated, 1, struct {
 		Task task.Task `json:"task"`
-	}{Task: task.Task{ID: 1, Status: task.StatusReady, Summary: "dep"}})); err != nil {
+	}{Task: task.Task{ID: 1, Status: task.StatusPending, Summary: "dep"}})); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(mk(2, event.TypeTaskStatusChanged, 1, event.TaskStatusChangedPayload{From: string(task.StatusReady), To: string(task.StatusFinished)})); err != nil {
+	if err := s.Apply(mk(2, event.TypeTaskStatusChanged, 1, event.TaskStatusChangedPayload{From: string(task.StatusPending), To: string(task.StatusFinished)})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -63,11 +67,11 @@ func TestApply_TaskBlockedThenUnblocked_RecomputesReadinessFromDeps(t *testing.T
 	if err := s.Apply(mk(4, event.TypeTaskBlocked, 2, event.TaskBlockedPayload{Reason: "manual"})); err != nil {
 		t.Fatal(err)
 	}
-	if s.Graph.Tasks[2].Status != task.StatusBlocked {
-		t.Fatalf("expected blocked, got %s", s.Graph.Tasks[2].Status)
+	if s.Graph.Tasks[2].Status != task.StatusAborted {
+		t.Fatalf("expected aborted, got %s", s.Graph.Tasks[2].Status)
 	}
 
-	// unblock should recompute; deps already finished so should become ready
+	// unblock resumes running
 	if err := s.Apply(mk(5, event.TypeTaskUnblocked, 2, event.TaskUnblockedPayload{Reason: "manual"})); err != nil {
 		t.Fatal(err)
 	}

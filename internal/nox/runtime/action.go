@@ -21,43 +21,54 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 
 	_, _ = r.emit(ctx, event.TypeActionPlanned, fmt.Sprintf("agent:%d", aid), &tid, &aid, struct {
 		Kind string `json:"kind"`
-	}{Kind: string(act.Kind())})
+	}{Kind: string(act.Kind)})
 
-	zap.L().Info("handling action", zap.String("kind", string(act.Kind())), zap.Uint64("task_id", uint64(tid)), zap.Uint64("agent_id", uint64(aid)))
-	switch a := act.(type) {
-	case llmreply.LLMRequestAction:
-		return r.runLLMForAgentAction(ctx, aid, tid, a)
-	case llmreply.StatusUpdateAction:
-		if t, ok := r.store.Graph.Get(tid); ok {
-			if t.Parent != nil {
-				if parentAID, ok := r.store.AgentForTask(*t.Parent); ok && parentAID != 0 {
-					pl := event.StatusUpdatedPayload{
-						ChildStatus: map[string]llmreply.Status{
-							fmt.Sprintf("%d", tid): {State: a.Status.State, Summary: strings.TrimSpace(a.Status.Summary)},
-						},
-					}
-					r.bus.Deliver(parentAID, event.Event{Type: event.TypeStatusUpdated, Payload: event.MustMarshalPayload(pl)})
-				}
-			}
-		}
-		return nil
-	case llmreply.FinishAction:
-		t, ok := r.store.Graph.Get(tid)
-		if !ok {
-			return fmt.Errorf("unknown task %d", tid)
-		}
-		// Control plane may have blocked/dropped the task; don't let a late FinishAction override it.
-		if t.Status == task.StatusBlocked || t.Status == task.StatusDropped {
+	zap.L().Info("handling action", zap.String("kind", string(act.Kind)), zap.Uint64("task_id", uint64(tid)), zap.Uint64("agent_id", uint64(aid)))
+	emitActionResult := func(summary string, payload any) {
+		_, _ = r.emit(ctx, event.TypeActionResult, "runtime", &tid, &aid, event.ActionResultPayload{Kind: string(act.Kind), Summary: summary, RawText: act.RawText, Payload: payload})
+	}
+	emitActionFailed := func(name, reason string) {
+		payload := event.ActionFailedPayload{Kind: string(act.Kind), Name: name, Reason: reason, RawText: act.RawText}
+		_, _ = r.emit(ctx, event.TypeActionFailed, "runtime", &tid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeActionFailed, Payload: event.MustMarshalPayload(payload)})
+	}
+	switch act.Kind {
+	case llmreply.KindLLM:
+		return r.runLLMForAgentAction(ctx, aid, tid, act)
+	case llmreply.KindStatus:
+		if act.Status == nil {
 			return nil
 		}
-
+		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Status})
+		if t, ok := r.store.Graph.Get(tid); ok && t.Parent != nil {
+			if parentAID, ok := r.store.AgentForTask(*t.Parent); ok && parentAID != 0 {
+				pl := event.StatusUpdatedPayload{ChildStatus: map[string]llmreply.Status{fmt.Sprintf("%d", tid): {State: act.Status.Status.State, Summary: strings.TrimSpace(act.Status.Status.Summary)}}}
+				r.bus.Deliver(parentAID, event.Event{Type: event.TypeStatusUpdated, Payload: event.MustMarshalPayload(pl)})
+			}
+		}
+		emitActionResult(strings.TrimSpace(act.Status.Status.Summary), act.Status)
+		return nil
+	case llmreply.KindFinish:
+		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Finish})
+		reason := ""
+		if act.Finish != nil {
+			reason = act.Finish.Reason
+		}
+		t, ok := r.store.Graph.Get(tid)
+		if !ok {
+			emitActionFailed("finish", fmt.Sprintf("unknown task %d", tid))
+			return fmt.Errorf("unknown task %d", tid)
+		}
+		if t.Status == task.StatusFinished || t.Status == task.StatusAborted {
+			return nil
+		}
 		from := t.Status
 		to := task.StatusFinished
-		_, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{From: string(from), To: string(to)})
-		if err != nil {
+		if _, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{From: string(from), To: string(to)}); err != nil {
 			return err
 		}
-		_, _ = r.emit(ctx, event.TypeAgentExit, fmt.Sprintf("agent:%d", aid), &tid, &aid, event.AgentExitPayload{Reason: a.Reason})
+		_, _ = r.emit(ctx, event.TypeAgentExit, fmt.Sprintf("agent:%d", aid), &tid, &aid, event.AgentExitPayload{Reason: reason})
+		emitActionResult(reason, act.Finish)
 		r.bus.Unregister(aid)
 		r.mu.Lock()
 		if cancel := r.agents[aid]; cancel != nil {
@@ -70,12 +81,13 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		}
 		r.mu.Unlock()
 		return nil
-	case llmreply.ToolAction:
-		req := a.Request
+	case llmreply.KindTool:
+		if act.Tool == nil {
+			return nil
+		}
+		req := *act.Tool
 		if req.Name == "" {
-			payload := event.ToolFailedPayload{RequestID: req.ID, Tool: req.Name, Reason: "missing tool name"}
-			_, _ = r.emit(ctx, event.TypeToolFailed, "runtime", &tid, &aid, payload)
-			r.bus.Deliver(aid, event.Event{Type: event.TypeToolFailed, Payload: event.MustMarshalPayload(payload)})
+			emitActionFailed(req.Name, "missing tool name")
 			return nil
 		}
 		if req.Input == nil {
@@ -84,26 +96,21 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		if req.Name == "filesystem" && r.projectRoot != "" {
 			req.Input["__project_root"] = r.projectRoot
 		}
-
 		reqID := req.ID
 		if reqID == "" {
 			reqID = fmt.Sprintf("%d:%d:%d", tid, aid, time.Now().UnixNano())
 		}
-
 		timeout := 5 * time.Second
 		if req.TimeoutMS > 0 {
 			timeout = time.Duration(req.TimeoutMS) * time.Millisecond
 		}
-
 		exec, ok := r.tools.Get(req.Name)
 		if !ok {
-			payload := event.ToolFailedPayload{RequestID: reqID, Tool: req.Name, Reason: "unknown tool"}
-			_, _ = r.emit(ctx, event.TypeToolFailed, "runtime", &tid, &aid, payload)
-			r.bus.Deliver(aid, event.Event{Type: event.TypeToolFailed, Payload: event.MustMarshalPayload(payload)})
+			emitActionFailed(req.Name, "unknown tool")
 			return nil
 		}
 		spec := exec.Spec()
-
+		resume := actionRequest{Kind: llmreply.KindTool, RequestID: reqID, Timeout: timeout, Action: llmreply.Action{Kind: llmreply.KindTool, RawText: act.RawText, Tool: &req}}
 		if spec.Approval.Required && strings.EqualFold(spec.Approval.Target, "user") {
 			reason := strings.TrimSpace(spec.Approval.Reason)
 			if reason == "" {
@@ -114,11 +121,9 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 			}
 			_, _ = r.emit(ctx, event.TypeUserApprovalRequested, "runtime", &tid, &aid, event.UserApprovalRequestedPayload{RequestID: reqID, Tool: req.Name, Reason: reason, Input: req.Input})
 			_, _ = r.emit(ctx, event.TypeTaskBlocked, "runtime", &tid, &aid, event.TaskBlockedPayload{Reason: "waiting for direct user approval"})
-			r.enqueuePermission(permissionRequest{TaskID: tid, AgentID: aid, Reason: reason, Target: permissionTargetUser, ToolRequest: &toolRequest{RequestID: reqID, Name: req.Name, Input: req.Input, Timeout: timeout}})
+			r.enqueuePermission(permissionRequest{TaskID: tid, AgentID: aid, Reason: reason, Target: permissionTargetUser, ActionRequest: &resume})
 			return nil
 		}
-
-		// Scope enforcement (minimal MVP): only tools that need network are gated by network deny.
 		if t, ok := r.store.Graph.Get(tid); ok {
 			if toolRequiresNetwork(req.Name) && t.Scope.Network == task.NetworkDeny {
 				reason := "network denied by scope"
@@ -126,76 +131,140 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 				_, _ = r.emit(ctx, event.TypePermissionDenied, "runtime", &tid, &aid, event.PermissionDeniedPayload{Reason: reason})
 				_, _ = r.emit(ctx, event.TypePermissionRequested, "runtime", &tid, &aid, event.PermissionRequestedPayload{Reason: reason, RequestedScope: requested, Target: "supervisor", RequestID: reqID, Tool: req.Name, Input: req.Input})
 				_, _ = r.emit(ctx, event.TypeTaskBlocked, "runtime", &tid, &aid, event.TaskBlockedPayload{Reason: "permission denied"})
-				r.enqueuePermission(permissionRequest{TaskID: tid, AgentID: aid, Reason: reason, Scope: requested, Target: permissionTargetSupervisor, ToolRequest: &toolRequest{RequestID: reqID, Name: req.Name, Input: req.Input, Timeout: timeout}})
-				payload := event.ToolFailedPayload{RequestID: reqID, Tool: req.Name, Reason: "permission denied"}
-				_, _ = r.emit(ctx, event.TypeToolFailed, "runtime", &tid, &aid, payload)
-				r.bus.Deliver(aid, event.Event{Type: event.TypeToolFailed, Payload: event.MustMarshalPayload(payload)})
+				r.enqueuePermission(permissionRequest{TaskID: tid, AgentID: aid, Reason: reason, Scope: requested, Target: permissionTargetSupervisor, ActionRequest: &resume})
+				payload := event.ActionFailedPayload{Kind: string(act.Kind), RequestID: reqID, Name: req.Name, Reason: "permission denied", RawText: act.RawText}
+				_, _ = r.emit(ctx, event.TypeActionFailed, "runtime", &tid, &aid, payload)
+				r.bus.Deliver(aid, event.Event{Type: event.TypeActionFailed, Payload: event.MustMarshalPayload(payload)})
 				return nil
 			}
 		}
-
-		_, _ = r.emit(ctx, event.TypeToolRequested, "runtime", &tid, &aid, event.ToolRequestedPayload{
-			RequestID: reqID,
-			Tool:      req.Name,
-			Input:     req.Input,
-			TimeoutMS: int64(timeout / time.Millisecond),
-		})
-
-		go r.execTool(context.Background(), tid, aid, toolRequest{RequestID: reqID, Name: req.Name, Input: req.Input, Timeout: timeout})
+		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RequestID: reqID, Name: req.Name, Input: req.Input, TimeoutMS: int64(timeout / time.Millisecond), RawText: act.RawText, Payload: act.Tool})
+		go r.execAction(context.Background(), tid, aid, resume)
 		return nil
-
-	case llmreply.SpawnAction:
-		// Request spawn of a new agent for a child task.
-		child := task.TaskID(a.TaskID)
+	case llmreply.KindSpawn:
+		if act.Spawn == nil {
+			return nil
+		}
+		child := task.TaskID(act.Spawn.TaskID)
 		if child == 0 {
 			return nil
 		}
-		_, _ = r.SpawnAgent(ctx, child)
-		return nil
-	case llmreply.PatchAction:
-		target := task.TaskID(a.TaskID)
-		if target == 0 {
+		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Spawn})
+		if _, err := r.SpawnAgent(ctx, child); err != nil {
+			emitActionFailed("spawn", err.Error())
 			return nil
 		}
-		// Patch payload is generic JSON; normalize into task.Patch best-effort.
-		b, _ := json.Marshal(a.Patch)
+		emitActionResult(fmt.Sprintf("spawn task %d", child), act.Spawn)
+		return nil
+	case llmreply.KindPatch:
+		if act.Patch == nil {
+			return nil
+		}
+		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Patch})
+		target := task.TaskID(act.Patch.TaskID)
+		if target == 0 {
+			emitActionFailed("patch", "invalid target task_id")
+			return nil
+		}
+		b, _ := json.Marshal(act.Patch.Patch)
 		var p task.Patch
 		if err := json.Unmarshal(b, &p); err != nil {
-			_, _ = r.emit(ctx, event.TypePatchRejected, "runtime", &target, &aid, event.PatchRejectedPayload{Patch: a.Patch, Reason: err.Error()})
+			_, _ = r.emit(ctx, event.TypePatchRejected, "runtime", &target, &aid, event.PatchRejectedPayload{Patch: act.Patch.Patch, Reason: err.Error()})
+			emitActionFailed("patch", err.Error())
 			return nil
 		}
-		_ = r.PatchTask(ctx, target, p)
+		if err := r.PatchTask(ctx, target, p); err != nil {
+			emitActionFailed("patch", err.Error())
+			return nil
+		}
+		emitActionResult(fmt.Sprintf("patch task %d", target), act.Patch)
 		return nil
-
-	case llmreply.SayAction:
-		// SAY is parent/supervisor -> child agent.
-		// Protocol is task-id based so it can flow through the same control plane as the TUI.
-		msg := strings.TrimSpace(a.Message)
+	case llmreply.KindAddChild:
+		if act.AddChild == nil {
+			return nil
+		}
+		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.AddChild})
+		parent, ok := r.store.Graph.Get(tid)
+		if !ok {
+			emitActionFailed("add_child", fmt.Sprintf("unknown task %d", tid))
+			return nil
+		}
+		if !parent.Splittable {
+			emitActionFailed("add_child", fmt.Sprintf("task %d is not splittable", tid))
+			return nil
+		}
+		deps := make([]task.TaskID, 0, len(act.AddChild.Deps))
+		for _, dep := range act.AddChild.Deps {
+			deps = append(deps, task.TaskID(dep))
+		}
+		childSplittable := false
+		if act.AddChild.Splittable != nil {
+			childSplittable = *act.AddChild.Splittable
+		}
+		childID, err := r.CreateChildTask(ctx, tid, strings.TrimSpace(act.AddChild.Summary), deps, childSplittable)
+		if err != nil {
+			emitActionFailed("add_child", err.Error())
+			return nil
+		}
+		patch := task.Patch{}
+		if s := strings.TrimSpace(act.AddChild.Acceptance); s != "" {
+			patch.Acceptance = &s
+		}
+		if p := strings.TrimSpace(act.AddChild.Priority); p != "" {
+			pr := task.Priority(p)
+			patch.Priority = &pr
+		}
+		if act.AddChild.Scope != nil {
+			b, _ := json.Marshal(act.AddChild.Scope)
+			var sc task.Scope
+			if err := json.Unmarshal(b, &sc); err != nil {
+				emitActionFailed("add_child", fmt.Sprintf("invalid add_child.scope: %v", err))
+				return nil
+			}
+			patch.Scope = &sc
+		}
+		if act.AddChild.Splittable != nil {
+			patch.Splittable = act.AddChild.Splittable
+		}
+		if len(act.AddChild.Notes) > 0 {
+			patch.AppendNotes = append(patch.AppendNotes, act.AddChild.Notes...)
+		}
+		if patch.Acceptance != nil || patch.Priority != nil || patch.Scope != nil || patch.Splittable != nil || len(patch.AppendNotes) > 0 {
+			if err := r.PatchTask(ctx, childID, patch); err != nil {
+				emitActionFailed("add_child", err.Error())
+				return nil
+			}
+		}
+		r.pushTaskSnapshotForTask(childID)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskCreated, Payload: event.MustMarshalPayload(event.TaskCreatedPayload{TaskID: uint64(childID)})})
+		emitActionResult(fmt.Sprintf("add child task %d", childID), map[string]any{"task_id": childID})
+		return nil
+	case llmreply.KindSay:
+		if act.Say == nil {
+			return nil
+		}
+		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Say})
+		msg := strings.TrimSpace(act.Say.Message)
 		if msg == "" {
 			return nil
 		}
-
-		// If a target task id is provided, prefer it.
-		if a.TargetTaskID != 0 {
-			// Route via the runtime controller path (task-id based).
-			_ = r.SayTask(ctx, task.TaskID(a.TargetTaskID), msg)
-			return nil
-		}
-
-		// Otherwise try to auto-route to the only child.
 		var childTIDs []task.TaskID
 		if t, ok := r.store.Graph.Get(tid); ok {
 			childTIDs = append(childTIDs, t.Children...)
 		}
 		if len(childTIDs) == 1 {
 			_ = r.SayTask(ctx, childTIDs[0], msg)
+			emitActionResult(msg, act.Say)
 			return nil
 		}
-
-		// Ambiguous (0 or >1): do not route.
+		if act.Say.TargetTaskID != 0 {
+			_ = r.SayTask(ctx, task.TaskID(act.Say.TargetTaskID), msg)
+			emitActionResult(msg, act.Say)
+			return nil
+		}
 		zap.L().Warn("Ambiguous SAYAction with no target and !=1 children; dropping message", zap.Uint64("task_id", uint64(tid)), zap.Uint64("agent_id", uint64(aid)), zap.Int("num_children", len(childTIDs)))
+		emitActionFailed("say", "ambiguous say target")
 		return nil
-
 	default:
 		return nil
 	}

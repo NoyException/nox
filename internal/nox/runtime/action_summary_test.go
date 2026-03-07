@@ -27,7 +27,7 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 	ch, unsubscribe := rt.SubscribeActions(1)
 	defer unsubscribe()
 
-	act := llmreply.ToolAction{Request: llmreply.ToolRequest{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}
+	act := llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}
 	if err := rt.handleAction(context.Background(), aid, tid, act); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}

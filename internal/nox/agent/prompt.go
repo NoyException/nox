@@ -28,9 +28,6 @@ func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSe
 	b.WriteString("## Task Tree\n")
 	b.WriteString("The task marked **FOCUS** is the task you are directly responsible for.\n")
 	b.WriteString("In the tree, square brackets contain the task id, and parentheses contain the task status.\n")
-	b.WriteString("You should either implement that task yourself, decompose it into child tasks when helpful, assign agents to suitable child tasks, and supervise child execution until the focused task can be completed.\n")
-	b.WriteString("You can only spawn agent when a child task status is ready to make it advance.\n")
-	b.WriteString("Use the tree to understand semantic structure; use task status, dependencies, and child progress to decide what to do next.\n\n")
 	b.WriteString(RenderTaskTree(g, tid))
 	b.WriteString("\n\n")
 
@@ -48,8 +45,8 @@ func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSe
 	b.WriteString("   Inside that block, you MUST output exactly three lines:\n")
 	b.WriteString("   - state: working|idle|request_decision\n")
 	b.WriteString("   - summary: one-sentence Chinese summary only, no bullets, no extra lines\n")
-	b.WriteString("   - reasoning: state-specific Chinese reasoning only, no bullets, no extra lines\n")
-	b.WriteString("   Meanings:\n")
+	b.WriteString("   - reasoning: state-specific oral-style Chinese reasoning only, will be appended to reasoning memories\n")
+	b.WriteString("   State meanings:\n")
 	b.WriteString("   - working: you can keep making progress without supervisor input.\n")
 	b.WriteString("   - idle: you currently have no useful work and are entering status-based blocking until a new SAY arrives.\n")
 	b.WriteString("   - request_decision: you need supervisor/user input and are entering status-based blocking until a new SAY arrives.\n")
@@ -67,15 +64,17 @@ func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSe
 	b.WriteString("3) A log cleanup block wrapped exactly as <log_cleanup>...</log_cleanup>.\n")
 	b.WriteString("   Use this block to declare which numbered Local Context logs are no longer needed.\n")
 	b.WriteString("   Numbering rules already used by the runtime:\n")
-	b.WriteString("   - Tool Deltas entries use d1, d2, ...\n")
-	b.WriteString("   - Tool Results entries use r1, r2, ...\n")
+	b.WriteString("   - Action Deltas entries use d1, d2, ...\n")
+	b.WriteString("   - Action Results entries use r1, r2, ...\n")
+	b.WriteString("   - Action Errors entries use e1, e2, ...\n")
 	b.WriteString("   Inside the block, output exactly one line:\n")
 	b.WriteString("   none\n")
 	b.WriteString("   or\n")
-	b.WriteString("   d1, d3, r2\n")
+	b.WriteString("   d1, d3, r2, e1\n")
 	b.WriteString("   Only include ids that are already present in Local Context and are truly no longer useful for future reasoning.\n")
 	b.WriteString("4) One or more action blocks as markdown fenced code blocks.\n")
-	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (tool, finish, patch, say, stop, kill, spawn).\n")
+	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (tool, finish, ...).\n")
+	b.WriteString("   Actions of the same type can be reused and are encouraged.\n")
 	b.WriteString("   Do not wrap actions in an outer JSON envelope.\n")
 	b.WriteString("   If you are idle or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
@@ -87,7 +86,7 @@ func BuildSystemPrompt(g *task.Graph, tid task.TaskID, lc LocalContext, actionSe
 	b.WriteString("reasoning: 初次启动尚未获得可执行任务或父级补充说明，因此先保持空闲并等待新的 SAY，再依据新输入决定下一步行动。\n")
 	b.WriteString("</status>\n")
 	b.WriteString("<next_wake>5s</next_wake>\n")
-	b.WriteString("<log_cleanup>d1, m2</log_cleanup>\n")
+	b.WriteString("<log_cleanup>d1, e2</log_cleanup>\n")
 	b.WriteString("```patch\n")
 	b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
 	b.WriteString("```\n")
@@ -219,7 +218,7 @@ func oneLine(s string) string {
 }
 
 func RenderLocalContext(lc LocalContext) string {
-	sections := make([]string, 0, 6)
+	sections := make([]string, 0, 7)
 
 	if self := renderStatusBlock("Self Status", lc.SelfStatus); self != "" {
 		sections = append(sections, self)
@@ -227,10 +226,13 @@ func RenderLocalContext(lc LocalContext) string {
 	if child := renderChildStatuses(lc.ChildStatus); child != "" {
 		sections = append(sections, child)
 	}
-	if block := renderStringListSection("Tool Deltas", lc.ToolDeltas); block != "" {
+	if block := renderStringListSection("Action Deltas", lc.ActionDeltas); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Tool Results", lc.ToolResults); block != "" {
+	if block := renderStringListSection("Action Results", lc.ActionResults); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderStringListSection("Action Errors", lc.ActionErrors); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderReasoningMemories(lc.ReasoningMem.Entries); block != "" {
@@ -409,21 +411,25 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("```finish\n")
 			b.WriteString("{\"reason\":\"...\"}\n")
 			b.WriteString("```\n")
-		case llmreply.KindSpawn:
-			b.WriteString("- spawn: spawn a new agent bound to an existing child task_id\n")
+		case llmreply.KindAddChild:
+			b.WriteString("- add_child: create a new semantic tree child task under the focused task\n")
+			b.WriteString("  fields: summary(required), acceptance(optional), priority(optional), deps(optional), scope(optional), notes(optional), splittable(optional, default false for new child tasks)\n")
+			b.WriteString("  use this when you want to split the focused task into a new child in the task tree.\n")
 			b.WriteString("  example:\n")
-			b.WriteString("```spawn\n")
-			b.WriteString("{\"task_id\": 123}\n")
+			b.WriteString("```add_child\n")
+			b.WriteString("{\"summary\":\"实现配置加载\",\"acceptance\":\"可从配置文件读取并通过现有测试\",\"deps\":[123],\"splittable\":false}\n")
 			b.WriteString("```\n")
 		case llmreply.KindPatch:
-			b.WriteString("- patch: request a patch to the task graph\n")
-			b.WriteString("  patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, append_notes\n") // TODO: 如何让模型理解这个结构体的语义和使用场景？是否具有划分子任务的能力？
+			b.WriteString("- patch: request a patch to the focused task itself; use this only for task metadata updates, not for creating tree children\n")
+			b.WriteString("  patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, splittable, append_notes\n")
+			b.WriteString("  patch never creates semantic child tasks; use add_child for that.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```patch\n")
-			b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"...\"]}}\n")
+			b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
 			b.WriteString("```\n")
 		case llmreply.KindSay:
 			b.WriteString("- say: send a non-blocking message to a child task's agent\n")
+			b.WriteString("  when a child is idle or requests your decision, use this to reply and get it back to work.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```say\n")
 			b.WriteString("{\"target_task_id\": 123, \"message\": \"...\"}\n")
@@ -432,13 +438,13 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("- stop: gracefully stop/pause this agent at a safe point\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```stop\n")
-			b.WriteString("{\"reason\": \"...\"}\n")
+			b.WriteString("{\"target_task_id\": 123, \"reason\": \"...\"}\n")
 			b.WriteString("```\n")
 		case llmreply.KindKill:
 			b.WriteString("- kill: emergency terminate this agent\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```kill\n")
-			b.WriteString("{\"reason\": \"...\"}\n")
+			b.WriteString("{\"target_task_id\": 123, \"reason\": \"...\"}\n")
 			b.WriteString("```\n")
 		default:
 			b.WriteString(fmt.Sprintf("- %s/%s\n", id.Kind, id.Name))

@@ -4,10 +4,10 @@ import "testing"
 
 func TestGraph_PatchTask_RejectsCycles(t *testing.T) {
 	g := NewGraph()
-	if err := g.Add(&Task{ID: 1, Status: StatusReady, Summary: "A"}); err != nil {
+	if err := g.Add(&Task{ID: 1, Status: StatusPending, Summary: "A"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Add(&Task{ID: 2, Status: StatusReady, Summary: "B", Deps: []TaskID{1}}); err != nil {
+	if err := g.Add(&Task{ID: 2, Status: StatusPending, Summary: "B", Deps: []TaskID{1}}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -35,10 +35,10 @@ func TestRuntime_StatusUpdateAction_DoesNotMutateTaskStateOrSummary(t *testing.T
 	beforeSummary := before.Summary
 	beforeStatus := before.Status
 
-	if err := rt.handleAction(ctx, aid, tid, llmreply.StatusUpdateAction{
+	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindStatus, Status: &llmreply.StatusUpdatePayload{
 		Status:  llmreply.Status{State: llmreply.StateRequestDecision, Summary: "agent is waiting for parent"},
 		Blocked: true,
-	}); err != nil {
+	}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -52,7 +52,7 @@ func TestRuntime_StatusUpdateAction_DoesNotMutateTaskStateOrSummary(t *testing.T
 	if after.Summary != beforeSummary {
 		t.Fatalf("task summary changed from %q to %q", beforeSummary, after.Summary)
 	}
-	if after.Status == task.StatusBlocked {
-		t.Fatalf("agent status update must not mark task blocked")
+	if after.Status == task.StatusAborted {
+		t.Fatalf("agent status update must not mark task aborted")
 	}
 }

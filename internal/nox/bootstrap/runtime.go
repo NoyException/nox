@@ -16,6 +16,8 @@ type GraphTaskSpec struct {
 	Acceptance string
 	Notes      []string
 	Scope      task.Scope
+	Parent     *task.TaskID
+	Splittable *bool
 }
 
 type BootstrapSpec struct {
@@ -38,12 +40,12 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 
 	if len(spec.GraphTasks) > 0 {
 		for _, t := range spec.GraphTasks {
-			createdID, err := rt.CreateTaskWithID(ctx, t.ID, t.Summary, t.Deps)
+			createdID, err := rt.CreateTaskWithIDDetailed(ctx, t.ID, t.Summary, t.Deps, t.Parent, t.Splittable)
 			if err != nil {
 				return err
 			}
 
-			if t.Priority != "" || t.Acceptance != "" || len(t.Notes) > 0 || len(t.Scope.Paths) > 0 || t.Scope.Perms != "" || t.Scope.Network != "" {
+			if t.Priority != "" || t.Acceptance != "" || len(t.Notes) > 0 || len(t.Scope.Paths) > 0 || t.Scope.Perms != "" || t.Scope.Network != "" || t.Splittable != nil {
 				p := task.Patch{}
 				if t.Priority != "" {
 					pr := t.Priority
@@ -56,6 +58,9 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 				if t.Scope.Perms != "" || t.Scope.Network != "" || len(t.Scope.Paths) > 0 {
 					sc := t.Scope
 					p.Scope = &sc
+				}
+				if t.Splittable != nil {
+					p.Splittable = t.Splittable
 				}
 				if len(t.Notes) > 0 {
 					p.AppendNotes = append(p.AppendNotes, t.Notes...)

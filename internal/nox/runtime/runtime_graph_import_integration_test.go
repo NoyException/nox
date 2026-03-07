@@ -55,11 +55,11 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Eventually B should become ready and get an agent.
+	// Eventually B should become spawnable and get an agent.
 	deadline := time.Now().Add(400 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if t2, ok := rt.store.Graph.Get(2); ok {
-			if t2.Status == task.StatusReady || t2.Status == task.StatusFinished {
+			if t2.Status == task.StatusRunning || t2.Status == task.StatusFinished {
 				return
 			}
 		}
@@ -71,8 +71,8 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	if t2 == nil {
 		t.Fatalf("missing task 2")
 	}
-	if t2.Status != task.StatusReady && t2.Status != task.StatusFinished {
-		t.Fatalf("expected task2 ready/finished after dep done, got %s", t2.Status)
+	if t2.Status != task.StatusRunning && t2.Status != task.StatusFinished {
+		t.Fatalf("expected task2 running/finished after dep done, got %s", t2.Status)
 	}
 
 	// Ensure replay preserves the IDs.

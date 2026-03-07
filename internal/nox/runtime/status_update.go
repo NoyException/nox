@@ -31,7 +31,7 @@ func (r *Runtime) deliverChildStatusUpdateToAgent(ctx context.Context, aid agent
 			sum := ""
 			if ct != nil {
 				sum = strings.TrimSpace(ct.Summary)
-				if ct.Status == task.StatusBlocked {
+				if ct.Status == task.StatusPending {
 					st = llmreply.StateIdle
 				}
 			}

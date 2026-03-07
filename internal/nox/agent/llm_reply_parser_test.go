@@ -24,15 +24,20 @@ func TestParseLLMReplyToActions_MultipleBlocks(t *testing.T) {
 	if len(acts) != 2 {
 		t.Fatalf("expected 2 actions, got %d", len(acts))
 	}
-	toolAct, ok := acts[0].(llmreply.ToolAction)
-	if !ok {
-		t.Fatalf("expected ToolAction, got %T", acts[0])
+	if acts[0].Kind != llmreply.KindTool || acts[0].Tool == nil {
+		t.Fatalf("expected tool action, got %#v", acts[0])
 	}
-	if toolAct.Request.Name != "echo" {
-		t.Fatalf("expected tool name echo, got %q", toolAct.Request.Name)
+	if acts[0].Tool.Name != "echo" {
+		t.Fatalf("expected tool name echo, got %q", acts[0].Tool.Name)
 	}
-	if _, ok := acts[1].(llmreply.FinishAction); !ok {
-		t.Fatalf("expected FinishAction, got %T", acts[1])
+	if acts[1].Kind != llmreply.KindFinish || acts[1].Finish == nil {
+		t.Fatalf("expected finish action, got %#v", acts[1])
+	}
+	if acts[1].Finish.Reason != "done" {
+		t.Fatalf("expected finish reason done, got %#v", acts[1].Finish)
+	}
+	if !strings.Contains(acts[0].RawText, "```tool") || !strings.Contains(acts[1].RawText, "```finish") {
+		t.Fatalf("expected raw fenced text on parsed actions, got %#v %#v", acts[0].RawText, acts[1].RawText)
 	}
 }
 
@@ -62,14 +67,14 @@ func TestExtractLogCleanup_RemovesBlockAndParsesIDs(t *testing.T) {
 	reply := "" +
 		"<status>\nstate: working\nsummary: 已完成整理。\nreasoning: 已完成整理并准备继续执行下一步动作。\n</status>\n" +
 		"<next_wake>2s</next_wake>\n" +
-		"<log_cleanup>d2, r1, m3, d2</log_cleanup>\n" +
+		"<log_cleanup>d2, r1, e3, d2</log_cleanup>\n" +
 		"```finish\n{\"reason\":\"done\"}\n```\n"
 
 	dropIDs, rest, err := llmreply.ExtractLogCleanup(reply)
 	if err != nil {
 		t.Fatalf("ExtractLogCleanup: %v", err)
 	}
-	if !reflect.DeepEqual(dropIDs, []string{"d2", "m3", "r1"}) {
+	if !reflect.DeepEqual(dropIDs, []string{"d2", "e3", "r1"}) {
 		t.Fatalf("unexpected drop ids: %#v", dropIDs)
 	}
 	if strings.Contains(rest, "<log_cleanup>") || strings.Contains(rest, "d2, r1") {
@@ -87,16 +92,6 @@ func TestExtractLogCleanup_AcceptsNone(t *testing.T) {
 	}
 	if !strings.Contains(rest, "```finish") {
 		t.Fatalf("expected remaining action block, got %q", rest)
-	}
-}
-
-func TestExtractLogCleanup_AcceptsLegacyDropPrefix(t *testing.T) {
-	dropIDs, _, err := llmreply.ExtractLogCleanup("<log_cleanup>drop: d2, r1, m3, d2</log_cleanup>")
-	if err != nil {
-		t.Fatalf("ExtractLogCleanup legacy compatibility: %v", err)
-	}
-	if !reflect.DeepEqual(dropIDs, []string{"d2", "m3", "r1"}) {
-		t.Fatalf("unexpected legacy drop ids: %#v", dropIDs)
 	}
 }
 

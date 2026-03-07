@@ -51,13 +51,13 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 	}
 	t.Log("stopped")
 
-	// After stop, task should be blocked (applied in-store via emit/apply).
+	// After stop, task should be aborted.
 	got, ok := rt.store.Graph.Get(tid)
 	if !ok {
 		t.Fatalf("missing task")
 	}
-	if got.Status != task.StatusBlocked {
-		t.Fatalf("expected blocked after stop, got %s", got.Status)
+	if got.Status != task.StatusAborted {
+		t.Fatalf("expected aborted after stop, got %s", got.Status)
 	}
 
 	if err := rt.KillTask(ctx, tid, "kill"); err != nil {
@@ -65,8 +65,8 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 	}
 	t.Log("killed")
 	got, _ = rt.store.Graph.Get(tid)
-	if got.Status != task.StatusDropped {
-		t.Fatalf("expected dropped after kill, got %s", got.Status)
+	if got.Status != task.StatusAborted {
+		t.Fatalf("expected aborted after kill, got %s", got.Status)
 	}
 
 	_ = rt.Close() // ensure file is closed before read on Windows
@@ -88,7 +88,7 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 		event.TypeSayRequested,
 		event.TypeSayDelivered,
 		event.TypeStopRequested,
-		event.TypeTaskBlocked,
+		event.TypeTaskStatusChanged,
 		event.TypeStopApplied,
 		event.TypeKillRequested,
 		event.TypeTaskStatusChanged,

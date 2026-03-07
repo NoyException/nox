@@ -68,22 +68,12 @@ func (s *MemStore) Apply(evt event.Event) error {
 		}
 		// If the event contains a status, keep it; otherwise infer based on deps.
 		if p.Task.Status == "" {
-			if len(p.Task.Deps) == 0 {
-				p.Task.Status = task.StatusReady
-			} else {
-				p.Task.Status = task.StatusPending
-			}
+			p.Task.Status = task.StatusPending
 		}
-		if err := s.Graph.Add(&p.Task); err != nil {
-			return err
+		if p.Task.Parent != nil {
+			return s.Graph.AddChild(*p.Task.Parent, &p.Task)
 		}
-		// If deps are already finished at replay time, surface as ready.
-		if p.Task.Status == task.StatusPending {
-			if t, ok := s.Graph.Get(p.Task.ID); ok && s.Graph.DepsFinished(t) {
-				t.Status = task.StatusReady
-			}
-		}
-		return nil
+		return s.Graph.Add(&p.Task)
 
 	case event.TypeTaskStatusChanged:
 		if evt.TaskID == nil {
@@ -98,14 +88,6 @@ func (s *MemStore) Apply(evt event.Event) error {
 			return err
 		}
 		t.Status = task.Status(p.To)
-		// When a task finishes, update ready statuses.
-		if t.Status == task.StatusFinished {
-			for _, other := range s.Graph.Tasks {
-				if other.Status == task.StatusPending && s.Graph.DepsFinished(other) {
-					other.Status = task.StatusReady
-				}
-			}
-		}
 		return nil
 
 	case event.TypeTaskBlocked:
@@ -116,7 +98,7 @@ func (s *MemStore) Apply(evt event.Event) error {
 		if !ok {
 			return fmt.Errorf("unknown task %d", *evt.TaskID)
 		}
-		t.Status = task.StatusBlocked
+		t.Status = task.StatusAborted
 		return nil
 
 	case event.TypeTaskUnblocked:
@@ -140,19 +122,7 @@ func (s *MemStore) Apply(evt event.Event) error {
 		if err := json.Unmarshal(evt.Payload, &p); err != nil {
 			return err
 		}
-		if err := s.Graph.PatchTask(task.TaskID(*evt.TaskID), p.Patch); err != nil {
-			return err
-		}
-		// Patch might change deps; if task is pending/ready, re-derive.
-		t, _ := s.Graph.Get(task.TaskID(*evt.TaskID))
-		if t.Status == task.StatusPending || t.Status == task.StatusReady {
-			if s.Graph.DepsFinished(t) {
-				t.Status = task.StatusReady
-			} else {
-				t.Status = task.StatusPending
-			}
-		}
-		return nil
+		return s.Graph.PatchTask(task.TaskID(*evt.TaskID), p.Patch)
 
 	case event.TypeAgentSpawned:
 		if evt.AgentID == nil {
@@ -172,7 +142,7 @@ func (s *MemStore) Apply(evt event.Event) error {
 func (s *MemStore) ReadyTasks() []*task.Task {
 	var out []*task.Task
 	for _, t := range s.Graph.Tasks {
-		if t.Status == task.StatusReady {
+		if t.Status == task.StatusPending && s.Graph.DepsFinished(t) {
 			out = append(out, t)
 		}
 	}

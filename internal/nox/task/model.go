@@ -10,11 +10,9 @@ type Status string
 
 const (
 	StatusPending  Status = "pending"
-	StatusReady    Status = "ready"
 	StatusRunning  Status = "running"
-	StatusBlocked  Status = "blocked"
 	StatusFinished Status = "finished"
-	StatusDropped  Status = "dropped"
+	StatusAborted  Status = "aborted"
 )
 
 type Priority string
@@ -59,5 +57,6 @@ type Task struct {
 	Deps       []TaskID `json:"deps"`
 	Parent     *TaskID  `json:"parent"`
 	Children   []TaskID `json:"children"`
+	Splittable bool     `json:"splittable"`
 	Notes      []string `json:"notes"`
 }

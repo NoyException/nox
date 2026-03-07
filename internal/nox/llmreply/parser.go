@@ -158,10 +158,7 @@ func ExtractNextWake(text string) (nextWake time.Duration, rest string, err erro
 // Expected body format:
 // none
 // or
-// d1, d2, r1, m3
-// Legacy format also accepted for compatibility:
-// drop: none
-// drop: d1, d2, r1, m3
+// d1, d2, r1, e3
 func ExtractLogCleanup(text string) (dropIDs []string, rest string, err error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	start := strings.Index(text, logCleanupStart)
@@ -188,13 +185,6 @@ func parseLogCleanup(body string) ([]string, error) {
 		return nil, fmt.Errorf("log_cleanup must contain exactly one line")
 	}
 	line := strings.TrimSpace(lines[0])
-	if strings.Contains(line, ":") {
-		parts := strings.SplitN(line, ":", 2)
-		if len(parts) != 2 || !strings.EqualFold(strings.TrimSpace(parts[0]), "drop") {
-			return nil, fmt.Errorf("log_cleanup must be 'none' or a comma-separated list of ids")
-		}
-		line = strings.TrimSpace(parts[1])
-	}
 	if line == "" {
 		return nil, fmt.Errorf("log_cleanup value is required")
 	}
@@ -254,6 +244,7 @@ func ParseLLMReplyToActions(text string) ([]Action, error) {
 			errs = append(errs, err.Error())
 			continue
 		}
+		act.RawText = strings.TrimSpace("```" + b.kind + "\n" + b.json + "\n```")
 		out = append(out, act)
 	}
 	if len(out) == 0 {
@@ -303,7 +294,7 @@ func parseActionBlock(kind, jsonText string) (Action, error) {
 	kind = strings.TrimSpace(strings.ToLower(kind))
 	jsonText = strings.TrimSpace(jsonText)
 	if kind == "" {
-		return nil, fmt.Errorf("missing action kind")
+		return Action{}, fmt.Errorf("missing action kind")
 	}
 	if jsonText == "" {
 		jsonText = "{}"
@@ -311,64 +302,69 @@ func parseActionBlock(kind, jsonText string) (Action, error) {
 
 	switch ActionKind(kind) {
 	case KindFinish:
-		var a FinishAction
-		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
-			return nil, fmt.Errorf("finish json: %w", err)
+		var p FinishPayload
+		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
+			return Action{}, fmt.Errorf("finish json: %w", err)
 		}
-		return a, nil
+		return Action{Kind: KindFinish, Finish: &p}, nil
 	case KindTool:
-		return parseToolAction(jsonText)
+		var payload ToolPayload
+		if err := json.Unmarshal([]byte(jsonText), &payload); err != nil {
+			return Action{}, fmt.Errorf("tool json: %w", err)
+		}
+		if strings.TrimSpace(payload.Name) == "" {
+			return Action{}, fmt.Errorf("tool json: name is required")
+		}
+		if payload.Input == nil {
+			payload.Input = map[string]any{}
+		}
+		return Action{Kind: KindTool, Tool: &payload}, nil
 	case KindSpawn:
-		var a SpawnAction
-		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
-			return nil, fmt.Errorf("spawn json: %w", err)
+		var p SpawnPayload
+		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
+			return Action{}, fmt.Errorf("spawn json: %w", err)
 		}
-		return a, nil
+		return Action{Kind: KindSpawn, Spawn: &p}, nil
 	case KindPatch:
-		var a PatchAction
-		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
-			return nil, fmt.Errorf("patch json: %w", err)
+		var p PatchPayload
+		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
+			return Action{}, fmt.Errorf("patch json: %w", err)
 		}
-		return a, nil
+		return Action{Kind: KindPatch, Patch: &p}, nil
+	case KindAddChild:
+		var p AddChildPayload
+		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
+			return Action{}, fmt.Errorf("add_child json: %w", err)
+		}
+		if strings.TrimSpace(p.Summary) == "" {
+			return Action{}, fmt.Errorf("add_child.summary is required")
+		}
+		return Action{Kind: KindAddChild, AddChild: &p}, nil
 	case KindSay:
-		var a SayAction
-		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
-			return nil, fmt.Errorf("say json: %w", err)
+		var p SayPayload
+		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
+			return Action{}, fmt.Errorf("say json: %w", err)
 		}
-		if a.TargetTaskID <= 0 {
-			return nil, fmt.Errorf("invalid say.target_task_id")
+		if p.TargetTaskID <= 0 {
+			return Action{}, fmt.Errorf("invalid say.target_task_id")
 		}
-		if strings.TrimSpace(a.Message) == "" {
-			return nil, fmt.Errorf("say.message is empty")
+		if strings.TrimSpace(p.Message) == "" {
+			return Action{}, fmt.Errorf("say.message is empty")
 		}
-		return a, nil
+		return Action{Kind: KindSay, Say: &p}, nil
 	case KindStop:
-		var a StopAction
-		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
-			return nil, fmt.Errorf("stop json: %w", err)
+		var p StopPayload
+		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
+			return Action{}, fmt.Errorf("stop json: %w", err)
 		}
-		return a, nil
+		return Action{Kind: KindStop, Stop: &p}, nil
 	case KindKill:
-		var a KillAction
-		if err := json.Unmarshal([]byte(jsonText), &a); err != nil {
-			return nil, fmt.Errorf("kill json: %w", err)
+		var p KillPayload
+		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
+			return Action{}, fmt.Errorf("kill json: %w", err)
 		}
-		return a, nil
+		return Action{Kind: KindKill, Kill: &p}, nil
 	default:
-		return nil, fmt.Errorf("unsupported action kind: %q", kind)
+		return Action{}, fmt.Errorf("unsupported action kind: %q", kind)
 	}
-}
-
-func parseToolAction(jsonText string) (Action, error) {
-	var req ToolRequest
-	if err := json.Unmarshal([]byte(jsonText), &req); err != nil {
-		return nil, fmt.Errorf("tool json: %w", err)
-	}
-	if strings.TrimSpace(req.Name) == "" {
-		return nil, fmt.Errorf("tool json: name is required")
-	}
-	if req.Input == nil {
-		req.Input = map[string]any{}
-	}
-	return ToolAction{Request: req}, nil
 }

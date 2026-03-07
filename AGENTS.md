@@ -95,7 +95,7 @@ Task Tree 是一种 **语义结构（semantic structure）**。
 Dependency DAG 决定调度：
 
 ```
-所有 deps 完成 → Task 才能 ready
+所有 deps 完成 → Task 才能被调度运行
 ```
 
 DAG 表示 **真实执行依赖关系**。
@@ -154,7 +154,7 @@ acceptance 的设计目标是避免：
 
 当前 Task 的依赖 Task 列表。
 
-只有当 deps 中所有任务完成后，当前 Task 才会进入 ready 状态。
+只有当 deps 中所有任务完成后，当前 Task 才能被调度执行。
 
 ---
 
@@ -176,26 +176,22 @@ status：
 
 ```
 pending
-ready
 running
-blocked
 finished
-dropped
+aborted
 ```
 
 状态说明：
 
-- pending：任务已创建但依赖未满足
-- ready：依赖满足，可被调度执行
-- running：当前有 Agent 正在执行
-- blocked：**任务级别**等待外部条件（如权限、显式 STOP、工具/控制面原因），不是 agent 的思考/等待状态
-- finished：任务成功完成
-- dropped：任务被放弃或取消
+- pending：等待 deps 中
+- running：运行中
+- finished：任务被标记为完成
+- aborted：任务被 stopped / killed 中止
 
 重要区分：
 
-- `task.status` 描述**任务级**生命周期
-- `LocalContext.StatusState/StatusSummary` 描述**agent 级**执行状态
+- `task.status` 只描述**任务级**生命周期，上述四种之外不再引入额外 task status
+  - Task Tree 中当 `task.status == running` 时，会被 agent 状态覆盖显示
 - LLM 提供的 `working | idle | request_decision` 只能更新 agent 状态，**不能直接回写 `task.status` 或 `task.summary`**
 
 ---

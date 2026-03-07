@@ -1,6 +1,9 @@
 package task
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Graph combines a semantic Task Tree (parent/children) and an execution-dependency DAG (Deps).
 //
@@ -43,6 +46,7 @@ type Patch struct {
 	Priority    *Priority `json:"priority,omitempty"`
 	Deps        *[]TaskID `json:"deps,omitempty"`
 	Scope       *Scope    `json:"scope,omitempty"`
+	Splittable  *bool     `json:"splittable,omitempty"`
 	AppendNotes []string  `json:"append_notes,omitempty"`
 }
 
@@ -71,6 +75,9 @@ func (g *Graph) PatchTask(id TaskID, p Patch) error {
 	if p.Scope != nil {
 		sc := *p.Scope
 		t.Scope = sc
+	}
+	if p.Splittable != nil {
+		t.Splittable = *p.Splittable
 	}
 	if len(p.AppendNotes) > 0 {
 		t.Notes = append(t.Notes, p.AppendNotes...)
@@ -142,4 +149,32 @@ func (g *Graph) DepsFinished(t *Task) bool {
 		}
 	}
 	return true
+}
+
+func (g *Graph) AddChild(parentID TaskID, child *Task) error {
+	if g == nil {
+		return fmt.Errorf("graph is nil")
+	}
+	parent, ok := g.Tasks[parentID]
+	if !ok {
+		return fmt.Errorf("unknown parent task %d", parentID)
+	}
+	if child == nil {
+		return fmt.Errorf("child task is nil")
+	}
+	if child.Parent != nil && *child.Parent != parentID {
+		return fmt.Errorf("child task %d parent mismatch", child.ID)
+	}
+	if _, exists := g.Tasks[child.ID]; exists {
+		return fmt.Errorf("task %d already exists", child.ID)
+	}
+	cp := *child
+	cp.Parent = &parentID
+	if err := g.Add(&cp); err != nil {
+		return err
+	}
+	if !slices.Contains(parent.Children, cp.ID) {
+		parent.Children = append(parent.Children, cp.ID)
+	}
+	return nil
 }

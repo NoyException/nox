@@ -36,6 +36,7 @@ func NewActionSetDefault(tools *tool.Registry) *ActionSet {
 	as.Allow(ActionID{Kind: llmreply.KindFinish, Name: "finish"})
 	as.Allow(ActionID{Kind: llmreply.KindSpawn, Name: "spawn"})
 	as.Allow(ActionID{Kind: llmreply.KindPatch, Name: "patch"})
+	as.Allow(ActionID{Kind: llmreply.KindAddChild, Name: "add_child"})
 
 	// HACP actions: parent -> child / user -> agent.
 	as.Allow(ActionID{Kind: llmreply.KindSay, Name: "say"})
@@ -103,18 +104,21 @@ func (s *ActionSet) ValidateAction(act llmreply.Action) error {
 	if s == nil {
 		return fmt.Errorf("actionset is nil")
 	}
-	if act == nil {
-		return fmt.Errorf("action is nil")
+	if strings.TrimSpace(string(act.Kind)) == "" {
+		return fmt.Errorf("action kind is empty")
 	}
 
-	switch a := act.(type) {
-	case llmreply.FinishAction:
+	switch act.Kind {
+	case llmreply.KindFinish:
 		if !s.Allows(llmreply.KindFinish, "finish") {
 			return fmt.Errorf("finish not allowed")
 		}
 		return nil
-	case llmreply.ToolAction:
-		name := strings.TrimSpace(a.Request.Name)
+	case llmreply.KindTool:
+		if act.Tool == nil {
+			return fmt.Errorf("tool payload is nil")
+		}
+		name := strings.TrimSpace(act.Tool.Name)
 		if name == "" {
 			return fmt.Errorf("tool name is empty")
 		}
@@ -122,50 +126,57 @@ func (s *ActionSet) ValidateAction(act llmreply.Action) error {
 			return fmt.Errorf("tool %q not allowed", name)
 		}
 		return nil
-	case llmreply.SpawnAction:
+	case llmreply.KindSpawn:
 		if !s.Allows(llmreply.KindSpawn, "spawn") {
 			return fmt.Errorf("spawn not allowed")
 		}
-		if a.TaskID == 0 {
+		if act.Spawn == nil || act.Spawn.TaskID == 0 {
 			return fmt.Errorf("spawn task_id is 0")
 		}
 		return nil
-	case llmreply.PatchAction:
+	case llmreply.KindPatch:
 		if !s.Allows(llmreply.KindPatch, "patch") {
 			return fmt.Errorf("patch not allowed")
 		}
-		if a.TaskID == 0 {
+		if act.Patch == nil || act.Patch.TaskID == 0 {
 			return fmt.Errorf("patch task_id is 0")
 		}
 		return nil
-	case llmreply.StatusUpdateAction:
+	case llmreply.KindAddChild:
+		if !s.Allows(llmreply.KindAddChild, "add_child") {
+			return fmt.Errorf("add_child not allowed")
+		}
+		if act.AddChild == nil || strings.TrimSpace(act.AddChild.Summary) == "" {
+			return fmt.Errorf("add_child summary is empty")
+		}
+		return nil
+	case llmreply.KindStatus:
 		if !s.Allows(llmreply.KindStatus, "status") {
 			return fmt.Errorf("status not allowed")
 		}
-		if strings.TrimSpace(string(a.Status.State)) == "" {
+		if act.Status == nil || strings.TrimSpace(string(act.Status.Status.State)) == "" {
 			return fmt.Errorf("status.state is empty")
 		}
 		return nil
-	case llmreply.SayAction:
+	case llmreply.KindSay:
 		if !s.Allows(llmreply.KindSay, "say") {
 			return fmt.Errorf("say not allowed")
 		}
-		if strings.TrimSpace(a.Message) == "" {
+		if act.Say == nil || strings.TrimSpace(act.Say.Message) == "" {
 			return fmt.Errorf("say.message is empty")
 		}
 		return nil
-	case llmreply.StopAction:
+	case llmreply.KindStop:
 		if !s.Allows(llmreply.KindStop, "stop") {
 			return fmt.Errorf("stop not allowed")
 		}
-		// reason can be empty; it's still meaningful.
 		return nil
-	case llmreply.KillAction:
+	case llmreply.KindKill:
 		if !s.Allows(llmreply.KindKill, "kill") {
 			return fmt.Errorf("kill not allowed")
 		}
 		return nil
 	default:
-		return fmt.Errorf("unknown action kind: %s", act.Kind())
+		return fmt.Errorf("unknown action kind: %s", act.Kind)
 	}
 }
