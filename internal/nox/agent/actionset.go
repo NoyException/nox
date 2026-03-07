@@ -34,7 +34,6 @@ func NewActionSetDefault(tools *tool.Registry) *ActionSet {
 	as := &ActionSet{allowed: map[string]ActionID{}}
 	// Minimal control actions always available.
 	as.Allow(ActionID{Kind: llmreply.KindFinish, Name: "finish"})
-	as.Allow(ActionID{Kind: llmreply.KindSpawn, Name: "spawn"})
 	as.Allow(ActionID{Kind: llmreply.KindPatch, Name: "patch"})
 	as.Allow(ActionID{Kind: llmreply.KindAddChild, Name: "add_child"})
 
@@ -124,14 +123,6 @@ func (s *ActionSet) ValidateAction(act llmreply.Action) error {
 		}
 		if !s.Allows(llmreply.KindTool, name) {
 			return fmt.Errorf("tool %q not allowed", name)
-		}
-		return nil
-	case llmreply.KindSpawn:
-		if !s.Allows(llmreply.KindSpawn, "spawn") {
-			return fmt.Errorf("spawn not allowed")
-		}
-		if act.Spawn == nil || act.Spawn.TaskID == 0 {
-			return fmt.Errorf("spawn task_id is 0")
 		}
 		return nil
 	case llmreply.KindPatch:

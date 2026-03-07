@@ -113,10 +113,21 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		t.Status = task.Status(pl.To)
-		// 只要不是running都清除agent状态
+		// Clear any projected agent state whenever task lifecycle leaves running.
 		if t.Status != task.StatusRunning {
 			delete(p.agentStatusByTask, t.ID)
 		}
+	case event.TypeAgentSpawned:
+		if evt.TaskID == nil {
+			return
+		}
+		// Reset stale status from any previous agent lifecycle for the same task.
+		delete(p.agentStatusByTask, task.TaskID(*evt.TaskID))
+	case event.TypeAgentExit:
+		if evt.TaskID == nil {
+			return
+		}
+		delete(p.agentStatusByTask, task.TaskID(*evt.TaskID))
 	case event.TypeTaskBlocked:
 		if evt.TaskID == nil {
 			return
@@ -184,7 +195,6 @@ func (p *Projection) Apply(evt event.Event) {
 		}
 		st, ok := statusFromActionEvent(evt)
 		if !ok || st.State == "" {
-			delete(p.agentStatusByTask, task.TaskID(*evt.TaskID))
 			return
 		}
 		p.agentStatusByTask[task.TaskID(*evt.TaskID)] = st
@@ -267,7 +277,7 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 	renderLabel := func(t *task.Task) string {
 		status := overview.DisplayStatus(t.ID)
 		color := "[white]"
-		// 状态颜色映射
+		// Map displayed status to TUI color.
 		switch status {
 		case "working":
 			color = "[yellow]"

@@ -39,9 +39,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		if act.Status == nil {
 			return nil
 		}
-		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Status})
-		emitActionResult(strings.TrimSpace(act.Status.Status.Summary), act.Status)
-		return nil
+		return r.emitStatusAction(ctx, aid, tid, *act.Status, act.RawText)
 	case llmreply.KindFinish:
 		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Finish})
 		reason := ""
@@ -134,21 +132,6 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		}
 		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RequestID: reqID, Name: req.Name, Input: req.Input, TimeoutMS: int64(timeout / time.Millisecond), RawText: act.RawText, Payload: act.Tool})
 		go r.execAction(context.Background(), tid, aid, resume)
-		return nil
-	case llmreply.KindSpawn:
-		if act.Spawn == nil {
-			return nil
-		}
-		child := task.TaskID(act.Spawn.TaskID)
-		if child == 0 {
-			return nil
-		}
-		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Spawn})
-		if _, err := r.SpawnAgent(ctx, child); err != nil {
-			emitActionFailed("spawn", err.Error())
-			return nil
-		}
-		emitActionResult(fmt.Sprintf("spawn task %d", child), act.Spawn)
 		return nil
 	case llmreply.KindPatch:
 		if act.Patch == nil {

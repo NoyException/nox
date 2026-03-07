@@ -5,7 +5,6 @@ type ActionKind string
 const (
 	KindFinish   ActionKind = "finish"
 	KindTool     ActionKind = "tool"
-	KindSpawn    ActionKind = "spawn"
 	KindPatch    ActionKind = "patch"
 	KindAddChild ActionKind = "add_child"
 	KindStatus   ActionKind = "status"
@@ -46,10 +45,6 @@ type ToolPayload struct {
 	// TimeoutMS is an optional timeout in milliseconds.
 	// Runtime applies a default when zero.
 	TimeoutMS int64 `json:"timeout_ms,omitempty"`
-}
-
-type SpawnPayload struct {
-	TaskID uint64 `json:"task_id"`
 }
 
 type PatchPayload struct {
@@ -113,7 +108,6 @@ type Action struct {
 
 	Finish   *FinishPayload       `json:"finish,omitempty"`
 	Tool     *ToolPayload         `json:"tool,omitempty"`
-	Spawn    *SpawnPayload        `json:"spawn,omitempty"`
 	Patch    *PatchPayload        `json:"patch,omitempty"`
 	AddChild *AddChildPayload     `json:"add_child,omitempty"`
 	Status   *StatusUpdatePayload `json:"status,omitempty"`
@@ -129,7 +123,6 @@ func (a Action) Audit() any {
 		RawText  string               `json:"raw_text,omitempty"`
 		Finish   *FinishPayload       `json:"finish,omitempty"`
 		Tool     *ToolPayload         `json:"tool,omitempty"`
-		Spawn    *SpawnPayload        `json:"spawn,omitempty"`
 		Patch    *PatchPayload        `json:"patch,omitempty"`
 		AddChild *AddChildPayload     `json:"add_child,omitempty"`
 		Status   *StatusUpdatePayload `json:"status,omitempty"`
@@ -137,7 +130,7 @@ func (a Action) Audit() any {
 		Stop     *StopPayload         `json:"stop,omitempty"`
 		Kill     *KillPayload         `json:"kill,omitempty"`
 		LLM      *LLMPayload          `json:"llm,omitempty"`
-	}{Kind: a.Kind, RawText: a.RawText, Finish: a.Finish, Tool: a.Tool, Spawn: a.Spawn, Patch: a.Patch, AddChild: a.AddChild, Status: a.Status, Say: a.Say, Stop: a.Stop, Kill: a.Kill, LLM: a.LLM}
+	}{Kind: a.Kind, RawText: a.RawText, Finish: a.Finish, Tool: a.Tool, Patch: a.Patch, AddChild: a.AddChild, Status: a.Status, Say: a.Say, Stop: a.Stop, Kill: a.Kill, LLM: a.LLM}
 	return out
 }
 
@@ -147,10 +140,6 @@ func NewFinishAction(reason string) Action {
 
 func NewToolAction(payload ToolPayload) Action {
 	return Action{Kind: KindTool, Tool: &payload}
-}
-
-func NewSpawnAction(taskID uint64) Action {
-	return Action{Kind: KindSpawn, Spawn: &SpawnPayload{TaskID: taskID}}
 }
 
 func NewPatchAction(taskID uint64, patch any) Action {

@@ -94,6 +94,9 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 	a.tasks = tview.NewList().ShowSecondaryText(true)
 	a.tasks.SetBorder(true).SetTitle("Tasks")
+	a.tasks.SetSelectedTextColor(tcell.ColorDefault)
+	a.tasks.SetSelectedBackgroundColor(tcell.ColorDefault)
+	a.tasks.SetSelectedFocusOnly(true)
 
 	a.actions = tview.NewTextView().SetDynamicColors(true)
 	a.actions.SetBorder(true).SetTitle("Actions")
@@ -156,7 +159,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	for _, line := range tuiHelpLines() {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: line})
 	}
-	a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "Keys: Tab=tasks/input, Ctrl+L=log, PgUp/PgDn/↑/↓ scroll log, End=follow"})
+	a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "Keys: Tab=input/log, Ctrl+L=log, PgUp/PgDn/Up/Down scroll log, End=follow"})
 
 	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(a.actions, 0, 1, false).
@@ -166,7 +169,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		AddItem(a.input, 1, 0, true)
 
 	root := tview.NewFlex().
-		AddItem(a.tasks, 0, 1, true).
+		AddItem(a.tasks, 0, 1, false).
 		AddItem(a.rightColumn, 0, 2, false)
 
 	a.ui.SetRoot(root, true)
@@ -528,7 +531,7 @@ func tuiHelpLines() []string {
 		"Dangerous tools: APPROVE <tid> <request_id|ALL> [reason] | REJECT <tid> <request_id|ALL> [reason]",
 		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
 		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled).",
-		"Keys: Tab=tasks/input, Ctrl+L=log, PgUp/PgDn/↑/↓ scroll log, End=follow",
+		"Keys: Tab=input/log, Ctrl+L=log, PgUp/PgDn/Up/Down scroll log, End=follow",
 	}
 }
 

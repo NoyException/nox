@@ -123,6 +123,62 @@ func TestProjection_SnapshotTasksTreeLines_WorkingAgentStateDisplaysWorking(t *t
 	}
 }
 
+func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(1)
+	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionResult, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionResultPayload{
+		Kind: string(llmreply.KindStatus),
+		Payload: llmreply.StatusUpdatePayload{
+			Status: llmreply.Status{State: llmreply.StateWorking, Summary: "actively progressing"},
+		},
+	})})
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionRequested, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionRequestedPayload{
+		Kind:  string(llmreply.KindTool),
+		Name:  "filesystem",
+		Input: map[string]any{"method": "list", "path": "."},
+	})})
+	proj.Apply(event.Event{Seq: 3, Type: event.TypeActionResult, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionResultPayload{
+		Kind:    string(llmreply.KindTool),
+		Name:    "filesystem",
+		Summary: "listed files",
+	})})
+
+	lines := proj.SnapshotTasksTreeLines()
+	if len(lines) != 1 {
+		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
+	}
+	if lines[0] != "1 [yellow](working)[-] root" {
+		t.Fatalf("line=%q want working display to survive non-status actions", lines[0])
+	}
+}
+
+func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(1)
+	aid := uint64(11)
+	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionResult, TaskID: &tid, AgentID: &aid, Payload: event.MustMarshalPayload(event.ActionResultPayload{
+		Kind: string(llmreply.KindStatus),
+		Payload: llmreply.StatusUpdatePayload{
+			Status: llmreply.Status{State: llmreply.StateIdle, Summary: "waiting"},
+		},
+	})})
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeAgentExit, TaskID: &tid, AgentID: &aid, Payload: event.MustMarshalPayload(event.AgentExitPayload{
+		Reason: "finished turn",
+	})})
+
+	lines := proj.SnapshotTasksTreeLines()
+	if len(lines) != 1 {
+		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
+	}
+	if lines[0] != "1 [white](running)[-] root" {
+		t.Fatalf("line=%q want running after agent exit clears projected status", lines[0])
+	}
+}
+
 func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)

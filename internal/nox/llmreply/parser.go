@@ -319,12 +319,6 @@ func parseActionBlock(kind, jsonText string) (Action, error) {
 			payload.Input = map[string]any{}
 		}
 		return Action{Kind: KindTool, Tool: &payload}, nil
-	case KindSpawn:
-		var p SpawnPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("spawn json: %w", err)
-		}
-		return Action{Kind: KindSpawn, Spawn: &p}, nil
 	case KindPatch:
 		var p PatchPayload
 		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {

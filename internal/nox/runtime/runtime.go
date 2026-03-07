@@ -286,6 +286,24 @@ func (r *Runtime) emit(_ context.Context, typ, actor string, taskID *task.TaskID
 	return evt, nil
 }
 
+func (r *Runtime) emitStatusAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, status llmreply.StatusUpdatePayload, rawText string) error {
+	_, err := r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{
+		Kind:    string(llmreply.KindStatus),
+		RawText: rawText,
+		Payload: status,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = r.emit(ctx, event.TypeActionResult, "runtime", &tid, &aid, event.ActionResultPayload{
+		Kind:    string(llmreply.KindStatus),
+		Summary: strings.TrimSpace(status.Status.Summary),
+		RawText: rawText,
+		Payload: status,
+	})
+	return err
+}
+
 func (r *Runtime) CreateTask(ctx context.Context, summary string, deps []task.TaskID) (task.TaskID, error) {
 	return r.CreateTaskDetailed(ctx, summary, deps, nil, nil)
 }
@@ -498,6 +516,12 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 	r.mu.Unlock()
 
 	if _, err := r.emit(ctx, event.TypeAgentSpawned, "runtime", &tid, &aid, event.AgentSpawnedPayload{TaskID: uint64(tid)}); err != nil {
+		return 0, err
+	}
+	if err := r.emitStatusAction(ctx, aid, tid, llmreply.StatusUpdatePayload{
+		Status:  a.Status(),
+		Blocked: true,
+	}, ""); err != nil {
 		return 0, err
 	}
 

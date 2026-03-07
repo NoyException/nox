@@ -52,11 +52,6 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act llmreply.Action) E
 			entry.Text = summarizeReason("finish", act.Finish.Reason)
 			break
 		}
-	case llmreply.KindSpawn:
-		if act.Spawn != nil {
-			entry.Text = fmt.Sprintf("spawn task %d", act.Spawn.TaskID)
-			break
-		}
 	case llmreply.KindLLM:
 		if act.LLM != nil {
 			entry.Text = summarizeLLMAction(*act.LLM)
