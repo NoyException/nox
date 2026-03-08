@@ -1,6 +1,10 @@
 package llmreply
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/nox/internal/nox/action"
+)
 
 func TestParseLLMReplyToActions_AddChild(t *testing.T) {
 	actions, err := ParseLLMReplyToActions("```add_child\n{\"summary\":\"拆分子任务\",\"deps\":[1,2],\"splittable\":true}\n```")
@@ -11,7 +15,7 @@ func TestParseLLMReplyToActions_AddChild(t *testing.T) {
 		t.Fatalf("expected 1 action, got %d", len(actions))
 	}
 	act := actions[0]
-	if act.Kind != KindAddChild || act.AddChild == nil {
+	if act.Kind != action.KindAddChild || act.AddChild == nil {
 		t.Fatalf("expected add_child action, got %#v", act)
 	}
 	if act.AddChild.Summary != "拆分子任务" {

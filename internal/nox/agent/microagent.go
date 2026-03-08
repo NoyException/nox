@@ -8,10 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/tool"
 	"go.uber.org/zap"
 )
 
@@ -27,7 +28,7 @@ type MicroAgent interface {
 	TaskID() task.TaskID
 	Mailbox() chan<- event.Event
 	Status() llmreply.Status
-	Run(ctx context.Context, emit func(llmreply.Action))
+	Run(ctx context.Context, emit func(action.Action))
 }
 
 // Agent is the unified MicroAgent implementation.
@@ -135,7 +136,14 @@ func (a *Agent) overview() *task.Overview {
 	return &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}
 }
 
-func (a *Agent) buildLLMAction() llmreply.Action {
+func (a *Agent) publishStatus(blocked bool) {
+	if a == nil || a.overviewProvider == nil {
+		return
+	}
+	_ = a.overviewProvider.UpdateAgentStatus(a.taskID, a.local.SelfStatus, blocked)
+}
+
+func (a *Agent) buildLLMAction() action.Action {
 	a.refreshActionSet()
 	// Assemble the real system prompt, including LocalContext action logs and parse errors.
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
@@ -143,22 +151,22 @@ func (a *Agent) buildLLMAction() llmreply.Action {
 	a.local.LLMParseErrors = nil
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]llmreply.LLMMessage, 0, 2)
+	msgs := make([]action.LLMMessage, 0, 2)
 	if strings.TrimSpace(sys) != "" {
-		msgs = append(msgs, llmreply.LLMMessage{Role: "system", Content: sys})
+		msgs = append(msgs, action.LLMMessage{Role: "system", Content: sys})
 	}
 	if strings.TrimSpace(user) != "" {
-		msgs = append(msgs, llmreply.LLMMessage{Role: "user", Content: user})
+		msgs = append(msgs, action.LLMMessage{Role: "user", Content: user})
 	}
-	return llmreply.NewLLMRequestAction(llmreply.LLMPayload{Messages: msgs})
+	return action.NewLLMRequestAction(action.LLMPayload{Messages: msgs})
 }
 
-func (a *Agent) hasDirectUserApprovalAction(acts []llmreply.Action) bool {
+func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
 	if a.tools == nil {
 		return false
 	}
 	for _, act := range acts {
-		if act.Kind != llmreply.KindTool || act.Tool == nil {
+		if act.Kind != action.KindTool || act.Tool == nil {
 			continue
 		}
 		exec, ok := a.tools.Get(act.Tool.Name)
@@ -223,16 +231,16 @@ func (a *Agent) refreshActionSet() {
 	o := a.overview()
 	base := NewActionSetDefault(a.tools)
 	if t, ok := o.Graph.Get(a.taskID); ok && !t.Splittable {
-		base.Deny(ActionID{Kind: llmreply.KindPatch, Name: "patch"})
-		base.Deny(ActionID{Kind: llmreply.KindAddChild, Name: "add_child"})
-		base.Deny(ActionID{Kind: llmreply.KindSay, Name: "say"})
-		base.Deny(ActionID{Kind: llmreply.KindStop, Name: "stop"})
-		base.Deny(ActionID{Kind: llmreply.KindKill, Name: "kill"})
+		base.Deny(ActionID{Kind: action.KindPatch, Name: "patch"})
+		base.Deny(ActionID{Kind: action.KindAddChild, Name: "add_child"})
+		base.Deny(ActionID{Kind: action.KindSay, Name: "say"})
+		base.Deny(ActionID{Kind: action.KindStop, Name: "stop"})
+		base.Deny(ActionID{Kind: action.KindKill, Name: "kill"})
 	}
 	a.actionSet = base
 }
 
-func (a *Agent) Run(ctx context.Context, emit func(llmreply.Action)) {
+func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 	// Agent-owned wake timer (downstream of LLM <next_wake>).
 	var wakeTimer *time.Timer
 	var wakeC <-chan time.Time
@@ -377,7 +385,7 @@ func (a *Agent) Run(ctx context.Context, emit func(llmreply.Action)) {
 		select {
 		case <-ctx.Done():
 			stopWake()
-			emit(llmreply.NewFinishAction("context canceled"))
+			emit(action.NewFinishAction("context canceled"))
 			return
 
 		case <-wakeC:
@@ -477,10 +485,8 @@ func (a *Agent) Run(ctx context.Context, emit func(llmreply.Action)) {
 				approvalBlocks := a.hasDirectUserApprovalAction(reply.Actions)
 				setStatusBlocked(statusBlocks)
 				setApprovalBlocked(approvalBlocks)
-				if a.blocked {
-					emit(llmreply.NewStatusUpdateAction(a.local.SelfStatus, true))
-				} else {
-					emit(llmreply.NewStatusUpdateAction(a.local.SelfStatus, false))
+				a.publishStatus(a.blocked)
+				if !a.blocked {
 					schedulePendingPreempt()
 				}
 				a.refreshActionSet() // In case the new reply enables/disables actions via status or tools.

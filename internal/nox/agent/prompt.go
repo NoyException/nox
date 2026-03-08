@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/tool"
 )
 
 // BuildSystemPrompt constructs the system prompt used when the agent decides it needs LLM.
@@ -389,7 +390,7 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("\n")
 		}
 		switch id.Kind {
-		case llmreply.KindTool:
+		case action.KindTool:
 			desc := "invoke a registered tool"
 			var sp tool.Spec
 			var hasSpec bool
@@ -415,14 +416,14 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("```tool\n")
 			b.WriteString(renderToolJSONExample(id.Name, sp, hasSpec) + "\n")
 			b.WriteString("```\n")
-		case llmreply.KindFinish:
+		case action.KindFinish:
 			b.WriteString("- finish: mark your current task finished with a reason\n")
 			b.WriteString("  you need to mark your state as `idle` when using this action.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```finish\n")
 			b.WriteString("{\"reason\":\"...\"}\n")
 			b.WriteString("```\n")
-		case llmreply.KindAddChild:
+		case action.KindAddChild:
 			b.WriteString("- add_child: create a new semantic tree child task under the focused task\n")
 			b.WriteString("  fields: summary(required), acceptance(optional), priority(optional), deps(optional), scope(optional), notes(optional), splittable(optional, default false for new child tasks)\n")
 			b.WriteString("  if work naturally decomposes into several independent semantic subproblems, you may emit multiple add_child actions in one reply.\n")
@@ -430,7 +431,7 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("```add_child\n")
 			b.WriteString("{\"summary\":\"实现配置加载\",\"acceptance\":\"可从配置文件读取并通过现有测试\",\"deps\":[123],\"splittable\":false}\n")
 			b.WriteString("```\n")
-		case llmreply.KindPatch:
+		case action.KindPatch:
 			b.WriteString("- patch: request a patch to the focused task itself; use this only for task metadata updates, not for creating tree children\n")
 			b.WriteString("  patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, splittable, append_notes\n")
 			b.WriteString("  patch never creates semantic child tasks; use add_child for that.\n")
@@ -438,20 +439,20 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("```patch\n")
 			b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
 			b.WriteString("```\n")
-		case llmreply.KindSay:
+		case action.KindSay:
 			b.WriteString("- say: send a non-blocking message to a child task's agent\n")
 			b.WriteString("  when a child is idle or requests your decision, prefer this to reply and get it back to work.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```say\n")
 			b.WriteString("{\"target_task_id\": 123, \"message\": \"...\"}\n")
 			b.WriteString("```\n")
-		case llmreply.KindStop:
+		case action.KindStop:
 			b.WriteString("- stop: gracefully stop/pause this agent at a safe point\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```stop\n")
 			b.WriteString("{\"target_task_id\": 123, \"reason\": \"...\"}\n")
 			b.WriteString("```\n")
-		case llmreply.KindKill:
+		case action.KindKill:
 			b.WriteString("- kill: emergency terminate this agent\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```kill\n")

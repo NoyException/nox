@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -64,9 +64,9 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask dep: %v", err)
 	}
-	act := llmreply.Action{
-		Kind: llmreply.KindAddChild,
-		AddChild: &llmreply.AddChildPayload{
+	act := action.Action{
+		Kind: action.KindAddChild,
+		AddChild: &action.AddChildPayload{
 			Summary:    "实现子任务",
 			Acceptance: "测试通过",
 			Priority:   string(task.P1),

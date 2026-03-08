@@ -1,4 +1,4 @@
-package llmreply
+package action
 
 type ActionKind string
 
@@ -7,7 +7,6 @@ const (
 	KindTool     ActionKind = "tool"
 	KindPatch    ActionKind = "patch"
 	KindAddChild ActionKind = "add_child"
-	KindStatus   ActionKind = "status"
 
 	// HACP (Agent Control Protocol) actions.
 	KindSay  ActionKind = "say"
@@ -57,11 +56,6 @@ type SayPayload struct {
 	Message      string `json:"message"`
 }
 
-type StatusUpdatePayload struct {
-	Status  Status `json:"status"`
-	Blocked bool   `json:"blocked,omitempty"`
-}
-
 type StopPayload struct {
 	TargetTaskID uint64 `json:"target_task_id,omitempty"`
 	Reason       string `json:"reason,omitempty"`
@@ -106,31 +100,29 @@ type Action struct {
 	RawText string     `json:"raw_text,omitempty"`
 	Kind    ActionKind `json:"kind"`
 
-	Finish   *FinishPayload       `json:"finish,omitempty"`
-	Tool     *ToolPayload         `json:"tool,omitempty"`
-	Patch    *PatchPayload        `json:"patch,omitempty"`
-	AddChild *AddChildPayload     `json:"add_child,omitempty"`
-	Status   *StatusUpdatePayload `json:"status,omitempty"`
-	Say      *SayPayload          `json:"say,omitempty"`
-	Stop     *StopPayload         `json:"stop,omitempty"`
-	Kill     *KillPayload         `json:"kill,omitempty"`
-	LLM      *LLMPayload          `json:"llm,omitempty"`
+	Finish   *FinishPayload   `json:"finish,omitempty"`
+	Tool     *ToolPayload     `json:"tool,omitempty"`
+	Patch    *PatchPayload    `json:"patch,omitempty"`
+	AddChild *AddChildPayload `json:"add_child,omitempty"`
+	Say      *SayPayload      `json:"say,omitempty"`
+	Stop     *StopPayload     `json:"stop,omitempty"`
+	Kill     *KillPayload     `json:"kill,omitempty"`
+	LLM      *LLMPayload      `json:"llm,omitempty"`
 }
 
 func (a Action) Audit() any {
 	out := struct {
-		Kind     ActionKind           `json:"kind"`
-		RawText  string               `json:"raw_text,omitempty"`
-		Finish   *FinishPayload       `json:"finish,omitempty"`
-		Tool     *ToolPayload         `json:"tool,omitempty"`
-		Patch    *PatchPayload        `json:"patch,omitempty"`
-		AddChild *AddChildPayload     `json:"add_child,omitempty"`
-		Status   *StatusUpdatePayload `json:"status,omitempty"`
-		Say      *SayPayload          `json:"say,omitempty"`
-		Stop     *StopPayload         `json:"stop,omitempty"`
-		Kill     *KillPayload         `json:"kill,omitempty"`
-		LLM      *LLMPayload          `json:"llm,omitempty"`
-	}{Kind: a.Kind, RawText: a.RawText, Finish: a.Finish, Tool: a.Tool, Patch: a.Patch, AddChild: a.AddChild, Status: a.Status, Say: a.Say, Stop: a.Stop, Kill: a.Kill, LLM: a.LLM}
+		Kind     ActionKind       `json:"kind"`
+		RawText  string           `json:"raw_text,omitempty"`
+		Finish   *FinishPayload   `json:"finish,omitempty"`
+		Tool     *ToolPayload     `json:"tool,omitempty"`
+		Patch    *PatchPayload    `json:"patch,omitempty"`
+		AddChild *AddChildPayload `json:"add_child,omitempty"`
+		Say      *SayPayload      `json:"say,omitempty"`
+		Stop     *StopPayload     `json:"stop,omitempty"`
+		Kill     *KillPayload     `json:"kill,omitempty"`
+		LLM      *LLMPayload      `json:"llm,omitempty"`
+	}{Kind: a.Kind, RawText: a.RawText, Finish: a.Finish, Tool: a.Tool, Patch: a.Patch, AddChild: a.AddChild, Say: a.Say, Stop: a.Stop, Kill: a.Kill, LLM: a.LLM}
 	return out
 }
 
@@ -148,10 +140,6 @@ func NewPatchAction(taskID uint64, patch any) Action {
 
 func NewSayAction(targetTaskID uint64, message string) Action {
 	return Action{Kind: KindSay, Say: &SayPayload{TargetTaskID: targetTaskID, Message: message}}
-}
-
-func NewStatusUpdateAction(status Status, blocked bool) Action {
-	return Action{Kind: KindStatus, Status: &StatusUpdatePayload{Status: status, Blocked: blocked}}
 }
 
 func NewStopAction(targetTaskID uint64, reason string) Action {

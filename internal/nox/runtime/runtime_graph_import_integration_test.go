@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -92,6 +92,6 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	if _, ok := s.Graph.Get(2); !ok {
 		t.Fatalf("expected task 2 in replay")
 	}
-	_ = llmreply.KindFinish
+	_ = action.KindFinish
 	_ = agent.AgentID(0)
 }

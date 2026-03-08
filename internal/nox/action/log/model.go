@@ -1,4 +1,4 @@
-package actionlog
+package log
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -14,7 +14,7 @@ type Entry struct {
 	TS      time.Time
 	TaskID  task.TaskID
 	AgentID uint64
-	Kind    llmreply.ActionKind
+	Kind    action.ActionKind
 	Text    string
 }
 
@@ -22,7 +22,7 @@ type Source interface {
 	SubscribeActions(buffer int) (<-chan Entry, func())
 }
 
-func Summarize(ts time.Time, tid task.TaskID, aid uint64, act llmreply.Action) Entry {
+func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Entry {
 	entry := Entry{TS: ts, TaskID: tid, AgentID: aid}
 	if act.Kind == "" {
 		entry.Kind = "unknown"
@@ -32,44 +32,39 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act llmreply.Action) E
 	entry.Kind = act.Kind
 
 	switch act.Kind {
-	case llmreply.KindTool:
+	case action.KindTool:
 		if act.Tool != nil {
 			entry.Text = summarizeToolRequest(*act.Tool)
 			break
 		}
-	case llmreply.KindPatch:
+	case action.KindPatch:
 		if act.Patch != nil {
 			entry.Text = summarizePatchAction(tid, *act.Patch)
 			break
 		}
-	case llmreply.KindSay:
+	case action.KindSay:
 		if act.Say != nil {
 			entry.Text = summarizeSayAction(*act.Say)
 			break
 		}
-	case llmreply.KindFinish:
+	case action.KindFinish:
 		if act.Finish != nil {
 			entry.Text = summarizeReason("finish", act.Finish.Reason)
 			break
 		}
-	case llmreply.KindLLM:
+	case action.KindLLM:
 		if act.LLM != nil {
 			entry.Text = summarizeLLMAction(*act.LLM)
 			break
 		}
-	case llmreply.KindStatus:
-		if act.Status != nil {
-			entry.Text = summarizeStatusAction(*act.Status)
-			break
-		}
-	case llmreply.KindStop:
+	case action.KindStop:
 		if act.Stop != nil {
 			entry.Text = summarizeReason(fmt.Sprintf("stop %d", act.Stop.TargetTaskID), act.Stop.Reason)
 			break
 		}
-	case llmreply.KindKill:
+	case action.KindKill:
 		if act.Kill != nil {
-			entry.Text = summarizeReason(fmt.Sprintf("kill %d", act.Stop.TargetTaskID), act.Kill.Reason)
+			entry.Text = summarizeReason(fmt.Sprintf("kill %d", act.Kill.TargetTaskID), act.Kill.Reason)
 			break
 		}
 	}
@@ -83,7 +78,7 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act llmreply.Action) E
 	return entry
 }
 
-func summarizeToolRequest(req llmreply.ToolPayload) string {
+func summarizeToolRequest(req action.ToolPayload) string {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = "<unknown>"
@@ -101,7 +96,7 @@ func summarizeToolRequest(req llmreply.ToolPayload) string {
 	return strings.Join(parts, " ")
 }
 
-func summarizePatchAction(current task.TaskID, a llmreply.PatchPayload) string {
+func summarizePatchAction(current task.TaskID, a action.PatchPayload) string {
 	target := a.TaskID
 	if target == 0 {
 		target = uint64(current)
@@ -113,7 +108,7 @@ func summarizePatchAction(current task.TaskID, a llmreply.PatchPayload) string {
 	return fmt.Sprintf("patch task %d [%s]", target, strings.Join(keys, ", "))
 }
 
-func summarizeSayAction(a llmreply.SayPayload) string {
+func summarizeSayAction(a action.SayPayload) string {
 	msg := strings.TrimSpace(a.Message)
 	if a.TargetTaskID != 0 {
 		if msg == "" {
@@ -127,7 +122,7 @@ func summarizeSayAction(a llmreply.SayPayload) string {
 	return "say: " + truncateSummary(msg, 72)
 }
 
-func summarizeLLMAction(a llmreply.LLMPayload) string {
+func summarizeLLMAction(a action.LLMPayload) string {
 	parts := []string{"request"}
 	if s := strings.TrimSpace(a.Provider); s != "" {
 		parts = append(parts, s)
@@ -137,17 +132,6 @@ func summarizeLLMAction(a llmreply.LLMPayload) string {
 	}
 	if n := len(a.Messages); n > 0 {
 		parts = append(parts, fmt.Sprintf("msgs=%d", n))
-	}
-	return strings.Join(parts, " ")
-}
-
-func summarizeStatusAction(a llmreply.StatusUpdatePayload) string {
-	parts := []string{string(a.Status.State)}
-	if s := strings.TrimSpace(a.Status.Summary); s != "" {
-		parts = append(parts, truncateSummary(s, 72))
-	}
-	if a.Blocked {
-		parts = append(parts, "(blocked)")
 	}
 	return strings.Join(parts, " ")
 }
@@ -184,7 +168,5 @@ func truncateSummary(s string, max int) string {
 	if max <= 1 {
 		return s[:max]
 	}
-	return s[:max-1] + "…"
+	return s[:max-1] + "..."
 }
-
-var _ = llmreply.Status{}

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nox/internal/nox/action"
 )
 
 const (
@@ -20,10 +22,10 @@ const (
 )
 
 type LLMReply struct {
-	Status   Status        `json:"status,omitempty"`
-	NextWake time.Duration `json:"next_wake,omitempty"`
-	DropIDs  []string      `json:"drop_ids,omitempty"`
-	Actions  []Action      `json:"actions,omitempty"`
+	Status   Status          `json:"status,omitempty"`
+	NextWake time.Duration   `json:"next_wake,omitempty"`
+	DropIDs  []string        `json:"drop_ids,omitempty"`
+	Actions  []action.Action `json:"actions,omitempty"`
 
 	ParseErrors []string `json:"parse_errors,omitempty"`
 }
@@ -224,11 +226,11 @@ func parseLogCleanup(body string) ([]string, error) {
 // ```tool
 // {"name":"echo","input":{"method":"echo","message":"hi"}}
 // ```
-func ParseLLMReplyToActions(text string) ([]Action, error) {
+func ParseLLMReplyToActions(text string) ([]action.Action, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return make([]Action, 0), nil
+		return make([]action.Action, 0), nil
 	}
 
 	blocks := extractFencedBlocks(text)
@@ -236,7 +238,7 @@ func ParseLLMReplyToActions(text string) ([]Action, error) {
 		return nil, fmt.Errorf("no fenced action blocks found")
 	}
 
-	out := make([]Action, 0, len(blocks))
+	out := make([]action.Action, 0, len(blocks))
 	var errs []string
 	for _, b := range blocks {
 		act, err := parseActionBlock(b.kind, b.json)
@@ -290,75 +292,75 @@ func extractFencedBlocks(s string) []fencedBlock {
 	return out
 }
 
-func parseActionBlock(kind, jsonText string) (Action, error) {
+func parseActionBlock(kind, jsonText string) (action.Action, error) {
 	kind = strings.TrimSpace(strings.ToLower(kind))
 	jsonText = strings.TrimSpace(jsonText)
 	if kind == "" {
-		return Action{}, fmt.Errorf("missing action kind")
+		return action.Action{}, fmt.Errorf("missing action kind")
 	}
 	if jsonText == "" {
 		jsonText = "{}"
 	}
 
-	switch ActionKind(kind) {
-	case KindFinish:
-		var p FinishPayload
+	switch action.ActionKind(kind) {
+	case action.KindFinish:
+		var p action.FinishPayload
 		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("finish json: %w", err)
+			return action.Action{}, fmt.Errorf("finish json: %w", err)
 		}
-		return Action{Kind: KindFinish, Finish: &p}, nil
-	case KindTool:
-		var payload ToolPayload
+		return action.Action{Kind: action.KindFinish, Finish: &p}, nil
+	case action.KindTool:
+		var payload action.ToolPayload
 		if err := json.Unmarshal([]byte(jsonText), &payload); err != nil {
-			return Action{}, fmt.Errorf("tool json: %w", err)
+			return action.Action{}, fmt.Errorf("tool json: %w", err)
 		}
 		if strings.TrimSpace(payload.Name) == "" {
-			return Action{}, fmt.Errorf("tool json: name is required")
+			return action.Action{}, fmt.Errorf("tool json: name is required")
 		}
 		if payload.Input == nil {
 			payload.Input = map[string]any{}
 		}
-		return Action{Kind: KindTool, Tool: &payload}, nil
-	case KindPatch:
-		var p PatchPayload
+		return action.Action{Kind: action.KindTool, Tool: &payload}, nil
+	case action.KindPatch:
+		var p action.PatchPayload
 		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("patch json: %w", err)
+			return action.Action{}, fmt.Errorf("patch json: %w", err)
 		}
-		return Action{Kind: KindPatch, Patch: &p}, nil
-	case KindAddChild:
-		var p AddChildPayload
+		return action.Action{Kind: action.KindPatch, Patch: &p}, nil
+	case action.KindAddChild:
+		var p action.AddChildPayload
 		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("add_child json: %w", err)
+			return action.Action{}, fmt.Errorf("add_child json: %w", err)
 		}
 		if strings.TrimSpace(p.Summary) == "" {
-			return Action{}, fmt.Errorf("add_child.summary is required")
+			return action.Action{}, fmt.Errorf("add_child.summary is required")
 		}
-		return Action{Kind: KindAddChild, AddChild: &p}, nil
-	case KindSay:
-		var p SayPayload
+		return action.Action{Kind: action.KindAddChild, AddChild: &p}, nil
+	case action.KindSay:
+		var p action.SayPayload
 		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("say json: %w", err)
+			return action.Action{}, fmt.Errorf("say json: %w", err)
 		}
 		if p.TargetTaskID <= 0 {
-			return Action{}, fmt.Errorf("invalid say.target_task_id")
+			return action.Action{}, fmt.Errorf("invalid say.target_task_id")
 		}
 		if strings.TrimSpace(p.Message) == "" {
-			return Action{}, fmt.Errorf("say.message is empty")
+			return action.Action{}, fmt.Errorf("say.message is empty")
 		}
-		return Action{Kind: KindSay, Say: &p}, nil
-	case KindStop:
-		var p StopPayload
+		return action.Action{Kind: action.KindSay, Say: &p}, nil
+	case action.KindStop:
+		var p action.StopPayload
 		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("stop json: %w", err)
+			return action.Action{}, fmt.Errorf("stop json: %w", err)
 		}
-		return Action{Kind: KindStop, Stop: &p}, nil
-	case KindKill:
-		var p KillPayload
+		return action.Action{Kind: action.KindStop, Stop: &p}, nil
+	case action.KindKill:
+		var p action.KillPayload
 		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("kill json: %w", err)
+			return action.Action{}, fmt.Errorf("kill json: %w", err)
 		}
-		return Action{Kind: KindKill, Kill: &p}, nil
+		return action.Action{Kind: action.KindKill, Kill: &p}, nil
 	default:
-		return Action{}, fmt.Errorf("unsupported action kind: %q", kind)
+		return action.Action{}, fmt.Errorf("unsupported action kind: %q", kind)
 	}
 }

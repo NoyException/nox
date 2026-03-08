@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
-	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestNewWithConfig_RegistersFilesystemTool(t *testing.T) {
@@ -93,7 +93,7 @@ func TestHandleAction_FilesystemListUsesConfiguredProjectRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.handleAction(context.Background(), aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 }
@@ -131,7 +131,7 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.handleAction(context.Background(), aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 	tsk, ok := rt.store.Graph.Get(tid)
@@ -160,7 +160,7 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.handleAction(context.Background(), aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 	time.Sleep(150 * time.Millisecond)

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -17,8 +17,8 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 1)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 1)
+	go a.Run(ctx, func(act action.Action) {
 		select {
 		case got <- act:
 		default:
@@ -29,7 +29,7 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 
 	select {
 	case act := <-got:
-		if act.Kind != llmreply.KindLLM || act.LLM == nil {
+		if act.Kind != action.KindLLM || act.LLM == nil {
 			t.Fatalf("unexpected action %#v", act)
 		}
 	case <-time.After(750 * time.Millisecond):
@@ -42,8 +42,8 @@ func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 1)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 1)
+	go a.Run(ctx, func(act action.Action) {
 		select {
 		case got <- act:
 		default:
@@ -64,8 +64,8 @@ func TestAgent_Wake_StaysIdleUntilSay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 1)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 1)
+	go a.Run(ctx, func(act action.Action) {
 		select {
 		case got <- act:
 		default:
@@ -86,8 +86,8 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 1)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 1)
+	go a.Run(ctx, func(act action.Action) {
 		select {
 		case got <- act:
 		default:
@@ -98,7 +98,7 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 
 	select {
 	case act := <-got:
-		if act.Kind != llmreply.KindLLM || act.LLM == nil {
+		if act.Kind != action.KindLLM || act.LLM == nil {
 			t.Fatalf("unexpected action %#v", act)
 		}
 	case <-time.After(750 * time.Millisecond):

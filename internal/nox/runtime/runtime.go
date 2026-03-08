@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nox/internal/nox/actionlog"
+	"github.com/nox/internal/nox/action"
+	log "github.com/nox/internal/nox/action/log"
+	tool2 "github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
@@ -22,7 +24,6 @@ import (
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/store"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/tool"
 )
 
 type Runtime struct {
@@ -32,7 +33,7 @@ type Runtime struct {
 	bus         *EventBus
 	scheduler   *Scheduler
 	log         *event.Writer
-	tools       *tool.Registry
+	tools       *tool2.Registry
 	terminals   *toolTerminalBundle
 	projectRoot string
 
@@ -42,6 +43,7 @@ type Runtime struct {
 
 	agents        map[agent.AgentID]context.CancelFunc
 	agentObjs     map[agent.AgentID]agent.MicroAgent
+	agentStatuses map[task.TaskID]llmreply.Status
 	runningAgents int
 
 	llms            *llm.Registry
@@ -55,7 +57,7 @@ type Runtime struct {
 	permMu    sync.Mutex
 	permQueue []permissionRequest
 
-	actionSubs []chan actionlog.Entry
+	actionSubs []chan log.Entry
 }
 
 func (r *Runtime) Overview() *task.Overview {
@@ -66,8 +68,8 @@ func (r *Runtime) Overview() *task.Overview {
 	agentStatuses := make(map[task.TaskID]llmreply.Status)
 	if r != nil {
 		r.mu.Lock()
-		for _, a := range r.agentObjs {
-			agentStatuses[a.TaskID()] = a.Status()
+		for tid, st := range r.agentStatuses {
+			agentStatuses[tid] = st
 		}
 		r.mu.Unlock()
 	}
@@ -96,10 +98,10 @@ type permissionRequest struct {
 }
 
 type actionRequest struct {
-	Kind      llmreply.ActionKind
+	Kind      action.ActionKind
 	RequestID string
 	Timeout   time.Duration
-	Action    llmreply.Action
+	Action    action.Action
 }
 
 // Config controls runtime wiring.
@@ -141,11 +143,11 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 
-	reg := tool.NewRegistry()
+	reg := tool2.NewRegistry()
 	terminalManager := toolTerminalManagerNew()
 	//_ = reg.Register(tool.Echo{})
 	//_ = reg.Register(tool.Sleep{})
-	_ = reg.Register(tool.Filesystem{})
+	_ = reg.Register(tool2.Filesystem{})
 	_ = reg.Register(toolTerminalNew(terminalManager))
 	_ = reg.Register(toolTerminalInputNew(terminalManager))
 
@@ -220,6 +222,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		projectRoot:     projectRoot,
 		agents:          map[agent.AgentID]context.CancelFunc{},
 		agentObjs:       map[agent.AgentID]agent.MicroAgent{},
+		agentStatuses:   map[task.TaskID]llmreply.Status{},
 		nextTID:         1,
 		nextAID:         1,
 		llms:            llmReg,
@@ -288,22 +291,35 @@ func (r *Runtime) emit(_ context.Context, typ, actor string, taskID *task.TaskID
 	return evt, nil
 }
 
-func (r *Runtime) emitStatusAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, status llmreply.StatusUpdatePayload, rawText string) error {
-	_, err := r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{
-		Kind:    string(llmreply.KindStatus),
-		RawText: rawText,
-		Payload: status,
-	})
-	if err != nil {
-		return err
+func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blocked bool) error {
+	if r == nil {
+		return nil
 	}
-	_, err = r.emit(ctx, event.TypeActionResult, "runtime", &tid, &aid, event.ActionResultPayload{
-		Kind:    string(llmreply.KindStatus),
-		Summary: strings.TrimSpace(status.Status.Summary),
-		RawText: rawText,
-		Payload: status,
+	var aid agent.AgentID
+	r.mu.Lock()
+	if r.agentStatuses == nil {
+		r.agentStatuses = map[task.TaskID]llmreply.Status{}
+	}
+	r.agentStatuses[tid] = status
+	if r.store != nil {
+		aid, _ = r.store.AgentForTask(tid)
+	}
+	r.mu.Unlock()
+
+	_, err := r.emit(context.Background(), event.TypeStatusUpdated, "runtime", &tid, &aid, event.StatusUpdatedPayload{
+		Status:  status,
+		Blocked: blocked,
 	})
 	return err
+}
+
+func (r *Runtime) clearAgentStatus(tid task.TaskID) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	delete(r.agentStatuses, tid)
+	r.mu.Unlock()
 }
 
 func (r *Runtime) CreateTask(ctx context.Context, summary string, deps []task.TaskID) (task.TaskID, error) {
@@ -408,6 +424,7 @@ func (r *Runtime) StopTask(ctx context.Context, tid task.TaskID, reason string) 
 	}
 	to := string(task.StatusAborted)
 	_, _ = r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, nil, event.TaskStatusChangedPayload{From: from, To: to})
+	r.clearAgentStatus(tid)
 
 	if aid, ok := r.store.AgentForTask(tid); ok {
 		// Best effort: notify the agent, then cancel.
@@ -434,6 +451,7 @@ func (r *Runtime) KillTask(ctx context.Context, tid task.TaskID, reason string) 
 	}
 	to := string(task.StatusAborted)
 	_, _ = r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, nil, event.TaskStatusChangedPayload{From: from, To: to})
+	r.clearAgentStatus(tid)
 
 	if aid, ok := r.store.AgentForTask(tid); ok {
 		r.bus.Deliver(aid, event.Event{Type: event.TypeKillRequested, Payload: event.MustMarshalPayload(event.KillRequestedPayload{Reason: reason})})
@@ -520,14 +538,11 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 	if _, err := r.emit(ctx, event.TypeAgentSpawned, "runtime", &tid, &aid, event.AgentSpawnedPayload{TaskID: uint64(tid)}); err != nil {
 		return 0, err
 	}
-	if err := r.emitStatusAction(ctx, aid, tid, llmreply.StatusUpdatePayload{
-		Status:  a.Status(),
-		Blocked: true,
-	}, ""); err != nil {
+	if err := r.UpdateAgentStatus(tid, a.Status(), true); err != nil {
 		return 0, err
 	}
 
-	go a.Run(ctxA, func(act llmreply.Action) {
+	go a.Run(ctxA, func(act action.Action) {
 		_ = r.handleAction(context.Background(), aid, tid, act)
 	})
 
@@ -675,7 +690,7 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, requestID
 }
 
 func (r *Runtime) execAction(ctx context.Context, tid task.TaskID, aid agent.AgentID, ar actionRequest) {
-	if ar.Kind != llmreply.KindTool || ar.Action.Tool == nil {
+	if ar.Kind != action.KindTool || ar.Action.Tool == nil {
 		return
 	}
 	tr := ar.Action.Tool
@@ -691,7 +706,7 @@ func (r *Runtime) execAction(ctx context.Context, tid task.TaskID, aid agent.Age
 	ctxTool, cancel := context.WithTimeout(ctx, ar.Timeout)
 	defer cancel()
 
-	res, err := exec.Run(ctxTool, tool.Request{ID: ar.RequestID, Name: tr.Name, Input: tr.Input, TimeoutMS: int64(ar.Timeout / time.Millisecond)}, func(delta string) {
+	res, err := exec.Run(ctxTool, tool2.Request{ID: ar.RequestID, Name: tr.Name, Input: tr.Input, TimeoutMS: int64(ar.Timeout / time.Millisecond)}, func(delta string) {
 		_, _ = r.emit(context.Background(), event.TypeActionLogDelta, "tool", &tid, &aid, event.ActionLogDeltaPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Delta: delta})
 	})
 	if err != nil {
@@ -788,6 +803,7 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 
 	s := store.NewMemStore()
 	llmReplay := map[string]event.LLMRespondedPayload{}
+	agentStatuses := map[task.TaskID]llmreply.Status{}
 	var lastSeq event.Seq
 	for _, e := range evts {
 		if err := s.Apply(e); err != nil {
@@ -804,6 +820,18 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 				}
 			}
 		}
+		if e.TaskID != nil {
+			tid := task.TaskID(*e.TaskID)
+			switch e.Type {
+			case event.TypeStatusUpdated:
+				var p event.StatusUpdatedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil && p.Status.State != "" {
+					agentStatuses[tid] = p.Status
+				}
+			case event.TypeAgentExit, event.TypeTaskStatusChanged:
+				delete(agentStatuses, tid)
+			}
+		}
 	}
 
 	r.mu.Lock()
@@ -812,6 +840,7 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	r.initIDsFromStoreLocked()
 	r.replayNoLLM = true
 	r.llmReplay = llmReplay
+	r.agentStatuses = agentStatuses
 	r.mu.Unlock()
 
 	return s, nil
@@ -845,16 +874,16 @@ func (r *Runtime) EnsureRootTask(ctx context.Context, summary string) (task.Task
 	return id, true, nil
 }
 
-func (r *Runtime) SubscribeActions(buffer int) (<-chan actionlog.Entry, func()) {
+func (r *Runtime) SubscribeActions(buffer int) (<-chan log.Entry, func()) {
 	if r == nil {
-		ch := make(chan actionlog.Entry)
+		ch := make(chan log.Entry)
 		close(ch)
 		return ch, func() {}
 	}
 	if buffer <= 0 {
 		buffer = 64
 	}
-	ch := make(chan actionlog.Entry, buffer)
+	ch := make(chan log.Entry, buffer)
 
 	r.mu.Lock()
 	r.actionSubs = append(r.actionSubs, ch)
@@ -873,12 +902,12 @@ func (r *Runtime) SubscribeActions(buffer int) (<-chan actionlog.Entry, func()) 
 	}
 }
 
-func (r *Runtime) publishAction(entry actionlog.Entry) {
+func (r *Runtime) publishAction(entry log.Entry) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	subs := append([]chan actionlog.Entry(nil), r.actionSubs...)
+	subs := append([]chan log.Entry(nil), r.actionSubs...)
 	r.mu.Unlock()
 	for _, ch := range subs {
 		select {
@@ -903,7 +932,7 @@ func actionRequestNameOf(ar *actionRequest) string {
 	if ar == nil {
 		return ""
 	}
-	if ar.Action.Kind == llmreply.KindTool && ar.Action.Tool != nil {
+	if ar.Action.Kind == action.KindTool && ar.Action.Tool != nil {
 		return ar.Action.Tool.Name
 	}
 	return string(ar.Kind)
@@ -913,10 +942,12 @@ func errorsIsDeadlineExceeded(err error) bool {
 	return err != nil && errors.Is(err, context.DeadlineExceeded)
 }
 
-func toolTerminalManagerNew() any                    { return tool.NewTerminalManagerForRuntime() }
-func toolTerminalNew(manager any) tool.Executor      { return tool.NewTerminalForRuntime(manager) }
-func toolTerminalInputNew(manager any) tool.Executor { return tool.NewTerminalInputForRuntime(manager) }
-func toolTerminalCloseAll(manager any)               { tool.CloseAllTerminalsForRuntime(manager) }
+func toolTerminalManagerNew() any                { return tool2.NewTerminalManagerForRuntime() }
+func toolTerminalNew(manager any) tool2.Executor { return tool2.NewTerminalForRuntime(manager) }
+func toolTerminalInputNew(manager any) tool2.Executor {
+	return tool2.NewTerminalInputForRuntime(manager)
+}
+func toolTerminalCloseAll(manager any) { tool2.CloseAllTerminalsForRuntime(manager) }
 
 func (r *Runtime) Tick(ctx context.Context) error {
 	for _, t := range r.store.ReadyTasks() {

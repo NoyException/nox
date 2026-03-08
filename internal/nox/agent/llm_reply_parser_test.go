@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/llmreply"
 )
 
@@ -24,13 +25,13 @@ func TestParseLLMReplyToActions_MultipleBlocks(t *testing.T) {
 	if len(acts) != 2 {
 		t.Fatalf("expected 2 actions, got %d", len(acts))
 	}
-	if acts[0].Kind != llmreply.KindTool || acts[0].Tool == nil {
+	if acts[0].Kind != action.KindTool || acts[0].Tool == nil {
 		t.Fatalf("expected tool action, got %#v", acts[0])
 	}
 	if acts[0].Tool.Name != "echo" {
 		t.Fatalf("expected tool name echo, got %q", acts[0].Tool.Name)
 	}
-	if acts[1].Kind != llmreply.KindFinish || acts[1].Finish == nil {
+	if acts[1].Kind != action.KindFinish || acts[1].Finish == nil {
 		t.Fatalf("expected finish action, got %#v", acts[1])
 	}
 	if acts[1].Finish.Reason != "done" {

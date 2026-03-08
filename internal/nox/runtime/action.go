@@ -7,17 +7,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/actionlog"
+	"github.com/nox/internal/nox/action"
+	log "github.com/nox/internal/nox/action/log"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/tool"
 	"go.uber.org/zap"
 )
 
-func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, act llmreply.Action) error {
-	r.publishAction(actionlog.Summarize(time.Now(), tid, uint64(aid), act))
+func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, act action.Action) error {
+	r.publishAction(log.Summarize(time.Now(), tid, uint64(aid), act))
 
 	_, _ = r.emit(ctx, event.TypeActionPlanned, fmt.Sprintf("agent:%d", aid), &tid, &aid, struct {
 		Kind string `json:"kind"`
@@ -33,14 +33,9 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		r.bus.Deliver(aid, event.Event{Type: event.TypeActionFailed, Payload: event.MustMarshalPayload(payload)})
 	}
 	switch act.Kind {
-	case llmreply.KindLLM:
+	case action.KindLLM:
 		return r.runLLMForAgentAction(ctx, aid, tid, act)
-	case llmreply.KindStatus:
-		if act.Status == nil {
-			return nil
-		}
-		return r.emitStatusAction(ctx, aid, tid, *act.Status, act.RawText)
-	case llmreply.KindFinish:
+	case action.KindFinish:
 		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RawText: act.RawText, Payload: act.Finish})
 		reason := ""
 		if act.Finish != nil {
@@ -59,6 +54,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		if _, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{From: string(from), To: string(to)}); err != nil {
 			return err
 		}
+		r.clearAgentStatus(tid)
 		_, _ = r.emit(ctx, event.TypeAgentExit, fmt.Sprintf("agent:%d", aid), &tid, &aid, event.AgentExitPayload{Reason: reason})
 		emitActionResult(reason, act.Finish)
 		r.bus.Unregister(aid)
@@ -73,7 +69,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		}
 		r.mu.Unlock()
 		return nil
-	case llmreply.KindTool:
+	case action.KindTool:
 		if act.Tool == nil {
 			return nil
 		}
@@ -102,7 +98,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 			return nil
 		}
 		spec := exec.Spec()
-		resume := actionRequest{Kind: llmreply.KindTool, RequestID: reqID, Timeout: timeout, Action: llmreply.Action{Kind: llmreply.KindTool, RawText: act.RawText, Tool: &req}}
+		resume := actionRequest{Kind: action.KindTool, RequestID: reqID, Timeout: timeout, Action: action.Action{Kind: action.KindTool, RawText: act.RawText, Tool: &req}}
 		if spec.Approval.Required && strings.EqualFold(spec.Approval.Target, "user") {
 			reason := strings.TrimSpace(spec.Approval.Reason)
 			if reason == "" {
@@ -133,7 +129,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		_, _ = r.emit(ctx, event.TypeActionRequested, "runtime", &tid, &aid, event.ActionRequestedPayload{Kind: string(act.Kind), RequestID: reqID, Name: req.Name, Input: req.Input, TimeoutMS: int64(timeout / time.Millisecond), RawText: act.RawText, Payload: act.Tool})
 		go r.execAction(context.Background(), tid, aid, resume)
 		return nil
-	case llmreply.KindPatch:
+	case action.KindPatch:
 		if act.Patch == nil {
 			return nil
 		}
@@ -156,7 +152,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		}
 		emitActionResult(fmt.Sprintf("patch task %d", target), act.Patch)
 		return nil
-	case llmreply.KindAddChild:
+	case action.KindAddChild:
 		if act.AddChild == nil {
 			return nil
 		}
@@ -215,7 +211,7 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, tid task.
 		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskCreated, Payload: event.MustMarshalPayload(event.TaskCreatedPayload{TaskID: uint64(childID)})})
 		emitActionResult(fmt.Sprintf("add child task %d", childID), map[string]any{"task_id": childID})
 		return nil
-	case llmreply.KindSay:
+	case action.KindSay:
 		if act.Say == nil {
 			return nil
 		}

@@ -189,11 +189,11 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		delete(p.pendingUserApprovals, strings.TrimSpace(pl.RequestID))
-	case event.TypeActionRequested, event.TypeActionResult:
+	case event.TypeStatusUpdated:
 		if evt.TaskID == nil {
 			return
 		}
-		st, ok := statusFromActionEvent(evt)
+		st, ok := statusFromEvent(evt)
 		if !ok || st.State == "" {
 			return
 		}
@@ -422,17 +422,14 @@ func payloadMessageSnippet(evt event.Event) string {
 		var p event.PermissionRejectedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Tool + " " + p.Reason)
-	case event.TypeActionResult:
-		if st, ok := statusFromActionEvent(evt); ok {
+	case event.TypeStatusUpdated:
+		if st, ok := statusFromEvent(evt); ok {
 			return strings.TrimSpace(string(st.State) + " " + st.Summary)
 		}
+	case event.TypeActionResult:
 		var p event.ActionResultPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Name + " " + p.Summary)
-	case event.TypeActionRequested:
-		if st, ok := statusFromActionEvent(evt); ok {
-			return strings.TrimSpace(string(st.State) + " " + st.Summary)
-		}
 	case event.TypeActionStart, event.TypeActionEnd:
 		var p event.ActionStartPayload
 		_ = json.Unmarshal(evt.Payload, &p)
@@ -448,19 +445,12 @@ func payloadMessageSnippet(evt event.Event) string {
 	return ""
 }
 
-func statusFromActionEvent(evt event.Event) (llmreply.Status, bool) {
-	var raw struct {
-		Kind    string          `json:"kind"`
-		Payload json.RawMessage `json:"payload"`
-	}
-	if err := json.Unmarshal(evt.Payload, &raw); err != nil {
+func statusFromEvent(evt event.Event) (llmreply.Status, bool) {
+	if evt.Type != event.TypeStatusUpdated {
 		return llmreply.Status{}, false
 	}
-	if strings.TrimSpace(raw.Kind) != string(llmreply.KindStatus) || len(raw.Payload) == 0 {
-		return llmreply.Status{}, false
-	}
-	var p llmreply.StatusUpdatePayload
-	if err := json.Unmarshal(raw.Payload, &p); err != nil {
+	var p event.StatusUpdatedPayload
+	if err := json.Unmarshal(evt.Payload, &p); err != nil {
 		return llmreply.Status{}, false
 	}
 	if p.Status.State == "" {

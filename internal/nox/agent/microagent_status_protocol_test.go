@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 )
@@ -14,8 +15,8 @@ func TestAgent_BlocksOnIdleUntilSay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) { got <- act })
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) { got <- act })
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-1",
@@ -56,7 +57,7 @@ func TestAgent_BlocksOnRequestParentDecision(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(llmreply.Action) {})
+	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-2",

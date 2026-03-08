@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 )
@@ -15,8 +16,8 @@ func TestAgent_ToolResult_StoresFilesystemSummaryIntoLocalContext(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -54,8 +55,8 @@ func TestAgent_ToolResult_FailedResultStoredIntoLocalContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -88,8 +89,8 @@ func TestAgent_ToolFailed_StoredIntoLocalContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -127,8 +128,8 @@ func TestAgent_LLMResultReady_PrunesObsoleteNumberedLogs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) {
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) {
 		got <- act
 	})
 

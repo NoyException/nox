@@ -1,4 +1,4 @@
-package llmreply
+package action
 
 import (
 	"encoding/json"

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -29,8 +29,8 @@ func TestAgent_TaskOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	emitted := make(chan llmreply.Action, 4)
-	go a.Run(ctx, func(act llmreply.Action) {
+	emitted := make(chan action.Action, 4)
+	go a.Run(ctx, func(act action.Action) {
 		select {
 		case emitted <- act:
 		default:
@@ -41,17 +41,17 @@ func TestAgent_TaskOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.T) 
 
 	select {
 	case act := <-emitted:
-		if act.Kind != llmreply.KindLLM {
+		if act.Kind != action.KindLLM {
 			t.Fatalf("expected llm request, got %#v", act)
 		}
 	case <-time.After(750 * time.Millisecond):
 		t.Fatalf("timed out waiting for llm request")
 	}
 
-	if a.actionSet.Allows(llmreply.KindPatch, "patch") {
+	if a.actionSet.Allows(action.KindPatch, "patch") {
 		t.Fatalf("patch should be hidden for non-splittable task")
 	}
-	if a.actionSet.Allows(llmreply.KindAddChild, "add_child") {
+	if a.actionSet.Allows(action.KindAddChild, "add_child") {
 		t.Fatalf("add_child should be hidden for non-splittable task")
 	}
 }

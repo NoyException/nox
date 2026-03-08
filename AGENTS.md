@@ -530,7 +530,7 @@ Expensive Loop（调用 LLM）：
 - 生成新 Action
 - 规划 Task
 - 决策复杂策略
-- 输出 `working | idle | request_decision` 与百字摘要
+- 输出 `working | idle | request_decision` 、摘要与推理过程
 
 判定函数：
 
@@ -547,42 +547,54 @@ need_llm = f(events, state, budget, risk)
 
 ---
 
-# 7. Tool System
+# 7. Action System
 
-Tool 是 Runtime 与外部世界交互的接口。
+Action 是 Agent 对 Runtime 或 Tools 发出的执行指令。
 
-Tool 代表所有 Runtime 无法直接执行的能力，例如：
+Action 可以被视为 **Agent 的指令集（instruction set）**。
 
-- 文件系统操作
-- 网络访问
-- 编译与运行程序
-- 数据库查询
-- API 调用
+Action Registry 根据 Action 类型分派到对应 Action Handler。
+Handler 负责调用 Runtime 或 Tool 完成执行。
 
-Tool 必须满足两个重要约束：
-
-```
-non-blocking
-observable
-```
-
-Runtime 在调用 Tool 时不会阻塞调度，而是通过 Event Bus 接收执行进度。
+Action Registry 等协定的包应当尽可能0依赖，而 Action Handler 应当各自拥有各自的包且可以依赖必要的 runtime 或外部系统组件
 
 ---
 
-## 7.1 Tool Event Model
+## 7.1 Action 类型
+
+从执行语义上，Action 可以分为两大类：
+
+- ToolAction: 调用 Tool 执行外部操作。
+- RuntimeAction: 直接由 Runtime 执行的操作，例如修改 Task Tree、HACP 协议操作。
+
+从生命周期上，Action 可以分为：
+
+- Instant Action: 在当前 Agent step 内完成执行，例如 `SAY`、`PATCH`、`STOP`。
+- Detached Action: 启动后与 Agent step 解耦，例如 ToolAction 中的 terminal。
+
+---
+
+## 7.2 Detached Action 执行模型
+
+这些 Action 必须支持以下接口：
+
+- start()：启动 Action，立即返回一个 Action ID
+- cancel()：取消正在执行的 Action，同时终结相关资源
+- status()：查询 Action 当前状态，例如进行中、已完成、已取消等
+- render()：纯函数，用于渲染 Action 进度，例如工具输出、当前状态等，用于组装 prompt
+
+## 7.3 Action 事件模型
 
 基础事件：
 
 ```
-tool_start
-tool_log_delta
-tool_end
-tool_error
-tool_timeout
+action_start
+action_end
+action_error
+action_timeout
 ```
 
-Tool 在执行过程中必须持续产生事件。
+Action 在执行过程中必须持续产生事件。
 
 这些事件允许：
 
@@ -590,102 +602,23 @@ Tool 在执行过程中必须持续产生事件。
 - 调试
 - Replay
 
-
 ---
 
-## 7.2 Session Tool
+# 8. Tool System
 
-某些工具是 **交互式进程**，例如：
+Tool 是系统与外部世界交互的能力接口。
 
-- bash
-- powershell
-- mysql
-- python REPL
+Tool 代表所有 Runtime 无法直接完成的外部能力，例如：
 
-这些工具被建模为 **Session Tool**。
+- 文件系统操作
+- 网络访问
+- 编译与运行程序
+- 数据库查询
+- API 调用
+- 交互式进程访问
 
-能力接口：
-
-```
-start() -> session_id
-peek(session_id, cursor)
-send(session_id, data)
-close(session_id)
-```
-
-Session Tool 允许 Agent 与长生命周期进程持续交互。
-
----
-
-# 8. Action System
-
-Action 是 Agent 对 Runtime 发出的执行指令。
-
-Action 可以被视为 **Agent Runtime 的指令集（instruction set）**。
-
-所有 Action 都由 Runtime 解释并执行。
-
----
-
-## 8.1 Action 类型
-
-```
-ToolAction
-SpawnAction
-PatchAction
-FinishAction
-[HACPActions]
-```
-
----
-
-### ToolAction
-
-调用 Tool 执行外部操作。
-
----
-
-### SpawnAction
-
-创建新的 MicroAgent 并绑定子 Task。
-
----
-
-### PatchAction
-
-修改 Task Tree。
-
----
-
-### FinishAction
-
-标记 Task 完成。
-
----
-
-### HACPActions
-
-发送 HACPActions 给父或子 Agent。参见 HACP 协议。
-
----
-
-## 8.2 长 Action 执行模型
-
-某些 Action（例如 ToolAction）可能执行很长时间。
-
-这些 Action 必须支持 **detach 模式**。
-
-生命周期：
-
-```
-tool_start
-↓
-tool_log_delta (0..N)
-↓
-tool_end
-```
-
-Agent 不会阻塞等待结果，而是通过 Event Bus 接收进度。
+Tool 本身只定义“可以做什么”，不定义一次调用的生命周期形态。
+同一个 Tool 可以被不同类型的 Action 以不同方式使用。
 
 ---
 

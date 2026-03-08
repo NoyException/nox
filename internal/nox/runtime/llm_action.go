@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/action"
 	"go.uber.org/zap"
 
 	"github.com/nox/internal/nox/agent"
@@ -23,8 +23,8 @@ import (
 //   - Agent decides *when* to call LLM and emits action.LLMRequestAction.
 //   - Runtime renders messages (PromptSystem), executes the call, audits via events,
 //     and delivers event.TypeLLMResultReady back to the agent.
-func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, act llmreply.Action) error {
-	if act.Kind != llmreply.KindLLM || act.LLM == nil {
+func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, tid task.TaskID, act action.Action) error {
+	if act.Kind != action.KindLLM || act.LLM == nil {
 		return fmt.Errorf("action is not an llm request")
 	}
 	a := act.LLM

@@ -5,15 +5,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
+	tool2 "github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/tool"
 )
 
 func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *testing.T) {
-	reg := tool.NewRegistry()
-	if err := reg.Register(tool.NewTerminalInputForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
+	reg := tool2.NewRegistry()
+	if err := reg.Register(tool2.NewTerminalInputForRuntime(tool2.NewTerminalManagerForRuntime())); err != nil {
 		t.Fatalf("register terminal_input: %v", err)
 	}
 
@@ -23,8 +23,8 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 16)
-	go a.Run(ctx, func(act llmreply.Action) { got <- act })
+	got := make(chan action.Action, 16)
+	go a.Run(ctx, func(act action.Action) { got <- act })
 
 	time.Sleep(50 * time.Millisecond)
 	for {
@@ -76,8 +76,8 @@ sendLLM:
 }
 
 func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T) {
-	reg := tool.NewRegistry()
-	if err := reg.Register(tool.NewTerminalInputForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
+	reg := tool2.NewRegistry()
+	if err := reg.Register(tool2.NewTerminalInputForRuntime(tool2.NewTerminalManagerForRuntime())); err != nil {
 		t.Fatalf("register terminal_input: %v", err)
 	}
 
@@ -87,7 +87,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(llmreply.Action) {})
+	go a.Run(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: need approval and guidance\nreasoning: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```tool\n{\"name\":\"terminal_input\",\"input\":{\"pid\":1234,\"text\":\"dir\"}}\n```"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)

@@ -173,8 +173,8 @@ func EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			msg = "(delivered)"
 		}
 		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: "SAY delivered: " + msg}}
-	case event.TypeActionRequested, event.TypeActionResult:
-		if st, ok := statusFromActionEvent(evt); ok {
+	case event.TypeStatusUpdated:
+		if st, ok := statusFromEvent(evt); ok {
 			text := strings.TrimSpace(string(st.State) + " " + st.Summary)
 			if text == "" {
 				text = "status updated"

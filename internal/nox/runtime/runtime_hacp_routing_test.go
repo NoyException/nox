@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -58,7 +58,7 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 	rt.bus.Register(parentAID, parentMB)
 	rt.bus.Register(childAID, childMB)
 
-	if err := rt.handleAction(ctx, parentAID, parentTID, llmreply.Action{Kind: llmreply.KindSay, Say: &llmreply.SayPayload{TargetTaskID: uint64(childTID), Message: "hello"}}); err != nil {
+	if err := rt.handleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "hello"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -145,7 +145,7 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 	rt.bus.Register(parentAID, parentMB)
 	rt.bus.Register(childAID, childMB)
 
-	if err := rt.handleAction(ctx, parentAID, parentTID, llmreply.Action{Kind: llmreply.KindSay, Say: &llmreply.SayPayload{TargetTaskID: uint64(childTID), Message: "proceed"}}); err != nil {
+	if err := rt.handleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "proceed"}}); err != nil {
 		t.Fatal(err)
 	}
 

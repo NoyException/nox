@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/action"
 )
 
 func TestHandleAction_PublishesActionSummary(t *testing.T) {
@@ -27,7 +27,7 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 	ch, unsubscribe := rt.SubscribeActions(1)
 	defer unsubscribe()
 
-	act := llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}
+	act := action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}
 	if err := rt.handleAction(context.Background(), aid, tid, act); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
@@ -40,8 +40,8 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 		if entry.AgentID != uint64(aid) {
 			t.Fatalf("AgentID = %d, want %d", entry.AgentID, aid)
 		}
-		if entry.Kind != llmreply.KindTool {
-			t.Fatalf("ActionKind = %q, want %q", entry.Kind, llmreply.KindTool)
+		if entry.Kind != action.KindTool {
+			t.Fatalf("ActionKind = %q, want %q", entry.Kind, action.KindTool)
 		}
 		if entry.Text != "filesystem list ." {
 			t.Fatalf("Text = %q, want %q", entry.Text, "filesystem list .")

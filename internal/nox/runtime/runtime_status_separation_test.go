@@ -11,7 +11,7 @@ import (
 	"github.com/nox/internal/nox/task"
 )
 
-func TestRuntime_StatusUpdateAction_DoesNotMutateTaskStateOrSummary(t *testing.T) {
+func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummary(t *testing.T) {
 	ctx := context.Background()
 	rt, err := New("")
 	if err != nil {
@@ -26,11 +26,6 @@ func TestRuntime_StatusUpdateAction_DoesNotMutateTaskStateOrSummary(t *testing.T
 	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
 		t.Fatal(err)
 	}
-	aid, ok := rt.store.AgentForTask(tid)
-	if !ok {
-		t.Fatalf("expected agent for task")
-	}
-
 	before, _ := rt.store.Graph.Get(tid)
 	if before == nil {
 		t.Fatalf("missing task")
@@ -38,10 +33,7 @@ func TestRuntime_StatusUpdateAction_DoesNotMutateTaskStateOrSummary(t *testing.T
 	beforeSummary := before.Summary
 	beforeStatus := before.Status
 
-	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindStatus, Status: &llmreply.StatusUpdatePayload{
-		Status:  llmreply.Status{State: llmreply.StateRequestDecision, Summary: "agent is waiting for parent"},
-		Blocked: true,
-	}}); err != nil {
+	if err := rt.UpdateAgentStatus(tid, llmreply.Status{State: llmreply.StateRequestDecision, Summary: "agent is waiting for parent"}, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -92,26 +84,15 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 	}
 	var found bool
 	for _, evt := range evts {
-		if evt.Type != event.TypeActionResult || evt.TaskID == nil || evt.AgentID == nil {
+		if evt.Type != event.TypeStatusUpdated || evt.TaskID == nil || evt.AgentID == nil {
 			continue
 		}
 		if *evt.TaskID != uint64(tid) || *evt.AgentID != uint64(aid) {
 			continue
 		}
-		var payload event.ActionResultPayload
-		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
-			t.Fatalf("unmarshal action_result: %v", err)
-		}
-		if payload.Kind != string(llmreply.KindStatus) {
-			continue
-		}
-		var status llmreply.StatusUpdatePayload
-		raw, err := json.Marshal(payload.Payload)
-		if err != nil {
-			t.Fatalf("marshal nested status payload: %v", err)
-		}
-		if err := json.Unmarshal(raw, &status); err != nil {
-			t.Fatalf("unmarshal nested status payload: %v", err)
+		var status event.StatusUpdatedPayload
+		if err := json.Unmarshal(evt.Payload, &status); err != nil {
+			t.Fatalf("unmarshal status_updated: %v", err)
 		}
 		if status.Status.State != llmreply.StateIdle {
 			t.Fatalf("initial status state = %q, want %q", status.Status.State, llmreply.StateIdle)
@@ -123,6 +104,6 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 		break
 	}
 	if !found {
-		t.Fatal("expected spawn to emit an initial status action_result")
+		t.Fatal("expected spawn to emit an initial status_updated event")
 	}
 }

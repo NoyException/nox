@@ -3,6 +3,8 @@ package event
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/nox/internal/nox/llmreply"
 )
 
 type Seq uint64
@@ -45,6 +47,7 @@ const (
 	TypeActionRequested = "action_requested"
 	TypeActionResult    = "action_result"
 	TypeActionFailed    = "action_failed"
+	TypeStatusUpdated   = "status_updated"
 
 	// Control plane / consistency.
 	TypePatchRequested   = "patch_requested"
@@ -154,6 +157,11 @@ type ActionTimeoutPayload struct {
 	RequestID string `json:"request_id,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Reason    string `json:"reason"`
+}
+
+type StatusUpdatedPayload struct {
+	Status  llmreply.Status `json:"status"`
+	Blocked bool            `json:"blocked,omitempty"`
 }
 
 // Legacy tool payload aliases kept for compatibility.

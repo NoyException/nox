@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	tool2 "github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/tool"
 )
 
 func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
@@ -28,9 +28,9 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 		},
 	}
 
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Echo{})
-	_ = tReg.Register(tool.Filesystem{})
+	tReg := tool2.NewRegistry()
+	_ = tReg.Register(tool2.Echo{})
+	_ = tReg.Register(tool2.Filesystem{})
 	as := NewActionSetDefault(tReg)
 
 	s := BuildSystemPrompt(&task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Summary: "waiting"}}}, 2, lc, as, tReg)
@@ -154,9 +154,9 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 }
 
 func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.T) {
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Terminal{Manager: nil})
-	_ = tReg.Register(tool.TerminalInput{Manager: nil})
+	tReg := tool2.NewRegistry()
+	_ = tReg.Register(tool2.Terminal{Manager: nil})
+	_ = tReg.Register(tool2.TerminalInput{Manager: nil})
 	as := NewActionSetDefault(tReg)
 
 	actions := RenderAvailableActions(as, tReg)

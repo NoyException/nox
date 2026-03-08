@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/tool"
 )
 
 type mustTestNetworkTool struct{}
@@ -112,7 +112,7 @@ func TestRuntime_MUST3_ToolAction_IsNonBlocking(t *testing.T) {
 	_, _ = rt.SpawnAgent(ctx, t2)
 
 	start := time.Now()
-	_ = rt.handleAction(ctx, a1, t1, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "sleep", Input: map[string]any{"ms": float64(1500)}}})
+	_ = rt.handleAction(ctx, a1, t1, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "sleep", Input: map[string]any{"ms": float64(1500)}}})
 	elapsed := time.Since(start)
 	if elapsed > 200*time.Millisecond {
 		t.Fatalf("expected ToolAction dispatch to be non-blocking, took %s", elapsed)
@@ -142,7 +142,7 @@ func TestRuntime_MUST4_PermissionQueue_BlockThenGrantUnblocksAndResumesTool(t *t
 	}
 
 	// Trigger permission denied via a network-requiring ToolAction (network denied by default in CreateTask).
-	_ = rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "remote_fetch", Input: map[string]any{"url": "https://example.test"}}})
+	_ = rt.handleAction(ctx, aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "remote_fetch", Input: map[string]any{"url": "https://example.test"}}})
 
 	st, _ := rt.store.Graph.Get(tid)
 	if st.Status != task.StatusRunning {
@@ -210,12 +210,12 @@ func TestRuntime_DangerousTerminalInputRequiresDirectUserApproval(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "terminal", Input: map[string]any{}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "terminal", Input: map[string]any{}}}); err != nil {
 		t.Fatalf("terminal create action: %v", err)
 	}
 	time.Sleep(150 * time.Millisecond)
 
-	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "terminal_input", Input: map[string]any{"pid": float64(1234), "text": "dir"}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "terminal_input", Input: map[string]any{"pid": float64(1234), "text": "dir"}}}); err != nil {
 		t.Fatalf("terminal_input action: %v", err)
 	}
 	st, _ := rt.store.Graph.Get(tid)
@@ -275,7 +275,7 @@ func TestRuntime_DangerousTerminalInputRejectCarriesReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "terminal_input", Input: map[string]any{"pid": float64(999), "text": "Remove-Item * -Recurse"}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "terminal_input", Input: map[string]any{"pid": float64(999), "text": "Remove-Item * -Recurse"}}}); err != nil {
 		t.Fatalf("terminal_input action: %v", err)
 	}
 	if err := rt.RejectUserTool(ctx, tid, "ALL", "command is too risky"); err != nil {
@@ -342,7 +342,7 @@ func TestRuntime_ToolSideFailedResultStoredInLocalContextActionLogs(t *testing.T
 		t.Fatal(err)
 	}
 
-	if err := rt.handleAction(ctx, aid, tid, llmreply.Action{Kind: llmreply.KindTool, Tool: &llmreply.ToolPayload{Name: "fail_with_result", Input: map[string]any{}}}); err != nil {
+	if err := rt.handleAction(ctx, aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "fail_with_result", Input: map[string]any{}}}); err != nil {
 		t.Fatalf("fail_with_result action: %v", err)
 	}
 

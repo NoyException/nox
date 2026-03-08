@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -17,8 +17,8 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 16)
-	go a.Run(ctx, func(act llmreply.Action) { got <- act })
+	got := make(chan action.Action, 16)
+	go a.Run(ctx, func(act action.Action) { got <- act })
 
 	waitForBlocked := func(want bool, wait time.Duration) {
 		deadline := time.Now().Add(wait)
@@ -32,12 +32,12 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 			t.Fatalf("expected blocked=%v, got %v", want, a.blocked)
 		}
 	}
-	nextLLM := func(wait time.Duration) llmreply.Action {
+	nextLLM := func(wait time.Duration) action.Action {
 		deadline := time.Now().Add(wait)
 		for time.Now().Before(deadline) {
 			select {
 			case act := <-got:
-				if act.Kind == llmreply.KindLLM && act.LLM != nil {
+				if act.Kind == action.KindLLM && act.LLM != nil {
 					return act
 				}
 			default:
@@ -45,7 +45,7 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 			}
 		}
 		t.Fatal("expected LLM action")
-		return llmreply.Action{}
+		return action.Action{}
 	}
 	drain := func(wait time.Duration) {
 		deadline := time.Now().Add(wait)

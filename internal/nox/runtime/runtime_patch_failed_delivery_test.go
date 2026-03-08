@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
-	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionFailed(t *testing.T) {
@@ -27,10 +27,10 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	act := llmreply.Action{
-		Kind:    llmreply.KindPatch,
+	act := action.Action{
+		Kind:    action.KindPatch,
 		RawText: "```patch\n{bad json}\n```",
-		Patch: &llmreply.PatchPayload{
+		Patch: &action.PatchPayload{
 			TaskID: uint64(tid),
 			Patch:  map[string]any{"deps": "not-an-array"},
 		},

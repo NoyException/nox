@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
-	"github.com/nox/internal/nox/actionlog"
+	log "github.com/nox/internal/nox/action/log"
 	"github.com/rivo/tview"
 
 	"github.com/nox/internal/nox/event"
@@ -17,7 +17,7 @@ import (
 )
 
 type actionSource interface {
-	actionlog.Source
+	log.Source
 }
 
 type runtimeLogBuffer struct {

@@ -6,11 +6,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nox/internal/nox/actionlog"
+	log "github.com/nox/internal/nox/action/log"
 	"github.com/nox/internal/nox/task"
 )
 
-func FormatActionEntryOneLine(e actionlog.Entry) string {
+func FormatActionEntryOneLine(e log.Entry) string {
 	ts := e.TS
 	if ts.IsZero() {
 		ts = time.Now()
@@ -32,7 +32,7 @@ func FormatActionEntryOneLine(e actionlog.Entry) string {
 
 type ActionBuffer struct {
 	mu    sync.RWMutex
-	items []actionlog.Entry
+	items []log.Entry
 	max   int
 }
 
@@ -43,7 +43,7 @@ func NewActionBuffer(max int) *ActionBuffer {
 	return &ActionBuffer{max: max}
 }
 
-func (b *ActionBuffer) Append(entry actionlog.Entry) {
+func (b *ActionBuffer) Append(entry log.Entry) {
 	if b == nil {
 		return
 	}
@@ -52,17 +52,17 @@ func (b *ActionBuffer) Append(entry actionlog.Entry) {
 	b.items = appendRing(b.items, entry, b.max)
 }
 
-func (b *ActionBuffer) Snapshot() []actionlog.Entry {
+func (b *ActionBuffer) Snapshot() []log.Entry {
 	if b == nil {
 		return nil
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	out := make([]actionlog.Entry, len(b.items))
+	out := make([]log.Entry, len(b.items))
 	copy(out, b.items)
 	return out
 }
 
-func matchesActionTask(e actionlog.Entry, selected task.TaskID) bool {
+func matchesActionTask(e log.Entry, selected task.TaskID) bool {
 	return selected == 0 || e.TaskID == selected
 }

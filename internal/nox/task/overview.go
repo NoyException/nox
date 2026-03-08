@@ -30,4 +30,5 @@ func (o Overview) DisplayStatus(tid TaskID) string {
 
 type OverviewProvider interface {
 	Overview() *Overview
+	UpdateAgentStatus(tid TaskID, status llmreply.Status, blocked bool) error
 }

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
@@ -14,14 +14,14 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) { got <- act })
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) { got <- act })
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {
 	case act := <-got:
-		if act.Kind != llmreply.KindLLM || act.LLM == nil {
+		if act.Kind != action.KindLLM || act.LLM == nil {
 			t.Fatalf("expected initial LLM action, got %#v", act)
 		}
 	case <-time.After(800 * time.Millisecond):
@@ -43,8 +43,8 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) { got <- act })
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) { got <- act })
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
@@ -76,8 +76,8 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan llmreply.Action, 8)
-	go a.Run(ctx, func(act llmreply.Action) { got <- act })
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) { got <- act })
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
