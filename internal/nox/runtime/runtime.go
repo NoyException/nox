@@ -17,6 +17,7 @@ import (
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llm/chatgpt"
 	"github.com/nox/internal/nox/llm/deepseek"
+	"github.com/nox/internal/nox/llm/human"
 	llmmock "github.com/nox/internal/nox/llm/mock"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/store"
@@ -172,6 +173,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 			"{\"input\":{\"append_newline\":true,\"pid\":1234,\"text\":\"dir\"},\"name\":\"terminal_input\"}\n" +
 			"```",
 	}))
+	_ = llmReg.Register(human.New())
 
 	cg := chatgpt.New(cfg.ChatGPTAPIKey)
 	if cfg.ChatGPTBaseURL != "" {

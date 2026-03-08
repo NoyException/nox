@@ -39,7 +39,7 @@ func main() {
 
 		createDemoTask = flag.Bool("demo", false, "create demo tasks when not replaying (ignored when -graph is set)")
 
-		llmProvider = flag.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|chatgpt|deepseek")
+		llmProvider = flag.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|chatgpt|deepseek")
 		llmModel    = flag.String("llm-model", getenvDefault("NOX_LLM_MODEL", "gpt-4o-mini"), "llm model")
 
 		chatgptKey  = flag.String("chatgpt-key", os.Getenv("NOX_CHATGPT_API_KEY"), "chatgpt/openai api key (or env NOX_CHATGPT_API_KEY)")

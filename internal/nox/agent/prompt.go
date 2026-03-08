@@ -77,17 +77,7 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   Do not wrap actions in an outer JSON envelope.\n")
 	b.WriteString("   If you are idle or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
-
-	b.WriteString("\n\n")
-	b.WriteString("## Decision Policy")
-	b.WriteString("Follow these priorities in order:\n")
-	b.WriteString("- If the task is already complete, use finish instead of staying idle.\n")
-	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
-	b.WriteString("- Avoid habitual polling. If no specific event, retry condition, or expected child progress justifies a wake, prefer idle with no actions.")
-	b.WriteString("- Use request_decision only when a real supervisor/user choice is required and no safe default exists.\n")
-	b.WriteString("- Use working only when there is an active plan being advanced, including intentional waiting with a concrete future check.\n")
-	b.WriteString("- Use idle only when there is no useful autonomous action and no active plan to maintain.\n")
-
+	b.WriteString("\n")
 	b.WriteString("Do NOT output any other prose outside <status>, <next_wake>, <log_cleanup>, and action code blocks.\n")
 	b.WriteString("Exact example:\n")
 	b.WriteString("<status>\n")
@@ -99,7 +89,16 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("<log_cleanup>d1, e2</log_cleanup>\n")
 	b.WriteString("```patch\n")
 	b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
-	b.WriteString("```\n")
+	b.WriteString("```\n\n")
+
+	b.WriteString("## Decision Policy")
+	b.WriteString("Follow these priorities in order:\n")
+	b.WriteString("- If the task is already complete, use finish instead of staying idle.\n")
+	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
+	b.WriteString("- Avoid habitual polling. If no specific event, retry condition, or expected child progress justifies a wake, prefer idle with no actions.")
+	b.WriteString("- Use request_decision only when a real supervisor/user choice is required and no safe default exists.\n")
+	b.WriteString("- Use working only when there is an active plan being advanced, including intentional waiting with a concrete future check.\n")
+	b.WriteString("- Use idle only when there is no useful autonomous action and no active plan to maintain.\n")
 
 	return b.String()
 }

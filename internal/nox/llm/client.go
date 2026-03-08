@@ -12,6 +12,7 @@ type Provider string
 
 const (
 	ProviderMock     Provider = "mock"
+	ProviderHuman    Provider = "human"
 	ProviderChatGPT  Provider = "chatgpt"
 	ProviderDeepSeek Provider = "deepseek"
 )

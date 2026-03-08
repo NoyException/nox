@@ -104,12 +104,8 @@ func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, t
 		metadata[k] = v
 	}
 
-	timeout := 30 * time.Second
-	if a.TimeoutMS > 0 {
-		timeout = time.Duration(a.TimeoutMS) * time.Millisecond
-	}
-
-	ctxLLM, cancel := context.WithTimeout(ctx, timeout)
+	timeout, hasTimeout := llmRequestTimeout(prov, a.TimeoutMS)
+	ctxLLM, cancel := llmRequestContext(ctx, timeout, hasTimeout)
 	defer cancel()
 
 	_, _ = r.emit(ctx, event.TypeLLMRequested, "runtime", &tid, &aid, event.LLMRequestedPayload{
@@ -167,4 +163,21 @@ func (r *Runtime) runLLMForAgentAction(ctx context.Context, aid agent.AgentID, t
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &tid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: string(prov), Model: model, Text: text})
 	r.bus.Deliver(aid, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: requestID, Text: text})})
 	return nil
+}
+
+func llmRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	if timeoutMS > 0 {
+		return time.Duration(timeoutMS) * time.Millisecond, true
+	}
+	if prov == llm.ProviderHuman {
+		return 0, false
+	}
+	return 30 * time.Second, true
+}
+
+func llmRequestContext(ctx context.Context, timeout time.Duration, hasTimeout bool) (context.Context, context.CancelFunc) {
+	if hasTimeout {
+		return context.WithTimeout(ctx, timeout)
+	}
+	return context.WithCancel(ctx)
 }

@@ -107,6 +107,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.events.SetScrollable(true)
 
 	a.input = tview.NewInputField().SetLabel("> ")
+	a.input.SetPlaceholderTextColor(tcell.ColorWhite)
 	a.input.SetDoneFunc(func(key tcell.Key) {
 		debugPrintf("input.done key=%v text=%q", key, a.input.GetText())
 		if key != tcell.KeyEnter {

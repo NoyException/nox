@@ -1,0 +1,92 @@
+package human
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nox/internal/nox/llm"
+)
+
+type fakeRunner struct {
+	result dialogResult
+	err    error
+	req    dialogRequest
+}
+
+func (r *fakeRunner) Run(_ context.Context, req dialogRequest) (dialogResult, error) {
+	r.req = req
+	if r.err != nil {
+		return dialogResult{}, r.err
+	}
+	return r.result, nil
+}
+
+func TestCompleteSubmit(t *testing.T) {
+	fr := &fakeRunner{result: dialogResult{Mode: "submit", Text: "manual answer"}}
+	client := &Client{runner: fr}
+
+	res, err := client.Complete(context.Background(), llm.Request{
+		ID:       "req-1",
+		Provider: llm.ProviderHuman,
+		Model:    "gpt-4o-mini",
+		Timeout:  5 * time.Second,
+		Messages: []llm.Message{
+			{Role: "system", Content: "system prompt"},
+			{Role: "user", Content: "user prompt"},
+		},
+		Metadata: map[string]any{"task_id": 7},
+	})
+	if err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+	if res.Text != "manual answer" {
+		t.Fatalf("response text = %q, want %q", res.Text, "manual answer")
+	}
+	if res.Provider != llm.ProviderHuman {
+		t.Fatalf("provider = %q, want %q", res.Provider, llm.ProviderHuman)
+	}
+	if fr.req.Title != defaultDialogTitle {
+		t.Fatalf("dialog title = %q, want %q", fr.req.Title, defaultDialogTitle)
+	}
+	if fr.req.Prompt == "" {
+		t.Fatalf("prompt should not be empty")
+	}
+}
+
+func TestCompleteSimulatedTimeout(t *testing.T) {
+	client := &Client{runner: &fakeRunner{result: dialogResult{Mode: "timeout"}}}
+
+	_, err := client.Complete(context.Background(), llm.Request{ID: "req-2", Model: "test"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Complete() error = %v, want deadline exceeded", err)
+	}
+}
+
+func TestRenderPromptIncludesMessages(t *testing.T) {
+	text := renderPrompt(llm.Request{
+		ID:       "req-3",
+		Provider: llm.ProviderHuman,
+		Model:    "demo-model",
+		Messages: []llm.Message{
+			{Role: "system", Content: "first"},
+			{Role: "user", Content: "second"},
+		},
+	})
+	if want := "[1] SYSTEM"; !strings.Contains(text, want) {
+		t.Fatalf("rendered prompt missing %q: %s", want, text)
+	}
+	if want := "second"; !strings.Contains(text, want) {
+		t.Fatalf("rendered prompt missing %q: %s", want, text)
+	}
+}
+
+func TestNormalizeDialogNewlines(t *testing.T) {
+	got := normalizeDialogNewlines("a\nb\r\nc\rd")
+	want := "a\r\nb\r\nc\r\nd"
+	if got != want {
+		t.Fatalf("normalizeDialogNewlines() = %q, want %q", got, want)
+	}
+}
