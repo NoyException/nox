@@ -62,7 +62,7 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 		t.Fatalf("expected exactly one bound task while maxAgents=1, got %d", boundTasks)
 	}
 
-	// Let the running agent finish by simulating an LLM reply that contains a finish action.
+	// Let the running agent finish by simulating an LLM reply with state=finished.
 	var a1 agent.AgentID
 	for _, tid := range []task.TaskID{1, t2} {
 		if aid, ok := rt.AgentForTask(tid); ok && aid != 0 {
@@ -74,8 +74,8 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 		t.Fatalf("expected one running agent after first tick")
 	}
 
-	// Trigger the agent loop and then deliver a synthetic LLM result that asks it to finish.
-	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status>\nstate: working\nsummary: done\nreasoning: current work completed successfully so the agent can finish and free the scheduler slot\n</status>\n<next_wake>0</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{\"reason\":\"done\"}\n```"})})
+	// Trigger the agent loop and then deliver a synthetic LLM result that marks the task finished.
+	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status>\nstate: finished\nsummary: current work completed successfully.\nreasoning: Implemented the task and freed the scheduler slot by marking the task finished. Main changed files: task-local changes only. Tests or validation run: scheduler integration validation. Further outlook: none.\n</status>\n<next_wake>0</next_wake>\n<close>none</close>"})})
 
 	deadlineFinish := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadlineFinish) {

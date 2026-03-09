@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/task"
@@ -38,12 +37,12 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Explicitly finish task 1's agent via a synthetic LLM reply.
+	// Explicitly mark task 1 finished via a synthetic LLM reply.
 	a1, ok := rt.AgentForTask(1)
 	if !ok || a1 == 0 {
 		t.Fatalf("expected agent for task 1")
 	}
-	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status>\nstate: working\nsummary: done\nreasoning: dependency work is complete so the agent can finish this task immediately\n</status>\n<next_wake>0</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{\"reason\":\"done\"}\n```"})})
+	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status>\nstate: finished\nsummary: dependency work is complete.\nreasoning: Implemented the dependency task and verified task 1 is complete. Main changed files: dependency inputs for task 1 only. Tests or validation run: synthetic runtime graph import integration validation. Further outlook: none.\n</status>\n<next_wake>0</next_wake>\n<close>none</close>"})})
 
 	deadlineDone := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadlineDone) {
@@ -92,6 +91,5 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	if _, ok := s.Graph.Get(2); !ok {
 		t.Fatalf("expected task 2 in replay")
 	}
-	_ = action.KindFinish
 	_ = agent.AgentID(0)
 }

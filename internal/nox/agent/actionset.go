@@ -33,7 +33,6 @@ type ActionSet struct {
 func NewActionSetDefault(tools *tool.Registry) *ActionSet {
 	as := &ActionSet{allowed: map[string]ActionID{}}
 	// Minimal control actions always available.
-	as.Allow(ActionID{Kind: action.KindFinish, Name: "finish"})
 	as.Allow(ActionID{Kind: action.KindPatch, Name: "patch"})
 	as.Allow(ActionID{Kind: action.KindAddChild, Name: "add_child"})
 
@@ -111,11 +110,6 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 	}
 
 	switch act.Kind {
-	case action.KindFinish:
-		if !s.Allows(action.KindFinish, "finish") {
-			return fmt.Errorf("finish not allowed")
-		}
-		return nil
 	case action.KindFilesystem:
 		if act.Filesystem == nil {
 			return fmt.Errorf("filesystem payload is nil")

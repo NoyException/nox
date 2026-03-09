@@ -37,27 +37,28 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("\n\n")
 
 	b.WriteString("## Available Actions\n")
-	b.WriteString(RenderAvailableActions(actionSet, tools))
+	b.WriteString(RenderAvailableActions(actionSet))
 	b.WriteString("\n\n")
 
 	b.WriteString("## Return Format\n")
 	b.WriteString("You MUST output FOUR parts in this order:\n")
 	b.WriteString("1) A status block wrapped exactly as <status>...</status>.\n")
 	b.WriteString("   Inside that block, you MUST output exactly three lines:\n")
-	b.WriteString("   - state: working|idle|request_decision\n")
+	b.WriteString("   - state: working|idle|finished|request_decision\n")
 	b.WriteString("   - summary: one-sentence summary only, no bullets, no extra lines\n")
 	b.WriteString("   - reasoning: state-specific oral-style reasoning only, will be appended to reasoning memories\n")
-	b.WriteString("   State meanings:\n")
+	b.WriteString("   **State meanings**:\n")
 	b.WriteString("   - working: the task is still actively owned by you and can continue without supervisor input; this includes waiting for child progress or scheduled self-wake when such waiting is part of the current execution plan.\n")
 	b.WriteString("   - idle: there is currently no useful autonomous work to do and no active execution plan to maintain; wait until a new SAY or external event arrives.\n")
+	b.WriteString("   - finished: the task is currently complete in your judgment.\n")
 	b.WriteString("   - request_decision: further progress now requires a supervisor or user decision.\n")
-	b.WriteString("   Summary requirements:\n")
+	b.WriteString("   **Summary requirements**:\n")
 	b.WriteString("   - Keep it to exactly one sentence that concisely states the current situation.\n")
-	b.WriteString("   Reasoning requirements by state:\n")
+	b.WriteString("   **Reasoning requirements by state**:\n")
 	b.WriteString("   - working: Clearly state what you just completed and what you are preparing to do next. If nothing materially changed and you are still executing the same previously stated step, you may leave the reasoning line empty as just `reasoning:`.\n")
 	b.WriteString("   - idle: Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
+	b.WriteString("   - finished: Write a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
 	b.WriteString("   - request_decision: Explain what decision is needed now and what impact different choices would have.\n")
-	b.WriteString("   Detached filesystem renders in Local Context are already refreshed before prompt assembly. Treat their displayed file content as current and do not re-read the same lines unless you need different lines.\n")
 	b.WriteString("2) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
 	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 10s, 1m. Use 0 to wake ASAP.\n")
 	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
@@ -75,10 +76,10 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   A2\n")
 	b.WriteString("   Only include ids that are already present in Local Context and are truly no longer useful for future reasoning.\n")
 	b.WriteString("4) One or more action blocks as markdown fenced code blocks.\n")
-	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (filesystem, terminal, finish, ...).\n")
+	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (filesystem, terminal, patch, ...).\n")
 	b.WriteString("   Actions of the same type can be reused and are encouraged.\n")
 	b.WriteString("   Do not wrap actions in an outer JSON envelope.\n")
-	b.WriteString("   If you are idle or waiting for supervisor decision, you can omit actions.\n")
+	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
 	b.WriteString("\n")
 	b.WriteString("Do NOT output any other prose outside <status>, <next_wake>, <close>, and action code blocks.\n")
@@ -96,7 +97,7 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 
 	b.WriteString("## Decision Policy")
 	b.WriteString("Follow these priorities in order:\n")
-	b.WriteString("- If the task is already complete, use finish instead of staying idle.\n")
+	b.WriteString("- If the task is already complete, use state=finished instead of emitting any finish action.\n")
 	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
 	b.WriteString("- Avoid habitual polling. If no specific event, retry condition, or expected child progress justifies a wake, prefer idle with no actions.")
 	b.WriteString("- Use request_decision only when a real supervisor/user choice is required and no safe default exists.\n")
@@ -429,7 +430,7 @@ func filterNonEmpty(items []string) []string {
 	return out
 }
 
-func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
+func RenderAvailableActions(actionSet *ActionSet) string {
 	if actionSet == nil {
 		return "(no action set)"
 	}
@@ -455,6 +456,7 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 		switch id.Kind {
 		case action.KindFilesystem:
 			b.WriteString("- filesystem: detached filesystem action for list/read_range/search\n")
+			b.WriteString("  Detached filesystem renders in Local Context are already refreshed before prompt assembly. Treat their displayed file content as current and do not re-read the same lines unless you need different lines.\n")
 			b.WriteString("  example list:\n")
 			b.WriteString("```filesystem\n")
 			b.WriteString("{\"method\":\"list\",\"path\":\".\"}\n")
@@ -469,9 +471,9 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("```\n")
 		case action.KindTerminal:
 			b.WriteString("- terminal: detached terminal action that executes content in either a new terminal or an existing pid\n")
-			b.WriteString("  exactly one of terminal_type or pid is required.\n")
-			b.WriteString("  when using an existing terminal pid, prefer setting <next_wake> to at least 2s so command output has time to arrive unless you have a specific reason to wake sooner.\n")
-			b.WriteString("  when creating a new terminal with terminal_type, prefer setting <next_wake> to at least 4s because startup and first output usually take longer.\n")
+			b.WriteString("  Exactly one of terminal_type or pid is required.\n")
+			b.WriteString("  When using an existing terminal pid, prefer setting <next_wake> to at least 2s so command output has time to arrive unless you have a specific reason to wake sooner.\n")
+			b.WriteString("  When creating a new terminal with terminal_type, prefer setting <next_wake> to at least 4s because startup and first output usually take longer.\n")
 			b.WriteString("  example new terminal:\n")
 			b.WriteString("```terminal\n")
 			b.WriteString(renderTerminalCreateJSONExample() + "\n")
@@ -480,32 +482,25 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("```terminal\n")
 			b.WriteString("{\"pid\":1234,\"content\":\"dir\"}\n")
 			b.WriteString("```\n")
-		case action.KindFinish:
-			b.WriteString("- finish: mark your current task finished with a reason\n")
-			b.WriteString("  you need to mark your state as `idle` when using this action.\n")
-			b.WriteString("  example:\n")
-			b.WriteString("```finish\n")
-			b.WriteString("{\"reason\":\"...\"}\n")
-			b.WriteString("```\n")
 		case action.KindAddChild:
 			b.WriteString("- add_child: create a new child task under the focused task\n")
 			b.WriteString("  fields: summary(required), acceptance(optional), priority(optional), deps(optional), scope(optional), notes(optional), splittable(optional, default false for new child tasks)\n")
-			b.WriteString("  if work naturally decomposes into several independent semantic subproblems, you may emit multiple add_child actions in one reply.\n")
+			b.WriteString("  If work naturally decomposes into several independent semantic subproblems, you may emit multiple add_child actions in one reply.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```add_child\n")
 			b.WriteString("{\"summary\":\"实现配置加载\",\"acceptance\":\"可从配置文件读取并通过现有测试\",\"deps\":[123],\"splittable\":false}\n")
 			b.WriteString("```\n")
 		case action.KindPatch:
 			b.WriteString("- patch: request a patch to the focused task itself; use this only for task metadata updates, not for creating tree children\n")
-			b.WriteString("  patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, splittable, append_notes\n")
-			b.WriteString("  patch never creates semantic child tasks; use add_child for that.\n")
+			b.WriteString("  Patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, splittable, append_notes\n") // TODO: 语义不够清晰
+			b.WriteString("  Patch never creates semantic child tasks; use add_child for that.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```patch\n")
 			b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
 			b.WriteString("```\n")
 		case action.KindSay:
 			b.WriteString("- say: send a non-blocking message to a child task's agent\n")
-			b.WriteString("  when a child is idle or requests your decision, prefer this to reply and get it back to work.\n")
+			b.WriteString("  When a child is idle or requests your decision, prefer this to reply and get it back to work.\n")
 			b.WriteString("  example:\n")
 			b.WriteString("```say\n")
 			b.WriteString("{\"target_task_id\": 123, \"message\": \"...\"}\n")

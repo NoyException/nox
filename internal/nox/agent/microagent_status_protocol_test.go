@@ -20,7 +20,7 @@ func TestAgent_BlocksOnIdleUntilSay(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-1",
-		Text:      "<status>\nstate: idle\nsummary: waiting for parent\nreasoning: current work is complete and no further safe action exists before parent guidance arrives\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```",
+		Text:      "<status>\nstate: idle\nsummary: waiting for parent\nreasoning: current work is complete and no further safe action exists before parent guidance arrives\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```patch\n{\"task_id\":1,\"patch\":{\"append_notes\":[\"waiting for parent guidance\"]}}\n```",
 	})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
@@ -61,7 +61,7 @@ func TestAgent_BlocksOnRequestParentDecision(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-2",
-		Text:      "<status>\nstate: request_decision\nsummary: choose strategy\nreasoning: there are two viable strategies with different risk and cost profiles, so parent input is needed before proceeding\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```patch\n{\"task_id\":1,\"patch\":{}}\n```",
+		Text:      "<status>\nstate: request_decision\nsummary: choose strategy\nreasoning: there are two viable strategies with different risk and cost profiles, so parent input is needed before proceeding\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```patch\n{\"task_id\":1,\"patch\":{}}\n```",
 	})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)

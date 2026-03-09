@@ -7,12 +7,13 @@ type State string
 const (
 	StateWorking         State = "working"
 	StateIdle            State = "idle"
+	StateFinished        State = "finished"
 	StateRequestDecision State = "request_decision"
 )
 
 func (s State) IsValid() bool {
 	switch s {
-	case StateWorking, StateIdle, StateRequestDecision:
+	case StateWorking, StateIdle, StateFinished, StateRequestDecision:
 		return true
 	default:
 		return false

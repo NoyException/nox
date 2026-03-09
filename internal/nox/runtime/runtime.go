@@ -143,7 +143,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 	_ = llmReg.Register(llmmock.New([]string{
 		"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nreasoning: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
-			"<log_cleanup>none</log_cleanup>\n" +
+			"<close>none</close>\n" +
 			"```add_child\n" +
 			"{\"summary\":\"实现配置加载\",\"acceptance\":\"可从配置文件读取并通过现有测试\",\"deps\":[],\"splittable\":false}\n" +
 			"```\n" +
@@ -152,13 +152,13 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 			"```",
 		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
-			"<log_cleanup>none</log_cleanup>\n" +
+			"<close>none</close>\n" +
 			"```terminal\n" +
 			"{\"terminal_type\":\"powershell.exe\",\"content\":\"dir\"}\n" +
 			"```",
 		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
-			"<log_cleanup>none</log_cleanup>\n" +
+			"<close>none</close>\n" +
 			"```terminal\n" +
 			"{\"pid\":1234,\"content\":\"dir\"}\n" +
 			"```",
@@ -251,15 +251,58 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 		return nil
 	}
 	var aid agent.AgentID
+	var prev llmreply.Status
+	var currentTaskStatus task.Status
+	var hasTask bool
+	var transitionTo task.Status
+	shouldTransition := false
+	adjustRunningBy := 0
 	r.mu.Lock()
 	if r.agentStatuses == nil {
 		r.agentStatuses = map[task.TaskID]llmreply.Status{}
 	}
+	prev = r.agentStatuses[tid]
 	r.agentStatuses[tid] = status
 	if r.store != nil {
 		aid, _ = r.store.AgentForTask(tid)
+		if t, ok := r.store.Graph.Get(tid); ok && t != nil {
+			currentTaskStatus = t.Status
+			hasTask = true
+		}
+	}
+	if prev.State != llmreply.StateFinished && status.State == llmreply.StateFinished {
+		adjustRunningBy = -1
+	}
+	if prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished {
+		adjustRunningBy = 1
+	}
+	if hasTask && currentTaskStatus != task.StatusAborted {
+		switch {
+		case status.State == llmreply.StateFinished && currentTaskStatus != task.StatusFinished:
+			transitionTo = task.StatusFinished
+			shouldTransition = true
+		case prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished && currentTaskStatus == task.StatusFinished:
+			transitionTo = task.StatusRunning
+			shouldTransition = true
+		}
+	}
+	if adjustRunningBy < 0 && r.runningAgents > 0 {
+		r.runningAgents--
+	}
+	if adjustRunningBy > 0 {
+		r.runningAgents++
 	}
 	r.mu.Unlock()
+
+	if shouldTransition {
+		_, err := r.emit(context.Background(), event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
+			From: string(currentTaskStatus),
+			To:   string(transitionTo),
+		})
+		if err != nil {
+			return err
+		}
+	}
 
 	_, err := r.emit(context.Background(), event.TypeStatusUpdated, "runtime", &tid, &aid, event.StatusUpdatedPayload{
 		Status:  status,

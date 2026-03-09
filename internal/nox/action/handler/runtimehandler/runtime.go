@@ -14,7 +14,6 @@ import (
 	"go.uber.org/zap"
 )
 
-type finishActionHandler struct{ rt *runtime.Runtime }
 type patchActionHandler struct{ rt *runtime.Runtime }
 type addChildActionHandler struct{ rt *runtime.Runtime }
 type sayActionHandler struct{ rt *runtime.Runtime }
@@ -23,41 +22,12 @@ type killActionHandler struct{ rt *runtime.Runtime }
 
 func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protocol.InstantHandler {
 	return map[action.ActionKind]protocol.InstantHandler{
-		action.KindFinish:   finishActionHandler{rt: rt},
 		action.KindPatch:    patchActionHandler{rt: rt},
 		action.KindAddChild: addChildActionHandler{rt: rt},
 		action.KindSay:      sayActionHandler{rt: rt},
 		action.KindStop:     stopActionHandler{rt: rt},
 		action.KindKill:     killActionHandler{rt: rt},
 	}
-}
-
-func (h finishActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
-	inv.EmitRequested(ctx, inv.ActionID, "")
-	reason := ""
-	if inv.Action.Finish != nil {
-		reason = inv.Action.Finish.Reason
-	}
-	t, ok := h.rt.TaskByID(inv.TaskID)
-	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "finish", fmt.Sprintf("unknown task %d", inv.TaskID))
-		return fmt.Errorf("unknown task %d", inv.TaskID)
-	}
-	if t.Status == task.StatusFinished || t.Status == task.StatusAborted {
-		return nil
-	}
-	if _, err := h.rt.EmitEvent(ctx, event.TypeTaskStatusChanged, "runtime", &inv.TaskID, &inv.AgentID, event.TaskStatusChangedPayload{
-		From: string(t.Status),
-		To:   string(task.StatusFinished),
-	}); err != nil {
-		return err
-	}
-	h.rt.ClearTaskAgentStatus(inv.TaskID)
-	_, _ = h.rt.EmitEvent(ctx, event.TypeAgentExit, fmt.Sprintf("agent:%d", inv.AgentID), &inv.TaskID, &inv.AgentID, event.AgentExitPayload{Reason: reason})
-	inv.FinishResult(ctx, reason)
-	h.rt.UnregisterAgentMailbox(inv.AgentID)
-	h.rt.FinishAgentByID(inv.AgentID)
-	return nil
 }
 
 func (h patchActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {

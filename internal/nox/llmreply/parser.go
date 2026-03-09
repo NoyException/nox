@@ -18,9 +18,6 @@ const (
 
 	closeStart = "<close>"
 	closeEnd   = "</close>"
-
-	legacyLogCleanupStart = "<log_cleanup>"
-	legacyLogCleanupEnd   = "</log_cleanup>"
 )
 
 type LLMReply struct {
@@ -57,7 +54,7 @@ func ParseLLMReply(text string) *LLMReply {
 	out.CloseIDs = closeIDs
 
 	actions, err := action.ParseActions(rest)
-	if err != nil {
+	if err != nil && !(status.State != StateWorking && strings.Contains(err.Error(), "no fenced action blocks found")) {
 		errs = append(errs, fmt.Sprintf("actions: %v", err))
 	}
 	out.Actions = actions
@@ -72,7 +69,7 @@ func ParseLLMReply(text string) *LLMReply {
 
 // ExtractStatus extracts the required status part from an LLM reply.
 // Expected body format:
-// state: working|idle|request_decision
+// state: working|idle|finished|request_decision
 // summary: ...
 // reasoning: ...
 // It returns the parsed payload and the remaining text with the status block removed.
@@ -167,18 +164,10 @@ func ExtractClose(text string) (closeIDs []string, rest string, err error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	start := strings.Index(text, closeStart)
 	end := strings.Index(text, closeEnd)
-	startTag := closeStart
-	endTag := closeEnd
-	if start < 0 || end < 0 || end < start {
-		start = strings.Index(text, legacyLogCleanupStart)
-		end = strings.Index(text, legacyLogCleanupEnd)
-		startTag = legacyLogCleanupStart
-		endTag = legacyLogCleanupEnd
-	}
 	if start < 0 || end < 0 || end < start {
 		return nil, text, fmt.Errorf("missing <close>...</close>")
 	}
-	start += len(startTag)
+	start += len(closeStart)
 	body := strings.TrimSpace(text[start:end])
 	if body == "" {
 		return nil, text, fmt.Errorf("empty close")
@@ -187,7 +176,7 @@ func ExtractClose(text string) (closeIDs []string, rest string, err error) {
 	if err != nil {
 		return nil, text, err
 	}
-	rest = strings.TrimSpace(text[:start-len(startTag)] + text[end+len(endTag):])
+	rest = strings.TrimSpace(text[:start-len(closeStart)] + text[end+len(closeEnd):])
 	return parsed, rest, nil
 }
 
@@ -228,7 +217,7 @@ func parseClose(body string) ([]string, error) {
 }
 
 // ParseLLMReplyToActions parses an LLM reply that contains one or more markdown fenced
-// code blocks, where the fence language tag is the action kind (filesystem/terminal/finish/patch/add_child/say/stop/kill)
+// code blocks, where the fence language tag is the action kind (filesystem/terminal/patch/add_child/say/stop/kill)
 // and the body is a single JSON object.
 //
 // Example:

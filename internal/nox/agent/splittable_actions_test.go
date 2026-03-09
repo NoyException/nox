@@ -13,11 +13,11 @@ import (
 
 func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	as := NewActionSetDefault(nil)
-	rendered := RenderAvailableActions(as, nil)
-	if !strings.Contains(rendered, "```add_child") || !strings.Contains(rendered, "splittable(optional") {
+	rendered := RenderAvailableActions(as)
+	if !strings.Contains(rendered, "```add_child") || !strings.Contains(strings.ToLower(rendered), "splittable(optional") {
 		t.Fatalf("expected add_child docs in actions, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "patch schema is task.Patch") || !strings.Contains(rendered, "splittable") {
+	if !strings.Contains(strings.ToLower(rendered), "patch schema is task.patch") || !strings.Contains(strings.ToLower(rendered), "splittable") {
 		t.Fatalf("expected patch splittable docs in actions, got:\n%s", rendered)
 	}
 }

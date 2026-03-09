@@ -19,7 +19,6 @@ const (
 )
 
 const (
-	KindFinish     ActionKind = "finish"
 	KindPatch      ActionKind = "patch"
 	KindAddChild   ActionKind = "add_child"
 	KindSay        ActionKind = "say"
@@ -51,10 +50,6 @@ type ActionRequest struct {
 	Action              Action        `json:"action"`
 	SkipUserApproval    bool          `json:"skip_user_approval,omitempty"`
 	SkipPermissionCheck bool          `json:"skip_permission_check,omitempty"`
-}
-
-type FinishPayload struct {
-	Reason string `json:"reason,omitempty"`
 }
 
 type PatchPayload struct {
@@ -107,7 +102,6 @@ type Action struct {
 	RawText string     `json:"raw_text,omitempty"`
 	Kind    ActionKind `json:"kind"`
 
-	Finish     *FinishPayload     `json:"finish,omitempty"`
 	Patch      *PatchPayload      `json:"patch,omitempty"`
 	AddChild   *AddChildPayload   `json:"add_child,omitempty"`
 	Say        *SayPayload        `json:"say,omitempty"`
@@ -121,7 +115,6 @@ func (a Action) Audit() any {
 	out := struct {
 		Kind       ActionKind         `json:"kind"`
 		RawText    string             `json:"raw_text,omitempty"`
-		Finish     *FinishPayload     `json:"finish,omitempty"`
 		Patch      *PatchPayload      `json:"patch,omitempty"`
 		AddChild   *AddChildPayload   `json:"add_child,omitempty"`
 		Say        *SayPayload        `json:"say,omitempty"`
@@ -132,7 +125,6 @@ func (a Action) Audit() any {
 	}{
 		Kind:       a.Kind,
 		RawText:    a.RawText,
-		Finish:     a.Finish,
 		Patch:      a.Patch,
 		AddChild:   a.AddChild,
 		Say:        a.Say,
@@ -142,10 +134,6 @@ func (a Action) Audit() any {
 		Terminal:   a.Terminal,
 	}
 	return out
-}
-
-func NewFinishAction(reason string) Action {
-	return Action{Kind: KindFinish, Finish: &FinishPayload{Reason: reason}}
 }
 
 func NewPatchAction(taskID uint64, patch any) Action {

@@ -11,7 +11,7 @@ import (
 	"github.com/nox/internal/nox/task"
 )
 
-func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummary(t *testing.T) {
+func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummaryForNonFinishedStates(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -49,6 +49,64 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummary(t *testing.T)
 	}
 	if after.Status == task.StatusAborted {
 		t.Fatalf("agent status update must not mark task aborted")
+	}
+}
+
+func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.RunningAgentCount(); got != 1 {
+		t.Fatalf("running agents=%d, want 1", got)
+	}
+
+	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
+		State:     llmreply.StateFinished,
+		Summary:   "task complete",
+		Reasoning: "Implemented the requested task. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	finishedTask, ok := rt.TaskByID(tid)
+	if !ok {
+		t.Fatalf("missing task after finished status")
+	}
+	if finishedTask.Status != task.StatusFinished {
+		t.Fatalf("task status=%s, want %s", finishedTask.Status, task.StatusFinished)
+	}
+	if got := rt.RunningAgentCount(); got != 0 {
+		t.Fatalf("running agents=%d, want 0 after finished", got)
+	}
+
+	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
+		State:     llmreply.StateWorking,
+		Summary:   "reworking after acceptance feedback",
+		Reasoning: "Reopening the task after feedback and continuing with the next change.",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	reopenedTask, ok := rt.TaskByID(tid)
+	if !ok {
+		t.Fatalf("missing task after reopen")
+	}
+	if reopenedTask.Status != task.StatusRunning {
+		t.Fatalf("task status=%s, want %s", reopenedTask.Status, task.StatusRunning)
+	}
+	if got := rt.RunningAgentCount(); got != 1 {
+		t.Fatalf("running agents=%d, want 1 after reopen", got)
 	}
 }
 

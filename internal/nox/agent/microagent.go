@@ -543,7 +543,6 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 		select {
 		case <-ctx.Done():
 			stopWake()
-			emit(action.NewFinishAction("context canceled"))
 			return
 
 		case <-wakeC:
@@ -647,7 +646,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					continue
 				}
 
-				statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateRequestDecision
+				statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
 				approvalBlocks := a.hasDirectUserApprovalAction(reply.Actions)
 				setStatusBlocked(statusBlocks)
 				setApprovalBlocked(approvalBlocks)

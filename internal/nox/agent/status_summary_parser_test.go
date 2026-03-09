@@ -8,7 +8,7 @@ import (
 )
 
 func TestExtractStatus(t *testing.T) {
-	in := "<status>\nstate: idle\nsummary: hello\nreasoning: finished current step and waiting for more input\n</status>\n```finish\n{}\n```"
+	in := "<status>\nstate: idle\nsummary: hello\nreasoning: finished current step and waiting for more input\n</status>\n<close>none</close>"
 	s, rest, err := llmreply.ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
@@ -60,5 +60,34 @@ func TestReasoningMem_SkipsEmptyWorkingReasoning(t *testing.T) {
 	}, 1710000000)
 	if len(mem.Entries) != 0 {
 		t.Fatalf("entries=%#v, want empty", mem.Entries)
+	}
+}
+
+func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
+	var mem llmreply.ReasoningMem
+	mem.AppendLLMReply(&llmreply.LLMReply{
+		Status: llmreply.Status{
+			State:   llmreply.StateFinished,
+			Summary: "mock response",
+		},
+		ParseErrors: []string{"status: status.reasoning is required unless state is working"},
+	}, 1710000001)
+	if len(mem.Entries) != 0 {
+		t.Fatalf("entries=%#v, want empty", mem.Entries)
+	}
+}
+
+func TestParseLLMReply_FinishedWithoutActionsDoesNotReportActionParseError(t *testing.T) {
+	reply := llmreply.ParseLLMReply("" +
+		"<status>\nstate: finished\nsummary: mock response\nreasoning: implemented the requested change and verified it.\n</status>\n" +
+		"<next_wake>1s</next_wake>\n" +
+		"<close>none</close>\n")
+	if len(reply.Actions) != 0 {
+		t.Fatalf("actions=%#v, want empty", reply.Actions)
+	}
+	for _, err := range reply.ParseErrors {
+		if strings.Contains(err, "no fenced action blocks found") {
+			t.Fatalf("unexpected action parse error: %#v", reply.ParseErrors)
+		}
 	}
 }

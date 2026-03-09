@@ -52,11 +52,6 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 			entry.Text = summarizeSayAction(*act.Say)
 			break
 		}
-	case action.KindFinish:
-		if act.Finish != nil {
-			entry.Text = summarizeReason("finish", act.Finish.Reason)
-			break
-		}
 	case action.KindStop:
 		if act.Stop != nil {
 			entry.Text = summarizeReason(fmt.Sprintf("stop %d", act.Stop.TargetTaskID), act.Stop.Reason)

@@ -60,7 +60,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 		t.Fatalf("expected non-LLM events not to clear llmInFlight blocking, got blocked=%v llmInFlight=%v", a.blocked, a.llmInFlight)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-1", Text: "<status>\nstate: working\nsummary: resumed after llm response\nreasoning: the response removed the temporary uncertainty, so execution can continue immediately with the next planned step\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-1", Text: "<status>\nstate: working\nsummary: resumed after llm response\nreasoning: the response removed the temporary uncertainty, so execution can continue immediately with the next planned step\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```patch\n{\"task_id\":1,\"patch\":{\"append_notes\":[\"llm response received\"]}}\n```"})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if !a.llmInFlight && !a.blocked {
@@ -86,7 +86,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-2", Text: "<status>\nstate: request_decision\nsummary: need parent choice\nreasoning: the next step depends on a parent decision between multiple valid paths, so the agent should block after the response\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-2", Text: "<status>\nstate: request_decision\nsummary: need parent choice\nreasoning: the next step depends on a parent decision between multiple valid paths, so the agent should block after the response\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```patch\n{\"task_id\":1,\"patch\":{\"append_notes\":[\"need parent choice\"]}}\n```"})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.statusBlocked && a.blocked {

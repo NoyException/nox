@@ -60,7 +60,6 @@ func (r *Registry) List() []Spec {
 
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
-	r.MustRegister(Spec{Kind: KindFinish, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "mark the current task finished"})
 	r.MustRegister(Spec{Kind: KindPatch, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "patch a task in the task graph"})
 	r.MustRegister(Spec{Kind: KindAddChild, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "create a child task"})
 	r.MustRegister(Spec{Kind: KindSay, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "send a SAY message to a child task"})

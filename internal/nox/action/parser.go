@@ -51,12 +51,6 @@ func ParseActionBlock(kind, jsonText string) (Action, error) {
 	}
 
 	switch ActionKind(kind) {
-	case KindFinish:
-		var p FinishPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return Action{}, fmt.Errorf("finish json: %w", err)
-		}
-		return Action{Kind: KindFinish, Finish: &p}, nil
 	case KindFilesystem:
 		var payload FilesystemPayload
 		if err := json.Unmarshal([]byte(jsonText), &payload); err != nil {
