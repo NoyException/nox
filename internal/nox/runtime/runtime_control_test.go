@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -26,7 +26,7 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 
 	t.Logf("events log: %s", logPath)
 
-	rt, err := New(logPath)
+	rt, err := newRuntimeForTest(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 	t.Log("stopped")
 
 	// After stop, task should be aborted.
-	got, ok := rt.store.Graph.Get(tid)
+	got, ok := rt.TaskByID(tid)
 	if !ok {
 		t.Fatalf("missing task")
 	}
@@ -64,7 +64,7 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 		t.Fatalf("KillTask: %v", err)
 	}
 	t.Log("killed")
-	got, _ = rt.store.Graph.Get(tid)
+	got, _ = rt.TaskByID(tid)
 	if got.Status != task.StatusAborted {
 		t.Fatalf("expected aborted after kill, got %s", got.Status)
 	}

@@ -34,3 +34,31 @@ func TestExtractStatus_InvalidState(t *testing.T) {
 		t.Fatalf("expected invalid state error, got %v", err)
 	}
 }
+
+func TestExtractStatus_WorkingAllowsEmptyReasoning(t *testing.T) {
+	in := "<status>\nstate: working\nsummary: still executing the previous plan\nreasoning:\n</status>"
+	s, _, err := llmreply.ExtractStatus(in)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if s.State != llmreply.StateWorking {
+		t.Fatalf("state=%q", s.State)
+	}
+	if s.Reasoning != "" {
+		t.Fatalf("reasoning=%q, want empty", s.Reasoning)
+	}
+}
+
+func TestReasoningMem_SkipsEmptyWorkingReasoning(t *testing.T) {
+	var mem llmreply.ReasoningMem
+	mem.AppendLLMReply(&llmreply.LLMReply{
+		Status: llmreply.Status{
+			State:     llmreply.StateWorking,
+			Summary:   "still executing the previous plan",
+			Reasoning: "",
+		},
+	}, 1710000000)
+	if len(mem.Entries) != 0 {
+		t.Fatalf("entries=%#v, want empty", mem.Entries)
+	}
+}

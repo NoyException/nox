@@ -13,12 +13,12 @@ import (
 func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	g := task.NewGraph()
 	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}})
+	requester := newRecordingLLMRequester(16)
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 16)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	go a.Run(ctx, func(action.Action) {})
 
 	waitForBlocked := func(want bool, wait time.Duration) {
 		deadline := time.Now().Add(wait)
@@ -32,26 +32,24 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 			t.Fatalf("expected blocked=%v, got %v", want, a.blocked)
 		}
 	}
-	nextLLM := func(wait time.Duration) action.Action {
+	nextLLM := func(wait time.Duration) llmRequestCall {
 		deadline := time.Now().Add(wait)
 		for time.Now().Before(deadline) {
 			select {
-			case act := <-got:
-				if act.Kind == action.KindLLM && act.LLM != nil {
-					return act
-				}
+			case call := <-requester.ch:
+				return call
 			default:
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
-		t.Fatal("expected LLM action")
-		return action.Action{}
+		t.Fatal("expected LLM request")
+		return llmRequestCall{}
 	}
 	drain := func(wait time.Duration) {
 		deadline := time.Now().Add(wait)
 		for time.Now().Before(deadline) {
 			select {
-			case <-got:
+			case <-requester.ch:
 			default:
 				time.Sleep(10 * time.Millisecond)
 			}

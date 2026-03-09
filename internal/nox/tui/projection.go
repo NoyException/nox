@@ -15,12 +15,24 @@ import (
 )
 
 type PendingApproval struct {
+	TaskID   task.TaskID
+	ActionID uint64
+	Tool     string
+	Reason   string
+	Action   string
+	Input    map[string]any
+}
+
+type DetachedActionSnapshot struct {
 	TaskID    task.TaskID
-	RequestID string
-	Tool      string
-	Reason    string
-	Action    string
-	Input     map[string]any
+	ActionID  uint64
+	Kind      string
+	Name      string
+	Status    string
+	Summary   string
+	RenderKey string
+	Display   string
+	Output    map[string]any
 }
 
 // Projection is a UI-focused read model built purely from events.
@@ -39,7 +51,8 @@ type Projection struct {
 	maxEvents int
 
 	selectedTask         task.TaskID
-	pendingUserApprovals map[string]PendingApproval
+	pendingUserApprovals map[uint64]PendingApproval
+	detachedActions      map[string]DetachedActionSnapshot
 
 	// Dedup guard: when tailers reconnect or files are re-read, we may see the
 	// same historical events again. Since event logs are append-only and seq is
@@ -55,7 +68,8 @@ func NewProjection(maxEvents, _ int) *Projection {
 		graph:                task.NewGraph(),
 		agentStatusByTask:    map[task.TaskID]llmreply.Status{},
 		maxEvents:            maxEvents,
-		pendingUserApprovals: map[string]PendingApproval{},
+		pendingUserApprovals: map[uint64]PendingApproval{},
+		detachedActions:      map[string]DetachedActionSnapshot{},
 	}
 }
 
@@ -162,33 +176,33 @@ func (p *Projection) Apply(evt event.Event) {
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		if strings.TrimSpace(pl.RequestID) == "" {
+		if pl.ActionID == 0 {
 			return
 		}
 		var tid task.TaskID
 		if evt.TaskID != nil {
 			tid = task.TaskID(*evt.TaskID)
 		}
-		p.pendingUserApprovals[pl.RequestID] = PendingApproval{
-			TaskID:    tid,
-			RequestID: pl.RequestID,
-			Tool:      strings.TrimSpace(pl.Tool),
-			Reason:    strings.TrimSpace(pl.Reason),
-			Action:    summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
-			Input:     cloneMap(pl.Input),
+		p.pendingUserApprovals[pl.ActionID] = PendingApproval{
+			TaskID:   tid,
+			ActionID: pl.ActionID,
+			Tool:     strings.TrimSpace(pl.Tool),
+			Reason:   strings.TrimSpace(pl.Reason),
+			Action:   summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
+			Input:    cloneMap(pl.Input),
 		}
 	case event.TypeUserApprovalGranted:
 		var pl event.UserApprovalGrantedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		delete(p.pendingUserApprovals, strings.TrimSpace(pl.RequestID))
+		delete(p.pendingUserApprovals, pl.ActionID)
 	case event.TypeUserApprovalRejected:
 		var pl event.UserApprovalRejectedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		delete(p.pendingUserApprovals, strings.TrimSpace(pl.RequestID))
+		delete(p.pendingUserApprovals, pl.ActionID)
 	case event.TypeStatusUpdated:
 		if evt.TaskID == nil {
 			return
@@ -198,6 +212,33 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		p.agentStatusByTask[task.TaskID(*evt.TaskID)] = st
+	case event.TypeActionProgress:
+		var pl event.ActionProgressPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		key := strings.TrimSpace(pl.RenderKey)
+		if key == "" {
+			key = formatUint64Key(pl.ActionID)
+		}
+		if key == "" {
+			return
+		}
+		var tid task.TaskID
+		if evt.TaskID != nil {
+			tid = task.TaskID(*evt.TaskID)
+		}
+		p.detachedActions[key] = DetachedActionSnapshot{
+			TaskID:    tid,
+			ActionID:  pl.ActionID,
+			Kind:      strings.TrimSpace(pl.Kind),
+			Name:      strings.TrimSpace(pl.Name),
+			Status:    strings.TrimSpace(pl.Status),
+			Summary:   strings.TrimSpace(pl.Summary),
+			RenderKey: strings.TrimSpace(pl.RenderKey),
+			Display:   strings.TrimSpace(pl.Display),
+			Output:    cloneMap(pl.Output),
+		}
 	}
 }
 
@@ -231,6 +272,24 @@ func (p *Projection) SnapshotEvents() []event.Event {
 	defer p.mu.RUnlock()
 	out := make([]event.Event, len(p.events))
 	copy(out, p.events)
+	return out
+}
+
+func (p *Projection) SnapshotDetachedActions() []DetachedActionSnapshot {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	keys := make([]string, 0, len(p.detachedActions))
+	for key := range p.detachedActions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]DetachedActionSnapshot, 0, len(keys))
+	for _, key := range keys {
+		item := p.detachedActions[key]
+		item.Output = cloneMap(item.Output)
+		out = append(out, item)
+	}
 	return out
 }
 
@@ -363,7 +422,7 @@ func (p *Projection) SnapshotPendingApprovals() []PendingApproval {
 		if out[i].TaskID != out[j].TaskID {
 			return out[i].TaskID < out[j].TaskID
 		}
-		return out[i].RequestID < out[j].RequestID
+		return out[i].ActionID < out[j].ActionID
 	})
 	return out
 }
@@ -405,15 +464,15 @@ func payloadMessageSnippet(evt event.Event) string {
 	case event.TypeUserApprovalRequested:
 		var p event.UserApprovalRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		return strings.TrimSpace(p.Tool + " " + p.RequestID + " " + p.Reason)
+		return strings.TrimSpace(fmt.Sprintf("%s %d %s", p.Tool, p.ActionID, p.Reason))
 	case event.TypeUserApprovalGranted:
 		var p event.UserApprovalGrantedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		return strings.TrimSpace(p.Tool + " approved " + p.RequestID + " " + p.Reason)
+		return strings.TrimSpace(fmt.Sprintf("%s approved %d %s", p.Tool, p.ActionID, p.Reason))
 	case event.TypeUserApprovalRejected:
 		var p event.UserApprovalRejectedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		return strings.TrimSpace(p.Tool + " rejected " + p.RequestID + " " + p.Reason)
+		return strings.TrimSpace(fmt.Sprintf("%s rejected %d %s", p.Tool, p.ActionID, p.Reason))
 	case event.TypePermissionRequested:
 		var p event.PermissionRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
@@ -426,10 +485,26 @@ func payloadMessageSnippet(evt event.Event) string {
 		if st, ok := statusFromEvent(evt); ok {
 			return strings.TrimSpace(string(st.State) + " " + st.Summary)
 		}
-	case event.TypeActionResult:
-		var p event.ActionResultPayload
+	case event.TypeActionProgress:
+		var p event.ActionProgressPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		return strings.TrimSpace(p.Name + " " + p.Summary)
+		parts := make([]string, 0, 4)
+		if p.Name != "" {
+			parts = append(parts, p.Name)
+		}
+		if p.ActionID != 0 {
+			parts = append(parts, fmt.Sprintf("action_id=%d", p.ActionID))
+		}
+		if p.Status != "" {
+			parts = append(parts, p.Status)
+		}
+		if p.Summary != "" {
+			parts = append(parts, p.Summary)
+		}
+		if p.RenderKey != "" {
+			parts = append(parts, "key="+p.RenderKey)
+		}
+		return strings.TrimSpace(strings.Join(parts, " "))
 	case event.TypeActionStart, event.TypeActionEnd:
 		var p event.ActionStartPayload
 		_ = json.Unmarshal(evt.Payload, &p)
@@ -494,26 +569,28 @@ func cloneMap(in map[string]any) map[string]any {
 func summarizeApprovalInput(toolName string, input map[string]any) string {
 	toolName = strings.TrimSpace(strings.ToLower(toolName))
 	switch toolName {
-	case "terminal_input":
+	case "terminal":
 		pid, _ := numberToIntLike(input["pid"])
-		text, _ := input["text"].(string)
+		text, _ := input["content"].(string)
 		text = compactSnippet(text, 140)
 		if pid > 0 && text != "" {
-			return fmt.Sprintf("send to pid=%d: %s", pid, strconv.Quote(text))
+			return fmt.Sprintf("execute in pid=%d: %s", pid, strconv.Quote(text))
 		}
 		if pid > 0 {
-			return fmt.Sprintf("send to pid=%d", pid)
+			return fmt.Sprintf("execute in pid=%d", pid)
+		}
+		terminalType, _ := input["terminal_type"].(string)
+		terminalType = strings.TrimSpace(terminalType)
+		if terminalType != "" && text != "" {
+			return fmt.Sprintf("new %s: %s", terminalType, strconv.Quote(text))
+		}
+		if terminalType != "" {
+			return "new terminal " + terminalType
 		}
 		if text != "" {
 			return strconv.Quote(text)
 		}
-	case "terminal":
-		shell, _ := input["shell"].(string)
-		shell = strings.TrimSpace(shell)
-		if shell != "" {
-			return "start shell " + shell
-		}
-		return "start interactive terminal"
+		return "terminal execution"
 	case "filesystem":
 		method, _ := input["method"].(string)
 		path, _ := input["path"].(string)
@@ -571,4 +648,11 @@ func numberToIntLike(v any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func formatUint64Key(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d", id)
 }

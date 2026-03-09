@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 )
 
 func TestHandleAction_PublishesActionSummary(t *testing.T) {
-	rt, err := NewWithConfig(Config{})
+	rt, err := newRuntimeWithConfigForTest(Config{})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -27,8 +27,8 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 	ch, unsubscribe := rt.SubscribeActions(1)
 	defer unsubscribe()
 
-	act := action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}
-	if err := rt.handleAction(context.Background(), aid, tid, act); err != nil {
+	act := action.NewFilesystemAction(action.FilesystemPayload{Method: "list", Path: "."})
+	if err := rt.HandleAction(context.Background(), aid, tid, act); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 
@@ -40,8 +40,8 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 		if entry.AgentID != uint64(aid) {
 			t.Fatalf("AgentID = %d, want %d", entry.AgentID, aid)
 		}
-		if entry.Kind != action.KindTool {
-			t.Fatalf("ActionKind = %q, want %q", entry.Kind, action.KindTool)
+		if entry.Kind != action.KindFilesystem {
+			t.Fatalf("ActionKind = %q, want %q", entry.Kind, action.KindFilesystem)
 		}
 		if entry.Text != "filesystem list ." {
 			t.Fatalf("Text = %q, want %q", entry.Text, "filesystem list .")

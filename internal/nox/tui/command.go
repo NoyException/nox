@@ -26,11 +26,12 @@ const (
 )
 
 type Command struct {
-	Kind      CommandKind
-	TaskID    task.TaskID
-	Text      string
-	Patch     *task.Patch
-	RequestID string
+	Kind       CommandKind
+	TaskID     task.TaskID
+	Text       string
+	Patch      *task.Patch
+	ActionID   uint64
+	AllActions bool
 }
 
 func ParseCommand(input string) (Command, error) {
@@ -85,15 +86,15 @@ func ParseCommand(input string) (Command, error) {
 		cmd.Text = rest
 		return cmd, nil
 	case CmdAPPROVE:
-		cmd.RequestID, cmd.Text = parseApprovalArgs(rest)
-		if cmd.RequestID == "" {
-			return Command{}, fmt.Errorf("APPROVE requires a request ID or ALL")
+		cmd.ActionID, cmd.AllActions, cmd.Text, err = parseApprovalArgs(rest)
+		if err != nil {
+			return Command{}, err
 		}
 		return cmd, nil
 	case CmdREJECT:
-		cmd.RequestID, cmd.Text = parseApprovalArgs(rest)
-		if cmd.RequestID == "" {
-			return Command{}, fmt.Errorf("REJECT requires a request ID or ALL")
+		cmd.ActionID, cmd.AllActions, cmd.Text, err = parseApprovalArgs(rest)
+		if err != nil {
+			return Command{}, err
 		}
 		return cmd, nil
 	case CmdPATCH:
@@ -115,16 +116,27 @@ func ParseCommand(input string) (Command, error) {
 	}
 }
 
-func parseApprovalArgs(rest string) (string, string) {
+func parseApprovalArgs(rest string) (uint64, bool, string, error) {
 	rest = strings.TrimSpace(rest)
 	if rest == "" {
-		return "", ""
+		return 0, false, "", fmt.Errorf("requires an action ID or ALL")
 	}
 	parts := splitFirstN(rest, 2)
-	if len(parts) == 1 {
-		return parts[0], ""
+	token := strings.TrimSpace(parts[0])
+	if strings.EqualFold(token, "ALL") {
+		if len(parts) == 1 {
+			return 0, true, "", nil
+		}
+		return 0, true, strings.TrimSpace(parts[1]), nil
 	}
-	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	actionID, err := strconv.ParseUint(token, 10, 64)
+	if err != nil {
+		return 0, false, "", fmt.Errorf("invalid action id: %w", err)
+	}
+	if len(parts) == 1 {
+		return actionID, false, "", nil
+	}
+	return actionID, false, strings.TrimSpace(parts[1]), nil
 }
 
 func splitFirstN(s string, n int) []string {

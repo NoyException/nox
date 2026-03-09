@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
 )
 
 func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
@@ -23,7 +22,7 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 	_ = f.Close()
 	defer func() { _ = os.Remove(logPath) }()
 
-	rt, err := New(logPath)
+	rt, err := newRuntimeForTest(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,15 +32,10 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	childTID, err := rt.CreateTask(ctx, "child", nil)
+	childTID, err := rt.CreateChildTask(ctx, parentTID, "child", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Link parent -> child (tree) directly in the in-memory graph.
-	pid := parentTID
-	rt.store.Graph.Tasks[parentTID].Children = []task.TaskID{childTID}
-	rt.store.Graph.Tasks[childTID].Parent = &pid
 
 	parentAID, err := rt.SpawnAgent(ctx, parentTID)
 	if err != nil {
@@ -55,10 +49,10 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 	// Replace mailboxes with test channels to observe delivery.
 	parentMB := make(chan event.Event, 4)
 	childMB := make(chan event.Event, 4)
-	rt.bus.Register(parentAID, parentMB)
-	rt.bus.Register(childAID, childMB)
+	rt.RegisterAgentMailbox(parentAID, parentMB)
+	rt.RegisterAgentMailbox(childAID, childMB)
 
-	if err := rt.handleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "hello"}}); err != nil {
+	if err := rt.HandleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "hello"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -112,7 +106,7 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 	_ = f.Close()
 	defer func() { _ = os.Remove(logPath) }()
 
-	rt, err := New(logPath)
+	rt, err := newRuntimeForTest(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,14 +116,10 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	childTID, err := rt.CreateTask(ctx, "child", nil)
+	childTID, err := rt.CreateChildTask(ctx, parentTID, "child", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	pid := parentTID
-	rt.store.Graph.Tasks[parentTID].Children = []task.TaskID{childTID}
-	rt.store.Graph.Tasks[childTID].Parent = &pid
 
 	parentAID, err := rt.SpawnAgent(ctx, parentTID)
 	if err != nil {
@@ -142,10 +132,10 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 
 	parentMB := make(chan event.Event, 4)
 	childMB := make(chan event.Event, 4)
-	rt.bus.Register(parentAID, parentMB)
-	rt.bus.Register(childAID, childMB)
+	rt.RegisterAgentMailbox(parentAID, parentMB)
+	rt.RegisterAgentMailbox(childAID, childMB)
 
-	if err := rt.handleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "proceed"}}); err != nil {
+	if err := rt.HandleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "proceed"}}); err != nil {
 		t.Fatal(err)
 	}
 

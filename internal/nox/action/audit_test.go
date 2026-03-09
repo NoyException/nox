@@ -24,13 +24,13 @@ func TestMarshalAudit_FinishAction(t *testing.T) {
 }
 
 func TestMarshalAudit_ToolAction(t *testing.T) {
-	b, err := MarshalAudit(Action{Kind: KindTool, Tool: &ToolPayload{Name: "echo", Input: map[string]any{"x": 1}}})
+	b, err := MarshalAudit(Action{Kind: KindFilesystem, Filesystem: &FilesystemPayload{Method: "list", Path: "."}})
 	if err != nil {
 		t.Fatalf("MarshalAudit: %v", err)
 	}
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)
-	if m["kind"] != string(KindTool) {
-		t.Fatalf("expected kind %q, got %v", KindTool, m["kind"])
+	if m["kind"] != string(KindFilesystem) {
+		t.Fatalf("expected kind %q, got %v", KindFilesystem, m["kind"])
 	}
 }

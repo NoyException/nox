@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 )
 
 func TestEnsureRootTask_CreatesWhenEmpty(t *testing.T) {
-	rt, err := NewWithConfig(Config{LogPath: os.DevNull})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: os.DevNull})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -32,13 +32,13 @@ func TestEnsureRootTask_CreatesWhenEmpty(t *testing.T) {
 	if task == nil {
 		t.Fatalf("expected task %d to exist", id)
 	}
-	if task.Summary != defaultRootTaskSummary {
-		t.Fatalf("expected summary %q, got %q", defaultRootTaskSummary, task.Summary)
+	if task.Summary != defaultRootTaskSummaryForTest() {
+		t.Fatalf("expected summary %q, got %q", defaultRootTaskSummaryForTest(), task.Summary)
 	}
 }
 
 func TestEnsureRootTask_NoOpWhenNotEmpty(t *testing.T) {
-	rt, err := NewWithConfig(Config{LogPath: os.DevNull})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: os.DevNull})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}

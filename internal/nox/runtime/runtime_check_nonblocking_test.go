@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -37,7 +37,7 @@ func TestRuntime_CheckTask_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T) {
 		close(block)
 	}()
 
-	rt, err := NewWithConfig(Config{})
+	rt, err := newRuntimeWithConfigForTest(Config{})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestRuntime_CheckTask_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T) {
 }
 
 func TestRuntime_CheckTask_NoAgentStillReturns(t *testing.T) {
-	rt, err := NewWithConfig(Config{})
+	rt, err := newRuntimeWithConfigForTest(Config{})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}

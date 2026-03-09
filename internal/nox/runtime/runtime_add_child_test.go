@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 
 func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
 	ctx := context.Background()
-	rt, err := New("")
+	rt, err := newRuntimeForTest("")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -21,7 +21,7 @@ func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	root, ok := rt.store.Graph.Get(rootID)
+	root, ok := rt.TaskByID(rootID)
 	if !ok {
 		t.Fatalf("missing root task")
 	}
@@ -33,7 +33,7 @@ func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateChildTask: %v", err)
 	}
-	child, ok := rt.store.Graph.Get(childID)
+	child, ok := rt.TaskByID(childID)
 	if !ok {
 		t.Fatalf("missing child task")
 	}
@@ -43,6 +43,10 @@ func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
 	if child.Parent == nil || *child.Parent != rootID {
 		t.Fatalf("child parent = %#v", child.Parent)
 	}
+	root, ok = rt.TaskByID(rootID)
+	if !ok {
+		t.Fatalf("missing root task after child creation")
+	}
 	if len(root.Children) != 1 || root.Children[0] != childID {
 		t.Fatalf("root children = %#v", root.Children)
 	}
@@ -50,7 +54,7 @@ func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
 
 func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	ctx := context.Background()
-	rt, err := New("")
+	rt, err := newRuntimeForTest("")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -67,28 +71,28 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	act := action.Action{
 		Kind: action.KindAddChild,
 		AddChild: &action.AddChildPayload{
-			Summary:    "实现子任务",
-			Acceptance: "测试通过",
+			Summary:    "implement child task",
+			Acceptance: "tests pass",
 			Priority:   string(task.P1),
 			Deps:       []uint64{uint64(depID)},
-			Notes:      []string{"拆分得到"},
+			Notes:      []string{"split from parent"},
 		},
 	}
-	if err := rt.handleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
+	if err := rt.HandleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
-	root, _ := rt.store.Graph.Get(rootID)
+	root, _ := rt.TaskByID(rootID)
 	if len(root.Children) != 1 {
 		t.Fatalf("expected one child, got %#v", root.Children)
 	}
-	child, ok := rt.store.Graph.Get(root.Children[0])
+	child, ok := rt.TaskByID(root.Children[0])
 	if !ok {
 		t.Fatalf("child task missing")
 	}
 	if child.Parent == nil || *child.Parent != rootID {
 		t.Fatalf("child parent = %#v", child.Parent)
 	}
-	if child.Acceptance != "测试通过" {
+	if child.Acceptance != "tests pass" {
 		t.Fatalf("acceptance = %q", child.Acceptance)
 	}
 	if child.Priority != task.P1 {
@@ -97,7 +101,7 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	if len(child.Deps) != 1 || child.Deps[0] != depID {
 		t.Fatalf("deps = %#v", child.Deps)
 	}
-	if len(child.Notes) != 1 || child.Notes[0] != "拆分得到" {
+	if len(child.Notes) != 1 || child.Notes[0] != "split from parent" {
 		t.Fatalf("notes = %#v", child.Notes)
 	}
 	if child.Splittable {
@@ -107,7 +111,7 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 
 func TestRuntime_CreateChildTask_RejectsNonSplittableParent(t *testing.T) {
 	ctx := context.Background()
-	rt, err := New("")
+	rt, err := newRuntimeForTest("")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

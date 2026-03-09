@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 
 func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummary(t *testing.T) {
 	ctx := context.Background()
-	rt, err := New("")
+	rt, err := newRuntimeForTest("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,8 +26,8 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummary(t *testing.T)
 	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := rt.store.Graph.Get(tid)
-	if before == nil {
+	before, ok := rt.TaskByID(tid)
+	if !ok {
 		t.Fatalf("missing task")
 	}
 	beforeSummary := before.Summary
@@ -37,8 +37,8 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummary(t *testing.T)
 		t.Fatal(err)
 	}
 
-	after, _ := rt.store.Graph.Get(tid)
-	if after == nil {
+	after, ok := rt.TaskByID(tid)
+	if !ok {
 		t.Fatalf("missing task after status update")
 	}
 	if after.Status != beforeStatus {
@@ -62,7 +62,7 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 	_ = f.Close()
 	defer func() { _ = os.Remove(logPath) }()
 
-	rt, err := New(logPath)
+	rt, err := newRuntimeForTest(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}

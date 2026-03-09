@@ -13,27 +13,25 @@ import (
 func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 	g := task.NewGraph()
 	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}})
+	requester := newRecordingLLMRequester(1)
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
-		select {
-		case got <- act:
-		default:
-		}
-	})
+	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "hello from parent"})}
 
 	select {
-	case act := <-got:
-		if act.Kind != action.KindLLM || act.LLM == nil {
-			t.Fatalf("unexpected action %#v", act)
+	case call := <-requester.ch:
+		if call.aid != 1 || call.tid != 1 {
+			t.Fatalf("unexpected llm request routing: %+v", call)
+		}
+		if len(call.req.Messages) == 0 {
+			t.Fatalf("expected llm request messages, got %+v", call.req)
 		}
 	case <-time.After(750 * time.Millisecond):
-		t.Fatalf("timed out waiting for action")
+		t.Fatalf("timed out waiting for llm request")
 	}
 }
 
@@ -42,17 +40,9 @@ func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
-		select {
-		case got <- act:
-		default:
-		}
-	})
+	go a.Run(ctx, func(_ action.Action) {})
 
 	select {
-	case act := <-got:
-		t.Fatalf("expected no action before say, got %T", act)
 	case <-time.After(400 * time.Millisecond):
 	}
 }
@@ -60,21 +50,16 @@ func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
 func TestAgent_Wake_StaysIdleUntilSay(t *testing.T) {
 	g := task.NewGraph()
 	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
-	a := NewAgent(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}})
+	requester := newRecordingLLMRequester(1)
+	a := NewAgentWithTools(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
-		select {
-		case got <- act:
-		default:
-		}
-	})
+	go a.Run(ctx, func(_ action.Action) {})
 
 	select {
-	case act := <-got:
-		t.Fatalf("expected no action while startup remains idle, got %T", act)
+	case call := <-requester.ch:
+		t.Fatalf("expected no llm request while startup remains idle, got %+v", call)
 	case <-time.After(400 * time.Millisecond):
 	}
 }
@@ -82,26 +67,24 @@ func TestAgent_Wake_StaysIdleUntilSay(t *testing.T) {
 func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 	g := task.NewGraph()
 	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
-	a := NewAgent(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}})
+	requester := newRecordingLLMRequester(1)
+	a := NewAgentWithTools(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 1)
-	go a.Run(ctx, func(act action.Action) {
-		select {
-		case got <- act:
-		default:
-		}
-	})
+	go a.Run(ctx, func(_ action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {
-	case act := <-got:
-		if act.Kind != action.KindLLM || act.LLM == nil {
-			t.Fatalf("unexpected action %#v", act)
+	case call := <-requester.ch:
+		if call.aid != 1 || call.tid != 1 {
+			t.Fatalf("unexpected llm request routing: %+v", call)
+		}
+		if len(call.req.Messages) == 0 {
+			t.Fatalf("expected llm request messages, got %+v", call.req)
 		}
 	case <-time.After(750 * time.Millisecond):
-		t.Fatalf("timed out waiting for action")
+		t.Fatalf("timed out waiting for llm request")
 	}
 }

@@ -37,17 +37,14 @@ const (
 
 	TypeAgentDiagnosticRequested = "agent_diagnostic_requested"
 
-	TypeAgentSpawned    = "agent_spawned"
-	TypeAgentExit       = "agent_exit"
-	TypeActionStart     = "action_start"
-	TypeActionLogDelta  = "action_log_delta"
-	TypeActionEnd       = "action_end"
-	TypeActionTimeout   = "action_timeout"
-	TypeActionPlanned   = "action_planned"
-	TypeActionRequested = "action_requested"
-	TypeActionResult    = "action_result"
-	TypeActionFailed    = "action_failed"
-	TypeStatusUpdated   = "status_updated"
+	TypeAgentSpawned   = "agent_spawned"
+	TypeAgentExit      = "agent_exit"
+	TypeActionStart    = "action_start"
+	TypeActionProgress = "action_progress"
+	TypeActionEnd      = "action_end"
+	TypeActionTimeout  = "action_timeout"
+	TypeActionPlanned  = "action_planned"
+	TypeStatusUpdated  = "status_updated"
 
 	// Control plane / consistency.
 	TypePatchRequested   = "patch_requested"
@@ -105,58 +102,34 @@ type AgentExitPayload struct {
 }
 
 type ActionStartPayload struct {
-	Kind      string `json:"kind,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Name      string `json:"name,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	ActionID uint64 `json:"action_id,omitempty"`
+	Name     string `json:"name,omitempty"`
 }
 
 type ActionEndPayload struct {
-	Kind      string `json:"kind,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Status    string `json:"status,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	ActionID uint64 `json:"action_id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Status   string `json:"status,omitempty"`
 }
 
-type ActionLogDeltaPayload struct {
-	Kind      string `json:"kind,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Delta     string `json:"delta"`
-}
-
-type ActionRequestedPayload struct {
-	Kind      string         `json:"kind"`
-	RequestID string         `json:"request_id,omitempty"`
+type ActionProgressPayload struct {
+	Kind      string         `json:"kind,omitempty"`
+	ActionID  uint64         `json:"action_id,omitempty"`
 	Name      string         `json:"name,omitempty"`
-	Input     map[string]any `json:"input,omitempty"`
-	TimeoutMS int64          `json:"timeout_ms,omitempty"`
-	RawText   string         `json:"raw_text,omitempty"`
-	Payload   any            `json:"payload,omitempty"`
-}
-
-type ActionResultPayload struct {
-	Kind      string         `json:"kind"`
-	RequestID string         `json:"request_id,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Output    map[string]any `json:"output,omitempty"`
+	Status    string         `json:"status,omitempty"`
 	Summary   string         `json:"summary,omitempty"`
-	RawText   string         `json:"raw_text,omitempty"`
-	Payload   any            `json:"payload,omitempty"`
-}
-
-type ActionFailedPayload struct {
-	Kind      string `json:"kind"`
-	RequestID string `json:"request_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Reason    string `json:"reason"`
-	RawText   string `json:"raw_text,omitempty"`
+	RenderKey string         `json:"render_key,omitempty"`
+	Display   string         `json:"display,omitempty"`
+	Output    map[string]any `json:"output,omitempty"`
 }
 
 type ActionTimeoutPayload struct {
-	Kind      string `json:"kind,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Reason    string `json:"reason"`
+	Kind     string `json:"kind,omitempty"`
+	ActionID uint64 `json:"action_id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Reason   string `json:"reason"`
 }
 
 type StatusUpdatedPayload struct {
@@ -167,9 +140,6 @@ type StatusUpdatedPayload struct {
 // Legacy tool payload aliases kept for compatibility.
 type ToolStartPayload = ActionStartPayload
 type ToolEndPayload = ActionEndPayload
-type ToolRequestedPayload = ActionRequestedPayload
-type ToolResultPayload = ActionResultPayload
-type ToolFailedPayload = ActionFailedPayload
 
 type PatchRequestedPayload struct {
 	Patch any `json:"patch"`
@@ -212,7 +182,7 @@ type PermissionRequestedPayload struct {
 	// RequestedScope is the minimal scope needed to proceed.
 	RequestedScope any            `json:"requested_scope,omitempty"`
 	Target         string         `json:"target,omitempty"`
-	RequestID      string         `json:"request_id,omitempty"`
+	ActionID       uint64         `json:"action_id,omitempty"`
 	Tool           string         `json:"tool,omitempty"`
 	Input          map[string]any `json:"input,omitempty"`
 }
@@ -223,33 +193,33 @@ type PermissionGrantedPayload struct {
 	Reason string `json:"reason"`
 	// GrantedScope is the scope that was approved.
 	GrantedScope any    `json:"granted_scope,omitempty"`
-	RequestID    string `json:"request_id,omitempty"`
+	ActionID     uint64 `json:"action_id,omitempty"`
 	Tool         string `json:"tool,omitempty"`
 }
 
 type PermissionRejectedPayload struct {
-	Reason    string `json:"reason,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Tool      string `json:"tool,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	ActionID uint64 `json:"action_id,omitempty"`
+	Tool     string `json:"tool,omitempty"`
 }
 
 type UserApprovalRequestedPayload struct {
-	RequestID string         `json:"request_id"`
-	Tool      string         `json:"tool"`
-	Reason    string         `json:"reason"`
-	Input     map[string]any `json:"input,omitempty"`
+	ActionID uint64         `json:"action_id"`
+	Tool     string         `json:"tool"`
+	Reason   string         `json:"reason"`
+	Input    map[string]any `json:"input,omitempty"`
 }
 
 type UserApprovalGrantedPayload struct {
-	RequestID string `json:"request_id"`
-	Tool      string `json:"tool"`
-	Reason    string `json:"reason,omitempty"`
+	ActionID uint64 `json:"action_id"`
+	Tool     string `json:"tool"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type UserApprovalRejectedPayload struct {
-	RequestID string `json:"request_id"`
-	Tool      string `json:"tool"`
-	Reason    string `json:"reason,omitempty"`
+	ActionID uint64 `json:"action_id"`
+	Tool     string `json:"tool"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // LLMRequestedPayload records the normalized request.

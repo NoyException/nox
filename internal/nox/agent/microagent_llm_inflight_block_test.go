@@ -10,22 +10,22 @@ import (
 )
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
-	a := NewAgent(1, 1)
+	requester := newRecordingLLMRequester(8)
+	a := NewAgentWithTools(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {
-	case act := <-got:
-		if act.Kind != action.KindLLM || act.LLM == nil {
-			t.Fatalf("expected initial LLM action, got %#v", act)
+	case call := <-requester.ch:
+		if call.aid != 1 || call.tid != 1 || len(call.req.Messages) == 0 {
+			t.Fatalf("expected initial llm request, got %+v", call)
 		}
 	case <-time.After(800 * time.Millisecond):
-		t.Fatal("expected initial LLM action")
+		t.Fatal("expected initial llm request")
 	}
 
 	deadline := time.Now().Add(300 * time.Millisecond)
@@ -39,22 +39,22 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 }
 
 func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
-	a := NewAgent(1, 1)
+	requester := newRecordingLLMRequester(8)
+	a := NewAgentWithTools(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
-	case <-got:
+	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
-		t.Fatal("expected initial LLM action")
+		t.Fatal("expected initial llm request")
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
-	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{RequestID: "r1", Tool: "terminal_input", Reason: "approved"})}
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{ActionID: 1, Tool: "terminal", Reason: "approved"})}
 	time.Sleep(100 * time.Millisecond)
 	if !a.llmInFlight || !a.blocked {
 		t.Fatalf("expected non-LLM events not to clear llmInFlight blocking, got blocked=%v llmInFlight=%v", a.blocked, a.llmInFlight)
@@ -72,18 +72,18 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 }
 
 func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
-	a := NewAgent(1, 1)
+	requester := newRecordingLLMRequester(8)
+	a := NewAgentWithTools(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
-	case <-got:
+	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
-		t.Fatal("expected initial LLM action")
+		t.Fatal("expected initial llm request")
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "req-2", Text: "<status>\nstate: request_decision\nsummary: need parent choice\nreasoning: the next step depends on a parent decision between multiple valid paths, so the agent should block after the response\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```finish\n{}\n```"})}
@@ -105,7 +105,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 			break
 		}
 		select {
-		case <-got:
+		case <-requester.ch:
 		default:
 			time.Sleep(10 * time.Millisecond)
 		}

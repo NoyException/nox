@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -14,7 +14,7 @@ func TestRuntime_PatchTask_WritesAppliedEventAndReplays(t *testing.T) {
 	_ = os.Remove(logPath)
 	defer os.Remove(logPath)
 
-	rt, err := New(logPath)
+	rt, err := newRuntimeForTest(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestRuntime_PatchTask_WritesAppliedEventAndReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt2, err := New(os.DevNull)
+	rt2, err := newRuntimeForTest(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
 	}

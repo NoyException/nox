@@ -6,10 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestFilesystemListReturnsSortedEntries(t *testing.T) {
@@ -65,8 +63,8 @@ func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 		Input: map[string]any{
 			"method":               "read_range",
 			"path":                 "sample.txt",
-			"start_line":           float64(1),
-			"end_line":             float64(2),
+			"start_line":           float64(2),
+			"line_count":           float64(2),
 			filesystemRootInputKey: dir,
 		},
 	}, nil)
@@ -76,22 +74,22 @@ func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("expected OK result, got error: %s", res.Error)
 	}
-	lines, ok := res.Output["lines"].([]map[string]any)
-	if !ok {
-		t.Fatalf("lines type = %T, want []map[string]any", res.Output["lines"])
-	}
+	lines := lineSliceFromAny(res.Output["lines"])
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 lines, got %d", len(lines))
 	}
-	if lines[0]["line"] != 2 || lines[0]["text"] != "line2" {
+	if lineNo, _ := numberToInt(lines[0]["line"]); lineNo != 2 || lines[0]["text"] != "line2" {
 		t.Fatalf("unexpected first line: %#v", lines[0])
 	}
-	if lines[1]["line"] != 3 || lines[1]["text"] != "line3" {
+	if lineNo, _ := numberToInt(lines[1]["line"]); lineNo != 3 || lines[1]["text"] != "line3" {
 		t.Fatalf("unexpected second line: %#v", lines[1])
 	}
 	wantSummary := "filesystem.read_range sample.txt\n2|line2\n3|line3"
 	if res.Summary != wantSummary {
 		t.Fatalf("summary = %q, want %q", res.Summary, wantSummary)
+	}
+	if got, _ := res.Output["display"].(string); got != "path: sample.txt\ncontent:\n```\n2|line2\n3|line3\n```" {
+		t.Fatalf("display = %q", got)
 	}
 }
 
@@ -112,8 +110,8 @@ func TestFilesystemReadRangeTruncatesRequestsOver300Lines(t *testing.T) {
 		Input: map[string]any{
 			"method":               "read_range",
 			"path":                 "sample.txt",
-			"start_line":           float64(0),
-			"end_line":             float64(304),
+			"start_line":           float64(1),
+			"line_count":           float64(305),
 			filesystemRootInputKey: dir,
 		},
 	}, nil)
@@ -123,15 +121,12 @@ func TestFilesystemReadRangeTruncatesRequestsOver300Lines(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("expected OK result, got error: %s", res.Error)
 	}
-	lines, ok := res.Output["lines"].([]map[string]any)
-	if !ok {
-		t.Fatalf("lines type = %T, want []map[string]any", res.Output["lines"])
-	}
+	lines := lineSliceFromAny(res.Output["lines"])
 	if len(lines) != filesystemReadRangeMaxLines {
 		t.Fatalf("expected %d lines, got %d", filesystemReadRangeMaxLines, len(lines))
 	}
-	if gotEnd, _ := res.Output["end_line"].(int); gotEnd != filesystemReadRangeMaxLines-1 {
-		t.Fatalf("end_line = %v, want %d", res.Output["end_line"], filesystemReadRangeMaxLines-1)
+	if gotEnd, _ := numberToInt(res.Output["end_line"]); gotEnd != filesystemReadRangeMaxLines {
+		t.Fatalf("end_line = %v, want %d", res.Output["end_line"], filesystemReadRangeMaxLines)
 	}
 	if !strings.Contains(res.Summary, "[truncated]") {
 		t.Fatalf("expected truncation notice in summary, got %q", res.Summary)
@@ -142,15 +137,8 @@ func TestFilesystemReadRangeTruncatesRequestsOver300Lines(t *testing.T) {
 	if strings.Contains(res.Summary, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines+1, filesystemReadRangeMaxLines+1)) {
 		t.Fatalf("summary should not contain truncated-away line: %q", res.Summary)
 	}
-}
-
-func TestEchoProvidesSummary(t *testing.T) {
-	res, err := (Echo{}).Run(context.Background(), Request{ID: "echo", Name: "echo", Input: map[string]any{"message": "hi"}}, nil)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if res.Summary != "echo: hi" {
-		t.Fatalf("summary = %q, want %q", res.Summary, "echo: hi")
+	if got, _ := res.Output["display"].(string); !strings.Contains(got, "path: sample.txt\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
+		t.Fatalf("display should contain path header and numbered content, got %q", got)
 	}
 }
 
@@ -170,6 +158,212 @@ func TestFilesystemRejectsEscapingProjectRoot(t *testing.T) {
 	}
 	if res.OK {
 		t.Fatal("expected failure for escaping project root")
+	}
+}
+
+func TestFilesystemReadRangeRenderMarksStale(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(file, []byte("line1\nline2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := Filesystem{}
+	state, err := fs.Start(context.Background(), StartRequest{
+		ActionID: 1,
+		Name:     "filesystem",
+		Input: map[string]any{
+			"method":               "read_range",
+			"path":                 "sample.txt",
+			"start_line":           1,
+			"line_count":           2,
+			filesystemRootInputKey: dir,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := os.WriteFile(file, []byte("inserted\nline1\nline2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err = fs.Update(context.Background(), state, ControlRequest{ActionID: 1})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	rendered, err := fs.Render(state)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if got, _ := rendered.Output["display"].(string); got != "path: sample.txt\ncontent:\n```\n1|inserted\n2|line1\n```" {
+		t.Fatalf("display = %q", got)
+	}
+	if stale, _ := rendered.Output["stale"].(bool); !stale {
+		t.Fatalf("stale = %#v, want true", rendered.Output["stale"])
+	}
+}
+
+func TestFilesystemReadRangeUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	var content strings.Builder
+	for i := 1; i <= 61; i++ {
+		content.WriteString(fmt.Sprintf("line%d\n", i))
+	}
+	if err := os.WriteFile(file, []byte(content.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := Filesystem{}
+	state, err := fs.Start(context.Background(), StartRequest{
+		ActionID: 1,
+		Name:     "filesystem",
+		Input: map[string]any{
+			"method":               "read_range",
+			"path":                 "sample.txt",
+			"start_line":           1,
+			"line_count":           20,
+			filesystemRootInputKey: dir,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	state, err = fs.Update(context.Background(), state, ControlRequest{
+		ActionID: 1,
+		Input: map[string]any{
+			"start_line": 30,
+			"line_count": 21,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	rendered, err := fs.Render(state)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	display, _ := rendered.Output["display"].(string)
+	if !strings.Contains(display, "1|line1") || !strings.Contains(display, "20|line20") {
+		t.Fatalf("display = %q, want first range", display)
+	}
+	if !strings.Contains(display, "30|line30") || !strings.Contains(display, "50|line50") {
+		t.Fatalf("display = %q, want second range", display)
+	}
+	if !strings.Contains(display, "\n...\n") {
+		t.Fatalf("display = %q, want gap marker", display)
+	}
+}
+
+func TestMergeFilesystemRenderedOutput_ReadRangeUsesUnionAndGapMarker(t *testing.T) {
+	current := map[string]any{
+		"method":          "read_range",
+		"path":            "sample.txt",
+		"resolved_path":   "sample.txt",
+		"start_line":      1,
+		"end_line":        20,
+		"line_count":      20,
+		"requested_count": 20,
+		"truncated":       false,
+		"stale":           false,
+		"lines": []map[string]any{
+			{"line": 1, "text": "line1"},
+			{"line": 20, "text": "line20"},
+		},
+	}
+	incoming := map[string]any{
+		"method":          "read_range",
+		"path":            "sample.txt",
+		"resolved_path":   "sample.txt",
+		"start_line":      30,
+		"end_line":        50,
+		"line_count":      21,
+		"requested_count": 21,
+		"truncated":       false,
+		"stale":           false,
+		"lines": []map[string]any{
+			{"line": 30, "text": "line30"},
+			{"line": 50, "text": "line50"},
+		},
+	}
+
+	merged := mergeFilesystemRenderedOutput(current, incoming)
+	if got, _ := merged["start_line"].(float64); int(got) != 1 {
+		t.Fatalf("start_line = %#v, want 1", merged["start_line"])
+	}
+	lines := lineSliceFromAny(merged["lines"])
+	if len(lines) != 4 {
+		t.Fatalf("merged lines = %#v", lines)
+	}
+	display, _ := merged["display"].(string)
+	if !strings.Contains(display, "1|line1") || !strings.Contains(display, "20|line20") || !strings.Contains(display, "30|line30") || !strings.Contains(display, "50|line50") {
+		t.Fatalf("display = %q", display)
+	}
+	if !strings.Contains(display, "\n...\n") {
+		t.Fatalf("display should contain gap marker, got %q", display)
+	}
+}
+
+func TestFilesystemReadRangeUpdateRefreshesLineHashesAndPrunesMismatchedLines(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(file, []byte("line1\nline2\nline3\nline4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := Filesystem{}
+	state, err := fs.Start(context.Background(), StartRequest{
+		ActionID: 1,
+		Name:     "filesystem",
+		Input: map[string]any{
+			"method":               "read_range",
+			"path":                 "sample.txt",
+			"start_line":           1,
+			"line_count":           2,
+			filesystemRootInputKey: dir,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	initialLines := lineSliceFromAny(state.Snapshot["lines"])
+	if len(initialLines) != 2 {
+		t.Fatalf("initial lines = %#v", initialLines)
+	}
+	initialHash, _ := initialLines[1]["hash"].(string)
+	if initialHash == "" {
+		t.Fatalf("initial hash missing: %#v", initialLines[1])
+	}
+
+	if err := os.WriteFile(file, []byte("line1\nline2-updated\nline3\nline4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err = fs.Update(context.Background(), state, ControlRequest{
+		ActionID: 1,
+		Input: map[string]any{
+			"start_line": 2,
+			"line_count": 2,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	lines := lineSliceFromAny(state.Snapshot["lines"])
+	if len(lines) != 3 {
+		t.Fatalf("lines = %#v, want 3 merged lines", lines)
+	}
+	if lineNo, _ := numberToInt(lines[0]["line"]); lineNo != 1 || lines[0]["text"] != "line1" {
+		t.Fatalf("line[0] = %#v", lines[0])
+	}
+	if lineNo, _ := numberToInt(lines[1]["line"]); lineNo != 2 || lines[1]["text"] != "line2-updated" {
+		t.Fatalf("line[1] = %#v", lines[1])
+	}
+	updatedHash, _ := lines[1]["hash"].(string)
+	if updatedHash == "" || updatedHash == initialHash {
+		t.Fatalf("updated hash = %q, initial hash = %q", updatedHash, initialHash)
+	}
+	if lineNo, _ := numberToInt(lines[2]["line"]); lineNo != 3 || lines[2]["text"] != "line3" {
+		t.Fatalf("line[2] = %#v", lines[2])
 	}
 }
 
@@ -317,66 +511,4 @@ func TestFilesystemSearchSkipsLargeFilesForContentMatch(t *testing.T) {
 	if !strings.Contains(res.Summary, "skipped 1 large files") {
 		t.Fatalf("expected skipped-large-files summary, got %q", res.Summary)
 	}
-}
-
-func TestTerminalCreatesSessionReturnsPIDWithoutCreationDelta(t *testing.T) {
-	mgr := NewTerminalManagerForRuntime()
-	defer CloseAllTerminalsForRuntime(mgr)
-	term := NewTerminalForRuntime(mgr)
-	var deltas []string
-	res, err := term.Run(context.Background(), Request{ID: "term-1", Name: "terminal", Input: map[string]any{}}, func(delta string) {
-		deltas = append(deltas, delta)
-	})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if !res.OK {
-		t.Fatalf("expected ok result, got %s", res.Error)
-	}
-	pid, ok := res.Output["pid"].(int)
-	if !ok || pid <= 0 {
-		t.Fatalf("pid = %#v, want positive int", res.Output["pid"])
-	}
-	if strings.Contains(strings.Join(deltas, "\n"), "terminal pid=") {
-		t.Fatalf("did not expect creation pid delta, got %#v", deltas)
-	}
-	if !strings.Contains(res.Summary, fmt.Sprintf("pid=%d", pid)) {
-		t.Fatalf("summary = %q, want pid", res.Summary)
-	}
-	terminalTypes, ok := res.Output["terminal_types"].([]string)
-	if !ok || len(terminalTypes) == 0 {
-		t.Fatalf("terminal_types = %#v, want non-empty []string", res.Output["terminal_types"])
-	}
-	if runtime.GOOS == "windows" && !reflect.DeepEqual(terminalTypes, []string{"cmd.exe", "powershell.exe"}) {
-		t.Fatalf("terminal_types = %#v, want Windows terminal list", terminalTypes)
-	}
-}
-
-func TestTerminalInputWritesIntoExistingSession(t *testing.T) {
-	mgr := NewTerminalManagerForRuntime()
-	defer CloseAllTerminalsForRuntime(mgr)
-	term := NewTerminalForRuntime(mgr)
-	input := NewTerminalInputForRuntime(mgr)
-	_, err := term.Run(context.Background(), Request{ID: "term-2", Name: "terminal", Input: map[string]any{}}, nil)
-	if err != nil {
-		t.Fatalf("create terminal: %v", err)
-	}
-	pid := mgr.(*terminalManager).firstPID()
-	if pid <= 0 {
-		t.Fatalf("expected active terminal pid, got %d", pid)
-	}
-	res, err := input.Run(context.Background(), Request{ID: "send-1", Name: "terminal_input", Input: map[string]any{"pid": float64(pid), "text": "Write-Output ready", "append_newline": true}}, nil)
-	if err != nil {
-		t.Fatalf("terminal_input: %v", err)
-	}
-	if !res.OK {
-		t.Fatalf("expected ok result, got %s", res.Error)
-	}
-	if got, _ := res.Output["pid"].(int); got != pid {
-		t.Fatalf("pid = %#v, want %d", res.Output["pid"], pid)
-	}
-	if !mgr.(*terminalManager).hasSession(pid) {
-		t.Fatalf("terminal session pid=%d should still be alive", pid)
-	}
-	time.Sleep(50 * time.Millisecond)
 }

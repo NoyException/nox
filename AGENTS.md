@@ -558,6 +558,16 @@ Handler 负责调用 Runtime 或 Tool 完成执行。
 
 Action Registry 等协定的包应当尽可能0依赖，而 Action Handler 应当各自拥有各自的包且可以依赖必要的 runtime 或外部系统组件
 
+此外：
+
+- `ActionRequest`、`Rendered`、action parser、以及 `Engine` 接口都属于 Action 协议层
+- runtime 只应持有协议层 `Engine` 接口，而不应直接持有具体 dispatcher 实现类型
+- dispatcher 负责 action id 分配、registry 分发、resume 恢复与 detached action manager 协调
+- dispatcher 依赖各 handler 包；handler 再分别依赖 runtime 或 tool
+- `RuntimeDeps` 这类聚合中介接口应删除，避免重新长出依赖八爪鱼
+- `project root`、事件落盘/回放发射等基础设施应优先抽成独立 collaborator，而不是继续堆进 runtime 本体
+- 入口层（cmd / tui / integration harness）对 runtime 的默认装配应统一收紧到 `bootstrap`，不要在多个入口各自拼装 engine / tool / llm / state
+
 ---
 
 ## 7.1 Action 类型
@@ -581,7 +591,8 @@ Action Registry 等协定的包应当尽可能0依赖，而 Action Handler 应�
 - start()：启动 Action，立即返回一个 Action ID
 - cancel()：取消正在执行的 Action，同时终结相关资源
 - status()：查询 Action 当前状态，例如进行中、已完成、已取消等
-- render()：纯函数，用于渲染 Action 进度，例如工具输出、当前状态等，用于组装 prompt
+- update() 读取外部当前状态并写回 snapshot；默认调用策略是 consumer 在 render 前触发一次 update，runtime 也可在关键事件后主动 update。
+- render()：用于渲染 Action 进度，例如工具输出、当前状态等，用于组装 prompt
 
 ## 7.3 Action 事件模型
 
@@ -826,3 +837,37 @@ replayable execution
 Execution is a program.  
 Agents are workers.  
 The Task Tree is the brain of the system.
+
+---
+
+# 17. Action Dispatcher & Handler Dependency Rules
+
+The Action stack must follow this dependency direction:
+
+```
+action (protocol)
+<- dispatcher
+<- handlers
+<- runtime adapters / tool adapters
+```
+
+More concretely:
+
+- `action` only contains protocol objects such as `Action`, `Spec`, `Rendered`, and `ActionRequest`.
+- `dispatcher` owns action id allocation, registry lookup, resume dispatch, and detached action manager orchestration.
+- `dispatcher` depends on handler interfaces and concrete handler packages.
+- handler implementations must live as top-level packages, not under `action` and not inside the `runtime` package.
+- runtime should only depend on protocol-layer `Engine` interfaces; default dispatcher wiring should be injected from outside runtime or via protocol-level registration hooks.
+- `RuntimeDeps`-style aggregate dependency bags are forbidden; handlers should depend on concrete collaborators directly.
+- tool-facing handlers may depend on `tool`.
+- runtime-facing handlers may depend on the concrete runtime package when necessary, but event emission, workspace root, and similar infrastructure should still trend toward separate collaborators instead of expanding runtime semantics.
+- runtime should stay focused on task / agent orchestration; workspace root resolution and event emission should live in separate packages and be consumed as collaborators.
+- `event log append + seq + replay apply + in-memory store projection` should be treated as one state-backend layer and should evolve together.
+- `cmd` and `tui` should obtain default runtime wiring from `bootstrap`, not from ad-hoc constructor logic spread across entrypoints.
+
+Handler packages should be split by purpose to avoid dependency sprawl. At minimum:
+
+- `handler/runtimehandler` for runtime actions such as `finish`, `patch`, `add_child`, `say`, `stop`, `kill`
+- `handler/toolhandler` for tool-backed actions such as `filesystem`, `terminal`
+
+If a handler package starts to accumulate unrelated dependencies, split it further by action family or even per action.

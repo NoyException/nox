@@ -32,9 +32,14 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 	entry.Kind = act.Kind
 
 	switch act.Kind {
-	case action.KindTool:
-		if act.Tool != nil {
-			entry.Text = summarizeToolRequest(*act.Tool)
+	case action.KindFilesystem:
+		if act.Filesystem != nil {
+			entry.Text = summarizeFilesystemAction(*act.Filesystem)
+			break
+		}
+	case action.KindTerminal:
+		if act.Terminal != nil {
+			entry.Text = summarizeTerminalAction(*act.Terminal)
 			break
 		}
 	case action.KindPatch:
@@ -50,11 +55,6 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 	case action.KindFinish:
 		if act.Finish != nil {
 			entry.Text = summarizeReason("finish", act.Finish.Reason)
-			break
-		}
-	case action.KindLLM:
-		if act.LLM != nil {
-			entry.Text = summarizeLLMAction(*act.LLM)
 			break
 		}
 	case action.KindStop:
@@ -78,22 +78,32 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 	return entry
 }
 
-func summarizeToolRequest(req action.ToolPayload) string {
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		name = "<unknown>"
+func summarizeFilesystemAction(req action.FilesystemPayload) string {
+	parts := []string{"filesystem"}
+	if method := strings.TrimSpace(req.Method); method != "" {
+		parts = append(parts, method)
 	}
-	parts := []string{name}
-	if method, ok := req.Input["method"].(string); ok && strings.TrimSpace(method) != "" {
-		parts = append(parts, strings.TrimSpace(method))
-	}
-	if path, ok := req.Input["path"].(string); ok && strings.TrimSpace(path) != "" {
-		parts = append(parts, strings.TrimSpace(path))
-	}
-	if target, ok := req.Input["target"].(string); ok && strings.TrimSpace(target) != "" {
-		parts = append(parts, strings.TrimSpace(target))
+	if path := strings.TrimSpace(req.Path); path != "" {
+		parts = append(parts, path)
 	}
 	return strings.Join(parts, " ")
+}
+
+func summarizeTerminalAction(req action.TerminalPayload) string {
+	content := truncateSummary(strings.TrimSpace(req.Content), 32)
+	if req.PID > 0 {
+		if content != "" {
+			return fmt.Sprintf("terminal pid=%d %s", req.PID, content)
+		}
+		return fmt.Sprintf("terminal pid=%d", req.PID)
+	}
+	if terminalType := strings.TrimSpace(req.TerminalType); terminalType != "" {
+		if content != "" {
+			return fmt.Sprintf("terminal %s %s", terminalType, content)
+		}
+		return "terminal " + terminalType
+	}
+	return "terminal"
 }
 
 func summarizePatchAction(current task.TaskID, a action.PatchPayload) string {
@@ -120,20 +130,6 @@ func summarizeSayAction(a action.SayPayload) string {
 		return "say"
 	}
 	return "say: " + truncateSummary(msg, 72)
-}
-
-func summarizeLLMAction(a action.LLMPayload) string {
-	parts := []string{"request"}
-	if s := strings.TrimSpace(a.Provider); s != "" {
-		parts = append(parts, s)
-	}
-	if s := strings.TrimSpace(a.Model); s != "" {
-		parts = append(parts, s)
-	}
-	if n := len(a.Messages); n > 0 {
-		parts = append(parts, fmt.Sprintf("msgs=%d", n))
-	}
-	return strings.Join(parts, " ")
 }
 
 func summarizeReason(prefix, reason string) string {

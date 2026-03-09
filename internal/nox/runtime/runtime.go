@@ -6,14 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nox/internal/nox/action"
-	log "github.com/nox/internal/nox/action/log"
-	tool2 "github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/action/log"
+	"github.com/nox/internal/nox/action/protocol"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
@@ -22,22 +22,24 @@ import (
 	"github.com/nox/internal/nox/llm/human"
 	llmmock "github.com/nox/internal/nox/llm/mock"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/state"
 	"github.com/nox/internal/nox/store"
 	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/workspace"
 )
 
 type Runtime struct {
 	mu sync.Mutex
 
-	store       *store.MemStore
-	bus         *EventBus
-	scheduler   *Scheduler
-	log         *event.Writer
-	tools       *tool2.Registry
-	terminals   *toolTerminalBundle
-	projectRoot string
+	store     *store.MemStore
+	bus       *EventBus
+	scheduler *Scheduler
+	state     *state.Backend
+	tools     *tool.Registry
+	terminals *toolTerminalBundle
+	workspace *workspace.Root
 
-	seq     event.Seq
+	actions protocol.Engine
 	nextTID task.TaskID
 	nextAID agent.AgentID
 
@@ -79,29 +81,15 @@ func (r *Runtime) Overview() *task.Overview {
 	}
 }
 
-type permissionTarget string
-
-const (
-	permissionTargetSupervisor permissionTarget = "supervisor"
-	permissionTargetUser       permissionTarget = "user"
-)
-
 type permissionRequest struct {
 	TaskID  task.TaskID
 	AgentID agent.AgentID
 	Reason  string
 	Scope   task.Scope
-	Target  permissionTarget
+	Target  protocol.PermissionTarget
 
 	// Optional: a pending action invocation to resume once permission is granted.
-	ActionRequest *actionRequest
-}
-
-type actionRequest struct {
-	Kind      action.ActionKind
-	RequestID string
-	Timeout   time.Duration
-	Action    action.Action
+	ActionRequest *action.ActionRequest
 }
 
 // Config controls runtime wiring.
@@ -109,7 +97,8 @@ type actionRequest struct {
 // This keeps construction side-effect free (no implicit env reads).
 // cmd/noxd is responsible for reading flags/env and passing them in.
 type Config struct {
-	LogPath string
+	LogPath      string
+	ActionEngine protocol.Engine
 
 	ProjectRoot string
 
@@ -143,13 +132,12 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 
-	reg := tool2.NewRegistry()
+	reg := tool.NewRegistry()
 	terminalManager := toolTerminalManagerNew()
 	//_ = reg.Register(tool.Echo{})
 	//_ = reg.Register(tool.Sleep{})
-	_ = reg.Register(tool2.Filesystem{})
+	_ = reg.Register(tool.Filesystem{})
 	_ = reg.Register(toolTerminalNew(terminalManager))
-	_ = reg.Register(toolTerminalInputNew(terminalManager))
 
 	llmReg := llm.NewRegistry()
 	_ = llmReg.Register(llmmock.New([]string{
@@ -159,20 +147,20 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 			"```add_child\n" +
 			"{\"summary\":\"实现配置加载\",\"acceptance\":\"可从配置文件读取并通过现有测试\",\"deps\":[],\"splittable\":false}\n" +
 			"```\n" +
-			"```tool\n" +
-			"{\"name\":\"filesystem\",\"input\":{\"method\":\"list\",\"path\":\"!@#$\"}}\n" +
+			"```filesystem\n" +
+			"{\"method\":\"list\",\"path\":\"!@#$\"}\n" +
 			"```",
 		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<log_cleanup>none</log_cleanup>\n" +
-			"```tool\n" +
-			"{\"input\":{\"shell\":\"powershell.exe\"},\"name\":\"terminal\"}\n" +
+			"```terminal\n" +
+			"{\"terminal_type\":\"powershell.exe\",\"content\":\"dir\"}\n" +
 			"```",
 		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
 			"<log_cleanup>none</log_cleanup>\n" +
-			"```tool\n" +
-			"{\"input\":{\"append_newline\":true,\"pid\":1234,\"text\":\"dir\"},\"name\":\"terminal_input\"}\n" +
+			"```terminal\n" +
+			"{\"pid\":1234,\"content\":\"dir\"}\n" +
 			"```",
 	}))
 	_ = llmReg.Register(human.New())
@@ -198,28 +186,20 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		defModel = strings.TrimSpace(cfg.LLMModel)
 	}
 
-	projectRoot := strings.TrimSpace(cfg.ProjectRoot)
-	if projectRoot == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		projectRoot = wd
-	}
-	projectRoot, err = filepath.Abs(projectRoot)
+	workspaceRoot, err := workspace.New(cfg.ProjectRoot)
 	if err != nil {
 		return nil, err
 	}
-	projectRoot = filepath.Clean(projectRoot)
 
-	return &Runtime{
-		store:           store.NewMemStore(),
+	memStore := store.NewMemStore()
+	rt := &Runtime{
+		store:           memStore,
 		bus:             NewEventBus(),
 		scheduler:       NewScheduler(8),
-		log:             w,
+		state:           state.New(w, memStore),
 		tools:           reg,
 		terminals:       &toolTerminalBundle{manager: terminalManager},
-		projectRoot:     projectRoot,
+		workspace:       workspaceRoot,
 		agents:          map[agent.AgentID]context.CancelFunc{},
 		agentObjs:       map[agent.AgentID]agent.MicroAgent{},
 		agentStatuses:   map[task.TaskID]llmreply.Status{},
@@ -230,65 +210,40 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		llmDefaultModel: defModel,
 		replayNoLLM:     false,
 		llmReplay:       map[string]event.LLMRespondedPayload{},
-	}, nil
+	}
+	rt.actions = cfg.ActionEngine
+	return rt, nil
 }
 
 func (r *Runtime) Close() error {
 	if r != nil && r.terminals != nil {
 		toolTerminalCloseAll(r.terminals.manager)
 	}
-	return r.log.Close()
+	if r == nil || r.state == nil {
+		return nil
+	}
+	return r.state.Close()
 }
 
 func (r *Runtime) ProjectRoot() string {
 	if r == nil {
 		return ""
 	}
-	return r.projectRoot
+	if r.workspace == nil {
+		return ""
+	}
+	return r.workspace.Path()
 }
 
-func (r *Runtime) nextSeq() event.Seq {
-	r.seq++
-	return r.seq
+func (r *Runtime) SetActionEngine(engine protocol.Engine) {
+	if r == nil {
+		return
+	}
+	r.actions = engine
 }
 
 func (r *Runtime) emit(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
-	r.mu.Lock()
-	seq := r.nextSeq()
-	r.mu.Unlock()
-
-	var tid *uint64
-	if taskID != nil {
-		v := uint64(*taskID)
-		tid = &v
-	}
-	var aid *uint64
-	if agentID != nil {
-		v := uint64(*agentID)
-		aid = &v
-	}
-
-	evt := event.Event{
-		Seq:     seq,
-		ID:      fmt.Sprintf("%d", seq),
-		TS:      time.Now(),
-		Type:    typ,
-		Actor:   actor,
-		TaskID:  tid,
-		AgentID: aid,
-		Payload: event.MustMarshalPayload(payload),
-	}
-	if err := r.log.Append(evt); err != nil {
-		return event.Event{}, err
-	}
-	// For skeleton: flush eagerly so file I/O errors surface at the call site.
-	if err := r.log.Flush(); err != nil {
-		return event.Event{}, err
-	}
-	if err := r.store.Apply(evt); err != nil {
-		return event.Event{}, err
-	}
-	return evt, nil
+	return r.state.Emit(typ, actor, taskID, agentID, payload)
 }
 
 func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blocked bool) error {
@@ -356,8 +311,8 @@ func (r *Runtime) CreateTaskWithIDDetailed(ctx context.Context, id task.TaskID, 
 	r.mu.Unlock()
 
 	defaultScope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRO, Network: task.NetworkDeny}
-	if r.projectRoot != "" {
-		defaultScope.Paths = []string{r.projectRoot}
+	if root := r.ProjectRoot(); root != "" {
+		defaultScope.Paths = []string{root}
 	}
 	resolvedSplittable := parent == nil
 	if splittable != nil {
@@ -564,12 +519,12 @@ func (r *Runtime) GrantPermission(ctx context.Context, tid task.TaskID, aid agen
 		return err
 	}
 
-	var resume *actionRequest
+	var resume *action.ActionRequest
 	var idx = -1
 	r.permMu.Lock()
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
-		if q.Target != permissionTargetSupervisor {
+		if q.Target != protocol.PermissionTargetSupervisor {
 			continue
 		}
 		if q.TaskID == tid && (aid == 0 || q.AgentID == aid) {
@@ -583,26 +538,26 @@ func (r *Runtime) GrantPermission(ctx context.Context, tid task.TaskID, aid agen
 	}
 	r.permMu.Unlock()
 
-	_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &tid, &aid, event.PermissionGrantedPayload{Reason: reason, GrantedScope: scope, RequestID: actionRequestIDOf(resume), Tool: actionRequestNameOf(resume)})
+	_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &tid, &aid, event.PermissionGrantedPayload{Reason: reason, GrantedScope: scope, ActionID: actionRequestActionIDOf(resume), Tool: actionRequestNameOf(resume)})
 	_, _ = r.emit(ctx, event.TypeTaskUnblocked, "runtime", &tid, &aid, event.TaskUnblockedPayload{Reason: "permission granted"})
 	if resume != nil {
-		go r.execAction(context.Background(), tid, aid, *resume)
+		go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
 	}
 	return nil
 }
 
-func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, requestID, reason string) error {
+func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error {
 	aid, ok := r.store.AgentForTask(tid)
 	if !ok {
 		return fmt.Errorf("no agent bound to task %d", tid)
 	}
 
-	var resume *actionRequest
+	var resume *action.ActionRequest
 	var idx = -1
 	r.permMu.Lock()
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
-		if q.Target != permissionTargetUser || q.ActionRequest == nil {
+		if q.Target != protocol.PermissionTargetUser || q.ActionRequest == nil {
 			continue
 		}
 		if q.TaskID != tid {
@@ -611,7 +566,7 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, requestI
 		if aid != 0 && q.AgentID != aid {
 			continue
 		}
-		if strings.TrimSpace(requestID) != "ALL" && q.ActionRequest.RequestID != requestID {
+		if actionID != 0 && q.ActionRequest.ActionID != actionID {
 			continue
 		}
 		resume = q.ActionRequest
@@ -631,25 +586,25 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, requestI
 	} else {
 		reason = "user approved dangerous tool: " + reason
 	}
-	_, _ = r.emit(ctx, event.TypeUserApprovalGranted, "runtime", &tid, &aid, event.UserApprovalGrantedPayload{RequestID: resume.RequestID, Tool: toolName, Reason: strings.TrimSpace(reason)})
-	r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{RequestID: resume.RequestID, Tool: toolName, Reason: strings.TrimSpace(reason)})})
+	_, _ = r.emit(ctx, event.TypeUserApprovalGranted, "runtime", &tid, &aid, event.UserApprovalGrantedPayload{ActionID: resume.ActionID, Tool: toolName, Reason: strings.TrimSpace(reason)})
+	r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{ActionID: resume.ActionID, Tool: toolName, Reason: strings.TrimSpace(reason)})})
 	_, _ = r.emit(ctx, event.TypeTaskUnblocked, "runtime", &tid, &aid, event.TaskUnblockedPayload{Reason: reason})
-	go r.execAction(context.Background(), tid, aid, *resume)
+	go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
 	return nil
 }
 
-func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, requestID string, reason string) error {
+func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error {
 	aid, ok := r.store.AgentForTask(tid)
 	if !ok {
 		return fmt.Errorf("no agent bound to task %d", tid)
 	}
 
-	var reject *actionRequest
+	var reject *action.ActionRequest
 	var idx = -1
 	r.permMu.Lock()
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
-		if q.Target != permissionTargetUser || q.ActionRequest == nil {
+		if q.Target != protocol.PermissionTargetUser || q.ActionRequest == nil {
 			continue
 		}
 		if q.TaskID != tid {
@@ -658,7 +613,7 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, requestID
 		if aid != 0 && q.AgentID != aid {
 			continue
 		}
-		if strings.TrimSpace(requestID) != "ALL" && q.ActionRequest.RequestID != requestID {
+		if actionID != 0 && q.ActionRequest.ActionID != actionID {
 			continue
 		}
 		reject = q.ActionRequest
@@ -679,65 +634,16 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, requestID
 	} else {
 		reason = "user rejected dangerous tool: " + reason
 	}
-	_, _ = r.emit(ctx, event.TypeUserApprovalRejected, "runtime", &tid, &aid, event.UserApprovalRejectedPayload{RequestID: reject.RequestID, Tool: toolName, Reason: reason})
-	r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalRejected, Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{RequestID: reject.RequestID, Tool: toolName, Reason: reason})})
-	_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &tid, &aid, event.PermissionRejectedPayload{RequestID: reject.RequestID, Tool: toolName, Reason: reason})
+	_, _ = r.emit(ctx, event.TypeUserApprovalRejected, "runtime", &tid, &aid, event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
+	r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalRejected, Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
+	_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &tid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
 	_, _ = r.emit(ctx, event.TypeTaskUnblocked, "runtime", &tid, &aid, event.TaskUnblockedPayload{Reason: "user rejected dangerous tool"})
-	payload := event.ActionFailedPayload{Kind: string(reject.Kind), RequestID: reject.RequestID, Name: toolName, Reason: reason}
-	_, _ = r.emit(ctx, event.TypeActionFailed, "runtime", &tid, &aid, payload)
-	r.bus.Deliver(aid, event.Event{Type: event.TypeActionFailed, Payload: event.MustMarshalPayload(payload)})
+	payload := event.ActionProgressPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "errored", Summary: reason, RenderKey: fmt.Sprintf("%d", reject.ActionID)}
+	_, _ = r.emit(ctx, event.TypeActionProgress, "runtime", &tid, &aid, payload)
+	r.bus.Deliver(aid, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
+	_, _ = r.emit(ctx, event.TypeActionEnd, "runtime", &tid, &aid, event.ActionEndPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "error"})
+	r.bus.Deliver(aid, event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(event.ActionEndPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "error"})})
 	return nil
-}
-
-func (r *Runtime) execAction(ctx context.Context, tid task.TaskID, aid agent.AgentID, ar actionRequest) {
-	if ar.Kind != action.KindTool || ar.Action.Tool == nil {
-		return
-	}
-	tr := ar.Action.Tool
-	exec, ok := r.tools.Get(tr.Name)
-	if !ok {
-		payload := event.ActionFailedPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Reason: "unknown tool"}
-		_, _ = r.emit(ctx, event.TypeActionFailed, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeActionFailed, Payload: event.MustMarshalPayload(payload)})
-		return
-	}
-
-	_, _ = r.emit(ctx, event.TypeActionStart, "runtime", &tid, &aid, event.ActionStartPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name})
-	ctxTool, cancel := context.WithTimeout(ctx, ar.Timeout)
-	defer cancel()
-
-	res, err := exec.Run(ctxTool, tool2.Request{ID: ar.RequestID, Name: tr.Name, Input: tr.Input, TimeoutMS: int64(ar.Timeout / time.Millisecond)}, func(delta string) {
-		_, _ = r.emit(context.Background(), event.TypeActionLogDelta, "tool", &tid, &aid, event.ActionLogDeltaPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Delta: delta})
-	})
-	if err != nil {
-		reason := err.Error()
-		if errorsIsDeadlineExceeded(err) {
-			_, _ = r.emit(ctx, event.TypeActionTimeout, "runtime", &tid, &aid, event.ActionTimeoutPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Reason: reason})
-		}
-		payload := event.ActionFailedPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Reason: reason}
-		_, _ = r.emit(ctx, event.TypeActionFailed, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeActionFailed, Payload: event.MustMarshalPayload(payload)})
-		_, _ = r.emit(ctx, event.TypeActionEnd, "runtime", &tid, &aid, event.ActionEndPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Status: "error"})
-		return
-	}
-
-	summary := res.Summary
-	if !res.OK && strings.TrimSpace(summary) == "" {
-		summary = strings.TrimSpace(res.Error)
-	}
-	if !res.OK {
-		payload := event.ActionFailedPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Reason: summary}
-		_, _ = r.emit(ctx, event.TypeActionFailed, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeActionFailed, Payload: event.MustMarshalPayload(payload)})
-		_, _ = r.emit(ctx, event.TypeActionEnd, "runtime", &tid, &aid, event.ActionEndPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Status: "error"})
-		r.bus.Deliver(aid, event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(event.ActionEndPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Status: "error"})})
-		return
-	}
-	actionResultPayload := event.ActionResultPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Output: res.Output, Summary: summary}
-	_, _ = r.emit(ctx, event.TypeActionResult, "runtime", &tid, &aid, actionResultPayload)
-	r.bus.Deliver(aid, event.Event{Type: event.TypeActionResult, Payload: event.MustMarshalPayload(actionResultPayload)})
-	_, _ = r.emit(ctx, event.TypeActionEnd, "runtime", &tid, &aid, event.ActionEndPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Status: "ok"})
-	r.bus.Deliver(aid, event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(event.ActionEndPayload{Kind: string(ar.Kind), RequestID: ar.RequestID, Name: tr.Name, Status: "ok"})})
 }
 
 type Snapshot struct {
@@ -766,7 +672,7 @@ func (r *Runtime) Snapshot() Snapshot {
 	}
 
 	return Snapshot{
-		Seq:    r.seq,
+		Seq:    r.state.Seq(),
 		Graph:  g,
 		Agents: agents,
 		Now:    time.Now(),
@@ -836,7 +742,8 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 
 	r.mu.Lock()
 	r.store = s
-	r.seq = lastSeq
+	r.state.SetStore(s)
+	r.state.SetSeq(lastSeq)
 	r.initIDsFromStoreLocked()
 	r.replayNoLLM = true
 	r.llmReplay = llmReplay
@@ -847,6 +754,10 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 }
 
 const defaultRootTaskSummary = "满足用户需求。若无需求，等待用户提出"
+
+func DefaultRootTaskSummary() string {
+	return defaultRootTaskSummary
+}
 
 // EnsureRootTask creates a single root task when the graph is empty.
 //
@@ -921,19 +832,22 @@ type toolTerminalBundle struct {
 	manager any
 }
 
-func actionRequestIDOf(ar *actionRequest) string {
+func actionRequestActionIDOf(ar *action.ActionRequest) uint64 {
 	if ar == nil {
-		return ""
+		return 0
 	}
-	return ar.RequestID
+	return ar.ActionID
 }
 
-func actionRequestNameOf(ar *actionRequest) string {
+func actionRequestNameOf(ar *action.ActionRequest) string {
 	if ar == nil {
 		return ""
 	}
-	if ar.Action.Kind == action.KindTool && ar.Action.Tool != nil {
-		return ar.Action.Tool.Name
+	switch ar.Action.Kind {
+	case action.KindFilesystem:
+		return "filesystem"
+	case action.KindTerminal:
+		return "terminal"
 	}
 	return string(ar.Kind)
 }
@@ -942,12 +856,9 @@ func errorsIsDeadlineExceeded(err error) bool {
 	return err != nil && errors.Is(err, context.DeadlineExceeded)
 }
 
-func toolTerminalManagerNew() any                { return tool2.NewTerminalManagerForRuntime() }
-func toolTerminalNew(manager any) tool2.Executor { return tool2.NewTerminalForRuntime(manager) }
-func toolTerminalInputNew(manager any) tool2.Executor {
-	return tool2.NewTerminalInputForRuntime(manager)
-}
-func toolTerminalCloseAll(manager any) { tool2.CloseAllTerminalsForRuntime(manager) }
+func toolTerminalManagerNew() any               { return tool.NewTerminalManagerForRuntime() }
+func toolTerminalNew(manager any) tool.Executor { return tool.NewTerminalForRuntime(manager) }
+func toolTerminalCloseAll(manager any)          { tool.CloseAllTerminalsForRuntime(manager) }
 
 func (r *Runtime) Tick(ctx context.Context) error {
 	for _, t := range r.store.ReadyTasks() {
@@ -970,7 +881,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			continue
 		}
 	}
-	return r.log.Flush()
+	return r.state.Flush()
 }
 
 func (r *Runtime) CheckTask(_ context.Context, tid task.TaskID) error {

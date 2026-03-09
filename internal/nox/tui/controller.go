@@ -13,7 +13,7 @@ type Controller interface {
 	PatchTask(ctx context.Context, tid task.TaskID, patch task.Patch) error
 	StopTask(ctx context.Context, tid task.TaskID, reason string) error
 	KillTask(ctx context.Context, tid task.TaskID, reason string) error
-	ApproveUserTool(ctx context.Context, tid task.TaskID, requestID, reason string) error
-	RejectUserTool(ctx context.Context, tid task.TaskID, requestID, reason string) error
+	ApproveUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error
+	RejectUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error
 	CheckTask(ctx context.Context, tid task.TaskID) error
 }

@@ -11,95 +11,138 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/nox/internal/nox/action"
 )
+
+const terminalRenderMaxLines = 200
 
 type terminalManager struct {
 	mu       sync.RWMutex
 	sessions map[int]*terminalSession
 }
 
+type terminalHistoryLine struct {
+	Text   string
+	Source string
+}
+
 type terminalSession struct {
-	pid    int
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	cancel context.CancelFunc
-	once   sync.Once
+	pid       int
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	cancel    context.CancelFunc
+	createdAt time.Time
+	closedAt  time.Time
+	cmdName   string
+	lastInput string
+	lastLine  string
+	lastErr   string
+	history   []terminalHistoryLine
+	once      sync.Once
 }
 
 func newTerminalManager() *terminalManager {
 	return &terminalManager{sessions: map[int]*terminalSession{}}
 }
 
-func (m *terminalManager) create(ctx context.Context, req Request, logf func(delta string)) (Result, error) {
-	_ = ctx
-	cmdName, args := defaultTerminalCommand(req)
+func (m *terminalManager) create(input map[string]any) (State, error) {
+	cmdName, args := defaultTerminalCommand(input)
 	cmdCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(cmdCtx, cmdName, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: err.Error()}, nil
+		return State{}, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: err.Error()}, nil
+		return State{}, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		cancel()
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: err.Error()}, nil
+		return State{}, err
 	}
 	if err := cmd.Start(); err != nil {
 		cancel()
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: err.Error()}, nil
+		return State{}, err
 	}
 
 	pid := cmd.Process.Pid
-	s := &terminalSession{pid: pid, cmd: cmd, stdin: stdin, cancel: cancel}
+	s := &terminalSession{
+		pid:       pid,
+		cmd:       cmd,
+		stdin:     stdin,
+		cancel:    cancel,
+		createdAt: time.Now(),
+		cmdName:   cmdName,
+	}
 	m.mu.Lock()
 	m.sessions[pid] = s
 	m.mu.Unlock()
 
-	go m.forwardPipe(pid, stdout, logf)
-	go m.forwardPipe(pid, stderr, logf)
+	go m.forwardPipe(pid, stdout, false)
+	go m.forwardPipe(pid, stderr, true)
 	go m.wait(pid, s)
 
-	return Result{
-		ID:      req.ID,
-		Name:    req.Name,
-		OK:      true,
-		Summary: fmt.Sprintf("terminal created pid=%d shell=%s", pid, cmdName),
-		Output: map[string]any{
-			"pid":               pid,
-			"interactive":       true,
-			"auto_end":          false,
-			"command":           cmdName,
-			"args":              args,
-			"approval_target":   "none",
-			"terminal_types":    availableTerminalTypes(),
-			"selected_terminal": cmdName,
+	state := State{
+		Name:      "terminal",
+		RenderKey: fmt.Sprintf("terminal:%d", pid),
+		Status:    StatusRunning,
+		Summary:   fmt.Sprintf("terminal pid=%d running", pid),
+		Snapshot: map[string]any{
+			"pid":             pid,
+			"running":         true,
+			"exited":          false,
+			"terminal_type":   cmdName,
+			"terminal_types":  availableTerminalTypes(),
+			"created_at_unix": s.createdAt.UnixMilli(),
+			"recent_lines":    []string{},
 		},
-	}, nil
+		Result: map[string]any{
+			"pid":            pid,
+			"terminal_type":  cmdName,
+			"terminal_types": availableTerminalTypes(),
+		},
+	}
+	content, _ := input["content"].(string)
+	content = strings.TrimSpace(content)
+	if content != "" {
+		if _, _, err := m.send(map[string]any{"pid": pid, "content": content}); err != nil {
+			state.Status = StatusErrored
+			state.Error = err.Error()
+			state.Summary = err.Error()
+			return state, nil
+		}
+		sendSnapshot, summary, _, err := m.snapshot(pid)
+		if err != nil {
+			state.Status = StatusErrored
+			state.Error = err.Error()
+			state.Summary = err.Error()
+			return state, nil
+		}
+		for key, value := range sendSnapshot {
+			state.Snapshot[key] = value
+		}
+		state.Summary = summary
+	}
+	return state, nil
 }
 
-func (m *terminalManager) send(req Request, _ func(delta string)) (Result, error) {
-	pid, ok := numberToInt(req.Input["pid"])
+func (m *terminalManager) send(input map[string]any) (map[string]any, string, error) {
+	pid, ok := numberToInt(input["pid"])
 	if !ok || pid <= 0 {
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: "terminal_input.pid must be a positive integer"}, nil
+		return nil, "", fmt.Errorf("terminal.pid must be a positive integer")
 	}
-	text, _ := req.Input["text"].(string)
-	if text == "" {
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: "terminal_input.text is required"}, nil
+	content, _ := input["content"].(string)
+	if strings.TrimSpace(content) == "" {
+		return nil, "", fmt.Errorf("terminal.content is required")
 	}
-	appendNewline := true
-	if raw, exists := req.Input["append_newline"]; exists {
-		if v, ok := raw.(bool); ok {
-			appendNewline = v
-		}
-	}
-	payload := text
-	if appendNewline {
+	payload := content
+	if !strings.HasSuffix(payload, "\n") {
 		payload += "\n"
 	}
 
@@ -107,12 +150,25 @@ func (m *terminalManager) send(req Request, _ func(delta string)) (Result, error
 	s := m.sessions[pid]
 	m.mu.RUnlock()
 	if s == nil {
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: fmt.Sprintf("terminal session pid=%d not found", pid)}, nil
+		return nil, "", fmt.Errorf("terminal session pid=%d not found", pid)
 	}
+	m.mu.Lock()
+	if s2 := m.sessions[pid]; s2 != nil {
+		s2.lastInput = content
+		for _, line := range splitTerminalCommandLines(content) {
+			s2.history = appendTerminalHistoryLine(s2.history, terminalHistoryLine{Text: line, Source: "input"})
+		}
+	}
+	m.mu.Unlock()
 	if _, err := io.WriteString(s.stdin, payload); err != nil {
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: err.Error()}, nil
+		return nil, "", err
 	}
-	return Result{ID: req.ID, Name: req.Name, OK: true, Summary: fmt.Sprintf("terminal_input sent to pid=%d", pid), Output: map[string]any{"pid": pid, "bytes": len(payload), "text": text, "append_newline": appendNewline}}, nil
+	return map[string]any{
+		"pid":           pid,
+		"bytes":         len(payload),
+		"content":       content,
+		"terminal_type": s.cmdName,
+	}, fmt.Sprintf("terminal execute pid=%d", pid), nil
 }
 
 func (m *terminalManager) closeAll() {
@@ -140,10 +196,61 @@ func (m *terminalManager) kill(pid int) {
 		if s.cmd.Process != nil {
 			_ = s.cmd.Process.Kill()
 		}
+		s.closedAt = time.Now()
 		m.mu.Lock()
 		delete(m.sessions, pid)
 		m.mu.Unlock()
 	})
+}
+
+func (m *terminalManager) hasSession(pid int) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	_, ok := m.sessions[pid]
+	return ok
+}
+
+func (m *terminalManager) firstPID() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for pid := range m.sessions {
+		return pid
+	}
+	return 0
+}
+
+func (m *terminalManager) snapshot(pid int) (map[string]any, string, Status, error) {
+	m.mu.RLock()
+	s := m.sessions[pid]
+	m.mu.RUnlock()
+	if s == nil {
+		return map[string]any{
+			"pid":          pid,
+			"running":      false,
+			"exited":       true,
+			"recent_lines": []string{},
+		}, fmt.Sprintf("terminal pid=%d exited", pid), StatusCompleted, nil
+	}
+	summary := fmt.Sprintf("terminal pid=%d running", pid)
+	if strings.TrimSpace(s.lastLine) != "" {
+		summary = fmt.Sprintf("terminal pid=%d last output: %s", pid, s.lastLine)
+	}
+	recentLines := make([]string, 0, len(s.history))
+	for _, line := range s.history {
+		recentLines = append(recentLines, formatTerminalHistoryLine(line))
+	}
+	return map[string]any{
+		"pid":             pid,
+		"running":         true,
+		"exited":          false,
+		"terminal_type":   s.cmdName,
+		"last_input":      s.lastInput,
+		"last_output":     s.lastLine,
+		"last_error":      s.lastErr,
+		"terminal_types":  availableTerminalTypes(),
+		"created_at_unix": s.createdAt.UnixMilli(),
+		"recent_lines":    recentLines,
+	}, summary, StatusRunning, nil
 }
 
 func (m *terminalManager) wait(pid int, s *terminalSession) {
@@ -151,14 +258,15 @@ func (m *terminalManager) wait(pid int, s *terminalSession) {
 	s.once.Do(func() {
 		_ = s.stdin.Close()
 		s.cancel()
+		s.closedAt = time.Now()
 		m.mu.Lock()
 		delete(m.sessions, pid)
 		m.mu.Unlock()
 	})
 }
 
-func (m *terminalManager) forwardPipe(pid int, r io.Reader, logf func(delta string)) {
-	if logf == nil || r == nil {
+func (m *terminalManager) forwardPipe(pid int, r io.Reader, isErr bool) {
+	if r == nil {
 		return
 	}
 	scanner := bufio.NewScanner(r)
@@ -166,15 +274,28 @@ func (m *terminalManager) forwardPipe(pid int, r io.Reader, logf func(delta stri
 	scanner.Buffer(buf, 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
-		logf(fmt.Sprintf("pid=%d %s", pid, line))
+		m.mu.Lock()
+		if s := m.sessions[pid]; s != nil {
+			if isErr {
+				s.lastErr = line
+			} else {
+				s.lastLine = line
+			}
+			source := "stdout"
+			if isErr {
+				source = "stderr"
+			}
+			s.history = appendTerminalHistoryLine(s.history, terminalHistoryLine{Text: line, Source: source})
+		}
+		m.mu.Unlock()
 	}
 }
 
-func defaultTerminalCommand(req Request) (string, []string) {
+func defaultTerminalCommand(input map[string]any) (string, []string) {
 	if runtime.GOOS == "windows" {
 		base := "powershell.exe"
 		args := []string{"-NoLogo", "-NoExit", "-Command", "-"}
-		if shell, _ := req.Input["shell"].(string); strings.TrimSpace(shell) != "" {
+		if shell, _ := input["terminal_type"].(string); strings.TrimSpace(shell) != "" {
 			base = strings.TrimSpace(shell)
 			if strings.EqualFold(base, "cmd") || strings.EqualFold(base, "cmd.exe") {
 				args = []string{"/Q", "/K"}
@@ -203,50 +324,30 @@ func terminalTypeDescription() string {
 	return "Available terminal types on this system: " + strings.Join(availableTerminalTypes(), ", ") + "."
 }
 
-func (m *terminalManager) sessionCount() int {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return len(m.sessions)
-}
-
-func (m *terminalManager) hasSession(pid int) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	_, ok := m.sessions[pid]
-	return ok
-}
-
-func (m *terminalManager) firstPID() int {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for pid := range m.sessions {
-		return pid
-	}
-	return 0
-}
-
 func terminalApprovalReason(input map[string]any) string {
 	pid, _ := numberToInt(input["pid"])
-	text, _ := input["text"].(string)
+	text, _ := input["content"].(string)
 	text = strings.TrimSpace(text)
 	if len(text) > 120 {
 		text = text[:120] + "..."
 	}
-	return "dangerous terminal input requires direct user approval: pid=" + strconv.Itoa(pid) + " text=" + strconv.Quote(text)
+	terminalType, _ := input["terminal_type"].(string)
+	terminalType = strings.TrimSpace(terminalType)
+	if pid > 0 {
+		return "dangerous terminal execution requires direct user approval: pid=" + strconv.Itoa(pid) + " content=" + strconv.Quote(text)
+	}
+	if terminalType != "" {
+		return "dangerous terminal execution requires direct user approval: terminal_type=" + terminalType + " content=" + strconv.Quote(text)
+	}
+	return "dangerous terminal execution requires direct user approval: content=" + strconv.Quote(text)
 }
 
 func TerminalApprovalReasonForRuntime(input map[string]any) string {
 	return terminalApprovalReason(input)
 }
+
 func NewTerminalManagerForRuntime() any { return newTerminalManager() }
-func NewTerminalForRuntime(manager any) Executor {
-	mgr, _ := manager.(*terminalManager)
-	return Terminal{Manager: mgr}
-}
-func NewTerminalInputForRuntime(manager any) Executor {
-	mgr, _ := manager.(*terminalManager)
-	return TerminalInput{Manager: mgr}
-}
+
 func CloseAllTerminalsForRuntime(manager any) {
 	mgr, _ := manager.(*terminalManager)
 	if mgr != nil {
@@ -254,57 +355,271 @@ func CloseAllTerminalsForRuntime(manager any) {
 	}
 }
 
-// Terminal creates a terminal session and returns immediately.
 type Terminal struct{ Manager *terminalManager }
 
 func (t Terminal) Spec() Spec {
 	return Spec{
 		Name:        "terminal",
-		Description: "create a terminal session and return its pid.",
-		Methods: []MethodSpec{{
-			Name:        "create",
-			Description: "Start a terminal process and return its pid in the tool result.",
-			InputSchema: `{"shell":"powershell.exe"}`,
-			Notes:       terminalTypeDescription(),
-		}},
-	}
-}
-
-func (t Terminal) Run(ctx context.Context, req Request, logf func(delta string)) (Result, error) {
-	_ = ctx
-	if t.Manager == nil {
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: "terminal manager is nil"}, nil
-	}
-	return t.Manager.create(ctx, req, logf)
-}
-
-// TerminalInput sends text to a terminal session and is always user-approved.
-type TerminalInput struct{ Manager *terminalManager }
-
-func (t TerminalInput) Spec() Spec {
-	return Spec{
-		Name:        "terminal_input",
-		Description: "send input to an existing terminal session after direct user approval",
-		Interactive: true,
+		Description: "detached terminal capability for executing content in either a new terminal or an existing terminal pid",
 		Dangerous:   true,
+		Interactive: true,
 		Approval: ApprovalSpec{
 			Required: true,
 			Target:   "user",
-			Reason:   "every terminal input request must be approved or rejected directly by the user",
+			Reason:   "all terminal execution requests require direct user approval",
 		},
-		Methods: []MethodSpec{{
-			Name:        "send",
-			Description: "Send text into the terminal identified by pid. Every request requires direct user approval.",
-			InputSchema: `{"pid":1234,"text":"dir","append_newline":true}`,
-			Notes:       "Dangerous interactive tool. Use only when the user has explicitly approved the exact input.",
-		}},
+		Operations: []OperationSpec{
+			{
+				Name:        "execute",
+				Description: "Execute content in a new terminal or an existing terminal pid. Exactly one of terminal_type or pid is required.",
+				InputSchema: `{"terminal_type":"powershell.exe","content":"dir"}`,
+				Notes:       terminalTypeDescription() + " All terminal execution requests require direct user approval.",
+				Approval: ApprovalSpec{
+					Required: true,
+					Target:   "user",
+					Reason:   "all terminal execution requests require direct user approval",
+				},
+			},
+		},
 	}
 }
 
-func (t TerminalInput) Run(ctx context.Context, req Request, logf func(delta string)) (Result, error) {
-	_ = ctx
-	if t.Manager == nil {
-		return Result{ID: req.ID, Name: req.Name, OK: false, Error: "terminal manager is nil"}, nil
+func (t Terminal) ApprovalFor(action string, input map[string]any, _ *State) ApprovalSpec {
+	return ApprovalSpec{
+		Required: true,
+		Target:   "user",
+		Reason:   terminalApprovalReason(input),
 	}
-	return t.Manager.send(req, logf)
+}
+
+func (t Terminal) Start(_ context.Context, req StartRequest) (State, error) {
+	if t.Manager == nil {
+		return State{}, fmt.Errorf("terminal manager is nil")
+	}
+	if pid, _ := numberToInt(req.Input["pid"]); pid > 0 {
+		if _, _, err := t.Manager.send(req.Input); err != nil {
+			return State{
+				ActionID: req.ActionID,
+				Name:     req.Name,
+				Status:   StatusErrored,
+				Summary:  err.Error(),
+				Error:    err.Error(),
+			}, nil
+		}
+		snapshot, summary, status, err := t.Manager.snapshot(pid)
+		if err != nil {
+			return State{
+				ActionID: req.ActionID,
+				Name:     req.Name,
+				Status:   StatusErrored,
+				Summary:  err.Error(),
+				Error:    err.Error(),
+			}, nil
+		}
+		pid, _ := numberToInt(snapshot["pid"])
+		return State{
+			ActionID:  req.ActionID,
+			Name:      req.Name,
+			RenderKey: fmt.Sprintf("terminal:%d", pid),
+			Status:    status,
+			Summary:   summary,
+			Snapshot:  snapshot,
+			Result:    map[string]any{"pid": pid, "render_key": fmt.Sprintf("terminal:%d", pid)},
+		}, nil
+	}
+
+	if strings.TrimSpace(firstNonEmptyString(req.Input["terminal_type"])) == "" {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  "terminal requires exactly one of pid or terminal_type",
+			Error:    "terminal requires exactly one of pid or terminal_type",
+		}, nil
+	}
+	state, err := t.Manager.create(req.Input)
+	if err != nil {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  err.Error(),
+			Error:    err.Error(),
+		}, nil
+	}
+	state.ActionID = req.ActionID
+	return state, nil
+}
+
+func (t Terminal) Cancel(_ context.Context, state State, req ControlRequest) (State, error) {
+	if t.Manager == nil {
+		return state, fmt.Errorf("terminal manager is nil")
+	}
+	pid, _ := numberToInt(req.Input["pid"])
+	if pid <= 0 {
+		pid, _ = numberToInt(state.Snapshot["pid"])
+	}
+	if pid <= 0 {
+		state.Status = StatusErrored
+		state.Error = "terminal cancel requires pid"
+		state.Summary = state.Error
+		return state, nil
+	}
+	t.Manager.kill(pid)
+	state.Status = StatusCancelled
+	state.Summary = fmt.Sprintf("terminal pid=%d cancelled", pid)
+	state.Snapshot = CloneMap(state.Snapshot)
+	if state.Snapshot == nil {
+		state.Snapshot = map[string]any{}
+	}
+	state.Snapshot["pid"] = pid
+	state.Snapshot["running"] = false
+	state.Snapshot["exited"] = true
+	state.Result = map[string]any{"pid": pid}
+	return state, nil
+}
+
+func (t Terminal) Update(_ context.Context, state State, req ControlRequest) (State, error) {
+	if t.Manager == nil {
+		return state, fmt.Errorf("terminal manager is nil")
+	}
+	pid, _ := numberToInt(req.Input["pid"])
+	if pid <= 0 {
+		pid, _ = numberToInt(state.Snapshot["pid"])
+	}
+	if pid <= 0 {
+		return state, nil
+	}
+	snapshot, summary, status, err := t.Manager.snapshot(pid)
+	if err != nil {
+		state.Status = StatusErrored
+		state.Error = err.Error()
+		state.Summary = err.Error()
+		return state, nil
+	}
+	state.RenderKey = fmt.Sprintf("terminal:%d", pid)
+	state.Status = status
+	state.Summary = summary
+	state.Snapshot = snapshot
+	if status != StatusRunning {
+		state.Result = snapshot
+	}
+	return state, nil
+}
+
+func (t Terminal) Status(ctx context.Context, state State, req ControlRequest) (State, error) {
+	return t.Update(ctx, state, req)
+}
+
+func (t Terminal) Render(state State) (action.Rendered, error) {
+	meta := map[string]any{
+		"terminal_type": firstNonEmptyString(state.Snapshot["terminal_type"]),
+		"pid":           state.Snapshot["pid"],
+	}
+	recentLines := stringSliceFromAny(state.Snapshot["recent_lines"])
+	if len(recentLines) == 0 {
+		if exited, _ := state.Snapshot["exited"].(bool); exited {
+			recentLines = []string{"(terminal exited)"}
+		} else {
+			recentLines = []string{"(no output yet)"}
+		}
+	}
+	content := strings.Join(recentLines, "\n")
+	output := CloneMap(state.Snapshot)
+	if output == nil {
+		output = map[string]any{}
+	}
+	output["meta"] = pruneNilMap(meta)
+	output["content"] = content
+	display := terminalRenderDisplay(meta, content)
+	output["display"] = display
+	return action.Rendered{
+		ActionID:  state.ActionID,
+		RenderKey: state.RenderKey,
+		Summary:   state.Summary,
+		Display:   display,
+		Output:    output,
+	}, nil
+}
+
+func appendTerminalHistoryLine(history []terminalHistoryLine, line terminalHistoryLine) []terminalHistoryLine {
+	history = append(history, line)
+	if len(history) > terminalRenderMaxLines {
+		history = append([]terminalHistoryLine(nil), history[len(history)-terminalRenderMaxLines:]...)
+	}
+	return history
+}
+
+func splitTerminalCommandLines(content string) []string {
+	raw := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	lines := make([]string, 0, len(raw))
+	for _, line := range raw {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func formatTerminalHistoryLine(line terminalHistoryLine) string {
+	switch line.Source {
+	case "input":
+		return "$ " + line.Text
+	case "stderr":
+		return "[stderr] " + line.Text
+	default:
+		return line.Text
+	}
+}
+
+func terminalRenderDisplay(meta map[string]any, content string) string {
+	terminalType, _ := meta["terminal_type"].(string)
+	pid := fmt.Sprint(meta["pid"])
+	var b strings.Builder
+	b.WriteString("terminal_type: ")
+	b.WriteString(strings.TrimSpace(terminalType))
+	b.WriteString("\n")
+	b.WriteString("pid: ")
+	b.WriteString(strings.TrimSpace(pid))
+	b.WriteString("\n")
+	b.WriteString("content:\n```\n")
+	b.WriteString(strings.TrimRight(content, "\n"))
+	b.WriteString("\n```")
+	return b.String()
+}
+
+func (t Terminal) Run(ctx context.Context, req Request, _ func(delta string)) (Result, error) {
+	return RunDetached(t, ctx, req)
+}
+
+func NewTerminalForRuntime(manager any) Terminal {
+	mgr, _ := manager.(*terminalManager)
+	return Terminal{Manager: mgr}
+}
+
+func firstNonEmptyString(values ...any) string {
+	for _, value := range values {
+		if s, ok := value.(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func pruneNilMap(in map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range in {
+		switch value := v.(type) {
+		case nil:
+			continue
+		case string:
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
 }

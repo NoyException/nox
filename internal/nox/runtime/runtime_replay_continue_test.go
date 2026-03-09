@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -16,7 +16,7 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	log1 := filepath.Join(dir, "events1.jsonl")
 	log2 := filepath.Join(dir, "events2.jsonl")
 
-	rt1, err := New(log1)
+	rt1, err := newRuntimeForTest(log1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	}
 	_ = rt1.Close()
 
-	rt2, err := New(log2)
+	rt2, err := newRuntimeForTest(log2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	_ = rt2.Close()
 
 	// Replay the continuation log and ensure task C exists.
-	rt3, err := New(os.DevNull)
+	rt3, err := newRuntimeForTest(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
 	}

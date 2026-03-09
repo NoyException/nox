@@ -44,8 +44,11 @@ func NewActionSetDefault(tools *tool.Registry) *ActionSet {
 
 	// Tools are optional and can be revoked.
 	if tools != nil {
-		for _, sp := range tools.List() {
-			as.Allow(ActionID{Kind: action.KindTool, Name: sp.Name})
+		if _, ok := tools.GetSpec("filesystem"); ok {
+			as.Allow(ActionID{Kind: action.KindFilesystem, Name: "filesystem"})
+		}
+		if _, ok := tools.GetSpec("terminal"); ok {
+			as.Allow(ActionID{Kind: action.KindTerminal, Name: "terminal"})
 		}
 	}
 	return as
@@ -113,16 +116,34 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 			return fmt.Errorf("finish not allowed")
 		}
 		return nil
-	case action.KindTool:
-		if act.Tool == nil {
-			return fmt.Errorf("tool payload is nil")
+	case action.KindFilesystem:
+		if act.Filesystem == nil {
+			return fmt.Errorf("filesystem payload is nil")
 		}
-		name := strings.TrimSpace(act.Tool.Name)
-		if name == "" {
-			return fmt.Errorf("tool name is empty")
+		if !s.Allows(action.KindFilesystem, "filesystem") {
+			return fmt.Errorf("filesystem not allowed")
 		}
-		if !s.Allows(action.KindTool, name) {
-			return fmt.Errorf("tool %q not allowed", name)
+		if strings.TrimSpace(act.Filesystem.Method) == "" {
+			return fmt.Errorf("filesystem.method is empty")
+		}
+		if strings.TrimSpace(act.Filesystem.Path) == "" {
+			return fmt.Errorf("filesystem.path is empty")
+		}
+		return nil
+	case action.KindTerminal:
+		if act.Terminal == nil {
+			return fmt.Errorf("terminal payload is nil")
+		}
+		if !s.Allows(action.KindTerminal, "terminal") {
+			return fmt.Errorf("terminal not allowed")
+		}
+		if strings.TrimSpace(act.Terminal.Content) == "" {
+			return fmt.Errorf("terminal.content is empty")
+		}
+		hasPID := act.Terminal.PID > 0
+		hasType := strings.TrimSpace(act.Terminal.TerminalType) != ""
+		if hasPID == hasType {
+			return fmt.Errorf("terminal requires exactly one of pid or terminal_type")
 		}
 		return nil
 	case action.KindPatch:

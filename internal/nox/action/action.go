@@ -1,49 +1,60 @@
 package action
 
+import "time"
+
 type ActionKind string
 
+type ActionClass string
+
+type ActionLifecycle string
+
 const (
-	KindFinish   ActionKind = "finish"
-	KindTool     ActionKind = "tool"
-	KindPatch    ActionKind = "patch"
-	KindAddChild ActionKind = "add_child"
-
-	// HACP (Agent Control Protocol) actions.
-	KindSay  ActionKind = "say"
-	KindStop ActionKind = "stop"
-	KindKill ActionKind = "kill"
-
-	KindLLM ActionKind = "llm"
+	ClassRuntime ActionClass = "runtime"
+	ClassTool    ActionClass = "tool"
 )
+
+const (
+	LifecycleInstant  ActionLifecycle = "instant"
+	LifecycleDetached ActionLifecycle = "detached"
+)
+
+const (
+	KindFinish     ActionKind = "finish"
+	KindPatch      ActionKind = "patch"
+	KindAddChild   ActionKind = "add_child"
+	KindSay        ActionKind = "say"
+	KindStop       ActionKind = "stop"
+	KindKill       ActionKind = "kill"
+	KindFilesystem ActionKind = "filesystem"
+	KindTerminal   ActionKind = "terminal"
+)
+
+type Spec struct {
+	Kind        ActionKind      `json:"kind"`
+	Class       ActionClass     `json:"class"`
+	Lifecycle   ActionLifecycle `json:"lifecycle"`
+	Description string          `json:"description,omitempty"`
+}
+
+type Rendered struct {
+	ActionID  uint64         `json:"action_id,omitempty"`
+	RenderKey string         `json:"render_key,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	Display   string         `json:"display,omitempty"`
+	Output    map[string]any `json:"output,omitempty"`
+}
+
+type ActionRequest struct {
+	Kind                ActionKind    `json:"kind"`
+	ActionID            uint64        `json:"action_id"`
+	Timeout             time.Duration `json:"timeout,omitempty"`
+	Action              Action        `json:"action"`
+	SkipUserApproval    bool          `json:"skip_user_approval,omitempty"`
+	SkipPermissionCheck bool          `json:"skip_permission_check,omitempty"`
+}
 
 type FinishPayload struct {
 	Reason string `json:"reason,omitempty"`
-}
-
-// ToolPayload is the canonical, versionable schema for tool invocation.
-//
-// Canonical action block shape:
-// {"name":"filesystem","input":{"method":"list","path":"."}}
-//
-// Notes:
-// - ID is optional; runtime will generate one if empty.
-// - Timeout is optional; runtime will apply a default if zero.
-// - Input should be JSON-friendly values.
-// - Tool-specific method selection belongs inside Input (for example input.method).
-//
-// This exists to avoid protocol drift as tools expand.
-type ToolPayload struct {
-	ID string `json:"id,omitempty"`
-
-	// Name is the registered tool name.
-	Name string `json:"name"`
-
-	// Input is tool-specific JSON-friendly args.
-	Input map[string]any `json:"input,omitempty"`
-
-	// TimeoutMS is an optional timeout in milliseconds.
-	// Runtime applies a default when zero.
-	TimeoutMS int64 `json:"timeout_ms,omitempty"`
 }
 
 type PatchPayload struct {
@@ -66,26 +77,6 @@ type KillPayload struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
-type LLMMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type LLMPayload struct {
-	RequestID string `json:"request_id,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Stream    bool   `json:"stream,omitempty"`
-
-	Messages []LLMMessage `json:"messages,omitempty"`
-
-	Temperature float64        `json:"temperature,omitempty"`
-	TopP        float64        `json:"top_p,omitempty"`
-	MaxTokens   int            `json:"max_tokens,omitempty"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
-	TimeoutMS   int64          `json:"timeout_ms,omitempty"`
-}
-
 type AddChildPayload struct {
 	Summary    string   `json:"summary"`
 	Acceptance string   `json:"acceptance,omitempty"`
@@ -96,42 +87,65 @@ type AddChildPayload struct {
 	Splittable *bool    `json:"splittable,omitempty"`
 }
 
+type FilesystemPayload struct {
+	Method        string `json:"method"`
+	Path          string `json:"path"`
+	StartLine     int    `json:"start_line,omitempty"`
+	LineCount     int    `json:"line_count,omitempty"`
+	FilenameRegex string `json:"filename_regex,omitempty"`
+	Content       string `json:"content,omitempty"`
+	MaxResults    int    `json:"max_results,omitempty"`
+}
+
+type TerminalPayload struct {
+	Content      string `json:"content"`
+	PID          int    `json:"pid,omitempty"`
+	TerminalType string `json:"terminal_type,omitempty"`
+}
+
 type Action struct {
 	RawText string     `json:"raw_text,omitempty"`
 	Kind    ActionKind `json:"kind"`
 
-	Finish   *FinishPayload   `json:"finish,omitempty"`
-	Tool     *ToolPayload     `json:"tool,omitempty"`
-	Patch    *PatchPayload    `json:"patch,omitempty"`
-	AddChild *AddChildPayload `json:"add_child,omitempty"`
-	Say      *SayPayload      `json:"say,omitempty"`
-	Stop     *StopPayload     `json:"stop,omitempty"`
-	Kill     *KillPayload     `json:"kill,omitempty"`
-	LLM      *LLMPayload      `json:"llm,omitempty"`
+	Finish     *FinishPayload     `json:"finish,omitempty"`
+	Patch      *PatchPayload      `json:"patch,omitempty"`
+	AddChild   *AddChildPayload   `json:"add_child,omitempty"`
+	Say        *SayPayload        `json:"say,omitempty"`
+	Stop       *StopPayload       `json:"stop,omitempty"`
+	Kill       *KillPayload       `json:"kill,omitempty"`
+	Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
+	Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 }
 
 func (a Action) Audit() any {
 	out := struct {
-		Kind     ActionKind       `json:"kind"`
-		RawText  string           `json:"raw_text,omitempty"`
-		Finish   *FinishPayload   `json:"finish,omitempty"`
-		Tool     *ToolPayload     `json:"tool,omitempty"`
-		Patch    *PatchPayload    `json:"patch,omitempty"`
-		AddChild *AddChildPayload `json:"add_child,omitempty"`
-		Say      *SayPayload      `json:"say,omitempty"`
-		Stop     *StopPayload     `json:"stop,omitempty"`
-		Kill     *KillPayload     `json:"kill,omitempty"`
-		LLM      *LLMPayload      `json:"llm,omitempty"`
-	}{Kind: a.Kind, RawText: a.RawText, Finish: a.Finish, Tool: a.Tool, Patch: a.Patch, AddChild: a.AddChild, Say: a.Say, Stop: a.Stop, Kill: a.Kill, LLM: a.LLM}
+		Kind       ActionKind         `json:"kind"`
+		RawText    string             `json:"raw_text,omitempty"`
+		Finish     *FinishPayload     `json:"finish,omitempty"`
+		Patch      *PatchPayload      `json:"patch,omitempty"`
+		AddChild   *AddChildPayload   `json:"add_child,omitempty"`
+		Say        *SayPayload        `json:"say,omitempty"`
+		Stop       *StopPayload       `json:"stop,omitempty"`
+		Kill       *KillPayload       `json:"kill,omitempty"`
+		Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
+		Terminal   *TerminalPayload   `json:"terminal,omitempty"`
+	}{
+		Kind:       a.Kind,
+		RawText:    a.RawText,
+		Finish:     a.Finish,
+		Patch:      a.Patch,
+		AddChild:   a.AddChild,
+		Say:        a.Say,
+		Stop:       a.Stop,
+		Kill:       a.Kill,
+		Filesystem: a.Filesystem,
+		Terminal:   a.Terminal,
+	}
 	return out
 }
 
 func NewFinishAction(reason string) Action {
 	return Action{Kind: KindFinish, Finish: &FinishPayload{Reason: reason}}
-}
-
-func NewToolAction(payload ToolPayload) Action {
-	return Action{Kind: KindTool, Tool: &payload}
 }
 
 func NewPatchAction(taskID uint64, patch any) Action {
@@ -150,10 +164,14 @@ func NewKillAction(targetTaskID uint64, reason string) Action {
 	return Action{Kind: KindKill, Kill: &KillPayload{TargetTaskID: targetTaskID, Reason: reason}}
 }
 
-func NewLLMRequestAction(payload LLMPayload) Action {
-	return Action{Kind: KindLLM, LLM: &payload}
-}
-
 func NewAddChildAction(payload AddChildPayload) Action {
 	return Action{Kind: KindAddChild, AddChild: &payload}
+}
+
+func NewFilesystemAction(payload FilesystemPayload) Action {
+	return Action{Kind: KindFilesystem, Filesystem: &payload}
+}
+
+func NewTerminalAction(payload TerminalPayload) Action {
+	return Action{Kind: KindTerminal, Terminal: &payload}
 }

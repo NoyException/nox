@@ -54,32 +54,34 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   Summary requirements:\n")
 	b.WriteString("   - Keep it to exactly one sentence that concisely states the current situation.\n")
 	b.WriteString("   Reasoning requirements by state:\n")
-	b.WriteString("   - working: Clearly state what you just completed and what you are preparing to do next.\n")
+	b.WriteString("   - working: Clearly state what you just completed and what you are preparing to do next. If nothing materially changed and you are still executing the same previously stated step, you may leave the reasoning line empty as just `reasoning:`.\n")
 	b.WriteString("   - idle: Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
 	b.WriteString("   - request_decision: Explain what decision is needed now and what impact different choices would have.\n")
+	b.WriteString("   Detached filesystem renders in Local Context are already refreshed before prompt assembly. Treat their displayed file content as current and do not re-read the same lines unless you need different lines.\n")
 	b.WriteString("2) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
 	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 10s, 1m. Use 0 to wake ASAP.\n")
 	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
 	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>5s) wake intervals for child-progress checks or external waits.\n")
-	b.WriteString("3) A log cleanup block wrapped exactly as <log_cleanup>...</log_cleanup>.\n")
-	b.WriteString("   Use this block to declare which numbered Local Context logs are no longer needed.\n")
-	b.WriteString("   Numbering rules already used by the runtime:\n")
-	b.WriteString("   - Action Deltas entries use d1, d2, ...\n")
-	b.WriteString("   - Action Results entries use r1, r2, ...\n")
-	b.WriteString("   - Action Errors entries use e1, e2, ...\n")
+	b.WriteString("3) A close block wrapped exactly as <close>...</close>.\n")
+	b.WriteString("   Use this block to declare which action logs or detached action snapshots should be closed and removed from Local Context.\n")
+	b.WriteString("   Closing a detached action also releases its underlying resources.\n")
+	b.WriteString("   Id rules already used by the runtime:\n")
+	b.WriteString("   - Action Results entries use A1, A2, ...\n")
+	b.WriteString("   - Detached Action Snapshots use the same A{id} ids.\n")
+	b.WriteString("   - Action Errors entries also use the same A{id} ids.\n")
 	b.WriteString("   Inside the block, output exactly one line:\n")
 	b.WriteString("   none\n")
 	b.WriteString("   or\n")
-	b.WriteString("   d1, d3, r2, e1\n")
+	b.WriteString("   A2\n")
 	b.WriteString("   Only include ids that are already present in Local Context and are truly no longer useful for future reasoning.\n")
 	b.WriteString("4) One or more action blocks as markdown fenced code blocks.\n")
-	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (tool, finish, ...).\n")
+	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (filesystem, terminal, finish, ...).\n")
 	b.WriteString("   Actions of the same type can be reused and are encouraged.\n")
 	b.WriteString("   Do not wrap actions in an outer JSON envelope.\n")
 	b.WriteString("   If you are idle or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
 	b.WriteString("\n")
-	b.WriteString("Do NOT output any other prose outside <status>, <next_wake>, <log_cleanup>, and action code blocks.\n")
+	b.WriteString("Do NOT output any other prose outside <status>, <next_wake>, <close>, and action code blocks.\n")
 	b.WriteString("Exact example:\n")
 	b.WriteString("<status>\n")
 	b.WriteString("state: idle\n")
@@ -87,7 +89,7 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("reasoning: 初次启动尚未获得可执行任务或父级补充说明，因此先保持空闲并等待新的 SAY，再依据新输入决定下一步行动。\n")
 	b.WriteString("</status>\n")
 	b.WriteString("<next_wake>5s</next_wake>\n")
-	b.WriteString("<log_cleanup>d1, e2</log_cleanup>\n")
+	b.WriteString("<close>A1, A2</close>\n")
 	b.WriteString("```patch\n")
 	b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
 	b.WriteString("```\n\n")
@@ -228,7 +230,7 @@ func oneLine(s string) string {
 }
 
 func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalContext) string {
-	sections := make([]string, 0, 7)
+	sections := make([]string, 0, 8)
 
 	if self := renderStatusBlock("Self Status", lc.SelfStatus); self != "" {
 		sections = append(sections, self)
@@ -236,7 +238,7 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 	if child := renderOverviewChildStatuses(overview, focus); child != "" {
 		sections = append(sections, child)
 	}
-	if block := renderStringListSection("Action Deltas", lc.ActionDeltas); block != "" {
+	if block := renderDetachedActionsSection(lc.DetachedActions); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderStringListSection("Action Results", lc.ActionResults); block != "" {
@@ -258,6 +260,43 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 	return strings.Join(sections, "\n\n")
 }
 
+func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot) string {
+	if len(actions) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(actions))
+	for key := range actions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	var b strings.Builder
+	b.WriteString("### Detached Action Snapshots")
+	for _, key := range keys {
+		snap := actions[key]
+		_ = key
+		parts := make([]string, 0, 1)
+		label := "A?"
+		if snap.ActionID != 0 {
+			label = fmt.Sprintf("A%d", snap.ActionID)
+		}
+		if snap.Status != "" {
+			parts = append(parts, fmt.Sprintf("status=`%s`", snap.Status))
+		}
+		b.WriteString("\n- ")
+		b.WriteString(label)
+		if len(parts) > 0 {
+			b.WriteString(": ")
+			b.WriteString(strings.Join(parts, "; "))
+		}
+		if details := renderDetachedActionDetails(snap); details != "" {
+			b.WriteString("\n")
+			b.WriteString(details)
+		}
+	}
+	return b.String()
+}
+
 func renderStringListSection(title string, items []string) string {
 	items = filterNonEmpty(items)
 	if len(items) == 0 {
@@ -274,12 +313,36 @@ func renderStringListSection(title string, items []string) string {
 	return b.String()
 }
 
+func renderDetachedActionDetails(snap DetachedActionSnapshot) string {
+	if display := strings.TrimSpace(snap.Display); display != "" {
+		return renderIndentedBlock(display)
+	}
+	return ""
+}
+
+func renderIndentedBlock(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("  ")
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
 func renderLocalContextItem(item string) string {
-	kind, id, body, ok := llmreply.ParseNumberedLog(item)
+	kind, id, body, ok := llmreply.ParseActionLog(item)
 	if !ok {
 		return oneLine(item)
 	}
-	return fmt.Sprintf("`%s%d` %s", kind, id, oneLine(body))
+	return fmt.Sprintf("%s%d: %s", kind, id, oneLine(body))
 }
 
 func renderStatusBlock(title string, st llmreply.Status) string {
@@ -390,31 +453,32 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("\n")
 		}
 		switch id.Kind {
-		case action.KindTool:
-			desc := "invoke a registered tool"
-			var sp tool.Spec
-			var hasSpec bool
-			if tools != nil {
-				sp, hasSpec = tools.GetSpec(id.Name)
-				if hasSpec {
-					desc = oneLine(sp.Description)
-				}
-			}
-			b.WriteString(fmt.Sprintf("- tool/%s: %s\n", id.Name, desc))
-			if hasSpec && len(sp.Methods) > 0 {
-				for _, m := range sp.Methods {
-					b.WriteString(fmt.Sprintf("  - method %s: %s\n", m.Name, oneLine(m.Description)))
-					if strings.TrimSpace(m.InputSchema) != "" {
-						b.WriteString(fmt.Sprintf("    input: %s\n", oneLine(m.InputSchema)))
-					}
-					if strings.TrimSpace(m.Notes) != "" {
-						b.WriteString(fmt.Sprintf("    notes: %s\n", oneLine(m.Notes)))
-					}
-				}
-			}
-			b.WriteString("  example:\n")
-			b.WriteString("```tool\n")
-			b.WriteString(renderToolJSONExample(id.Name, sp, hasSpec) + "\n")
+		case action.KindFilesystem:
+			b.WriteString("- filesystem: detached filesystem action for list/read_range/search\n")
+			b.WriteString("  example list:\n")
+			b.WriteString("```filesystem\n")
+			b.WriteString("{\"method\":\"list\",\"path\":\".\"}\n")
+			b.WriteString("```\n")
+			b.WriteString("  example read_range:\n")
+			b.WriteString("```filesystem\n")
+			b.WriteString("{\"method\":\"read_range\",\"path\":\"go.mod\",\"start_line\":1,\"line_count\":21}\n")
+			b.WriteString("```\n")
+			b.WriteString("  example search:\n")
+			b.WriteString("```filesystem\n")
+			b.WriteString("{\"method\":\"search\",\"path\":\".\",\"filename_regex\":\".*\\\\.go$\",\"content\":\"needle\"}\n")
+			b.WriteString("```\n")
+		case action.KindTerminal:
+			b.WriteString("- terminal: detached terminal action that executes content in either a new terminal or an existing pid\n")
+			b.WriteString("  exactly one of terminal_type or pid is required.\n")
+			b.WriteString("  when using an existing terminal pid, prefer setting <next_wake> to at least 2s so command output has time to arrive unless you have a specific reason to wake sooner.\n")
+			b.WriteString("  when creating a new terminal with terminal_type, prefer setting <next_wake> to at least 4s because startup and first output usually take longer.\n")
+			b.WriteString("  example new terminal:\n")
+			b.WriteString("```terminal\n")
+			b.WriteString(renderTerminalCreateJSONExample() + "\n")
+			b.WriteString("```\n")
+			b.WriteString("  example existing terminal:\n")
+			b.WriteString("```terminal\n")
+			b.WriteString("{\"pid\":1234,\"content\":\"dir\"}\n")
 			b.WriteString("```\n")
 		case action.KindFinish:
 			b.WriteString("- finish: mark your current task finished with a reason\n")
@@ -424,7 +488,7 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 			b.WriteString("{\"reason\":\"...\"}\n")
 			b.WriteString("```\n")
 		case action.KindAddChild:
-			b.WriteString("- add_child: create a new semantic tree child task under the focused task\n")
+			b.WriteString("- add_child: create a new child task under the focused task\n")
 			b.WriteString("  fields: summary(required), acceptance(optional), priority(optional), deps(optional), scope(optional), notes(optional), splittable(optional, default false for new child tasks)\n")
 			b.WriteString("  if work naturally decomposes into several independent semantic subproblems, you may emit multiple add_child actions in one reply.\n")
 			b.WriteString("  example:\n")
@@ -469,31 +533,11 @@ func RenderAvailableActions(actionSet *ActionSet, tools *tool.Registry) string {
 	return strings.TrimRight(b.String(), "\\n")
 }
 
-func renderToolJSONExample(name string, sp tool.Spec, hasSpec bool) string {
-	example := map[string]any{"name": name, "input": map[string]any{}}
-	if hasSpec && len(sp.Methods) > 0 {
-		method := sp.Methods[0]
-		input := map[string]any{}
-		switch name {
-		case "echo":
-			input["message"] = "hello"
-		case "sleep":
-			input["ms"] = 10
-		case "filesystem":
-			input["path"] = "."
-			input["method"] = method.Name
-		case "terminal":
-			input["shell"] = defaultPromptTerminalShell()
-		case "terminal_input":
-			input["pid"] = 1234
-			input["text"] = "dir"
-			input["append_newline"] = true
-		}
-		example["input"] = input
-	}
+func renderTerminalCreateJSONExample() string {
+	example := map[string]any{"terminal_type": defaultPromptTerminalShell(), "content": "dir"}
 	b, err := json.Marshal(example)
 	if err != nil {
-		return fmt.Sprintf(`{"name":%q,"input":{}}`, name)
+		return `{"terminal_type":"powershell.exe","content":"dir"}`
 	}
 	return string(b)
 }

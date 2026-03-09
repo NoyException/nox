@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v2"
+	"github.com/nox/internal/nox/action"
 	log "github.com/nox/internal/nox/action/log"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/rivo/tview"
 
 	"github.com/nox/internal/nox/event"
@@ -18,6 +20,10 @@ import (
 
 type actionSource interface {
 	log.Source
+}
+
+type detachedActionUpdater interface {
+	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
 }
 
 type runtimeLogBuffer struct {
@@ -64,15 +70,18 @@ type App struct {
 	actionsBuf *ActionBuffer
 	runtimeLog *runtimeLogBuffer
 
+	pages           *tview.Pages
 	ui              *tview.Application
 	rightColumn     *tview.Flex
 	approvalsHeight int
 
-	tasks     *tview.List
-	actions   *tview.TextView
-	events    *tview.TextView
-	input     *tview.InputField
-	approvals *tview.TextView
+	tasks         *tview.Table
+	actions       *tview.TextView
+	detached      *tview.List
+	input         *tview.InputField
+	approvals     *tview.TextView
+	detachedItems []DetachedActionSnapshot
+	taskRows      []task.TaskID
 
 	cmdlogView       *tview.TextView
 	cmdlog           *CmdLog
@@ -88,23 +97,36 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 	a := &App{ctrl: ctrl, proj: proj, actionsBuf: NewActionBuffer(300), runtimeLog: newRuntimeLogBuffer(800)}
 	a.ui = tview.NewApplication()
+	a.pages = tview.NewPages()
 
 	a.cmdlog = NewCmdLog(800)
 	a.cmdlogFollowTail = true
 
-	a.tasks = tview.NewList().ShowSecondaryText(true)
+	a.tasks = tview.NewTable()
 	a.tasks.SetBorder(true).SetTitle("Tasks")
-	a.tasks.SetSelectedTextColor(tcell.ColorDefault)
-	a.tasks.SetSelectedBackgroundColor(tcell.ColorDefault)
-	a.tasks.SetSelectedFocusOnly(true)
+	a.tasks.SetSelectable(true, false)
+	a.tasks.SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorDefault).Foreground(tcell.ColorDefault))
+	a.tasks.SetSelectionChangedFunc(func(row, _ int) {
+		if row >= 0 && row < len(a.taskRows) {
+			a.proj.SelectTask(a.taskRows[row])
+		} else {
+			a.proj.SelectTask(0)
+		}
+		a.refreshRight()
+	})
 
 	a.actions = tview.NewTextView().SetDynamicColors(true)
 	a.actions.SetBorder(true).SetTitle("Actions")
 	a.actions.SetScrollable(true)
 
-	a.events = tview.NewTextView().SetDynamicColors(true)
-	a.events.SetBorder(true).SetTitle("Events")
-	a.events.SetScrollable(true)
+	a.detached = tview.NewList().ShowSecondaryText(true)
+	a.detached.SetBorder(true).SetTitle("Detached Actions")
+	a.detached.SetSelectedTextColor(tcell.ColorDefault)
+	a.detached.SetSelectedBackgroundColor(tcell.ColorDefault)
+	a.detached.SetSelectedFocusOnly(true)
+	a.detached.SetSelectedFunc(func(index int, _, _ string, _ rune) {
+		a.openDetachedPreview(index)
+	})
 
 	a.input = tview.NewInputField().SetLabel("> ")
 	a.input.SetPlaceholderTextColor(tcell.ColorWhite)
@@ -160,11 +182,10 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	for _, line := range tuiHelpLines() {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: line})
 	}
-	a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "Keys: Tab=input/log, Ctrl+L=log, PgUp/PgDn/Up/Down scroll log, End=follow"})
 
 	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(a.actions, 0, 1, false).
-		AddItem(a.events, 0, 1, false).
+		AddItem(a.detached, 0, 1, false).
 		AddItem(a.cmdlogView, 0, 2, false).
 		AddItem(a.approvals, 0, 0, false).
 		AddItem(a.input, 1, 0, true)
@@ -173,29 +194,27 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		AddItem(a.tasks, 0, 1, false).
 		AddItem(a.rightColumn, 0, 2, false)
 
-	a.ui.SetRoot(root, true)
+	a.pages.AddPage("main", root, true, true)
+	a.ui.SetRoot(a.pages, true)
 
 	// Default focus on input so keyboard works out of the box.
 	a.ui.SetFocus(a.input)
 
 	// Global key bindings.
 	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		// Tab toggles focus between command input and command log.
+		// Tab cycles between input, detached action list, and command log.
 		if ev.Key() == tcell.KeyTAB {
-			if a.ui.GetFocus() == a.input {
-				a.ui.SetFocus(a.cmdlogView)
-			} else {
-				a.ui.SetFocus(a.input)
-				// When leaving the log, resume auto-follow so new entries stay visible.
-				a.cmdlogFollowTail = true
-				a.cmdlogView.ScrollToEnd()
-			}
+			a.focusNextPane()
 			return nil
 		}
 
 		// Ctrl+L focuses the command log.
 		if ev.Key() == tcell.KeyCtrlL {
 			a.ui.SetFocus(a.cmdlogView)
+			return nil
+		}
+		if ev.Key() == tcell.KeyCtrlD {
+			a.ui.SetFocus(a.detached)
 			return nil
 		}
 
@@ -256,7 +275,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			}
 		}
 
-		// If we're not focused on the log, always keep it following the tail (like actions/events).
+		// If we're not focused on the log, always keep it following the tail.
 		if a.cmdlogFollowTail && a.ui.GetFocus() != a.cmdlogView {
 			a.cmdlogView.ScrollToEnd()
 		}
@@ -366,9 +385,32 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 
 func (a *App) refreshLeft() {
 	lines := a.proj.SnapshotTasksTreeLines()
+	selected := a.proj.SelectedTask()
+	prevRow, _ := a.tasks.GetSelection()
+	a.taskRows = a.taskRows[:0]
 	a.tasks.Clear()
-	for _, line := range lines {
-		a.tasks.AddItem(line, "", 0, nil)
+	for row, line := range lines {
+		tid := parseTaskIDFromMain(line)
+		a.taskRows = append(a.taskRows, tid)
+		cell := tview.NewTableCell(stripTUIViewTags(line)).
+			SetExpansion(1).
+			SetTextColor(tcell.ColorWhite)
+		a.tasks.SetCell(row, 0, cell)
+	}
+	switch {
+	case selected != 0:
+		for row, tid := range a.taskRows {
+			if tid == selected {
+				a.tasks.Select(row, 0)
+				return
+			}
+		}
+	case prevRow >= 0 && prevRow < len(a.taskRows):
+		a.tasks.Select(prevRow, 0)
+		return
+	}
+	if len(a.taskRows) > 0 {
+		a.tasks.Select(0, 0)
 	}
 }
 
@@ -385,15 +427,7 @@ func (a *App) refreshRight() {
 	}
 	a.actions.ScrollToEnd()
 
-	// events
-	a.events.Clear()
-	for _, evt := range a.proj.SnapshotEvents() {
-		if selected != 0 && (evt.TaskID == nil || task.TaskID(*evt.TaskID) != selected) {
-			continue
-		}
-		_, _ = fmt.Fprintln(a.events, FormatEventOneLine(evt))
-	}
-	a.events.ScrollToEnd()
+	a.renderDetachedActions(selected)
 
 	a.renderPendingApprovals(selected)
 
@@ -403,6 +437,108 @@ func (a *App) refreshRight() {
 		// This is called often; only add the hint if it differs from the last line.
 		// Best-effort: avoid extra state, just add a lightweight hint occasionally.
 	}
+}
+
+func (a *App) renderDetachedActions(selected task.TaskID) {
+	if a.detached == nil {
+		return
+	}
+	prevKey := ""
+	if idx := a.detached.GetCurrentItem(); idx >= 0 && idx < len(a.detachedItems) {
+		prevKey = detachedSnapshotStableKey(a.detachedItems[idx])
+	}
+	a.detachedItems = a.detachedItems[:0]
+	a.detached.Clear()
+	for _, item := range a.proj.SnapshotDetachedActions() {
+		if selected != 0 && item.TaskID != selected {
+			continue
+		}
+		a.detachedItems = append(a.detachedItems, item)
+		main := formatDetachedListMain(item)
+		secondary := formatDetachedListSecondary(item)
+		a.detached.AddItem(main, secondary, 0, nil)
+	}
+	title := fmt.Sprintf("Detached Actions (%d)", len(a.detachedItems))
+	if selected != 0 {
+		title = fmt.Sprintf("Detached Actions for task %d (%d)", selected, len(a.detachedItems))
+	}
+	if len(a.detachedItems) == 0 {
+		title = "Detached Actions"
+		a.detached.AddItem("(empty)", "No detached action snapshots yet", 0, nil)
+	}
+	a.detached.SetTitle(title)
+	if prevKey != "" {
+		for i, item := range a.detachedItems {
+			if detachedSnapshotStableKey(item) == prevKey {
+				a.detached.SetCurrentItem(i)
+				return
+			}
+		}
+	}
+	a.detached.SetCurrentItem(0)
+}
+
+func (a *App) focusNextPane() {
+	switch a.ui.GetFocus() {
+	case a.input:
+		a.ui.SetFocus(a.detached)
+	case a.detached:
+		a.ui.SetFocus(a.cmdlogView)
+	case a.cmdlogView:
+		a.ui.SetFocus(a.input)
+		a.cmdlogFollowTail = true
+		a.cmdlogView.ScrollToEnd()
+	default:
+		a.ui.SetFocus(a.input)
+	}
+}
+
+func (a *App) openDetachedPreview(index int) {
+	if a.pages == nil || index < 0 || index >= len(a.detachedItems) {
+		return
+	}
+	item := a.detachedItems[index]
+	if item.ActionID != 0 {
+		if updater, ok := a.ctrl.(detachedActionUpdater); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			state, rendered, err := updater.UpdateDetachedAction(ctx, item.ActionID, nil)
+			cancel()
+			if err == nil {
+				item.Status = strings.TrimSpace(string(state.Status))
+				if summary := strings.TrimSpace(rendered.Summary); summary != "" {
+					item.Summary = summary
+				}
+				if renderKey := strings.TrimSpace(rendered.RenderKey); renderKey != "" {
+					item.RenderKey = renderKey
+				}
+				item.Display = strings.TrimSpace(rendered.Display)
+				item.Output = cloneMap(rendered.Output)
+				a.detachedItems[index] = item
+				if a.detached != nil && index < a.detached.GetItemCount() {
+					a.detached.SetItemText(index, formatDetachedListMain(item), formatDetachedListSecondary(item))
+				}
+			}
+		}
+	}
+	view := tview.NewTextView().SetDynamicColors(true)
+	view.SetBorder(true).SetTitle("Detached Action Render")
+	view.SetScrollable(true)
+	view.SetWrap(true)
+	view.SetWordWrap(true)
+	view.SetText(formatDetachedPreview(item) + "\n\n[gray]Enter/Esc to close[-]")
+	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		switch ev.Key() {
+		case tcell.KeyEnter, tcell.KeyEsc:
+			a.pages.RemovePage("detached-preview")
+			a.ui.SetFocus(a.detached)
+			return nil
+		default:
+			return ev
+		}
+	})
+	modal := centeredPrimitive(view, 100, 0)
+	a.pages.AddPage("detached-preview", modal, true, true)
+	a.ui.SetFocus(view)
 }
 
 func (a *App) renderPendingApprovals(selected task.TaskID) {
@@ -421,14 +557,14 @@ func (a *App) renderPendingApprovals(selected task.TaskID) {
 		if item.TaskID == 0 {
 			label = "task ?"
 		}
-		line := fmt.Sprintf("[yellow]%s[-]  [white]%s[-]  [aqua]%s[-]", label, item.Tool, item.RequestID)
+		line := fmt.Sprintf("[yellow]%s[-]  [white]%s[-]  [aqua]%d[-]", label, item.Tool, item.ActionID)
 		if strings.TrimSpace(item.Action) != "" {
 			line += fmt.Sprintf("\n  [white]action:[-] %s", strings.TrimSpace(item.Action))
 		}
 		if strings.TrimSpace(item.Reason) != "" {
 			line += fmt.Sprintf("\n  [white]reason:[-] %s", strings.TrimSpace(item.Reason))
 		}
-		line += fmt.Sprintf("\n  [green]APPROVE %d %s [reason][-]  |  [red]REJECT %d %s [reason][-]\n", item.TaskID, item.RequestID, item.TaskID, item.RequestID)
+		line += fmt.Sprintf("\n  [green]APPROVE %d %d [reason][-]  |  [red]REJECT %d %d [reason][-]\n", item.TaskID, item.ActionID, item.TaskID, item.ActionID)
 		_, _ = fmt.Fprint(a.approvals, line)
 	}
 	if visible == 0 {
@@ -502,9 +638,9 @@ func (a *App) handleCommand(line string) {
 	case CmdKILL:
 		callErr = a.ctrl.KillTask(ctx, cmd.TaskID, cmd.Text)
 	case CmdAPPROVE:
-		callErr = a.ctrl.ApproveUserTool(ctx, cmd.TaskID, cmd.RequestID, cmd.Text)
+		callErr = a.ctrl.ApproveUserTool(ctx, cmd.TaskID, approvalActionID(cmd), cmd.Text)
 	case CmdREJECT:
-		callErr = a.ctrl.RejectUserTool(ctx, cmd.TaskID, cmd.RequestID, cmd.Text)
+		callErr = a.ctrl.RejectUserTool(ctx, cmd.TaskID, approvalActionID(cmd), cmd.Text)
 	case CmdCHECK:
 		callErr = a.ctrl.CheckTask(ctx, cmd.TaskID)
 	default:
@@ -529,11 +665,19 @@ func tuiHelpLines() []string {
 	return []string{
 		"Commands: ? | help | exit",
 		"Commands (task): SAY <tid> <msg> | PATCH <tid> <json> | STOP <tid> [reason] | KILL <tid> [reason] | CHECK <tid>",
-		"Dangerous tools: APPROVE <tid> <request_id|ALL> [reason] | REJECT <tid> <request_id|ALL> [reason]",
+		"Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
 		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
 		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled).",
-		"Keys: Tab=input/log, Ctrl+L=log, PgUp/PgDn/Up/Down scroll log, End=follow",
+		"Keys: Tab=input/detached/log, Ctrl+D=detached, Ctrl+L=log, Enter on detached=preview",
+		"Keys: PgUp/PgDn/Up/Down scroll log, End=follow",
 	}
+}
+
+func approvalActionID(cmd Command) uint64 {
+	if cmd.AllActions {
+		return 0
+	}
+	return cmd.ActionID
 }
 
 // RuntimeLogWriter returns an io.Writer suitable for stdlib log.SetOutput.
@@ -567,13 +711,110 @@ func (w *appLogWriter) Write(p []byte) (int, error) {
 }
 
 func parseTaskIDFromMain(main string) task.TaskID {
-	// format: "<id> [<status>] ..."
-	sp := strings.IndexByte(main, ' ')
-	if sp <= 0 {
+	main = stripTUIViewTags(main)
+	start := -1
+	for i, r := range main {
+		if r >= '0' && r <= '9' {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
 		return 0
 	}
-	idPart := main[:sp]
+	end := start
+	for end < len(main) && main[end] >= '0' && main[end] <= '9' {
+		end++
+	}
+	idPart := main[start:end]
 	var id uint64
 	_, _ = fmt.Sscanf(idPart, "%d", &id)
 	return task.TaskID(id)
+}
+
+func stripTUIViewTags(s string) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	inTag := false
+	for _, r := range s {
+		switch {
+		case r == '[':
+			inTag = true
+		case r == ']':
+			if inTag {
+				inTag = false
+				continue
+			}
+			b.WriteRune(r)
+		case !inTag:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func detachedSnapshotStableKey(item DetachedActionSnapshot) string {
+	if item.ActionID != 0 {
+		return fmt.Sprintf("A%d", item.ActionID)
+	}
+	if strings.TrimSpace(item.RenderKey) != "" {
+		return strings.TrimSpace(item.RenderKey)
+	}
+	return ""
+}
+
+func formatDetachedListMain(item DetachedActionSnapshot) string {
+	label := detachedSnapshotStableKey(item)
+	if label == "" {
+		label = item.Name
+	}
+	status := strings.TrimSpace(item.Status)
+	if status == "" {
+		status = "unknown"
+	}
+	return fmt.Sprintf("%s [%s]", label, status)
+}
+
+func formatDetachedListSecondary(item DetachedActionSnapshot) string {
+	parts := make([]string, 0, 3)
+	if item.TaskID != 0 {
+		parts = append(parts, fmt.Sprintf("task %d", item.TaskID))
+	}
+	if kind := strings.TrimSpace(item.Kind); kind != "" {
+		parts = append(parts, kind)
+	}
+	if summary := strings.TrimSpace(item.Summary); summary != "" {
+		parts = append(parts, summary)
+	}
+	return strings.Join(parts, " | ")
+}
+
+func formatDetachedPreview(item DetachedActionSnapshot) string {
+	rendered := formatDetachedRenderOutput(item.Display)
+	if strings.TrimSpace(rendered) == "" {
+		return "(empty render)"
+	}
+	return rendered
+}
+
+func centeredPrimitive(p tview.Primitive, width, height int) tview.Primitive {
+	if width <= 0 {
+		width = 100
+	}
+	return tview.NewFlex().
+		AddItem(nil, 0, 1, false).
+		AddItem(
+			tview.NewFlex().SetDirection(tview.FlexRow).
+				AddItem(nil, 0, 1, false).
+				AddItem(p, height, 1, true).
+				AddItem(nil, 0, 1, false),
+			width, 1, true,
+		).
+		AddItem(nil, 0, 1, false)
+}
+
+func formatDetachedRenderOutput(display string) string {
+	return strings.TrimSpace(display)
 }

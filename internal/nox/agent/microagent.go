@@ -31,6 +31,28 @@ type MicroAgent interface {
 	Run(ctx context.Context, emit func(action.Action))
 }
 
+type LLMMessage struct {
+	Role    string
+	Content string
+}
+
+type LLMRequest struct {
+	Messages []LLMMessage
+}
+
+type LLMRequester interface {
+	RequestLLM(ctx context.Context, aid AgentID, tid task.TaskID, req LLMRequest) error
+}
+
+type detachedActionUpdater interface {
+	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
+}
+
+type detachedActionController interface {
+	detachedActionUpdater
+	CloseDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
+}
+
 // Agent is the unified MicroAgent implementation.
 //
 // It runs a cheap loop by default (reacting to events, maintaining tiny local state).
@@ -56,6 +78,7 @@ type Agent struct {
 	pendingUserSay []string
 
 	overviewProvider task.OverviewProvider
+	llmRequester     LLMRequester
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
@@ -79,11 +102,15 @@ func NewAgent(id AgentID, taskID task.TaskID, overviewProvider ...task.OverviewP
 func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 	var provider task.OverviewProvider
 	var tools *tool.Registry
+	var llmRequester LLMRequester
 	for _, arg := range args {
-		switch v := arg.(type) {
-		case task.OverviewProvider:
+		if v, ok := arg.(task.OverviewProvider); ok {
 			provider = v
-		case *tool.Registry:
+		}
+		if v, ok := arg.(LLMRequester); ok {
+			llmRequester = v
+		}
+		if v, ok := arg.(*tool.Registry); ok {
 			tools = v
 		}
 	}
@@ -96,6 +123,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		blocked:          true,
 		statusBlocked:    true,
 		overviewProvider: provider,
+		llmRequester:     llmRequester,
 		local: LocalContext{
 			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
 		},
@@ -143,22 +171,69 @@ func (a *Agent) publishStatus(blocked bool) {
 	_ = a.overviewProvider.UpdateAgentStatus(a.taskID, a.local.SelfStatus, blocked)
 }
 
-func (a *Agent) buildLLMAction() action.Action {
+func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	a.refreshActionSet()
+	a.refreshDetachedActionSnapshots(ctx)
 	// Assemble the real system prompt, including LocalContext action logs and parse errors.
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
 	user := a.flushUserPrompt()
 	a.local.LLMParseErrors = nil
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]action.LLMMessage, 0, 2)
+	msgs := make([]LLMMessage, 0, 2)
 	if strings.TrimSpace(sys) != "" {
-		msgs = append(msgs, action.LLMMessage{Role: "system", Content: sys})
+		msgs = append(msgs, LLMMessage{Role: "system", Content: sys})
 	}
 	if strings.TrimSpace(user) != "" {
-		msgs = append(msgs, action.LLMMessage{Role: "user", Content: user})
+		msgs = append(msgs, LLMMessage{Role: "user", Content: user})
 	}
-	return action.NewLLMRequestAction(action.LLMPayload{Messages: msgs})
+	return LLMRequest{Messages: msgs}
+}
+
+func (a *Agent) refreshDetachedActionSnapshots(ctx context.Context) {
+	if a == nil || len(a.local.DetachedActions) == 0 {
+		return
+	}
+	updater, ok := a.overviewProvider.(detachedActionUpdater)
+	if !ok {
+		return
+	}
+
+	next := cloneDetachedActionSnapshots(a.local.DetachedActions)
+	if next == nil {
+		next = map[string]DetachedActionSnapshot{}
+	}
+	for key, snap := range a.local.DetachedActions {
+		if snap.ActionID == 0 {
+			continue
+		}
+		state, rendered, err := updater.UpdateDetachedAction(ctx, snap.ActionID, nil)
+		if err != nil {
+			continue
+		}
+		refreshed := snap
+		refreshed.Status = strings.TrimSpace(string(state.Status))
+		if summary := strings.TrimSpace(rendered.Summary); summary != "" {
+			refreshed.Summary = summary
+		} else if summary := strings.TrimSpace(state.Summary); summary != "" {
+			refreshed.Summary = summary
+		} else if summary := strings.TrimSpace(state.Error); summary != "" {
+			refreshed.Summary = summary
+		}
+		if renderKey := strings.TrimSpace(rendered.RenderKey); renderKey != "" {
+			refreshed.RenderKey = renderKey
+		}
+		refreshed.Display = strings.TrimSpace(rendered.Display)
+		refreshed.Output = cloneAnyMap(rendered.Output)
+
+		delete(next, key)
+		nextKey := detachedActionSnapshotKey(refreshed.ActionID, refreshed.RenderKey)
+		if nextKey == "" {
+			nextKey = key
+		}
+		next[nextKey] = refreshed
+	}
+	a.local.DetachedActions = next
 }
 
 func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
@@ -166,16 +241,35 @@ func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
 		return false
 	}
 	for _, act := range acts {
-		if act.Kind != action.KindTool || act.Tool == nil {
-			continue
-		}
-		exec, ok := a.tools.Get(act.Tool.Name)
-		if !ok {
-			continue
-		}
-		spec := exec.Spec()
-		if spec.Approval.Required && strings.EqualFold(spec.Approval.Target, "user") {
-			return true
+		switch act.Kind {
+		case action.KindTerminal:
+			if act.Terminal == nil {
+				continue
+			}
+			exec, ok := a.tools.Get("terminal")
+			if !ok {
+				continue
+			}
+			spec := exec.Spec()
+			input := map[string]any{}
+			if act.Terminal.PID > 0 {
+				input["pid"] = act.Terminal.PID
+			}
+			if act.Terminal.Content != "" {
+				input["content"] = act.Terminal.Content
+			}
+			if act.Terminal.TerminalType != "" {
+				input["terminal_type"] = act.Terminal.TerminalType
+			}
+			if aware, ok := exec.(tool.ApprovalAware); ok {
+				if approval := aware.ApprovalFor("terminal", input, nil); approval.Required && strings.EqualFold(approval.Target, "user") {
+					return true
+				}
+				continue
+			}
+			if spec.Approval.Required && strings.EqualFold(spec.Approval.Target, "user") {
+				return true
+			}
 		}
 	}
 	return false
@@ -183,7 +277,7 @@ func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
 
 func cloneLocalContext(in LocalContext) LocalContext {
 	out := in
-	out.ActionDeltas = append([]string(nil), in.ActionDeltas...)
+	out.DetachedActions = cloneDetachedActionSnapshots(in.DetachedActions)
 	out.ActionResults = append([]string(nil), in.ActionResults...)
 	out.ActionErrors = append([]string(nil), in.ActionErrors...)
 	if len(in.ReasoningMem.Entries) > 0 {
@@ -200,31 +294,95 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	return out
 }
 
-func formatActionResultSummary(p event.ActionResultPayload) string {
-	name := strings.TrimSpace(p.Name)
-	summary := strings.TrimSpace(p.Summary)
-	if summary != "" {
-		return summary
+func detachedActionSnapshotKey(actionID uint64, renderKey string) string {
+	if key := strings.TrimSpace(renderKey); key != "" {
+		return key
 	}
-	if name != "" {
-		return fmt.Sprintf("%s succeeded", name)
+	if actionID == 0 {
+		return ""
 	}
-	return "action succeeded"
+	return fmt.Sprintf("%d", actionID)
 }
 
-func formatActionFailedSummary(p event.ActionFailedPayload) string {
+func detachedActionSnapshotFromProgress(p event.ActionProgressPayload) (string, DetachedActionSnapshot, bool) {
+	key := detachedActionSnapshotKey(p.ActionID, p.RenderKey)
+	if key == "" {
+		return "", DetachedActionSnapshot{}, false
+	}
+	return key, DetachedActionSnapshot{
+		ActionID:  p.ActionID,
+		Kind:      strings.TrimSpace(p.Kind),
+		Name:      strings.TrimSpace(p.Name),
+		Status:    strings.TrimSpace(p.Status),
+		Summary:   strings.TrimSpace(p.Summary),
+		RenderKey: strings.TrimSpace(p.RenderKey),
+		Display:   strings.TrimSpace(p.Display),
+		Output:    cloneAnyMap(p.Output),
+	}, true
+}
+
+func formatActionProgressSummary(p event.ActionProgressPayload) string {
+	summary := strings.TrimSpace(p.Summary)
+	name := strings.TrimSpace(p.Name)
+	switch {
+	case summary != "":
+		return summary
+	case name != "":
+		return name
+	default:
+		return "action progress"
+	}
+}
+
+func formatActionTimeoutSummary(p event.ActionTimeoutPayload) string {
 	name := strings.TrimSpace(p.Name)
 	reason := strings.TrimSpace(p.Reason)
 	if name == "" {
 		if reason == "" {
-			return "action failed"
+			return "action timed out"
 		}
-		return "action failed: " + reason
+		return "action timed out: " + reason
 	}
 	if reason == "" {
-		return fmt.Sprintf("%s failed", name)
+		return fmt.Sprintf("%s timed out", name)
 	}
-	return fmt.Sprintf("%s failed: %s", name, reason)
+	return fmt.Sprintf("%s timed out: %s", name, reason)
+}
+
+func isDetachedActionKind(kind string) bool {
+	switch action.ActionKind(strings.TrimSpace(kind)) {
+	case action.KindFilesystem, action.KindTerminal:
+		return true
+	default:
+		return false
+	}
+}
+
+func closeDetachedActions(ctx context.Context, provider task.OverviewProvider, snapshots map[string]DetachedActionSnapshot, removable map[string]struct{}) map[string]DetachedActionSnapshot {
+	if len(snapshots) == 0 || len(removable) == 0 {
+		return snapshots
+	}
+	controller, _ := provider.(detachedActionController)
+	next := make(map[string]DetachedActionSnapshot, len(snapshots))
+	for key, snap := range snapshots {
+		ref := ""
+		if snap.ActionID != 0 {
+			ref = fmt.Sprintf("A%d", snap.ActionID)
+		}
+		if ref != "" {
+			if _, drop := removable[ref]; drop {
+				if controller != nil {
+					_ = controller.CloseDetachedAction(ctx, snap.ActionID, nil)
+				}
+				continue
+			}
+		}
+		next[key] = snap
+	}
+	if len(next) == 0 {
+		return nil
+	}
+	return next
 }
 
 func (a *Agent) refreshActionSet() {
@@ -400,7 +558,11 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			}
 			a.pendingPreempt = false
 			setLLMInFlight(true)
-			emit(a.buildLLMAction())
+			if a.llmRequester == nil {
+				setLLMInFlight(false)
+				continue
+			}
+			_ = a.llmRequester.RequestLLM(ctx, a.id, a.taskID, a.buildLLMRequest(ctx))
 			continue
 
 		case e := <-a.mb:
@@ -426,29 +588,33 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 
 			case event.TypeUserApprovalGranted, event.TypeUserApprovalRejected, event.TypePermissionGranted, event.TypePermissionRejected:
 				setApprovalBlocked(false)
-				preempt = true
 
-			case event.TypeActionLogDelta:
-				var p event.ActionLogDeltaPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil && p.Delta != "" {
-					a.local.ActionDeltas = llmreply.AppendNumberedLog(a.local.ActionDeltas, llmreply.LocalLogKindToolDelta, p.Delta)
-					preempt = true
-				}
-
-			case event.TypeActionResult:
-				var p event.ActionResultPayload
+			case event.TypeActionProgress:
+				var p event.ActionProgressPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if summary := strings.TrimSpace(formatActionResultSummary(p)); summary != "" {
-						a.local.ActionResults = llmreply.AppendNumberedLog(a.local.ActionResults, llmreply.LocalLogKindToolResult, summary)
-						preempt = true
+					if key, snap, ok := detachedActionSnapshotFromProgress(p); ok {
+						if a.local.DetachedActions == nil {
+							a.local.DetachedActions = map[string]DetachedActionSnapshot{}
+						}
+						a.local.DetachedActions[key] = snap
+					}
+					if summary := strings.TrimSpace(formatActionProgressSummary(p)); summary != "" {
+						switch strings.TrimSpace(p.Status) {
+						case string(tool.StatusErrored), string(tool.StatusTimedOut), string(tool.StatusCancelled):
+							a.local.ActionErrors = llmreply.UpsertActionLog(a.local.ActionErrors, llmreply.ActionLogKindError, p.ActionID, summary)
+						case string(tool.StatusCompleted):
+							if !isDetachedActionKind(p.Kind) {
+								a.local.ActionResults = llmreply.UpsertActionLog(a.local.ActionResults, llmreply.ActionLogKindResult, p.ActionID, summary)
+							}
+						}
 					}
 				}
 
-			case event.TypeActionFailed:
-				var p event.ActionFailedPayload
+			case event.TypeActionTimeout:
+				var p event.ActionTimeoutPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if summary := strings.TrimSpace(formatActionFailedSummary(p)); summary != "" {
-						a.local.ActionErrors = llmreply.AppendNumberedLog(a.local.ActionErrors, llmreply.LocalLogKindToolError, summary)
+					if summary := strings.TrimSpace(formatActionTimeoutSummary(p)); summary != "" {
+						a.local.ActionErrors = llmreply.UpsertActionLog(a.local.ActionErrors, llmreply.ActionLogKindError, p.ActionID, summary)
 						preempt = true
 					}
 				}
@@ -464,14 +630,14 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				a.local.SelfStatus = reply.Status
 				a.local.ReasoningMem.AppendLLMReply(reply, a.lastLLMRequestUnix)
 				scheduleWake(reply.NextWake)
-				if len(reply.DropIDs) > 0 {
-					removable := make(map[string]struct{}, len(reply.DropIDs))
-					for _, id := range reply.DropIDs {
+				if len(reply.CloseIDs) > 0 {
+					removable := make(map[string]struct{}, len(reply.CloseIDs))
+					for _, id := range reply.CloseIDs {
 						removable[id] = struct{}{}
 					}
-					a.local.ActionDeltas = llmreply.PruneNumberedLogs(a.local.ActionDeltas, removable)
-					a.local.ActionResults = llmreply.PruneNumberedLogs(a.local.ActionResults, removable)
-					a.local.ActionErrors = llmreply.PruneNumberedLogs(a.local.ActionErrors, removable)
+					a.local.ActionResults = llmreply.PruneActionLogs(a.local.ActionResults, removable)
+					a.local.ActionErrors = llmreply.PruneActionLogs(a.local.ActionErrors, removable)
+					a.local.DetachedActions = closeDetachedActions(ctx, a.overviewProvider, a.local.DetachedActions, removable)
 				}
 				a.local.LLMParseErrors = reply.ParseErrors
 				if len(reply.ParseErrors) > 0 {

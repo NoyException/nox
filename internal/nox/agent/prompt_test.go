@@ -4,7 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	tool2 "github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
@@ -16,9 +17,19 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 3, Status: task.StatusPending, Summary: "grandchild", Parent: ptrTaskID(2)})
 
 	lc := LocalContext{
-		SelfStatus:    llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
-		ActionDeltas:  []string{"d1 recent delta"},
-		ActionResults: []string{"r1 filesystem.list . -> 3 entries: cmd/, go.mod, internal/", "r2 echo"},
+		SelfStatus: llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
+		DetachedActions: map[string]DetachedActionSnapshot{
+			"file:go.mod": {
+				ActionID:  1,
+				Kind:      string(action.KindFilesystem),
+				Name:      "filesystem",
+				Status:    "completed",
+				RenderKey: "file:go.mod",
+				Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
+				Display:   "path: go.mod\ncontent:\n```\n1|module github.com/nox\n```",
+			},
+		},
+		ActionResults: []string{"A1: filesystem.list . -> 3 entries: cmd/, go.mod, internal/"},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{{
 				Kind:     llmreply.ReasoningMemEntryKindUser,
@@ -28,9 +39,8 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 		},
 	}
 
-	tReg := tool2.NewRegistry()
-	_ = tReg.Register(tool2.Echo{})
-	_ = tReg.Register(tool2.Filesystem{})
+	tReg := tool.NewRegistry()
+	_ = tReg.Register(tool.Filesystem{})
 	as := NewActionSetDefault(tReg)
 
 	s := BuildSystemPrompt(&task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Summary: "waiting"}}}, 2, lc, as, tReg)
@@ -58,21 +68,27 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	if !strings.Contains(s, "### Self Status") || !strings.Contains(s, "### Action Results") || !strings.Contains(s, "### Child Status") {
 		t.Fatalf("system prompt should render LocalContext as markdown sections")
 	}
+	if !strings.Contains(s, "### Detached Action Snapshots") || !strings.Contains(s, "A1: status=`completed`") {
+		t.Fatalf("system prompt should render detached action snapshots")
+	}
+	if !strings.Contains(s, "path: go.mod") {
+		t.Fatalf("system prompt should render detached action display")
+	}
 	if !strings.Contains(s, "<status>") || !strings.Contains(s, "reasoning:") || strings.Contains(s, "<status_summary>") {
 		t.Fatalf("system prompt should document the new status protocol")
 	}
-	if !strings.Contains(s, "`r1` filesystem.list . -> 3 entries") {
-		t.Fatalf("system prompt should render numbered logs")
+	if !strings.Contains(s, "A1: filesystem.list . -> 3 entries") {
+		t.Fatalf("system prompt should render action logs with action ids")
 	}
 	actions := RenderAvailableActions(as, tReg)
-	if !strings.Contains(actions, `"name":"filesystem"`) || !strings.Contains(actions, `"method":"list"`) || !strings.Contains(actions, `"path":"."`) || strings.Contains(actions, `"request":`) {
-		t.Fatalf("available actions should include flattened filesystem tool JSON example")
+	if !strings.Contains(actions, "```filesystem") || !strings.Contains(actions, `"method":"list"`) || !strings.Contains(actions, `"path":"."`) {
+		t.Fatalf("available actions should include filesystem action examples")
 	}
 	if !strings.Contains(s, "finish") {
 		t.Fatalf("system prompt should include finish action")
 	}
-	if !strings.Contains(s, "```tool") {
-		t.Fatalf("system prompt should include tool JSON protocol code blocks")
+	if !strings.Contains(s, "```filesystem") {
+		t.Fatalf("system prompt should include filesystem JSON protocol code blocks")
 	}
 	if !strings.Contains(s, "```finish") {
 		t.Fatalf("system prompt should include finish JSON protocol code blocks")
@@ -114,9 +130,17 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 3, Status: task.StatusRunning, Summary: "queued", Parent: ptrTaskID(1)})
 	_ = g.Add(&task.Task{ID: 9, Status: task.StatusPending, Summary: "running child", Parent: ptrTaskID(1)})
 	lc := LocalContext{
-		SelfStatus:    llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
-		ActionDeltas:  []string{"d1 delta one", ""},
-		ActionResults: []string{"r1 result line"},
+		SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
+		DetachedActions: map[string]DetachedActionSnapshot{
+			"file:go.mod": {
+				ActionID: 1,
+				Kind:     string(action.KindFilesystem),
+				Status:   "completed",
+				Summary:  "filesystem.read_range \"go.mod\" lines 1-2",
+				Display:  "path: go.mod\ncontent:\n```\n1|module github.com/nox\n2|go 1.25\n```",
+			},
+		},
+		ActionResults: []string{"A1: result line"},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{{
 				Kind:     llmreply.ReasoningMemEntryKindAgent,
@@ -135,10 +159,13 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"### Child Status",
 		"- task 3: state=`working`; summary=queued",
 		"- task 9: state=`pending`; summary=running child",
-		"### Action Deltas",
-		"- `d1` delta one",
+		"### Detached Action Snapshots",
+		"A1: status=`completed`",
+		"path: go.mod",
+		"1|module github.com/nox",
+		"```",
 		"### Action Results",
-		"- `r1` result line",
+		"- A1: result line",
 		"### Reasoning Memories",
 		"03:00:00.001 You: waiting for parent reply",
 		"### Parse Errors of Your Last Output",
@@ -154,23 +181,19 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 }
 
 func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.T) {
-	tReg := tool2.NewRegistry()
-	_ = tReg.Register(tool2.Terminal{Manager: nil})
-	_ = tReg.Register(tool2.TerminalInput{Manager: nil})
+	tReg := tool.NewRegistry()
+	_ = tReg.Register(tool.Terminal{Manager: nil})
 	as := NewActionSetDefault(tReg)
 
 	actions := RenderAvailableActions(as, tReg)
-	if !strings.Contains(actions, `"name":"terminal"`) || !strings.Contains(actions, `"shell":"powershell.exe"`) {
-		t.Fatalf("terminal example should use direct input fields, got:\n%s", actions)
+	if !strings.Contains(actions, "```terminal") || !strings.Contains(actions, `"terminal_type":"powershell.exe"`) || !strings.Contains(actions, `"content":"dir"`) {
+		t.Fatalf("terminal example should use terminal action fields, got:\n%s", actions)
 	}
-	if strings.Contains(actions, `"name":"terminal","input":{"method":`) || strings.Contains(actions, `"method":"create"`) {
-		t.Fatalf("terminal example should not include input.method, got:\n%s", actions)
+	if !strings.Contains(actions, `"pid":1234`) || !strings.Contains(actions, `"content":"dir"`) {
+		t.Fatalf("terminal existing-pid example should use pid + content, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, `"name":"terminal_input"`) || !strings.Contains(actions, `"pid":1234`) || !strings.Contains(actions, `"text":"dir"`) || !strings.Contains(actions, `"append_newline":true`) {
-		t.Fatalf("terminal_input example should use direct input fields, got:\n%s", actions)
-	}
-	if strings.Contains(actions, `"method":"send"`) {
-		t.Fatalf("terminal_input example should not include input.method, got:\n%s", actions)
+	if !strings.Contains(actions, "at least 2s") || !strings.Contains(actions, "at least 4s") {
+		t.Fatalf("terminal docs should include next_wake guidance, got:\n%s", actions)
 	}
 }
 

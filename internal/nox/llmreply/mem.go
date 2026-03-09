@@ -1,5 +1,7 @@
 package llmreply
 
+import "strings"
+
 type ReasoningMemEntryKind string
 
 const (
@@ -42,6 +44,12 @@ func (m *ReasoningMem) AppendUserSay(say string, timestamp int64) {
 }
 
 func (m *ReasoningMem) AppendLLMReply(reply *LLMReply, timestamp int64) {
+	if reply == nil {
+		return
+	}
+	if reply.Status.State == StateWorking && strings.TrimSpace(reply.Status.Reasoning) == "" {
+		return
+	}
 	m.appendEntry(ReasoningMemEntry{
 		Kind:     ReasoningMemEntryKindAgent,
 		UnixTime: timestamp,

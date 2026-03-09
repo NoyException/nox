@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/bootstrap"
-	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -64,7 +63,7 @@ func main() {
 
 	if *replayPath != "" {
 		// Replay phase: write to DevNull.
-		rt, err := runtime.NewWithConfig(runtime.Config{
+		rt, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
 			LogPath:         os.DevNull,
 			ProjectRoot:     projectRoot,
 			LLMProvider:     strings.TrimSpace(*llmProvider),
@@ -111,7 +110,7 @@ func main() {
 		}
 
 		// Continue phase: new runtime writes to continue-log, then rehydrate state by replaying the same events.
-		rt2, err := runtime.NewWithConfig(runtime.Config{
+		rt2, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
 			LogPath:         *continueLog,
 			ProjectRoot:     projectRoot,
 			LLMProvider:     strings.TrimSpace(*llmProvider),
@@ -138,7 +137,7 @@ func main() {
 		return
 	}
 
-	rt, err := runtime.NewWithConfig(runtime.Config{
+	rt, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
 		LogPath:         *logPath,
 		ProjectRoot:     projectRoot,
 		LLMProvider:     strings.TrimSpace(*llmProvider),

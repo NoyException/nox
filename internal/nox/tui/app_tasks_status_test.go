@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
@@ -17,13 +19,25 @@ func (noopController) SayTask(_ context.Context, _ task.TaskID, _ string) error 
 func (noopController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error { return nil }
 func (noopController) StopTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
 func (noopController) KillTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
-func (noopController) ApproveUserTool(_ context.Context, _ task.TaskID, _ string, _ string) error {
+func (noopController) ApproveUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
 	return nil
 }
-func (noopController) RejectUserTool(_ context.Context, _ task.TaskID, _ string, _ string) error {
+func (noopController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
 	return nil
 }
 func (noopController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
+
+type updatingController struct {
+	noopController
+	calls    int
+	state    tool.State
+	rendered action.Rendered
+}
+
+func (c *updatingController) UpdateDetachedAction(_ context.Context, _ uint64, _ map[string]any) (tool.State, action.Rendered, error) {
+	c.calls++
+	return c.state, c.rendered, nil
+}
 
 func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 	proj := NewProjection(10, 10)
@@ -32,15 +46,16 @@ func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 
 	app.refreshLeft()
 
-	main, secondary := app.tasks.GetItemText(0)
+	cell := app.tasks.GetCell(0, 0)
+	if cell == nil {
+		t.Fatal("expected task cell")
+	}
+	main := cell.Text
 	if main == "" {
 		t.Fatal("expected task main text")
 	}
-	if !strings.Contains(main, "1 [red](aborted)[-] root") {
+	if !strings.Contains(main, "1 (aborted) root") {
 		t.Fatalf("main text = %q, want inline status", main)
-	}
-	if secondary != "" {
-		t.Fatalf("secondary text = %q, want empty secondary text", secondary)
 	}
 }
 
@@ -55,6 +70,12 @@ func TestApp_HandleCommand_CheckLogsQueuedMessage(t *testing.T) {
 	last := entries[len(entries)-1]
 	if !strings.Contains(last.Text, "CHECK requested for task 1") {
 		t.Fatalf("last log = %q, want CHECK confirmation", last.Text)
+	}
+}
+
+func TestParseTaskIDFromMain_ExtractsNestedTaskID(t *testing.T) {
+	if got := parseTaskIDFromMain("鈹斺攢鈹€ 42 [yellow](working)[-] child"); got != 42 {
+		t.Fatalf("got %d want 42", got)
 	}
 }
 
@@ -132,15 +153,16 @@ func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 		Status: llmreply.Status{State: llmreply.StateWorking, Summary: "actively progressing"},
 	})})
-	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionRequested, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionRequestedPayload{
-		Kind:  string(action.KindTool),
-		Name:  "filesystem",
-		Input: map[string]any{"method": "list", "path": "."},
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionStart, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionStartPayload{
+		Kind: string(action.KindFilesystem),
+		Name: "filesystem",
 	})})
-	proj.Apply(event.Event{Seq: 3, Type: event.TypeActionResult, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionResultPayload{
-		Kind:    string(action.KindTool),
-		Name:    "filesystem",
-		Summary: "listed files",
+	proj.Apply(event.Event{Seq: 3, Type: event.TypeActionProgress, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:      string(action.KindFilesystem),
+		Name:      "filesystem",
+		Status:    "completed",
+		Summary:   "listed files",
+		RenderKey: "dir:.",
 	})})
 
 	lines := proj.SnapshotTasksTreeLines()
@@ -149,6 +171,120 @@ func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 	}
 	if lines[0] != "1 [yellow](working)[-] root" {
 		t.Fatalf("line=%q want working display to survive non-status actions", lines[0])
+	}
+}
+
+func TestProjection_ActionProgressTracksDetachedSnapshotByRenderKey(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(1)
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:      string(action.KindFilesystem),
+		Name:      "filesystem",
+		ActionID:  1,
+		Status:    "completed",
+		RenderKey: "file:go.mod",
+		Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
+		Output: map[string]any{
+			"method": "read_range",
+			"path":   "go.mod",
+			"lines": []map[string]any{
+				{"line": 1, "text": "module github.com/nox"},
+			},
+		},
+	})})
+
+	items := proj.SnapshotDetachedActions()
+	if len(items) != 1 {
+		t.Fatalf("len(items)=%d want 1", len(items))
+	}
+	if items[0].RenderKey != "file:go.mod" || items[0].ActionID != 1 || items[0].Status != "completed" {
+		t.Fatalf("unexpected detached action snapshot: %+v", items[0])
+	}
+
+	line := FormatEventOneLine(event.Event{TS: time.Unix(10, 0), Type: event.TypeActionProgress, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Name:      "filesystem",
+		Status:    "completed",
+		RenderKey: "file:go.mod",
+		Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
+	})})
+	if !strings.Contains(line, "action_progress") || !strings.Contains(line, "key=file:go.mod") {
+		t.Fatalf("formatted line = %q", line)
+	}
+}
+
+func TestApp_RenderDetachedActionsShowsSnapshotsForSelectedTask(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(noopController{}, proj)
+	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+	_ = proj.graph.Add(&task.Task{ID: 2, Summary: "other", Status: task.StatusRunning})
+
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: uint64Ptr(1), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:      string(action.KindFilesystem),
+		Name:      "filesystem",
+		ActionID:  1,
+		Status:    "completed",
+		RenderKey: "file:go.mod",
+		Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
+	})})
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionProgress, TaskID: uint64Ptr(2), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:      string(action.KindTerminal),
+		Name:      "terminal",
+		ActionID:  2,
+		Status:    "running",
+		RenderKey: "terminal:123",
+		Summary:   "terminal pid=123 running",
+	})})
+	proj.SelectTask(1)
+
+	app.refreshRight()
+	if got := app.detached.GetItemCount(); got != 1 {
+		t.Fatalf("detached item count = %d want 1", got)
+	}
+	main, secondary := app.detached.GetItemText(0)
+	if !strings.Contains(main, "A1 [completed]") || !strings.Contains(secondary, "filesystem") {
+		t.Fatalf("unexpected detached row: %q / %q", main, secondary)
+	}
+	if title := app.detached.GetTitle(); !strings.Contains(title, "task 1") {
+		t.Fatalf("detached title = %q", title)
+	}
+}
+
+func TestApp_OpenDetachedPreview_RefreshesDetachedActionBeforeRender(t *testing.T) {
+	proj := NewProjection(10, 10)
+	ctrl := &updatingController{
+		state: tool.State{
+			ActionID:  1,
+			Name:      "terminal",
+			RenderKey: "terminal:123",
+			Status:    tool.StatusRunning,
+			Summary:   "terminal pid=123 last output: ready",
+		},
+		rendered: action.Rendered{
+			ActionID:  1,
+			RenderKey: "terminal:123",
+			Summary:   "terminal pid=123 last output: ready",
+			Display:   "terminal_type: powershell.exe\npid: 123\ncontent:\n```\n$ echo ready\nready\n```",
+		},
+	}
+	app := NewApp(ctrl, proj)
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: uint64Ptr(1), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:      string(action.KindTerminal),
+		Name:      "terminal",
+		ActionID:  1,
+		Status:    "running",
+		RenderKey: "terminal:123",
+		Summary:   "terminal pid=123 running",
+		Display:   "terminal_type: powershell.exe\npid: 123\ncontent:\n```\n(no output yet)\n```",
+	})})
+
+	app.refreshRight()
+	app.openDetachedPreview(0)
+
+	if ctrl.calls != 1 {
+		t.Fatalf("UpdateDetachedAction calls = %d want 1", ctrl.calls)
+	}
+	if got := app.detachedItems[0].Display; !strings.Contains(got, "$ echo ready") || !strings.Contains(got, "\nready\n") {
+		t.Fatalf("preview display = %q", got)
 	}
 }
 
@@ -182,12 +318,12 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 		Type:   event.TypeUserApprovalRequested,
 		TaskID: &tid,
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
-			RequestID: "req-7",
-			Tool:      "terminal_input",
-			Reason:    "dangerous command",
+			ActionID: 7,
+			Tool:     "terminal",
+			Reason:   "dangerous command",
 			Input: map[string]any{
-				"pid":  float64(1001),
-				"text": "dir",
+				"pid":     float64(1001),
+				"content": "dir",
 			},
 		}),
 	})
@@ -196,10 +332,10 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 	if len(items) != 1 {
 		t.Fatalf("len(items)=%d want 1", len(items))
 	}
-	if items[0].TaskID != 7 || items[0].RequestID != "req-7" || items[0].Tool != "terminal_input" {
+	if items[0].TaskID != 7 || items[0].ActionID != 7 || items[0].Tool != "terminal" {
 		t.Fatalf("unexpected pending approval: %+v", items[0])
 	}
-	if items[0].Action != `send to pid=1001: "dir"` {
+	if items[0].Action != `execute in pid=1001: "dir"` {
 		t.Fatalf("action summary = %q", items[0].Action)
 	}
 
@@ -208,8 +344,8 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 		Type:   event.TypeUserApprovalGranted,
 		TaskID: &tid,
 		Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{
-			RequestID: "req-7",
-			Tool:      "terminal_input",
+			ActionID: 7,
+			Tool:     "terminal",
 		}),
 	})
 	if got := proj.SnapshotPendingApprovals(); len(got) != 0 {
@@ -221,9 +357,9 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 		Type:   event.TypeUserApprovalRequested,
 		TaskID: &tid,
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
-			RequestID: "req-8",
-			Tool:      "terminal_input",
-			Reason:    "dangerous command again",
+			ActionID: 8,
+			Tool:     "terminal",
+			Reason:   "dangerous command again",
 		}),
 	})
 	proj.Apply(event.Event{
@@ -231,8 +367,8 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 		Type:   event.TypeUserApprovalRejected,
 		TaskID: &tid,
 		Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{
-			RequestID: "req-8",
-			Tool:      "terminal_input",
+			ActionID: 8,
+			Tool:     "terminal",
 		}),
 	})
 	if got := proj.SnapshotPendingApprovals(); len(got) != 0 {
@@ -240,7 +376,7 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 	}
 }
 
-func TestApp_RenderPendingApprovalsShowsRequestIDAndClearsWhenResolved(t *testing.T) {
+func TestApp_RenderPendingApprovalsShowsActionIDAndClearsWhenResolved(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(noopController{}, proj)
 	proj.Apply(event.Event{
@@ -248,25 +384,25 @@ func TestApp_RenderPendingApprovalsShowsRequestIDAndClearsWhenResolved(t *testin
 		Type:   event.TypeUserApprovalRequested,
 		TaskID: uint64Ptr(3),
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
-			RequestID: "req-3",
-			Tool:      "terminal_input",
-			Reason:    "send risky input",
+			ActionID: 3,
+			Tool:     "terminal",
+			Reason:   "send risky input",
 			Input: map[string]any{
-				"pid":  float64(4321),
-				"text": "Remove-Item -Recurse temp",
+				"pid":     float64(4321),
+				"content": "Remove-Item -Recurse temp",
 			},
 		}),
 	})
 
 	app.refreshRight()
 	text := app.approvals.GetText(true)
-	if !strings.Contains(text, "req-3") {
-		t.Fatalf("approval text = %q, want request id", text)
+	if !strings.Contains(text, "3") {
+		t.Fatalf("approval text = %q, want action id", text)
 	}
-	if !strings.Contains(text, "APPROVE 3 req-3") || !strings.Contains(text, "REJECT 3 req-3") {
+	if !strings.Contains(text, "APPROVE 3 3") || !strings.Contains(text, "REJECT 3 3") {
 		t.Fatalf("approval text = %q, want approve/reject commands", text)
 	}
-	if !strings.Contains(text, `action: send to pid=4321: "Remove-Item -Recurse temp"`) {
+	if !strings.Contains(text, `action: execute in pid=4321: "Remove-Item -Recurse temp"`) {
 		t.Fatalf("approval text = %q, want dangerous action summary", text)
 	}
 	if got := app.approvals.GetTitle(); !strings.Contains(got, "1") {
@@ -281,8 +417,8 @@ func TestApp_RenderPendingApprovalsShowsRequestIDAndClearsWhenResolved(t *testin
 		Type:   event.TypeUserApprovalRejected,
 		TaskID: uint64Ptr(3),
 		Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{
-			RequestID: "req-3",
-			Tool:      "terminal_input",
+			ActionID: 3,
+			Tool:     "terminal",
 		}),
 	})
 	app.refreshRight()
@@ -307,10 +443,10 @@ func TestApp_RenderPendingApprovalsAdjustsTemporaryPanelHeight(t *testing.T) {
 		Type:   event.TypeUserApprovalRequested,
 		TaskID: uint64Ptr(9),
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
-			RequestID: "req-9",
-			Tool:      "filesystem",
-			Reason:    "needs approval",
-			Input:     map[string]any{"method": "delete", "path": "tmp"},
+			ActionID: 9,
+			Tool:     "filesystem",
+			Reason:   "needs approval",
+			Input:    map[string]any{"method": "delete", "path": "tmp"},
 		}),
 	})
 	app.refreshRight()
@@ -323,8 +459,8 @@ func TestApp_RenderPendingApprovalsAdjustsTemporaryPanelHeight(t *testing.T) {
 		Type:   event.TypeUserApprovalGranted,
 		TaskID: uint64Ptr(9),
 		Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{
-			RequestID: "req-9",
-			Tool:      "filesystem",
+			ActionID: 9,
+			Tool:     "filesystem",
 		}),
 	})
 	app.refreshRight()

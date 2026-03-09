@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -14,13 +14,13 @@ import (
 )
 
 func TestNewWithConfig_RegistersFilesystemTool(t *testing.T) {
-	rt, err := NewWithConfig(Config{})
+	rt, err := newRuntimeWithConfigForTest(Config{})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
 	defer func() { _ = rt.Close() }()
 
-	spec, ok := rt.tools.GetSpec("filesystem")
+	spec, ok := rt.ToolSpec("filesystem")
 	if !ok {
 		t.Fatal("expected filesystem tool to be registered")
 	}
@@ -43,7 +43,7 @@ func TestNewWithConfig_DefaultsProjectRootToWorkingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Abs: %v", err)
 	}
-	rt, err := NewWithConfig(Config{})
+	rt, err := newRuntimeWithConfigForTest(Config{})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestNewWithConfig_DefaultsProjectRootToWorkingDirectory(t *testing.T) {
 
 func TestCreateTask_DefaultScopeUsesProjectRootReadonly(t *testing.T) {
 	dir := t.TempDir()
-	rt, err := NewWithConfig(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestCreateTask_DefaultScopeUsesProjectRootReadonly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	tsk, ok := rt.store.Graph.Get(tid)
+	tsk, ok := rt.TaskByID(tid)
 	if !ok {
 		t.Fatal("expected task in graph")
 	}
@@ -79,7 +79,7 @@ func TestCreateTask_DefaultScopeUsesProjectRootReadonly(t *testing.T) {
 
 func TestHandleAction_FilesystemListUsesConfiguredProjectRoot(t *testing.T) {
 	dir := t.TempDir()
-	rt, err := NewWithConfig(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -93,23 +93,23 @@ func TestHandleAction_FilesystemListUsesConfiguredProjectRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewFilesystemAction(action.FilesystemPayload{Method: "list", Path: "."})); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 }
 
 func TestNewWithConfig_MockReplyUsesFilesystemList(t *testing.T) {
-	rt, err := NewWithConfig(Config{})
+	rt, err := newRuntimeWithConfigForTest(Config{})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
 	defer func() { _ = rt.Close() }()
 
-	client, ok := rt.llms.Get(rt.llmDefaultProv)
+	client, ok := rt.LLMClient(rt.DefaultLLMProvider())
 	if !ok {
-		t.Fatalf("expected default llm provider %q", rt.llmDefaultProv)
+		t.Fatalf("expected default llm provider %q", rt.DefaultLLMProvider())
 	}
-	_, err = client.Complete(context.Background(), llm.Request{ID: "test", Model: rt.llmDefaultModel})
+	_, err = client.Complete(context.Background(), llm.Request{ID: "test", Model: rt.DefaultLLMModel()})
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestNewWithConfig_MockReplyUsesFilesystemList(t *testing.T) {
 
 func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	dir := t.TempDir()
-	rt, err := NewWithConfig(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -131,10 +131,10 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewFilesystemAction(action.FilesystemPayload{Method: "list", Path: "."})); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
-	tsk, ok := rt.store.Graph.Get(tid)
+	tsk, ok := rt.TaskByID(tid)
 	if !ok {
 		t.Fatal("expected task in graph")
 	}
@@ -146,7 +146,7 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
-	rt, err := NewWithConfig(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.handleAction(context.Background(), aid, tid, action.Action{Kind: action.KindTool, Tool: &action.ToolPayload{Name: "filesystem", Input: map[string]any{"method": "list", "path": "."}}}); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewFilesystemAction(action.FilesystemPayload{Method: "list", Path: "."})); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -171,10 +171,10 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	var hasSummary, hasEnd bool
 	for _, e := range evts {
 		switch e.Type {
-		case event.TypeActionResult:
-			var p event.ActionResultPayload
+		case event.TypeActionProgress:
+			var p event.ActionProgressPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
-				t.Fatalf("unmarshal action_result: %v", err)
+				t.Fatalf("unmarshal action_progress: %v", err)
 			}
 			if strings.Contains(p.Summary, `filesystem.list "."`) {
 				hasSummary = true
@@ -184,7 +184,7 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 		}
 	}
 	if !hasSummary {
-		t.Fatal("expected action_result event with filesystem summary")
+		t.Fatal("expected action_progress event with filesystem summary")
 	}
 	if !hasEnd {
 		t.Fatal("expected action_end event")

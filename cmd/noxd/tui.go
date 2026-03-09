@@ -117,7 +117,7 @@ func runTUI(args []string) int {
 	var rt *runtime.Runtime
 	if *connect {
 		var err error
-		rt, err = runtime.NewWithConfig(runtime.Config{
+		rt, err = bootstrap.NewRuntime(bootstrap.RuntimeConfig{
 			LogPath:         *logPath,
 			ProjectRoot:     projectRoot,
 			LLMProvider:     strings.TrimSpace(*llmProvider),

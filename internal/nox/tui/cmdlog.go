@@ -213,15 +213,29 @@ func EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			reason = "patch rejected"
 		}
 		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
-	case event.TypeActionFailed:
-		var p event.ActionFailedPayload
+	case event.TypeActionProgress:
+		var p event.ActionProgressPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		reason := strings.TrimSpace(p.Reason)
+		if p.Status != "errored" && p.Status != "timed_out" && p.Status != "cancelled" {
+			return nil
+		}
+		reason := strings.TrimSpace(p.Summary)
 		if reason == "" {
-			reason = "action failed"
+			reason = "action " + strings.TrimSpace(p.Status)
 		}
 		name := strings.TrimSpace(p.Name)
 		if name != "" {
+			reason = name + ": " + reason
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+	case event.TypeActionTimeout:
+		var p event.ActionTimeoutPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		reason := strings.TrimSpace(p.Reason)
+		if reason == "" {
+			reason = "action timed out"
+		}
+		if name := strings.TrimSpace(p.Name); name != "" {
 			reason = name + ": " + reason
 		}
 		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}

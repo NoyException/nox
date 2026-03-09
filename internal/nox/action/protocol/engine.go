@@ -1,0 +1,22 @@
+package protocol
+
+import (
+	"context"
+
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/task"
+)
+
+type Engine interface {
+	Dispatch(ctx context.Context, aid agent.AgentID, tid task.TaskID, act action.Action, resume *action.ActionRequest) error
+	Cancel(ctx context.Context, actionID uint64, input map[string]any) error
+	Close(ctx context.Context, actionID uint64, input map[string]any) error
+	Update(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
+	Status(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
+	Render(ctx context.Context, actionID uint64) (action.Rendered, error)
+	Registry() *action.Registry
+	ReplaceRegistry(registry *action.Registry)
+	DetachedActions() *DetachedActionManager
+}

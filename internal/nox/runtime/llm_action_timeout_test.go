@@ -1,4 +1,4 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 )
 
 func TestLLMRequestTimeout_Defaults(t *testing.T) {
-	timeout, hasTimeout := llmRequestTimeout(llm.ProviderMock, 0)
+	timeout, hasTimeout := llmRequestTimeoutForTest(llm.ProviderMock, 0)
 	if !hasTimeout {
 		t.Fatal("mock provider should keep a default timeout")
 	}
@@ -17,7 +17,7 @@ func TestLLMRequestTimeout_Defaults(t *testing.T) {
 		t.Fatalf("default timeout = %s, want %s", timeout, 30*time.Second)
 	}
 
-	timeout, hasTimeout = llmRequestTimeout(llm.ProviderHuman, 0)
+	timeout, hasTimeout = llmRequestTimeoutForTest(llm.ProviderHuman, 0)
 	if hasTimeout {
 		t.Fatal("human provider should not have a default timeout")
 	}
@@ -25,7 +25,7 @@ func TestLLMRequestTimeout_Defaults(t *testing.T) {
 		t.Fatalf("human default timeout = %s, want 0", timeout)
 	}
 
-	timeout, hasTimeout = llmRequestTimeout(llm.ProviderHuman, 10_000)
+	timeout, hasTimeout = llmRequestTimeoutForTest(llm.ProviderHuman, 10_000)
 	if !hasTimeout {
 		t.Fatal("explicit timeout should be preserved for human provider")
 	}
@@ -35,7 +35,7 @@ func TestLLMRequestTimeout_Defaults(t *testing.T) {
 }
 
 func TestLLMRequestContext_NoTimeoutDoesNotExpireEarly(t *testing.T) {
-	ctx, cancel := llmRequestContext(context.Background(), 0, false)
+	ctx, cancel := llmRequestContextForTest(context.Background(), 0, false)
 	defer cancel()
 
 	select {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/nox/internal/nox/action/dispatch"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
 )
@@ -75,4 +76,39 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 
 	_, _, err := rt.EnsureRootTask(ctx, spec.RootSummary)
 	return err
+}
+
+type RuntimeConfig struct {
+	LogPath string
+
+	ProjectRoot string
+
+	LLMProvider string
+	LLMModel    string
+	LLMStream   bool
+
+	ChatGPTAPIKey  string
+	ChatGPTBaseURL string
+
+	DeepSeekAPIKey  string
+	DeepSeekBaseURL string
+}
+
+func NewRuntime(cfg RuntimeConfig) (*runtime.Runtime, error) {
+	rt, err := runtime.NewWithConfig(runtime.Config{
+		LogPath:         cfg.LogPath,
+		ProjectRoot:     cfg.ProjectRoot,
+		LLMProvider:     cfg.LLMProvider,
+		LLMModel:        cfg.LLMModel,
+		LLMStream:       cfg.LLMStream,
+		ChatGPTAPIKey:   cfg.ChatGPTAPIKey,
+		ChatGPTBaseURL:  cfg.ChatGPTBaseURL,
+		DeepSeekAPIKey:  cfg.DeepSeekAPIKey,
+		DeepSeekBaseURL: cfg.DeepSeekBaseURL,
+	})
+	if err != nil {
+		return nil, err
+	}
+	rt.SetActionEngine(dispatch.NewDefault(rt, dispatch.ToolRequiresNetwork))
+	return rt, nil
 }

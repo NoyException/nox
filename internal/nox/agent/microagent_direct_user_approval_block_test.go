@@ -6,15 +6,15 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
-	tool2 "github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/task"
 )
 
 func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *testing.T) {
-	reg := tool2.NewRegistry()
-	if err := reg.Register(tool2.NewTerminalInputForRuntime(tool2.NewTerminalManagerForRuntime())); err != nil {
-		t.Fatalf("register terminal_input: %v", err)
+	reg := tool.NewRegistry()
+	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
+		t.Fatalf("register terminal: %v", err)
 	}
 
 	g := task.NewGraph()
@@ -36,7 +36,7 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 	}
 
 sendLLM:
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: working\nsummary: need approval\nreasoning: the next action is useful but requires direct user approval before it can be executed safely\n</status>\n<next_wake>5s</next_wake>\n<log_cleanup>none</log_cleanup>\n```tool\n{\"name\":\"terminal_input\",\"input\":{\"pid\":1234,\"text\":\"dir\"}}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: working\nsummary: need approval\nreasoning: the next action is useful but requires direct user approval before it can be executed safely\n</status>\n<next_wake>5s</next_wake>\n<log_cleanup>none</log_cleanup>\n```terminal\n{\"pid\":1234,\"content\":\"dir\"}\n```"})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -59,7 +59,7 @@ sendLLM:
 		t.Fatal("expected SAY not to clear approval blocking")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{RequestID: "req-1", Tool: "terminal_input", Reason: "approved"})}
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{ActionID: 1, Tool: "terminal", Reason: "approved"})}
 	deadline = time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if !a.blocked && !a.approvalBlocked {
@@ -76,9 +76,9 @@ sendLLM:
 }
 
 func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T) {
-	reg := tool2.NewRegistry()
-	if err := reg.Register(tool2.NewTerminalInputForRuntime(tool2.NewTerminalManagerForRuntime())); err != nil {
-		t.Fatalf("register terminal_input: %v", err)
+	reg := tool.NewRegistry()
+	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
+		t.Fatalf("register terminal: %v", err)
 	}
 
 	g := task.NewGraph()
@@ -88,7 +88,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 	defer cancel()
 
 	go a.Run(ctx, func(action.Action) {})
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: need approval and guidance\nreasoning: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```tool\n{\"name\":\"terminal_input\",\"input\":{\"pid\":1234,\"text\":\"dir\"}}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: need approval and guidance\nreasoning: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<log_cleanup>none</log_cleanup>\n```terminal\n{\"pid\":1234,\"content\":\"dir\"}\n```"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -107,7 +107,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 		t.Fatal("expected SAY to clear only status blocking while approval blocking remains")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRejected, Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{RequestID: "req-2", Tool: "terminal_input", Reason: "too risky"})}
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRejected, Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{ActionID: 2, Tool: "terminal", Reason: "too risky"})}
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if !a.blocked && !a.statusBlocked && !a.approvalBlocked {

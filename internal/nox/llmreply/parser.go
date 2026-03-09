@@ -1,7 +1,6 @@
 package llmreply
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,14 +16,17 @@ const (
 	nextWakeStart = "<next_wake>"
 	nextWakeEnd   = "</next_wake>"
 
-	logCleanupStart = "<log_cleanup>"
-	logCleanupEnd   = "</log_cleanup>"
+	closeStart = "<close>"
+	closeEnd   = "</close>"
+
+	legacyLogCleanupStart = "<log_cleanup>"
+	legacyLogCleanupEnd   = "</log_cleanup>"
 )
 
 type LLMReply struct {
 	Status   Status          `json:"status,omitempty"`
 	NextWake time.Duration   `json:"next_wake,omitempty"`
-	DropIDs  []string        `json:"drop_ids,omitempty"`
+	CloseIDs []string        `json:"close_ids,omitempty"`
 	Actions  []action.Action `json:"actions,omitempty"`
 
 	ParseErrors []string `json:"parse_errors,omitempty"`
@@ -48,13 +50,13 @@ func ParseLLMReply(text string) *LLMReply {
 		out.NextWake = nextWake
 	}
 
-	dropIDs, rest, err := ExtractLogCleanup(rest)
+	closeIDs, rest, err := ExtractClose(rest)
 	if err != nil {
-		errs = append(errs, fmt.Sprintf("log_cleanup: %v", err))
+		errs = append(errs, fmt.Sprintf("close: %v", err))
 	}
-	out.DropIDs = dropIDs
+	out.CloseIDs = closeIDs
 
-	actions, err := ParseLLMReplyToActions(rest)
+	actions, err := action.ParseActions(rest)
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("actions: %v", err))
 	}
@@ -126,8 +128,8 @@ func parseStatus(body string) (Status, error) {
 	if strings.TrimSpace(out.Summary) == "" {
 		return Status{}, fmt.Errorf("status.summary is required")
 	}
-	if strings.TrimSpace(out.Reasoning) == "" {
-		return Status{}, fmt.Errorf("status.reasoning is required")
+	if out.State != StateWorking && strings.TrimSpace(out.Reasoning) == "" {
+		return Status{}, fmt.Errorf("status.reasoning is required unless state is working")
 	}
 	return out, nil
 }
@@ -156,39 +158,47 @@ func ExtractNextWake(text string) (nextWake time.Duration, rest string, err erro
 	return d, rest, nil
 }
 
-// ExtractLogCleanup extracts the required <log_cleanup>...</log_cleanup> part from an LLM reply.
+// ExtractClose extracts the required <close>...</close> part from an LLM reply.
 // Expected body format:
 // none
 // or
-// d1, d2, r1, e3
-func ExtractLogCleanup(text string) (dropIDs []string, rest string, err error) {
+// A1, A3
+func ExtractClose(text string) (closeIDs []string, rest string, err error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	start := strings.Index(text, logCleanupStart)
-	end := strings.Index(text, logCleanupEnd)
+	start := strings.Index(text, closeStart)
+	end := strings.Index(text, closeEnd)
+	startTag := closeStart
+	endTag := closeEnd
 	if start < 0 || end < 0 || end < start {
-		return nil, text, fmt.Errorf("missing <log_cleanup>...</log_cleanup>")
+		start = strings.Index(text, legacyLogCleanupStart)
+		end = strings.Index(text, legacyLogCleanupEnd)
+		startTag = legacyLogCleanupStart
+		endTag = legacyLogCleanupEnd
 	}
-	start += len(logCleanupStart)
+	if start < 0 || end < 0 || end < start {
+		return nil, text, fmt.Errorf("missing <close>...</close>")
+	}
+	start += len(startTag)
 	body := strings.TrimSpace(text[start:end])
 	if body == "" {
-		return nil, text, fmt.Errorf("empty log_cleanup")
+		return nil, text, fmt.Errorf("empty close")
 	}
-	parsed, err := parseLogCleanup(body)
+	parsed, err := parseClose(body)
 	if err != nil {
 		return nil, text, err
 	}
-	rest = strings.TrimSpace(text[:start-len(logCleanupStart)] + text[end+len(logCleanupEnd):])
+	rest = strings.TrimSpace(text[:start-len(startTag)] + text[end+len(endTag):])
 	return parsed, rest, nil
 }
 
-func parseLogCleanup(body string) ([]string, error) {
+func parseClose(body string) ([]string, error) {
 	lines := strings.Split(body, "\n")
 	if len(lines) != 1 {
-		return nil, fmt.Errorf("log_cleanup must contain exactly one line")
+		return nil, fmt.Errorf("close must contain exactly one line")
 	}
 	line := strings.TrimSpace(lines[0])
 	if line == "" {
-		return nil, fmt.Errorf("log_cleanup value is required")
+		return nil, fmt.Errorf("close value is required")
 	}
 	if strings.EqualFold(line, "none") {
 		return nil, nil
@@ -196,15 +206,14 @@ func parseLogCleanup(body string) ([]string, error) {
 	seen := map[string]struct{}{}
 	out := make([]string, 0)
 	for _, token := range strings.Split(line, ",") {
-		token = strings.ToLower(strings.TrimSpace(token))
+		token = strings.TrimSpace(token)
 		if token == "" {
 			continue
 		}
-		kind, id, _, ok := ParseNumberedLog(token + " x")
+		normalized, ok := NormalizeActionLogRef(token)
 		if !ok {
-			return nil, fmt.Errorf("invalid log_cleanup id %q", token)
+			return nil, fmt.Errorf("invalid close id %q", token)
 		}
-		normalized := fmt.Sprintf("%s%d", kind, id)
 		if _, exists := seen[normalized]; exists {
 			continue
 		}
@@ -212,155 +221,20 @@ func parseLogCleanup(body string) ([]string, error) {
 		out = append(out, normalized)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("log_cleanup must be 'none' or contain at least one id")
+		return nil, fmt.Errorf("close must be 'none' or contain at least one id")
 	}
 	sort.Strings(out)
 	return out, nil
 }
 
 // ParseLLMReplyToActions parses an LLM reply that contains one or more markdown fenced
-// code blocks, where the fence language tag is the action kind (tool/finish/spawn/patch/say/ask/stop/kill/llm)
+// code blocks, where the fence language tag is the action kind (filesystem/terminal/finish/patch/add_child/say/stop/kill)
 // and the body is a single JSON object.
 //
 // Example:
-// ```tool
-// {"name":"echo","input":{"method":"echo","message":"hi"}}
+// ```filesystem
+// {"method":"list","path":"."}
 // ```
 func ParseLLMReplyToActions(text string) ([]action.Action, error) {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return make([]action.Action, 0), nil
-	}
-
-	blocks := extractFencedBlocks(text)
-	if len(blocks) == 0 {
-		return nil, fmt.Errorf("no fenced action blocks found")
-	}
-
-	out := make([]action.Action, 0, len(blocks))
-	var errs []string
-	for _, b := range blocks {
-		act, err := parseActionBlock(b.kind, b.json)
-		if err != nil {
-			errs = append(errs, err.Error())
-			continue
-		}
-		act.RawText = strings.TrimSpace("```" + b.kind + "\n" + b.json + "\n```")
-		out = append(out, act)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("no valid actions parsed: %s", strings.Join(errs, "; "))
-	}
-	return out, nil
-}
-
-type fencedBlock struct {
-	kind string
-	json string
-}
-
-func extractFencedBlocks(s string) []fencedBlock {
-	// Very small, robust-enough parser for our constrained format.
-	// It scans for lines starting with ``` and pairs them.
-	lines := strings.Split(s, "\n")
-	var out []fencedBlock
-
-	in := false
-	kind := ""
-	var buf []string
-	for _, ln := range lines {
-		trim := strings.TrimSpace(ln)
-		if strings.HasPrefix(trim, "```") {
-			if !in {
-				kind = strings.TrimSpace(strings.TrimPrefix(trim, "```"))
-				in = true
-				buf = buf[:0]
-				continue
-			}
-			// closing fence
-			out = append(out, fencedBlock{kind: kind, json: strings.TrimSpace(strings.Join(buf, "\n"))})
-			in = false
-			kind = ""
-			buf = buf[:0]
-			continue
-		}
-		if in {
-			buf = append(buf, ln)
-		}
-	}
-	return out
-}
-
-func parseActionBlock(kind, jsonText string) (action.Action, error) {
-	kind = strings.TrimSpace(strings.ToLower(kind))
-	jsonText = strings.TrimSpace(jsonText)
-	if kind == "" {
-		return action.Action{}, fmt.Errorf("missing action kind")
-	}
-	if jsonText == "" {
-		jsonText = "{}"
-	}
-
-	switch action.ActionKind(kind) {
-	case action.KindFinish:
-		var p action.FinishPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return action.Action{}, fmt.Errorf("finish json: %w", err)
-		}
-		return action.Action{Kind: action.KindFinish, Finish: &p}, nil
-	case action.KindTool:
-		var payload action.ToolPayload
-		if err := json.Unmarshal([]byte(jsonText), &payload); err != nil {
-			return action.Action{}, fmt.Errorf("tool json: %w", err)
-		}
-		if strings.TrimSpace(payload.Name) == "" {
-			return action.Action{}, fmt.Errorf("tool json: name is required")
-		}
-		if payload.Input == nil {
-			payload.Input = map[string]any{}
-		}
-		return action.Action{Kind: action.KindTool, Tool: &payload}, nil
-	case action.KindPatch:
-		var p action.PatchPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return action.Action{}, fmt.Errorf("patch json: %w", err)
-		}
-		return action.Action{Kind: action.KindPatch, Patch: &p}, nil
-	case action.KindAddChild:
-		var p action.AddChildPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return action.Action{}, fmt.Errorf("add_child json: %w", err)
-		}
-		if strings.TrimSpace(p.Summary) == "" {
-			return action.Action{}, fmt.Errorf("add_child.summary is required")
-		}
-		return action.Action{Kind: action.KindAddChild, AddChild: &p}, nil
-	case action.KindSay:
-		var p action.SayPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return action.Action{}, fmt.Errorf("say json: %w", err)
-		}
-		if p.TargetTaskID <= 0 {
-			return action.Action{}, fmt.Errorf("invalid say.target_task_id")
-		}
-		if strings.TrimSpace(p.Message) == "" {
-			return action.Action{}, fmt.Errorf("say.message is empty")
-		}
-		return action.Action{Kind: action.KindSay, Say: &p}, nil
-	case action.KindStop:
-		var p action.StopPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return action.Action{}, fmt.Errorf("stop json: %w", err)
-		}
-		return action.Action{Kind: action.KindStop, Stop: &p}, nil
-	case action.KindKill:
-		var p action.KillPayload
-		if err := json.Unmarshal([]byte(jsonText), &p); err != nil {
-			return action.Action{}, fmt.Errorf("kill json: %w", err)
-		}
-		return action.Action{Kind: action.KindKill, Kill: &p}, nil
-	default:
-		return action.Action{}, fmt.Errorf("unsupported action kind: %q", kind)
-	}
+	return action.ParseActions(text)
 }

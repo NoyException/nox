@@ -2,14 +2,49 @@ package agent
 
 import "github.com/nox/internal/nox/llmreply"
 
+type DetachedActionSnapshot struct {
+	ActionID  uint64         `json:"action_id,omitempty"`
+	Kind      string         `json:"kind,omitempty"`
+	Name      string         `json:"name,omitempty"`
+	Status    string         `json:"status,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	RenderKey string         `json:"render_key,omitempty"`
+	Display   string         `json:"display,omitempty"`
+	Output    map[string]any `json:"output,omitempty"`
+}
+
 type LocalContext struct {
-	ActionDeltas  []string              `json:"action_deltas,omitempty"`
-	ActionResults []string              `json:"action_results,omitempty"`
-	ActionErrors  []string              `json:"action_errors,omitempty"`
-	ReasoningMem  llmreply.ReasoningMem `json:"reasoning_mem,omitempty"`
-	SelfStatus    llmreply.Status       `json:"self_status,omitempty"`
+	DetachedActions map[string]DetachedActionSnapshot `json:"detached_actions,omitempty"`
+	ActionResults   []string                          `json:"action_results,omitempty"`
+	ActionErrors    []string                          `json:"action_errors,omitempty"`
+	ReasoningMem    llmreply.ReasoningMem             `json:"reasoning_mem,omitempty"`
+	SelfStatus      llmreply.Status                   `json:"self_status,omitempty"`
 
 	// LLMParseErrors records recent parse/validation failures of LLM replies.
 	// It is included in the next system prompt so the model can self-correct its format.
 	LLMParseErrors []string `json:"llm_parse_errors,omitempty"`
+}
+
+func cloneDetachedActionSnapshots(in map[string]DetachedActionSnapshot) map[string]DetachedActionSnapshot {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]DetachedActionSnapshot, len(in))
+	for k, v := range in {
+		cp := v
+		cp.Output = cloneAnyMap(v.Output)
+		out[k] = cp
+	}
+	return out
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

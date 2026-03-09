@@ -1,0 +1,96 @@
+package state
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/store"
+	"github.com/nox/internal/nox/task"
+)
+
+type Backend struct {
+	mu    sync.Mutex
+	seq   event.Seq
+	log   *event.Writer
+	store *store.MemStore
+}
+
+func New(log *event.Writer, mem *store.MemStore) *Backend {
+	return &Backend{log: log, store: mem}
+}
+
+func (b *Backend) SetStore(mem *store.MemStore) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.store = mem
+}
+
+func (b *Backend) SetSeq(seq event.Seq) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seq = seq
+}
+
+func (b *Backend) Seq() event.Seq {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.seq
+}
+
+func (b *Backend) Emit(typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
+	b.mu.Lock()
+	b.seq++
+	seq := b.seq
+	log := b.log
+	mem := b.store
+	b.mu.Unlock()
+
+	var tid *uint64
+	if taskID != nil {
+		v := uint64(*taskID)
+		tid = &v
+	}
+	var aid *uint64
+	if agentID != nil {
+		v := uint64(*agentID)
+		aid = &v
+	}
+
+	evt := event.Event{
+		Seq:     seq,
+		ID:      fmt.Sprintf("%d", seq),
+		TS:      time.Now(),
+		Type:    typ,
+		Actor:   actor,
+		TaskID:  tid,
+		AgentID: aid,
+		Payload: event.MustMarshalPayload(payload),
+	}
+	if err := log.Append(evt); err != nil {
+		return event.Event{}, err
+	}
+	if err := log.Flush(); err != nil {
+		return event.Event{}, err
+	}
+	if err := mem.Apply(evt); err != nil {
+		return event.Event{}, err
+	}
+	return evt, nil
+}
+
+func (b *Backend) Flush() error {
+	b.mu.Lock()
+	log := b.log
+	b.mu.Unlock()
+	return log.Flush()
+}
+
+func (b *Backend) Close() error {
+	b.mu.Lock()
+	log := b.log
+	b.mu.Unlock()
+	return log.Close()
+}
