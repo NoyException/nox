@@ -38,11 +38,11 @@ func main() {
 
 		createDemoTask = flag.Bool("demo", false, "create demo tasks when not replaying (ignored when -graph is set)")
 
-		llmProvider = flag.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|chatgpt|deepseek")
+		llmProvider = flag.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|openai|deepseek")
 		llmModel    = flag.String("llm-model", getenvDefault("NOX_LLM_MODEL", "gpt-4o-mini"), "llm model")
 
-		chatgptKey  = flag.String("chatgpt-key", os.Getenv("NOX_CHATGPT_API_KEY"), "chatgpt/openai api key (or env NOX_CHATGPT_API_KEY)")
-		chatgptBase = flag.String("chatgpt-base", getenvDefault("NOX_CHATGPT_BASE_URL", ""), "chatgpt/openai base url (optional)")
+		openaiKey  = flag.String("openai-key", os.Getenv("NOX_OPENAI_API_KEY"), "openai api key (or env NOX_OPENAI_API_KEY)")
+		openaiBase = flag.String("openai-base", getenvDefault("NOX_OPENAI_BASE_URL", ""), "openai base url (optional; expected to include any required version prefix)")
 
 		deepseekKey  = flag.String("deepseek-key", os.Getenv("NOX_DEEPSEEK_API_KEY"), "deepseek api key (or env NOX_DEEPSEEK_API_KEY)")
 		deepseekBase = flag.String("deepseek-base", getenvDefault("NOX_DEEPSEEK_BASE_URL", ""), "deepseek base url (optional)")
@@ -68,8 +68,8 @@ func main() {
 			ProjectRoot:     projectRoot,
 			LLMProvider:     strings.TrimSpace(*llmProvider),
 			LLMModel:        strings.TrimSpace(*llmModel),
-			ChatGPTAPIKey:   *chatgptKey,
-			ChatGPTBaseURL:  *chatgptBase,
+			OpenAIAPIKey:    *openaiKey,
+			OpenAIBaseURL:   *openaiBase,
 			DeepSeekAPIKey:  *deepseekKey,
 			DeepSeekBaseURL: *deepseekBase,
 		})
@@ -115,8 +115,8 @@ func main() {
 			ProjectRoot:     projectRoot,
 			LLMProvider:     strings.TrimSpace(*llmProvider),
 			LLMModel:        strings.TrimSpace(*llmModel),
-			ChatGPTAPIKey:   *chatgptKey,
-			ChatGPTBaseURL:  *chatgptBase,
+			OpenAIAPIKey:    *openaiKey,
+			OpenAIBaseURL:   *openaiBase,
 			DeepSeekAPIKey:  *deepseekKey,
 			DeepSeekBaseURL: *deepseekBase,
 		})
@@ -142,8 +142,8 @@ func main() {
 		ProjectRoot:     projectRoot,
 		LLMProvider:     strings.TrimSpace(*llmProvider),
 		LLMModel:        strings.TrimSpace(*llmModel),
-		ChatGPTAPIKey:   *chatgptKey,
-		ChatGPTBaseURL:  *chatgptBase,
+		OpenAIAPIKey:    *openaiKey,
+		OpenAIBaseURL:   *openaiBase,
 		DeepSeekAPIKey:  *deepseekKey,
 		DeepSeekBaseURL: *deepseekBase,
 	})

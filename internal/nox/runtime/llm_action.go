@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -64,13 +65,17 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 			r.bus.Deliver(aid, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: requestID, Text: rec.Text})})
 			return
 		}
-		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "replay: missing llm_responded"})
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "replay: missing llm_responded"}
+		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(payload)})
 		return
 	}
 
 	client, ok := r.llms.Get(prov)
 	if !ok {
-		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "unknown provider"})
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "unknown provider"}
+		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(payload)})
 		return
 	}
 
@@ -94,7 +99,27 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 
 	res, err := client.Complete(ctxLLM, llmReq)
 	if err != nil {
-		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: err.Error()})
+		if errors.Is(err, context.DeadlineExceeded) {
+			from := ""
+			if t, ok := r.store.Graph.Get(tid); ok && t != nil {
+				from = string(t.Status)
+			}
+			if from != string(task.StatusAborted) {
+				_, _ = r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
+					From: from,
+					To:   string(task.StatusAborted),
+				})
+			}
+		}
+		payload := event.LLMFailedPayload{
+			RequestID: requestID,
+			Provider:  string(prov),
+			Model:     model,
+			Reason:    err.Error(),
+			Retryable: errors.Is(err, context.DeadlineExceeded),
+		}
+		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(payload)})
 		return
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &tid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: string(prov), Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})

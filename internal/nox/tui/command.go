@@ -77,9 +77,6 @@ func ParseCommand(input string) (Command, error) {
 
 	switch cmd.Kind {
 	case CmdSAY:
-		if rest == "" {
-			return Command{}, fmt.Errorf("%s requires a message", cmd.Kind)
-		}
 		cmd.Text = rest
 		return cmd, nil
 	case CmdSTOP, CmdKILL, CmdCHECK:

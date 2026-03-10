@@ -42,10 +42,10 @@ func runTUI(args []string) int {
 	rootSummary := fs.String("root-summary", "满足用户需求。若无需求，等待用户提出", "summary for the auto-created root task when starting with an empty graph (when -connect)")
 	logLevelStr := fs.String("log-level", "info", "minimum log level shown in the TUI Log panel: debug|info|warn|error")
 	logStderr := fs.Bool("log-stderr", false, "also write zap logs to stderr (may interfere with TUI rendering)")
-	llmProvider := fs.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|chatgpt|deepseek")
+	llmProvider := fs.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|openai|deepseek")
 	llmModel := fs.String("llm-model", getenvDefault("NOX_LLM_MODEL", "gpt-4o-mini"), "llm model")
-	chatgptKey := fs.String("chatgpt-key", os.Getenv("NOX_CHATGPT_API_KEY"), "chatgpt/openai api key (or env NOX_CHATGPT_API_KEY)")
-	chatgptBase := fs.String("chatgpt-base", getenvDefault("NOX_CHATGPT_BASE_URL", ""), "chatgpt/openai base url (optional)")
+	openaiKey := fs.String("openai-key", os.Getenv("NOX_OPENAI_API_KEY"), "openai api key (or env NOX_OPENAI_API_KEY)")
+	openaiBase := fs.String("openai-base", getenvDefault("NOX_OPENAI_BASE_URL", ""), "openai base url (optional; expected to include any required version prefix)")
 	deepseekKey := fs.String("deepseek-key", os.Getenv("NOX_DEEPSEEK_API_KEY"), "deepseek api key (or env NOX_DEEPSEEK_API_KEY)")
 	deepseekBase := fs.String("deepseek-base", getenvDefault("NOX_DEEPSEEK_BASE_URL", ""), "deepseek base url (optional)")
 
@@ -122,8 +122,8 @@ func runTUI(args []string) int {
 			ProjectRoot:     projectRoot,
 			LLMProvider:     strings.TrimSpace(*llmProvider),
 			LLMModel:        strings.TrimSpace(*llmModel),
-			ChatGPTAPIKey:   *chatgptKey,
-			ChatGPTBaseURL:  strings.TrimSpace(*chatgptBase),
+			OpenAIAPIKey:    *openaiKey,
+			OpenAIBaseURL:   strings.TrimSpace(*openaiBase),
 			DeepSeekAPIKey:  *deepseekKey,
 			DeepSeekBaseURL: strings.TrimSpace(*deepseekBase),
 		})

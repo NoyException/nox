@@ -36,10 +36,10 @@ func TestTUIFlags_ExplicitProviderOverridesEnv(t *testing.T) {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	llmProvider := fs.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "")
 
-	if err := fs.Parse([]string{"-llm-provider", "chatgpt"}); err != nil {
+	if err := fs.Parse([]string{"-llm-provider", "openai"}); err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if got := *llmProvider; got != "chatgpt" {
-		t.Fatalf("llm-provider = %q, want chatgpt", got)
+	if got := *llmProvider; got != "openai" {
+		t.Fatalf("llm-provider = %q, want openai", got)
 	}
 }

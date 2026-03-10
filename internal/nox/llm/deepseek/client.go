@@ -5,18 +5,18 @@ import (
 	"net/http"
 
 	"github.com/nox/internal/nox/llm"
-	"github.com/nox/internal/nox/llm/chatgpt"
+	"github.com/nox/internal/nox/llm/openai"
 )
 
 // Client implements llm.Client for DeepSeek.
-// DeepSeek's API is OpenAI-compatible for chat completions, so we reuse the chatgpt client.
+// DeepSeek's API is OpenAI-compatible for chat completions, so we reuse the openai client.
 // Override BaseURL/APIKey as needed.
 type Client struct {
-	inner *chatgpt.Client
+	inner *openai.Client
 }
 
 func New(apiKey string) *Client {
-	c := chatgpt.New(apiKey)
+	c := openai.New(apiKey)
 	c.BaseURL = "https://api.deepseek.com"
 	return &Client{inner: c}
 }

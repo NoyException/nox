@@ -370,7 +370,7 @@ func filesystemSearchContent(matches []filesystemSearchMatch, limitedFiles []str
 	}
 	lines := make([]string, 0, len(matches)+len(limitedFiles)+1)
 	for _, match := range matches {
-		lines = append(lines, fmt.Sprintf("%s:%d| %s", filepath.ToSlash(match.Path), match.Line, match.Text))
+		lines = append(lines, fmt.Sprintf("%s:%d|%s", filepath.ToSlash(match.Path), match.Line, match.Text))
 	}
 	for _, path := range limitedFiles {
 		lines = append(lines, fmt.Sprintf("... (%s reached the per-file match limit of %d)", filepath.ToSlash(path), filesystemSearchMaxMatchesPerFile))

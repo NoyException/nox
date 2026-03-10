@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
@@ -112,5 +113,57 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	}
 	if !a.llmInFlight || !a.blocked {
 		t.Fatalf("expected follow-up LLM request to restore llmInFlight blocking, got blocked=%v llmInFlight=%v", a.blocked, a.llmInFlight)
+	}
+}
+
+func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	a := NewAgentWithTools(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(event.LLMFailedPayload{
+		RequestID: "req-timeout",
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Reason:    "context deadline exceeded",
+		Retryable: true,
+	})}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !a.llmInFlight && a.blocked && a.local.SelfStatus.State == llmreply.StateIdle {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.llmInFlight || !a.blocked || a.local.SelfStatus.State != llmreply.StateIdle {
+		t.Fatalf("expected timeout to clear llmInFlight and leave agent idle-blocked, got blocked=%v llmInFlight=%v state=%q", a.blocked, a.llmInFlight, a.local.SelfStatus.State)
+	}
+
+	before := len(a.local.ReasoningMem.Entries)
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: ""})}
+
+	deadline = time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.local.SelfStatus.State == llmreply.StateWorking {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.local.SelfStatus.State != llmreply.StateWorking {
+		t.Fatalf("expected empty SAY to recover idle-blocked agent to working, got %q", a.local.SelfStatus.State)
+	}
+	if len(a.local.ReasoningMem.Entries) != before {
+		t.Fatalf("expected empty SAY not to append dialogue history, got before=%d after=%d", before, len(a.local.ReasoningMem.Entries))
 	}
 }

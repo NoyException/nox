@@ -57,3 +57,19 @@ func TestParseCommand_Check(t *testing.T) {
 		t.Fatalf("taskID=%d want 42", cmd.TaskID)
 	}
 }
+
+func TestParseCommand_SayAllowsEmptyMessage(t *testing.T) {
+	cmd, err := ParseCommand("SAY 42")
+	if err != nil {
+		t.Fatalf("ParseCommand(SAY) error: %v", err)
+	}
+	if cmd.Kind != CmdSAY {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdSAY)
+	}
+	if cmd.TaskID != 42 {
+		t.Fatalf("taskID=%d want 42", cmd.TaskID)
+	}
+	if cmd.Text != "" {
+		t.Fatalf("text=%q want empty", cmd.Text)
+	}
+}

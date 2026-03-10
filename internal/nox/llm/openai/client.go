@@ -1,4 +1,4 @@
-package chatgpt
+package openai
 
 import (
 	"bufio"
@@ -14,10 +14,7 @@ import (
 )
 
 // Client implements llm.Client via an OpenAI-compatible Chat Completions API.
-// It supports both non-stream and SSE streaming.
-//
-// Note: this is intentionally minimal and focuses on the normalized llm schema.
-// Provider-specific fields can be added later as needed.
+// The BaseURL is expected to already include any required version prefix.
 type Client struct {
 	APIKey  string
 	BaseURL string
@@ -25,10 +22,10 @@ type Client struct {
 }
 
 func New(apiKey string) *Client {
-	return &Client{APIKey: apiKey, BaseURL: "https://api.openai.com", HTTP: http.DefaultClient}
+	return &Client{APIKey: apiKey, BaseURL: "https://api.openai.com/v1", HTTP: http.DefaultClient}
 }
 
-func (c *Client) Provider() llm.Provider { return llm.ProviderChatGPT }
+func (c *Client) Provider() llm.Provider { return llm.ProviderOpenAI }
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	payload := map[string]any{
@@ -47,7 +44,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	}
 
 	b, _ := json.Marshal(payload)
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/v1/chat/completions", bytes.NewReader(b))
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/chat/completions", bytes.NewReader(b))
 	if err != nil {
 		return llm.Response{}, err
 	}
@@ -68,7 +65,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
-		return llm.Response{}, fmt.Errorf("chatgpt: http %d: %s", resp.StatusCode, string(body))
+		return llm.Response{}, fmt.Errorf("openai: http %d: %s", resp.StatusCode, string(body))
 	}
 
 	var out struct {
@@ -117,7 +114,7 @@ func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error
 		"stream":   true,
 	}
 	b, _ := json.Marshal(payload)
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/v1/chat/completions", bytes.NewReader(b))
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/chat/completions", bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +135,7 @@ func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<10))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("chatgpt: http %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("openai: http %d: %s", resp.StatusCode, string(body))
 	}
 
 	return &sseStream{body: resp.Body, rd: bufio.NewReader(resp.Body)}, nil
@@ -183,7 +180,6 @@ func (s *sseStream) Recv(ctx context.Context) (llm.Delta, error) {
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &evt); err != nil {
-			// Skip malformed chunks.
 			continue
 		}
 		if len(evt.Choices) == 0 {

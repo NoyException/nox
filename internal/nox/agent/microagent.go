@@ -620,12 +620,20 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeSayRequested:
 				var p event.SayRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if msg := strings.TrimSpace(p.Message); msg != "" {
+					msg := strings.TrimSpace(p.Message)
+					if msg != "" {
 						a.pendingUserSay = append(a.pendingUserSay, msg)
 						a.local.ReasoningMem.AppendUserSay(msg, time.Now().UnixMilli())
-						setStatusBlocked(false)
-						preempt = true
 					}
+					if a.statusBlocked {
+						a.local.SelfStatus.State = llmreply.StateWorking
+						if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Summary) == "" {
+							a.local.SelfStatus.Summary = "resuming after user input"
+						}
+					}
+					setStatusBlocked(false)
+					a.publishStatus(a.blocked)
+					preempt = true
 				}
 
 			case event.TypeUserApprovalRequested:
@@ -742,6 +750,26 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				a.refreshActionSet() // In case the new reply enables/disables actions via status or tools.
 				for _, act := range reply.Actions {
 					emit(act)
+				}
+
+			case event.TypeLLMFailed:
+				var p event.LLMFailedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					setLLMInFlight(false)
+					reason := strings.TrimSpace(p.Reason)
+					if reason == "" {
+						reason = "LLM request failed; waiting for SAY to resume"
+					}
+					if p.Retryable || strings.Contains(strings.ToLower(reason), "deadline exceeded") || strings.Contains(strings.ToLower(reason), "timeout") {
+						reason = "LLM request timed out; waiting for SAY to resume"
+					}
+					a.local.SelfStatus = llmreply.Status{
+						State:   llmreply.StateIdle,
+						Summary: reason,
+					}
+					setStatusBlocked(true)
+					a.publishStatus(a.blocked)
+					preempt = false
 				}
 			}
 

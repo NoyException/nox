@@ -567,7 +567,7 @@ func TestFilesystemSearchMatchesContentLinesAcrossTerms(t *testing.T) {
 	if !strings.Contains(display, "search_content: needle | fallback\n") {
 		t.Fatalf("display = %q", display)
 	}
-	if !strings.Contains(display, "nested/alpha.go:2| needle here") || !strings.Contains(display, "nested/beta.go:1| fallback hit") {
+	if !strings.Contains(display, "nested/alpha.go:2|needle here") || !strings.Contains(display, "nested/beta.go:1|fallback hit") {
 		t.Fatalf("display = %q", display)
 	}
 }
@@ -602,7 +602,7 @@ func TestFilesystemSearchMatchesContentRegex(t *testing.T) {
 	if !strings.Contains(display, "search_content_regex: Action[[:space:]]+Handler\n") {
 		t.Fatalf("display = %q", display)
 	}
-	if !strings.Contains(display, "events.log:1| prefix Action Handler suffix") {
+	if !strings.Contains(display, "events.log:1|prefix Action Handler suffix") {
 		t.Fatalf("display = %q", display)
 	}
 }
@@ -846,7 +846,7 @@ func TestFilesystemSearchTruncatesVeryLongMatchedLinesAroundFirstMatch(t *testin
 		t.Fatalf("expected both-side truncation markers, got %q", got[0].Text)
 	}
 	display, _ := res.Output["display"].(string)
-	if !strings.Contains(display, "events.jsonl:1| ...") {
+	if !strings.Contains(display, "events.jsonl:1|...") {
 		t.Fatalf("display = %q", display)
 	}
 }
@@ -917,7 +917,7 @@ func TestFilesystemSearchFindsMatchesInDirectFilePath(t *testing.T) {
 		t.Fatalf("matches = %#v", got)
 	}
 	display, _ := res.Output["display"].(string)
-	if !strings.Contains(display, "AGENTS.md:1| Action is here") || !strings.Contains(display, "AGENTS.md:2| Another Action line") {
+	if !strings.Contains(display, "AGENTS.md:1|Action is here") || !strings.Contains(display, "AGENTS.md:2|Another Action line") {
 		t.Fatalf("display = %q", display)
 	}
 }

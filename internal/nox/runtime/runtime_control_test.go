@@ -105,3 +105,47 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 		t.Fatalf("missing expected event sequence. got=%v want=%v", types, wantInOrder)
 	}
 }
+
+func TestRuntime_SayTask_RevivesAbortedTaskWithoutRespawningAgent(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(ctx, "revive", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := rt.EmitEvent(ctx, event.TypeTaskStatusChanged, "test", &tid, &aid, event.TaskStatusChangedPayload{
+		From: string(task.StatusRunning),
+		To:   string(task.StatusAborted),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := rt.TaskByID(tid)
+	if !ok || got.Status != task.StatusAborted {
+		t.Fatalf("expected task to be aborted before SAY, got %+v ok=%v", got, ok)
+	}
+
+	if err := rt.SayTask(ctx, tid, ""); err != nil {
+		t.Fatalf("SayTask: %v", err)
+	}
+
+	got, ok = rt.TaskByID(tid)
+	if !ok || got.Status != task.StatusRunning {
+		t.Fatalf("expected SAY to revive aborted task to running, got %+v ok=%v", got, ok)
+	}
+
+	aid2, ok := rt.AgentForTask(tid)
+	if !ok || aid2 != aid {
+		t.Fatalf("expected SAY revival to keep same agent binding, got aid=%d aid2=%d ok=%v", aid, aid2, ok)
+	}
+}

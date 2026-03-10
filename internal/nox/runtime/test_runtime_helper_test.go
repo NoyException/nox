@@ -36,8 +36,8 @@ func newRuntimeWithConfigForTest(cfg Config) (*Runtime, error) {
 		LLMProvider:     cfg.LLMProvider,
 		LLMModel:        cfg.LLMModel,
 		LLMStream:       cfg.LLMStream,
-		ChatGPTAPIKey:   cfg.ChatGPTAPIKey,
-		ChatGPTBaseURL:  cfg.ChatGPTBaseURL,
+		OpenAIAPIKey:    cfg.OpenAIAPIKey,
+		OpenAIBaseURL:   cfg.OpenAIBaseURL,
 		DeepSeekAPIKey:  cfg.DeepSeekAPIKey,
 		DeepSeekBaseURL: cfg.DeepSeekBaseURL,
 	})

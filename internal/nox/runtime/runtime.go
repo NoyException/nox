@@ -17,10 +17,10 @@ import (
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
-	"github.com/nox/internal/nox/llm/chatgpt"
 	"github.com/nox/internal/nox/llm/deepseek"
 	"github.com/nox/internal/nox/llm/human"
 	llmmock "github.com/nox/internal/nox/llm/mock"
+	"github.com/nox/internal/nox/llm/openai"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/state"
 	"github.com/nox/internal/nox/store"
@@ -106,8 +106,8 @@ type Config struct {
 	LLMModel    string
 	LLMStream   bool
 
-	ChatGPTAPIKey  string
-	ChatGPTBaseURL string
+	OpenAIAPIKey  string
+	OpenAIBaseURL string
 
 	DeepSeekAPIKey  string
 	DeepSeekBaseURL string
@@ -176,11 +176,11 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 	}))
 	_ = llmReg.Register(human.New())
 
-	cg := chatgpt.New(cfg.ChatGPTAPIKey)
-	if cfg.ChatGPTBaseURL != "" {
-		cg.BaseURL = cfg.ChatGPTBaseURL
+	oa := openai.New(cfg.OpenAIAPIKey)
+	if cfg.OpenAIBaseURL != "" {
+		oa.BaseURL = cfg.OpenAIBaseURL
 	}
-	_ = llmReg.Register(cg)
+	_ = llmReg.Register(oa)
 
 	ds := deepseek.New(cfg.DeepSeekAPIKey)
 	if cfg.DeepSeekBaseURL != "" {
@@ -448,6 +448,14 @@ func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) 
 	aid, ok := r.store.AgentForTask(tid)
 	if !ok {
 		return fmt.Errorf("no agent bound to task %d", tid)
+	}
+	if t, ok := r.store.Graph.Get(tid); ok && t != nil && t.Status == task.StatusAborted {
+		if _, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
+			From: string(task.StatusAborted),
+			To:   string(task.StatusRunning),
+		}); err != nil {
+			return err
+		}
 	}
 	r.bus.Deliver(aid, event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(pl)})
 

@@ -7,13 +7,13 @@ import (
 	"time"
 )
 
-// Provider is a named LLM backend ("mock", "chatgpt", "deepseek", ...).
+// Provider is a named LLM backend ("mock", "openai", "deepseek", ...).
 type Provider string
 
 const (
 	ProviderMock     Provider = "mock"
 	ProviderHuman    Provider = "human"
-	ProviderChatGPT  Provider = "chatgpt"
+	ProviderOpenAI   Provider = "openai"
 	ProviderDeepSeek Provider = "deepseek"
 )
 
