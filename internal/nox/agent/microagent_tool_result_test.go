@@ -313,10 +313,10 @@ func TestAgent_BuildLLMRequest_RefreshesDetachedSnapshotsBeforePrompt(t *testing
 	if provider.calls != 1 {
 		t.Fatalf("UpdateDetachedAction calls = %d want 1", provider.calls)
 	}
-	if len(req.Messages) == 0 {
-		t.Fatal("expected system prompt message")
+	if len(req.Messages) < 2 {
+		t.Fatalf("expected system + developer messages, got %#v", req.Messages)
 	}
-	if !strings.Contains(req.Messages[0].Content, "$ echo ready") || !strings.Contains(req.Messages[0].Content, "ready") || strings.Contains(req.Messages[0].Content, "(no output yet)") {
-		t.Fatalf("prompt should include refreshed detached render, got:\n%s", req.Messages[0].Content)
+	if !strings.Contains(req.Messages[1].Content, "$ echo ready") || !strings.Contains(req.Messages[1].Content, "ready") || strings.Contains(req.Messages[1].Content, "(no output yet)") {
+		t.Fatalf("developer context prompt should include refreshed detached render, got:\n%s", req.Messages[1].Content)
 	}
 }

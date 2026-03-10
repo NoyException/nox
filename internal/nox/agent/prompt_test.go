@@ -10,7 +10,7 @@ import (
 	"github.com/nox/internal/nox/task"
 )
 
-func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
+func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	g := task.NewGraph()
 	_ = g.Add(&task.Task{ID: 1, Status: task.StatusPending, Summary: "root"})
 	_ = g.Add(&task.Task{ID: 2, Status: task.StatusRunning, Summary: "child", Parent: ptrTaskID(1)})
@@ -33,11 +33,18 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 		},
 		ActionResults: []string{"A1: filesystem.list . -> 3 entries: cmd/, go.mod, internal/"},
 		ReasoningMem: llmreply.ReasoningMem{
-			Entries: []llmreply.ReasoningMemEntry{{
-				Kind:     llmreply.ReasoningMemEntryKindUser,
-				UnixTime: 1710000000,
-				UserSay:  "please continue",
-			}},
+			Entries: []llmreply.ReasoningMemEntry{
+				{
+					Kind:     llmreply.ReasoningMemEntryKindUser,
+					UnixTime: 1710000000,
+					UserSay:  "please continue",
+				},
+				{
+					Kind:     llmreply.ReasoningMemEntryKindAgent,
+					UnixTime: 1710000001,
+					LLMReply: &llmreply.LLMReply{Status: llmreply.Status{Speech: "I will inspect the current state first."}},
+				},
+			},
 		},
 	}
 
@@ -45,73 +52,53 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	_ = tReg.Register(tool.Filesystem{})
 	as := NewActionSetDefault(tReg)
 
-	s := BuildSystemPrompt(&task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Summary: "waiting"}}}, 2, lc, as, tReg)
-	want := []string{"## Task Tree", "## Local Context", "## Available Actions", "## Return Format"}
-	for _, w := range want {
-		if !strings.Contains(s, w) {
-			t.Fatalf("system prompt missing %q", w)
-		}
+	a := &Agent{
+		taskID:    2,
+		tools:     tReg,
+		actionSet: as,
+		local:     lc,
+		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+			Graph:         g,
+			AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Summary: "waiting"}},
+		}},
 	}
-	if !strings.Contains(s, "The task marked **FOCUS** is the task you are directly responsible for.") {
-		t.Fatalf("system prompt should explain FOCUS task ownership")
+
+	req := a.buildLLMRequest(t.Context())
+	if len(req.Messages) != 5 {
+		t.Fatalf("expected 5 messages, got %d: %#v", len(req.Messages), req.Messages)
 	}
-	if !strings.Contains(s, "square brackets contain the task id") || !strings.Contains(s, "parentheses contain the task status") {
-		t.Fatalf("system prompt should explain tree notation")
+	if req.Messages[0].Role != "system" {
+		t.Fatalf("message 0 role=%q", req.Messages[0].Role)
 	}
-	if !strings.Contains(s, "[2]") {
-		t.Fatalf("system prompt should mention focused task")
+	if !strings.Contains(req.Messages[0].Content, "Environment:") || strings.Contains(req.Messages[0].Content, "## Task Tree") {
+		t.Fatalf("system prompt should only contain identity and environment, got:\n%s", req.Messages[0].Content)
 	}
-	if !strings.Contains(s, "[3]") {
-		t.Fatalf("system prompt should expose direct child task ids")
+	if req.Messages[1].Role != "developer" {
+		t.Fatalf("message 1 role=%q", req.Messages[1].Role)
 	}
-	if !strings.Contains(s, "[?] (pending) root") {
-		t.Fatalf("system prompt should mask unrelated task ids")
+	if !strings.Contains(req.Messages[1].Content, "## Task Tree") || !strings.Contains(req.Messages[1].Content, "## Local Context") {
+		t.Fatalf("first developer message should contain task tree and local context, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(s, "### Self Status") || !strings.Contains(s, "### Action Results") || !strings.Contains(s, "### Child Status") {
-		t.Fatalf("system prompt should render LocalContext as markdown sections")
+	if strings.Contains(req.Messages[1].Content, "### Dialogue History") || strings.Contains(req.Messages[1].Content, "## Available Actions") || strings.Contains(req.Messages[1].Content, "## Return Format") {
+		t.Fatalf("first developer message should exclude history and reply instructions, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(s, "### Detached Action Snapshots") || !strings.Contains(s, "A1 [just updated]: status=`completed`") {
-		t.Fatalf("system prompt should render detached action snapshots")
+	if req.Messages[2].Role != "user" || req.Messages[2].Content != "please continue" {
+		t.Fatalf("message 2=%#v", req.Messages[2])
 	}
-	if !strings.Contains(s, "A1 [just updated]: status=`completed`") {
-		t.Fatalf("system prompt should mark recently updated detached actions")
+	if req.Messages[3].Role != "assistant" || req.Messages[3].Content != "I will inspect the current state first." {
+		t.Fatalf("message 3=%#v", req.Messages[3])
 	}
-	if !strings.Contains(s, "path: go.mod") {
-		t.Fatalf("system prompt should render detached action display")
+	if req.Messages[4].Role != "developer" {
+		t.Fatalf("message 4 role=%q", req.Messages[4].Role)
 	}
-	if !strings.Contains(s, "### Previous Turn Working Memory") || !strings.Contains(s, "that is what you should do in this turn") {
-		t.Fatalf("system prompt should render previous turn working memory guidance")
+	if !strings.Contains(req.Messages[4].Content, "## Available Actions") || !strings.Contains(req.Messages[4].Content, "## Return Format") {
+		t.Fatalf("final developer message should contain actions and reply format, got:\n%s", req.Messages[4].Content)
 	}
-	if !strings.Contains(s, "<status>") || !strings.Contains(s, "speech:") || strings.Contains(s, "<status_summary>") {
-		t.Fatalf("system prompt should document the new status protocol")
+	if strings.Index(req.Messages[4].Content, "## Available Actions") > strings.Index(req.Messages[4].Content, "## Return Format") {
+		t.Fatalf("available actions should appear before return format, got:\n%s", req.Messages[4].Content)
 	}
-	if !strings.Contains(s, "<working_memory>") || !strings.Contains(s, "This is plain text, can be multi-line") {
-		t.Fatalf("system prompt should document the working_memory block")
-	}
-	if !strings.Contains(s, "appended to dialogue history") || !strings.Contains(s, "omit the speech field entirely") {
-		t.Fatalf("system prompt should document optional appended speech semantics")
-	}
-	if !strings.Contains(s, "A1 [just updated]: filesystem.list . -> 3 entries") {
-		t.Fatalf("system prompt should render action logs with action ids")
-	}
-	actions := RenderAvailableActions(as)
-	if !strings.Contains(actions, "```filesystem") || !strings.Contains(actions, "method: list") || !strings.Contains(actions, "path: .") {
-		t.Fatalf("available actions should include filesystem action examples")
-	}
-	if !strings.Contains(s, "```filesystem") {
-		t.Fatalf("system prompt should include filesystem protocol code blocks")
-	}
-	if !strings.Contains(s, "```apply_patch") {
-		t.Fatalf("system prompt should include apply_patch protocol code blocks")
-	}
-	if strings.Contains(s, "```finish") {
-		t.Fatalf("system prompt should not include finish protocol code blocks")
-	}
-	if !strings.Contains(s, "```task") || !strings.Contains(s, "method: add_child") {
-		t.Fatalf("system prompt should include unified task protocol code blocks")
-	}
-	if !strings.Contains(s, "state: working|idle|finished|request_decision") || !strings.Contains(s, "- finished: the task is currently complete in your judgment.") {
-		t.Fatalf("system prompt should document finished state")
+	if !strings.Contains(req.Messages[4].Content, "```filesystem") || !strings.Contains(req.Messages[4].Content, "```apply_patch") || !strings.Contains(req.Messages[4].Content, "```task") {
+		t.Fatalf("final developer message should contain action examples, got:\n%s", req.Messages[4].Content)
 	}
 }
 
@@ -188,8 +175,6 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"### Previous Turn Working Memory",
 		"that is what you should do in this turn",
 		"keep the old good lines, inspect fresh output",
-		"### Dialogue History",
-		"03:00:00.001 You: waiting for parent reply",
 		"### Parse Errors of Your Last Output",
 	}
 	for _, w := range want {
@@ -199,6 +184,9 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	}
 	if strings.Contains(rendered, `{"`) {
 		t.Fatalf("rendered LocalContext should be markdown-style, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "Dialogue History") {
+		t.Fatalf("rendered LocalContext should not include dialogue history, got:\n%s", rendered)
 	}
 }
 

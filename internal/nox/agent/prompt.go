@@ -5,25 +5,31 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
 
-// BuildSystemPrompt constructs the system prompt used when the agent decides it needs LLM.
-//
-// It should contain:
-// - Task tree and the current task
-// - LocalContext (cheap-loop memory)
-// - Available actions
-// - Required return format
-func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext, actionSet *ActionSet, tools *tool.Registry) string {
+// BuildSystemPrompt constructs the system message.
+// It should only describe identity and execution environment.
+func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *ActionSet, _ *tool.Registry) string {
 	var b strings.Builder
 	b.WriteString("You are a MicroAgent running inside the nox runtime kernel.\n")
 	b.WriteString("Your job is to decide the next actions to make progress on the assigned task.\n\n")
+	b.WriteString("Environment:\n")
+	b.WriteString("- OS: ")
+	b.WriteString(runtime.GOOS)
+	b.WriteString("\n- Default terminal shell: ")
+	b.WriteString(defaultPromptTerminalShell())
+	b.WriteString("\n")
+	return b.String()
+}
 
+// BuildDeveloperContextPrompt constructs the first developer message.
+// It should describe the task tree and local context, but not dialogue history.
+func BuildDeveloperContextPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext) string {
+	var b strings.Builder
 	b.WriteString("## Task Tree\n")
 	b.WriteString("The task marked **FOCUS** is the task you are directly responsible for.\n")
 	b.WriteString("In the tree, square brackets contain the task id, and parentheses contain the task status.\n")
@@ -32,7 +38,19 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 
 	b.WriteString("## Local Context\n")
 	b.WriteString(RenderLocalContext(overview, tid, lc))
-	b.WriteString("\n\n")
+
+	return b.String()
+}
+
+// BuildDeveloperReplyPrompt constructs the final developer message.
+// It should describe available actions, then required reply format and examples.
+func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
+	var b strings.Builder
+	b.WriteString("## Decision Policy\n")
+	b.WriteString("- Do not use working merely to justify periodic polling without a concrete awaited event, active detached action, child progress expectation, or retry condition.\n")
+	b.WriteString("- Prefer filesystem for inspection and apply_patch for file edits; use terminal only when shell execution is actually necessary for validation, build, test, or interacting with command-line tools.\n")
+	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
+	b.WriteString("- Avoid repeating the same action if it already produced the needed information and no new condition justifies repeating it.\n\n")
 
 	b.WriteString("## Available Actions\n")
 	b.WriteString(RenderAvailableActions(actionSet))
@@ -83,8 +101,8 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
 	b.WriteString("\n")
-	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <close>, and action code blocks.\n")
-	b.WriteString("Exact example:\n")
+	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <close>, and action code blocks.\n\n")
+	b.WriteString("**Exact example**:\n")
 	b.WriteString("<working_memory>\n")
 	b.WriteString("Goal: add nonce-based challenge to the login protocol.\n\n")
 	b.WriteString("Facts:\n- Login handled by AuthHandler.Login() in auth_handler.go.\n- LoginRequest currently has username and password fields.\n\n")
@@ -104,12 +122,6 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("task_id: 123\n")
 	b.WriteString("note: need supervisor decision on compatibility path\n")
 	b.WriteString("```\n\n")
-
-	b.WriteString("## Decision Policy\n")
-	b.WriteString("- Do not use working merely to justify periodic polling without a concrete awaited event, active detached action, child progress expectation, or retry condition.\n")
-	b.WriteString("- Prefer filesystem for inspection and apply_patch for file edits; use terminal only when shell execution is actually necessary for validation, build, test, or interacting with command-line tools.\n")
-	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
-	b.WriteString("- Avoid repeating the same action if it already produced the needed information and no new condition justifies repeating it.\n")
 
 	return b.String()
 }
@@ -238,7 +250,7 @@ func oneLine(s string) string {
 }
 
 func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalContext) string {
-	sections := make([]string, 0, 8)
+	sections := make([]string, 0, 7)
 	recent := make(map[uint64]struct{}, len(lc.PreviousTurnActionIDs))
 	for _, id := range lc.PreviousTurnActionIDs {
 		if id != 0 {
@@ -262,9 +274,6 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 		sections = append(sections, block)
 	}
 	if block := renderWorkingMemory(lc.WorkingMemory); block != "" {
-		sections = append(sections, block)
-	}
-	if block := renderReasoningMemories(lc.ReasoningMem.Entries); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors, nil); block != "" {
@@ -401,6 +410,29 @@ func renderWorkingMemory(memory string) string {
 	return b.String()
 }
 
+func BuildConversationHistoryMessages(entries []llmreply.ReasoningMemEntry) []LLMMessage {
+	if len(entries) == 0 {
+		return nil
+	}
+	msgs := make([]LLMMessage, 0, len(entries))
+	for _, e := range entries {
+		switch e.Kind {
+		case llmreply.ReasoningMemEntryKindUser:
+			if content := strings.TrimSpace(e.UserSay); content != "" {
+				msgs = append(msgs, LLMMessage{Role: "user", Content: content})
+			}
+		case llmreply.ReasoningMemEntryKindAgent:
+			if e.LLMReply == nil {
+				continue
+			}
+			if content := strings.TrimSpace(e.LLMReply.Status.Speech); content != "" {
+				msgs = append(msgs, LLMMessage{Role: "assistant", Content: content})
+			}
+		}
+	}
+	return msgs
+}
+
 func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) string {
 	if overview == nil || overview.Graph == nil {
 		return ""
@@ -431,26 +463,6 @@ func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) str
 		b.WriteString(fmt.Sprintf("%d", cid))
 		b.WriteString(": ")
 		b.WriteString(strings.Join(parts, "; "))
-	}
-	return b.String()
-}
-
-func renderReasoningMemories(entries []llmreply.ReasoningMemEntry) string {
-	if len(entries) == 0 {
-		return "### Dialogue History\n(empty)"
-	}
-	var b strings.Builder
-	b.WriteString("### Dialogue History")
-	for _, e := range entries {
-		b.WriteString(fmt.Sprintf("\n%s ", time.UnixMilli(e.UnixTime).Format("15:04:05.000")))
-		switch e.Kind {
-		case llmreply.ReasoningMemEntryKindAgent:
-			b.WriteString("You: ")
-			b.WriteString(oneLine(e.LLMReply.Status.Speech))
-		case llmreply.ReasoningMemEntryKindUser:
-			b.WriteString("User: ")
-			b.WriteString(oneLine(e.UserSay))
-		}
 	}
 	return b.String()
 }

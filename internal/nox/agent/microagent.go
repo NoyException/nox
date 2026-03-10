@@ -74,9 +74,6 @@ type Agent struct {
 	wakeDeadline    time.Time
 	blockedWakeFor  time.Duration
 
-	// Buffered parent SAY/user prompts. Cleared only when we actually issue an LLMRequestAction.
-	pendingUserSay []string
-
 	overviewProvider task.OverviewProvider
 	llmRequester     LLMRequester
 
@@ -144,16 +141,6 @@ func (a *Agent) LocalContextSnapshot() LocalContext {
 	return cloneLocalContext(a.local)
 }
 
-func (a *Agent) flushUserPrompt() string {
-	if len(a.pendingUserSay) == 0 {
-		return ""
-	}
-	// Join with blank line to keep turns readable.
-	msg := strings.TrimSpace(strings.Join(a.pendingUserSay, "\n\n"))
-	a.pendingUserSay = nil
-	return msg
-}
-
 func (a *Agent) overview() *task.Overview {
 	if a.overviewProvider != nil {
 		if overview := a.overviewProvider.Overview(); overview != nil {
@@ -179,18 +166,23 @@ func (a *Agent) publishStatus(blocked bool) {
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	a.refreshActionSet()
 	a.refreshDetachedActionSnapshots(ctx)
-	// Assemble the real system prompt, including LocalContext action logs and parse errors.
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
-	user := a.flushUserPrompt()
+	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
+	history := BuildConversationHistoryMessages(a.local.ReasoningMem.Entries)
+	devReply := BuildDeveloperReplyPrompt(a.actionSet)
 	a.local.LLMParseErrors = nil
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]LLMMessage, 0, 2)
+	msgs := make([]LLMMessage, 0, 3+len(history))
 	if strings.TrimSpace(sys) != "" {
 		msgs = append(msgs, LLMMessage{Role: "system", Content: sys})
 	}
-	if strings.TrimSpace(user) != "" {
-		msgs = append(msgs, LLMMessage{Role: "user", Content: user})
+	if strings.TrimSpace(devContext) != "" {
+		msgs = append(msgs, LLMMessage{Role: "developer", Content: devContext})
+	}
+	msgs = append(msgs, history...)
+	if strings.TrimSpace(devReply) != "" {
+		msgs = append(msgs, LLMMessage{Role: "developer", Content: devReply})
 	}
 	return LLMRequest{Messages: msgs}
 }
@@ -622,7 +614,6 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					msg := strings.TrimSpace(p.Message)
 					if msg != "" {
-						a.pendingUserSay = append(a.pendingUserSay, msg)
 						a.local.ReasoningMem.AppendUserSay(msg, time.Now().UnixMilli())
 					}
 					if a.statusBlocked {
