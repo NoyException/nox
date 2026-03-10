@@ -15,7 +15,6 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
-	"go.uber.org/zap"
 )
 
 type DefaultEngine struct {
@@ -97,12 +96,12 @@ func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid tas
 		Resume:          resumeInfo,
 	}
 
-	zap.L().Info("handling action",
-		zap.String("kind", string(act.Kind)),
-		zap.Uint64("action_id", actionID),
-		zap.Uint64("task_id", uint64(tid)),
-		zap.Uint64("agent_id", uint64(aid)),
-	)
+	//zap.L().Info("handling action",
+	//	zap.String("kind", string(act.Kind)),
+	//	zap.Uint64("action_id", actionID),
+	//	zap.Uint64("task_id", uint64(tid)),
+	//	zap.Uint64("agent_id", uint64(aid)),
+	//)
 
 	switch spec.Lifecycle {
 	case action.LifecycleInstant:

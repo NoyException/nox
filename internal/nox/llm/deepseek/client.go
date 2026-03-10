@@ -18,6 +18,12 @@ type Client struct {
 func New(apiKey string) *Client {
 	c := openai.New(apiKey)
 	c.BaseURL = "https://api.deepseek.com"
+	c.MapRole = func(role string) string {
+		if role == "developer" {
+			return "system"
+		}
+		return role
+	}
 	return &Client{inner: c}
 }
 

@@ -13,8 +13,8 @@ func TestLLMRequestTimeout_Defaults(t *testing.T) {
 	if !hasTimeout {
 		t.Fatal("mock provider should keep a default timeout")
 	}
-	if timeout != 30*time.Second {
-		t.Fatalf("default timeout = %s, want %s", timeout, 30*time.Second)
+	if timeout != time.Minute {
+		t.Fatalf("default timeout = %s, want %s", timeout, time.Minute)
 	}
 
 	timeout, hasTimeout = llmRequestTimeoutForTest(llm.ProviderHuman, 0)

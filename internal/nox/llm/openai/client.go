@@ -22,6 +22,7 @@ type Client struct {
 	APIKey  string
 	BaseURL string
 	HTTP    *http.Client
+	MapRole func(role string) string
 }
 
 func New(apiKey string) *Client {
@@ -68,7 +69,7 @@ func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error
 func (c *Client) newParams(req llm.Request) openaiapi.ChatCompletionNewParams {
 	params := openaiapi.ChatCompletionNewParams{
 		Model:    shared.ChatModel(req.Model),
-		Messages: toMessages(req.Messages),
+		Messages: c.toMessages(req.Messages),
 	}
 	if req.Temperature != 0 {
 		params.Temperature = openaiapi.Float(req.Temperature)
@@ -96,10 +97,14 @@ func (c *Client) buildClient() openaiapi.Client {
 	return openaiapi.NewClient(opts...)
 }
 
-func toMessages(ms []llm.Message) []openaiapi.ChatCompletionMessageParamUnion {
+func (c *Client) toMessages(ms []llm.Message) []openaiapi.ChatCompletionMessageParamUnion {
 	out := make([]openaiapi.ChatCompletionMessageParamUnion, 0, len(ms))
 	for _, m := range ms {
-		switch strings.ToLower(strings.TrimSpace(m.Role)) {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if c != nil && c.MapRole != nil {
+			role = strings.ToLower(strings.TrimSpace(c.MapRole(role)))
+		}
+		switch role {
 		case "system":
 			out = append(out, openaiapi.SystemMessage(m.Content))
 		case "assistant":

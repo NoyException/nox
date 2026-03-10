@@ -46,6 +46,7 @@ const (
 	TypeActionTimeout  = "action_timeout"
 	TypeActionPlanned  = "action_planned"
 	TypeStatusUpdated  = "status_updated"
+	TypeAgentSpoke     = "agent_spoke"
 
 	// Control plane / consistency.
 	TypePatchRequested   = "patch_requested"
@@ -142,6 +143,10 @@ type ActionTimeoutPayload struct {
 type StatusUpdatedPayload struct {
 	Status  llmreply.Status `json:"status"`
 	Blocked bool            `json:"blocked,omitempty"`
+}
+
+type AgentSpokePayload struct {
+	Speech string `json:"speech"`
 }
 
 // Legacy tool payload aliases kept for compatibility.

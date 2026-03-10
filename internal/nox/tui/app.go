@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/atotto/clipboard"
 	"github.com/gdamore/tcell/v2"
 	"github.com/nox/internal/nox/action"
 	log "github.com/nox/internal/nox/action/log"
@@ -83,8 +84,9 @@ type App struct {
 	detachedItems []DetachedActionSnapshot
 	taskRows      []task.TaskID
 
-	cmdlogView       *tview.TextView
+	cmdlogView       *tview.List
 	cmdlog           *CmdLog
+	cmdlogItems      []CmdLogEntry
 	cmdlogFollowTail bool
 
 	minRuntimeLevel LogLevel
@@ -154,8 +156,6 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		line := strings.TrimSpace(lineRaw)
 		debugPrintf("input.enter trimmed=%q", line)
 		if line == "" {
-			// We're on the tview event loop goroutine; don't call QueueUpdateDraw here.
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "no command (empty input)"})
 			return
 		}
 		debugPrintf("handleCommand begin line=%q", line)
@@ -163,13 +163,14 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		debugPrintf("handleCommand returned line=%q", line)
 	})
 
-	// Command log is an append-only, scrollable view.
-	a.cmdlogView = tview.NewTextView().SetDynamicColors(true)
+	a.cmdlogView = tview.NewList().ShowSecondaryText(false)
 	a.cmdlogView.SetBorder(true).SetTitle("Log")
-	a.cmdlogView.SetScrollable(true)
-	// Wrap long lines to the available width so long messages don't distort the layout.
-	a.cmdlogView.SetWordWrap(true)
-	a.cmdlogView.SetWrap(true)
+	a.cmdlogView.SetSelectedTextColor(tcell.ColorDefault)
+	a.cmdlogView.SetSelectedBackgroundColor(tcell.ColorDefault)
+	a.cmdlogView.SetSelectedFocusOnly(true)
+	a.cmdlogView.SetSelectedFunc(func(index int, _, _ string, _ rune) {
+		a.openCmdLogPreview(index)
+	})
 
 	a.approvals = tview.NewTextView().SetDynamicColors(true)
 	a.approvals.SetBorder(true).SetTitle("Pending approvals")
@@ -202,6 +203,15 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 	// Global key bindings.
 	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		// Preview pages own their local key handling. Do not let global focus
+		// switching swallow their Tab/Ctrl bindings.
+		if a.pages != nil && (a.pages.HasPage("cmdlog-preview") || a.pages.HasPage("detached-preview")) {
+			switch ev.Key() {
+			case tcell.KeyTAB, tcell.KeyCtrlD, tcell.KeyCtrlL:
+				return ev
+			}
+		}
+
 		// Tab cycles between input, detached action list, and command log.
 		if ev.Key() == tcell.KeyTAB {
 			a.focusNextPane()
@@ -218,66 +228,24 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			return nil
 		}
 
-		// When command log is focused, handle scrolling keys.
+		// When command log is focused, switch between follow-tail and manual selection.
 		if a.ui.GetFocus() == a.cmdlogView {
-			scrolled := false
-			scrollBy := func(deltaRows int) {
-				row, col := a.cmdlogView.GetScrollOffset()
-				row += deltaRows
-				if row < 0 {
-					row = 0
-				}
-				// Keep col as-is.
-				a.cmdlogView.ScrollTo(row, col)
-			}
-			pageRows := func() int {
-				// Best-effort: use inner rect height.
-				_, _, _, h := a.cmdlogView.GetInnerRect()
-				if h <= 0 {
-					return 10
-				}
-				if h-1 < 1 {
-					return 1
-				}
-				return h - 1
-			}
-
 			switch ev.Key() {
-			case tcell.KeyPgUp:
+			case tcell.KeyPgUp, tcell.KeyPgDn, tcell.KeyUp, tcell.KeyDown:
 				a.cmdlogFollowTail = false
-				scrollBy(-pageRows())
-				scrolled = true
-			case tcell.KeyPgDn:
-				a.cmdlogFollowTail = false
-				scrollBy(pageRows())
-				scrolled = true
-			case tcell.KeyUp:
-				a.cmdlogFollowTail = false
-				scrollBy(-1)
-				scrolled = true
-			case tcell.KeyDown:
-				a.cmdlogFollowTail = false
-				scrollBy(1)
-				scrolled = true
 			case tcell.KeyHome:
 				a.cmdlogFollowTail = false
-				a.cmdlogView.ScrollToBeginning()
-				scrolled = true
+				a.cmdlogView.SetCurrentItem(0)
+				return nil
 			case tcell.KeyEnd:
 				a.cmdlogFollowTail = true
-				a.cmdlogView.ScrollToEnd()
-				scrolled = true
+				if len(a.cmdlogItems) > 0 {
+					a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
+				}
+				return nil
 			default:
 				// no-op
 			}
-			if scrolled {
-				return nil
-			}
-		}
-
-		// If we're not focused on the log, always keep it following the tail.
-		if a.cmdlogFollowTail && a.ui.GetFocus() != a.cmdlogView {
-			a.cmdlogView.ScrollToEnd()
 		}
 
 		return ev
@@ -293,12 +261,7 @@ func (a *App) appendCmdLog(e CmdLogEntry) {
 		a.cmdlog = NewCmdLog(800)
 	}
 	a.cmdlog.Append(e)
-	if a.cmdlogView != nil {
-		_, _ = fmt.Fprintln(a.cmdlogView, FormatCmdLogEntry(e))
-		if a.cmdlogFollowTail {
-			a.cmdlogView.ScrollToEnd()
-		}
-	}
+	a.refreshCmdLogView()
 }
 
 func (a *App) Run(ctx context.Context, eventLogPath string) error {
@@ -349,15 +312,17 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 	go func() {
 		for evt := range eventCh {
 			e := evt
-			a.proj.Apply(e)
+			applied := a.proj.ApplyIfNew(e)
 			a.ui.QueueUpdateDraw(func() {
-				// Append human-facing log entries derived from events.
-				for _, ce := range EventToCmdLogEntries(e) {
-					a.appendCmdLog(ce)
-				}
+				if applied {
+					// Append human-facing log entries derived from events.
+					for _, ce := range a.proj.EventToCmdLogEntries(e) {
+						a.appendCmdLog(ce)
+					}
 
-				a.refreshLeft()
-				a.refreshRight()
+					a.refreshLeft()
+					a.refreshRight()
+				}
 			})
 		}
 	}()
@@ -494,7 +459,9 @@ func (a *App) focusNextPane() {
 	case a.cmdlogView:
 		a.ui.SetFocus(a.input)
 		a.cmdlogFollowTail = true
-		a.cmdlogView.ScrollToEnd()
+		if len(a.cmdlogItems) > 0 {
+			a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
+		}
 	default:
 		a.ui.SetFocus(a.input)
 	}
@@ -545,6 +512,96 @@ func (a *App) openDetachedPreview(index int) {
 	})
 	modal := centeredPrimitive(view, 100, 0)
 	a.pages.AddPage("detached-preview", modal, true, true)
+	a.ui.SetFocus(view)
+}
+
+func (a *App) refreshCmdLogView() {
+	if a == nil || a.cmdlog == nil || a.cmdlogView == nil {
+		return
+	}
+	prev := a.cmdlogView.GetCurrentItem()
+	a.cmdlogItems = a.cmdlog.Snapshot()
+	a.cmdlogView.Clear()
+	for _, entry := range a.cmdlogItems {
+		a.cmdlogView.AddItem(FormatCmdLogEntry(entry), "", 0, nil)
+	}
+	if len(a.cmdlogItems) == 0 {
+		return
+	}
+	switch {
+	case a.cmdlogFollowTail:
+		a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
+	case prev >= 0 && prev < len(a.cmdlogItems):
+		a.cmdlogView.SetCurrentItem(prev)
+	default:
+		a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
+	}
+}
+
+func (a *App) openCmdLogPreview(index int) {
+	if a == nil || a.pages == nil || index < 0 || index >= len(a.cmdlogItems) {
+		return
+	}
+	entry := a.cmdlogItems[index]
+	if strings.TrimSpace(entry.Detail) == "" {
+		return
+	}
+	view := tview.NewTextView().SetDynamicColors(true)
+	view.SetBorder(true).SetTitle("LLM Call")
+	view.SetScrollable(true)
+	view.SetWrap(true)
+	view.SetWordWrap(true)
+	tabs := []struct {
+		name    string
+		content string
+	}{
+		{name: "Meta", content: strings.TrimSpace(entry.Detail)},
+		{name: "Prompt", content: strings.TrimSpace(entry.Prompt)},
+		{name: "Reply", content: strings.TrimSpace(entry.Reply)},
+	}
+	tabIndex := 0
+	currentContent := func() string {
+		content := strings.TrimSpace(tabs[tabIndex].content)
+		if content == "" {
+			return "(empty)"
+		}
+		return content
+	}
+	render := func(note string) {
+		text := currentContent()
+		if note != "" {
+			text += "\n\n[gray]" + note + "[-]"
+		}
+		text += fmt.Sprintf("\n\n[gray]C copy current page, Tab switch page, Enter/Esc close[-]\n[gray]Current page: %s[-]", tabs[tabIndex].name)
+		view.SetText(text)
+		view.SetTitle("LLM Call - " + tabs[tabIndex].name)
+	}
+	render("")
+	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		switch ev.Key() {
+		case tcell.KeyEnter, tcell.KeyEsc:
+			a.pages.RemovePage("cmdlog-preview")
+			a.ui.SetFocus(a.cmdlogView)
+			return nil
+		case tcell.KeyTAB:
+			tabIndex = (tabIndex + 1) % len(tabs)
+			render("")
+			return nil
+		}
+		switch ev.Rune() {
+		case 'c', 'C':
+			if err := clipboard.WriteAll(currentContent()); err != nil {
+				render("copy failed: " + err.Error())
+			} else {
+				render(strings.ToLower(tabs[tabIndex].name) + " copied")
+			}
+			return nil
+		default:
+			return ev
+		}
+	})
+	modal := centeredPrimitive(view, 110, 28)
+	a.pages.AddPage("cmdlog-preview", modal, true, true)
 	a.ui.SetFocus(view)
 }
 
@@ -599,9 +656,6 @@ func (a *App) setApprovalsHeight(height int) {
 }
 
 func (a *App) handleCommand(line string) {
-	// Always log the raw user input (after trimming done in caller).
-	a.appendCmdLog(CmdLogEntry{Kind: CmdLogInput, Text: line})
-
 	debugPrintf("parseCommand begin line=%q", line)
 	cmd, err := ParseCommand(line)
 	if err != nil {
@@ -619,7 +673,6 @@ func (a *App) handleCommand(line string) {
 		}
 		return
 	case CmdEXIT:
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: "exiting..."})
 		if a.ui != nil {
 			a.ui.Stop()
 		}
@@ -657,11 +710,6 @@ func (a *App) handleCommand(line string) {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: callErr.Error()})
 		return
 	}
-	if cmd.Kind == CmdCHECK {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogOK, Text: fmt.Sprintf("CHECK requested for task %d; diagnostics will appear in runtime logs", cmd.TaskID)})
-		return
-	}
-	a.appendCmdLog(CmdLogEntry{Kind: CmdLogOK, Text: fmt.Sprintf("%s applied to task %d", cmd.Kind, cmd.TaskID)})
 }
 
 func (a *App) SetRuntimeLogLevel(min LogLevel) {
@@ -675,8 +723,8 @@ func tuiHelpLines() []string {
 		"Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
 		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
 		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled).",
-		"Keys: Tab=input/detached/log, Ctrl+D=detached, Ctrl+L=log, Enter on detached=preview",
-		"Keys: PgUp/PgDn/Up/Down scroll log, End=follow",
+		"Keys: Tab=input/detached/log, Ctrl+D=detached, Ctrl+L=log, Enter on detached/log=preview",
+		"Keys: Up/Down/PgUp/PgDn browse log, End=follow tail",
 	}
 }
 

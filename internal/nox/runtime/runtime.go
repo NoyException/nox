@@ -261,6 +261,8 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 	if r == nil {
 		return nil
 	}
+	speech := strings.TrimSpace(status.Speech)
+	status.Speech = ""
 	var aid agent.AgentID
 	var prev llmreply.Status
 	var currentTaskStatus task.Status
@@ -318,6 +320,34 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 	_, err := r.emit(context.Background(), event.TypeStatusUpdated, "runtime", &tid, &aid, event.StatusUpdatedPayload{
 		Status:  status,
 		Blocked: blocked,
+	})
+	if err != nil {
+		return err
+	}
+	if speech != "" {
+		_, err = r.emit(context.Background(), event.TypeAgentSpoke, "runtime", &tid, &aid, event.AgentSpokePayload{
+			Speech: speech,
+		})
+	}
+	return err
+}
+
+func (r *Runtime) EmitAgentSpeech(tid task.TaskID, speech string) error {
+	if r == nil {
+		return nil
+	}
+	speech = strings.TrimSpace(speech)
+	if speech == "" {
+		return nil
+	}
+	var aid agent.AgentID
+	r.mu.Lock()
+	if r.store != nil {
+		aid, _ = r.store.AgentForTask(tid)
+	}
+	r.mu.Unlock()
+	_, err := r.emit(context.Background(), event.TypeAgentSpoke, "runtime", &tid, &aid, event.AgentSpokePayload{
+		Speech: speech,
 	})
 	return err
 }

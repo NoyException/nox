@@ -1,12 +1,10 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -21,6 +19,7 @@ const (
 	CmdLogOK      CmdLogKind = "ok"
 	CmdLogError   CmdLogKind = "error"
 	CmdLogReply   CmdLogKind = "reply"
+	CmdLogLLM     CmdLogKind = "llm"
 	CmdLogRuntime CmdLogKind = "runtime" // non-event, application/runtime logs
 )
 
@@ -75,6 +74,10 @@ type CmdLogEntry struct {
 	Level LogLevel
 	Tid   task.TaskID // 0 means not task-bound
 	Text  string
+
+	Detail string
+	Prompt string
+	Reply  string
 }
 
 type CmdLog struct {
@@ -108,20 +111,20 @@ func FormatCmdLogEntry(e CmdLogEntry) string {
 		ts = time.Now()
 	}
 
-	prefix := "[gray]"
-	// Default bullet.
-	prefix = "[gray]·"
+	prefix := "[gray]."
 	switch e.Kind {
 	case CmdLogInput:
 		prefix = "[yellow]>"
 	case CmdLogOK:
-		prefix = "[green]✓"
+		prefix = "[green]+"
 	case CmdLogError:
 		prefix = "[red]!"
 	case CmdLogReply:
 		prefix = "[cyan]<"
 	case CmdLogHint:
-		prefix = "[gray]·"
+		prefix = "[gray]."
+	case CmdLogLLM:
+		prefix = "[purple]L"
 	case CmdLogRuntime:
 		switch e.Level {
 		case LogError:
@@ -133,11 +136,8 @@ func FormatCmdLogEntry(e CmdLogEntry) string {
 		default:
 			prefix = "[white]I"
 		}
-	default:
-		prefix = "[gray]·"
 	}
 
-	// Note: tview dynamic colors use [color] tags.
 	tid := "-"
 	if e.Tid != 0 {
 		tid = fmt.Sprintf("%d", e.Tid)
@@ -148,99 +148,12 @@ func FormatCmdLogEntry(e CmdLogEntry) string {
 	}
 
 	kind := string(e.Kind)
-	if e.Kind == CmdLogRuntime {
+	switch e.Kind {
+	case CmdLogRuntime:
 		kind = "log/" + e.Level.String()
+	case CmdLogReply:
+		kind = "chat"
 	}
 
-	// Reuse the prior timestamp formatting.
 	return fmt.Sprintf("%s%s[-] %s [gray]t=%s[-] %s", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, tid, msg)
-}
-
-// EventToCmdLogEntries converts certain events into human-facing log entries.
-// It focuses on what users care about: delivery, replies, failures.
-func EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
-	tid := task.TaskID(0)
-	if evt.TaskID != nil {
-		tid = task.TaskID(*evt.TaskID)
-	}
-
-	switch evt.Type {
-	case event.TypeSayDelivered:
-		var p event.SayRequestedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		msg := strings.TrimSpace(p.Message)
-		if msg == "" {
-			msg = "(delivered)"
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: "SAY delivered: " + msg}}
-	case event.TypeStatusUpdated:
-		if st, ok := statusFromEvent(evt); ok {
-			text := strings.TrimSpace(string(st.State) + " " + st.Speech)
-			if text == "" {
-				text = "status updated"
-			}
-			return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogHint, Tid: tid, Text: text}}
-		}
-	case event.TypeLLMResponded:
-		var p event.LLMRespondedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		text := strings.TrimSpace(p.Text)
-		if text == "" {
-			text = "(empty reply)"
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: text}}
-	case event.TypeLLMFailed:
-		var p event.LLMFailedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		reason := strings.TrimSpace(p.Reason)
-		if reason == "" {
-			reason = "llm failed"
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
-	case event.TypePermissionDenied:
-		var p event.PermissionDeniedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		reason := strings.TrimSpace(p.Reason)
-		if reason == "" {
-			reason = "permission denied"
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
-	case event.TypePatchRejected:
-		var p event.PatchRejectedPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		reason := strings.TrimSpace(p.Reason)
-		if reason == "" {
-			reason = "patch rejected"
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
-	case event.TypeActionProgress:
-		var p event.ActionProgressPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		if p.Status != "errored" && p.Status != "timed_out" && p.Status != "cancelled" {
-			return nil
-		}
-		reason := strings.TrimSpace(p.Summary)
-		if reason == "" {
-			reason = "action " + strings.TrimSpace(p.Status)
-		}
-		name := strings.TrimSpace(p.Name)
-		if name != "" {
-			reason = name + ": " + reason
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
-	case event.TypeActionTimeout:
-		var p event.ActionTimeoutPayload
-		_ = json.Unmarshal(evt.Payload, &p)
-		reason := strings.TrimSpace(p.Reason)
-		if reason == "" {
-			reason = "action timed out"
-		}
-		if name := strings.TrimSpace(p.Name); name != "" {
-			reason = name + ": " + reason
-		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
-	default:
-		return nil
-	}
-	return nil
 }

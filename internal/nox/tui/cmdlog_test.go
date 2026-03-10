@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -26,57 +27,104 @@ func TestCmdLog_RingBuffer(t *testing.T) {
 }
 
 func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
-	text := "hello world"
-	evt := event.Event{
-		TS:   time.Unix(10, 0),
-		Type: event.TypeLLMResponded,
-		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+	proj := NewProjection(10, 10)
+	tid := uint64(3)
+	reqEvt := event.Event{
+		TS:     time.Unix(9, 0),
+		Type:   event.TypeLLMRequested,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
 			RequestID: "r1",
 			Provider:  "mock",
 			Model:     "m",
-			Text:      text,
+			Messages: []json.RawMessage{
+				json.RawMessage(`{"role":"system","content":"sys"}`),
+				json.RawMessage(`{"role":"user","content":"hello"}`),
+			},
 		}),
 	}
+	proj.Apply(reqEvt)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeLLMResponded,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID:   "r1",
+			Provider:    "mock",
+			Model:       "m",
+			Text:        "hello world",
+			TotalTokens: 42,
+		}),
+	}
+	proj.Apply(evt)
 
-	entries := EventToCmdLogEntries(evt)
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogLLM {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogLLM)
+	}
+	if entries[0].Text != "tokens=42" {
+		t.Fatalf("text=%q", entries[0].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "request_id:") || !strings.Contains(entries[0].Detail, "total_tokens: 42") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+	if !strings.Contains(entries[0].Prompt, "[system]") || !strings.Contains(entries[0].Reply, "hello world") {
+		t.Fatalf("prompt/reply not populated: %#v", entries[0])
+	}
+}
+
+func TestEventToCmdLogEntries_IrrelevantEvent(t *testing.T) {
+	proj := NewProjection(10, 10)
+	evt := event.Event{TS: time.Unix(10, 0), Type: event.TypeTaskCreated}
+	entries := proj.EventToCmdLogEntries(evt)
+	if len(entries) != 0 {
+		t.Fatalf("expected no entries, got %#v", entries)
+	}
+}
+
+func TestEventToCmdLogEntries_AgentSpokeProducesChatEntry(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeAgentSpoke,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.AgentSpokePayload{
+			Speech: "need parent choice now",
+		}),
+	}
+	entries := proj.EventToCmdLogEntries(evt)
 	if got, want := len(entries), 1; got != want {
 		t.Fatalf("len=%d want=%d", got, want)
 	}
 	if entries[0].Kind != CmdLogReply {
 		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogReply)
 	}
-	if entries[0].Text != text {
-		t.Fatalf("text=%q want %q", entries[0].Text, text)
+	if entries[0].Text != "Agent: need parent choice now" {
+		t.Fatalf("text=%q", entries[0].Text)
 	}
 }
 
-func TestEventToCmdLogEntries_IrrelevantEvent(t *testing.T) {
-	evt := event.Event{TS: time.Unix(10, 0), Type: event.TypeTaskCreated}
-	entries := EventToCmdLogEntries(evt)
-	if len(entries) != 0 {
-		t.Fatalf("expected no entries, got %#v", entries)
-	}
-}
-
-func TestEventToCmdLogEntries_StatusUpdatedUsesSpeechHint(t *testing.T) {
+func TestProjection_ApplyIfNew_DedupesRepeatedSeqForLogs(t *testing.T) {
+	proj := NewProjection(10, 10)
 	tid := uint64(7)
 	evt := event.Event{
+		Seq:    3,
 		TS:     time.Unix(10, 0),
 		Type:   event.TypeStatusUpdated,
 		TaskID: &tid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
-			Status: llmreply.Status{State: llmreply.StateRequestDecision, Summary: "waiting", Speech: "need parent choice now"},
+			Status: llmreply.Status{State: llmreply.StateIdle, Summary: "waiting", Speech: "single speech"},
 		}),
 	}
-	entries := EventToCmdLogEntries(evt)
-	if got, want := len(entries), 1; got != want {
-		t.Fatalf("len=%d want=%d", got, want)
+	if !proj.ApplyIfNew(evt) {
+		t.Fatal("first event should apply")
 	}
-	if entries[0].Kind != CmdLogHint {
-		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogHint)
-	}
-	if entries[0].Text != "request_decision need parent choice now" {
-		t.Fatalf("text=%q", entries[0].Text)
+	if proj.ApplyIfNew(evt) {
+		t.Fatal("duplicate seq should not apply")
 	}
 }
 

@@ -110,6 +110,121 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 	}
 }
 
+func TestRuntime_EmitAgentSpeech_EmitsDedicatedEvent(t *testing.T) {
+	ctx := context.Background()
+	f, err := os.CreateTemp("", "nox-runtime-speech-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := f.Name()
+	_ = f.Close()
+	defer func() { _ = os.Remove(logPath) }()
+
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.EmitAgentSpeech(tid, "hello"); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = rt.Close()
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, evt := range evts {
+		if evt.Type != event.TypeAgentSpoke {
+			continue
+		}
+		var p event.AgentSpokePayload
+		if err := json.Unmarshal(evt.Payload, &p); err != nil {
+			t.Fatalf("unmarshal agent_spoke: %v", err)
+		}
+		if p.Speech != "hello" {
+			t.Fatalf("speech=%q", p.Speech)
+		}
+		return
+	}
+	t.Fatal("expected agent_spoke event")
+}
+
+func TestRuntime_UpdateAgentStatus_StripsSpeechFromStatusEvent(t *testing.T) {
+	ctx := context.Background()
+	f, err := os.CreateTemp("", "nox-runtime-status-strip-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := f.Name()
+	_ = f.Close()
+	defer func() { _ = os.Remove(logPath) }()
+
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
+		State:   llmreply.StateWorking,
+		Summary: "working",
+		Speech:  "hello",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = rt.Close()
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawStatus bool
+	var sawSpeech bool
+	for _, evt := range evts {
+		switch evt.Type {
+		case event.TypeStatusUpdated:
+			var p event.StatusUpdatedPayload
+			if err := json.Unmarshal(evt.Payload, &p); err != nil {
+				t.Fatalf("unmarshal status_updated: %v", err)
+			}
+			if p.Status.Speech != "" {
+				t.Fatalf("status_updated should not contain speech, got %q", p.Status.Speech)
+			}
+			sawStatus = true
+		case event.TypeAgentSpoke:
+			var p event.AgentSpokePayload
+			if err := json.Unmarshal(evt.Payload, &p); err != nil {
+				t.Fatalf("unmarshal agent_spoke: %v", err)
+			}
+			if p.Speech == "hello" {
+				sawSpeech = true
+			}
+		}
+	}
+	if !sawStatus {
+		t.Fatal("expected status_updated event")
+	}
+	if !sawSpeech {
+		t.Fatal("expected agent_spoke event")
+	}
+}
+
 func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 	ctx := context.Background()
 	f, err := os.CreateTemp("", "nox-runtime-status-*.jsonl")

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
@@ -35,6 +36,24 @@ type DetachedActionSnapshot struct {
 	Output    map[string]any
 }
 
+type LLMCallSnapshot struct {
+	TaskID       task.TaskID
+	AgentID      uint64
+	RequestID    string
+	Provider     string
+	Model        string
+	Messages     []llm.Message
+	ResponseText string
+	FinishReason string
+	PromptTokens int
+	OutputTokens int
+	TotalTokens  int
+	PromptSize   int
+	ResponseSize int
+	Raw          string
+	FailedReason string
+}
+
 // Projection is a UI-focused read model built purely from events.
 // It doesn't depend on runtime internals, so it's replay/tail friendly.
 //
@@ -53,6 +72,7 @@ type Projection struct {
 	selectedTask         task.TaskID
 	pendingUserApprovals map[uint64]PendingApproval
 	detachedActions      map[string]DetachedActionSnapshot
+	llmCalls             map[string]LLMCallSnapshot
 
 	// Dedup guard: when tailers reconnect or files are re-read, we may see the
 	// same historical events again. Since event logs are append-only and seq is
@@ -70,6 +90,7 @@ func NewProjection(maxEvents, _ int) *Projection {
 		maxEvents:            maxEvents,
 		pendingUserApprovals: map[uint64]PendingApproval{},
 		detachedActions:      map[string]DetachedActionSnapshot{},
+		llmCalls:             map[string]LLMCallSnapshot{},
 	}
 }
 
@@ -212,6 +233,78 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		p.agentStatusByTask[task.TaskID(*evt.TaskID)] = st
+	case event.TypeLLMRequested:
+		var pl event.LLMRequestedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		if strings.TrimSpace(pl.RequestID) == "" {
+			return
+		}
+		var tid task.TaskID
+		if evt.TaskID != nil {
+			tid = task.TaskID(*evt.TaskID)
+		}
+		var aid uint64
+		if evt.AgentID != nil {
+			aid = *evt.AgentID
+		}
+		msgs := decodeLLMMessages(pl.Messages)
+		p.llmCalls[pl.RequestID] = LLMCallSnapshot{
+			TaskID:     tid,
+			AgentID:    aid,
+			RequestID:  strings.TrimSpace(pl.RequestID),
+			Provider:   strings.TrimSpace(pl.Provider),
+			Model:      strings.TrimSpace(pl.Model),
+			Messages:   msgs,
+			PromptSize: totalLLMMessageSize(msgs),
+		}
+	case event.TypeLLMResponded:
+		var pl event.LLMRespondedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		call := p.llmCalls[strings.TrimSpace(pl.RequestID)]
+		call.RequestID = strings.TrimSpace(pl.RequestID)
+		if call.TaskID == 0 && evt.TaskID != nil {
+			call.TaskID = task.TaskID(*evt.TaskID)
+		}
+		if call.AgentID == 0 && evt.AgentID != nil {
+			call.AgentID = *evt.AgentID
+		}
+		if call.Provider == "" {
+			call.Provider = strings.TrimSpace(pl.Provider)
+		}
+		call.Model = strings.TrimSpace(pl.Model)
+		call.ResponseText = pl.Text
+		call.FinishReason = strings.TrimSpace(pl.FinishReason)
+		call.PromptTokens = pl.PromptTokens
+		call.OutputTokens = pl.OutputTokens
+		call.TotalTokens = pl.TotalTokens
+		call.ResponseSize = len(pl.Text)
+		call.Raw = strings.TrimSpace(string(pl.Raw))
+		p.llmCalls[call.RequestID] = call
+	case event.TypeLLMFailed:
+		var pl event.LLMFailedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		call := p.llmCalls[strings.TrimSpace(pl.RequestID)]
+		call.RequestID = strings.TrimSpace(pl.RequestID)
+		if call.TaskID == 0 && evt.TaskID != nil {
+			call.TaskID = task.TaskID(*evt.TaskID)
+		}
+		if call.AgentID == 0 && evt.AgentID != nil {
+			call.AgentID = *evt.AgentID
+		}
+		if call.Provider == "" {
+			call.Provider = strings.TrimSpace(pl.Provider)
+		}
+		if call.Model == "" {
+			call.Model = strings.TrimSpace(pl.Model)
+		}
+		call.FailedReason = strings.TrimSpace(pl.Reason)
+		p.llmCalls[call.RequestID] = call
 	case event.TypeActionProgress:
 		var pl event.ActionProgressPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
@@ -240,6 +333,128 @@ func (p *Projection) Apply(evt event.Event) {
 			Output:    cloneMap(pl.Output),
 		}
 	}
+}
+
+func (p *Projection) ApplyIfNew(evt event.Event) bool {
+	if evt.Seq != 0 {
+		p.mu.RLock()
+		dup := evt.Seq <= p.lastSeq
+		p.mu.RUnlock()
+		if dup {
+			return false
+		}
+	}
+	p.Apply(evt)
+	return true
+}
+
+func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
+	tid := task.TaskID(0)
+	if evt.TaskID != nil {
+		tid = task.TaskID(*evt.TaskID)
+	}
+
+	switch evt.Type {
+	case event.TypeSayDelivered:
+		var pld event.SayRequestedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		msg := strings.TrimSpace(pld.Message)
+		if msg == "" {
+			return nil
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: "User: " + msg}}
+	case event.TypeAgentSpoke:
+		var pld event.AgentSpokePayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		speech := strings.TrimSpace(pld.Speech)
+		if speech == "" {
+			return nil
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: "Agent: " + speech}}
+	case event.TypeLLMResponded:
+		var pld event.LLMRespondedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		call := p.SnapshotLLMCall(strings.TrimSpace(pld.RequestID))
+		if call.RequestID == "" {
+			return nil
+		}
+		text := ""
+		if call.TotalTokens > 0 {
+			text += fmt.Sprintf("tokens=%d", call.TotalTokens)
+		} else {
+			text += fmt.Sprintf("size=%fKB", float32(call.PromptSize+call.ResponseSize)/1024)
+		}
+		return []CmdLogEntry{{
+			TS:     evt.TS,
+			Kind:   CmdLogLLM,
+			Tid:    call.TaskID,
+			Text:   text,
+			Detail: formatLLMCallMeta(call),
+			Prompt: formatLLMPrompt(call.Messages),
+			Reply:  call.ResponseText,
+		}}
+	case event.TypeLLMFailed:
+		var pld event.LLMFailedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		reason := strings.TrimSpace(pld.Reason)
+		if reason == "" {
+			reason = "llm failed"
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+	case event.TypePermissionDenied:
+		var pld event.PermissionDeniedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		reason := strings.TrimSpace(pld.Reason)
+		if reason == "" {
+			reason = "permission denied"
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+	case event.TypePatchRejected:
+		var pld event.PatchRejectedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		reason := strings.TrimSpace(pld.Reason)
+		if reason == "" {
+			reason = "patch rejected"
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+	case event.TypeActionProgress:
+		var pld event.ActionProgressPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		if pld.Status != "errored" && pld.Status != "timed_out" && pld.Status != "cancelled" {
+			return nil
+		}
+		reason := strings.TrimSpace(pld.Summary)
+		if reason == "" {
+			reason = "action " + strings.TrimSpace(pld.Status)
+		}
+		if name := strings.TrimSpace(pld.Name); name != "" {
+			reason = name + ": " + reason
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+	case event.TypeActionTimeout:
+		var pld event.ActionTimeoutPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		reason := strings.TrimSpace(pld.Reason)
+		if reason == "" {
+			reason = "action timed out"
+		}
+		if name := strings.TrimSpace(pld.Name); name != "" {
+			reason = name + ": " + reason
+		}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+	}
+	return nil
+}
+
+func (p *Projection) SnapshotLLMCall(requestID string) LLMCallSnapshot {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	call, ok := p.llmCalls[strings.TrimSpace(requestID)]
+	if !ok {
+		return LLMCallSnapshot{}
+	}
+	call.Messages = append([]llm.Message(nil), call.Messages...)
+	return call
 }
 
 func (p *Projection) SelectTask(tid task.TaskID) {
@@ -538,6 +753,94 @@ func statusFromEvent(evt event.Event) (llmreply.Status, bool) {
 		return llmreply.Status{}, false
 	}
 	return p.Status, true
+}
+
+func decodeLLMMessages(raws []json.RawMessage) []llm.Message {
+	if len(raws) == 0 {
+		return nil
+	}
+	out := make([]llm.Message, 0, len(raws))
+	for _, raw := range raws {
+		var msg llm.Message
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			continue
+		}
+		if strings.TrimSpace(msg.Role) == "" {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+func totalLLMMessageSize(msgs []llm.Message) int {
+	total := 0
+	for _, msg := range msgs {
+		total += len(msg.Role) + len(msg.Content)
+	}
+	return total
+}
+
+func formatLLMPrompt(msgs []llm.Message) string {
+	if len(msgs) == 0 {
+		return "(empty prompt)"
+	}
+	var b strings.Builder
+	for i, msg := range msgs {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("[")
+		b.WriteString(strings.TrimSpace(msg.Role))
+		b.WriteString("]\n")
+		b.WriteString(strings.TrimSpace(msg.Content))
+	}
+	return b.String()
+}
+
+func formatLLMCallMeta(call LLMCallSnapshot) string {
+	var b strings.Builder
+	b.WriteString("task_id: ")
+	b.WriteString(strconv.FormatUint(uint64(call.TaskID), 10))
+	if strings.TrimSpace(call.RequestID) != "" {
+		b.WriteString("\nrequest_id: ")
+		b.WriteString(strings.TrimSpace(call.RequestID))
+	}
+	if strings.TrimSpace(call.Provider) != "" || strings.TrimSpace(call.Model) != "" {
+		b.WriteString("\nmodel: ")
+		if strings.TrimSpace(call.Provider) != "" {
+			b.WriteString(strings.TrimSpace(call.Provider))
+			if strings.TrimSpace(call.Model) != "" {
+				b.WriteString("/")
+			}
+		}
+		b.WriteString(strings.TrimSpace(call.Model))
+	}
+	if call.TotalTokens > 0 {
+		b.WriteString("\ntotal_tokens: ")
+		b.WriteString(strconv.Itoa(call.TotalTokens))
+	}
+	if call.PromptTokens > 0 {
+		b.WriteString("\nprompt_tokens: ")
+		b.WriteString(strconv.Itoa(call.PromptTokens))
+	}
+	if call.OutputTokens > 0 {
+		b.WriteString("\noutput_tokens: ")
+		b.WriteString(strconv.Itoa(call.OutputTokens))
+	}
+	if call.TotalTokens == 0 {
+		b.WriteString("\nsize: ")
+		b.WriteString(fmt.Sprintf("%.2fKB", float32(call.PromptSize+call.ResponseSize)/1024))
+	}
+	if strings.TrimSpace(call.FinishReason) != "" {
+		b.WriteString("\nfinish_reason: ")
+		b.WriteString(strings.TrimSpace(call.FinishReason))
+	}
+	if strings.TrimSpace(call.FailedReason) != "" {
+		b.WriteString("\nfailed_reason: ")
+		b.WriteString(strings.TrimSpace(call.FailedReason))
+	}
+	return b.String()
 }
 
 func appendRing[T any](buf []T, v T, max int) []T {

@@ -6,11 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
+	"github.com/rivo/tview"
 )
 
 type noopController struct{}
@@ -79,17 +81,14 @@ func TestApp_RefreshLeftShowsProjectedSummaryInSecondColumn(t *testing.T) {
 	}
 }
 
-func TestApp_HandleCommand_CheckLogsQueuedMessage(t *testing.T) {
+func TestApp_HandleCommand_CheckDoesNotAppendSuccessLog(t *testing.T) {
 	app := NewApp(noopController{}, NewProjection(10, 10))
+	before := len(app.cmdlog.Snapshot())
 	app.handleCommand("CHECK 1")
 
 	entries := app.cmdlog.Snapshot()
-	if len(entries) == 0 {
-		t.Fatal("expected command log entries")
-	}
-	last := entries[len(entries)-1]
-	if !strings.Contains(last.Text, "CHECK requested for task 1") {
-		t.Fatalf("last log = %q, want CHECK confirmation", last.Text)
+	if len(entries) != before {
+		t.Fatalf("CHECK should not append a success log; before=%d after=%d", before, len(entries))
 	}
 }
 
@@ -305,6 +304,26 @@ func TestApp_OpenDetachedPreview_RefreshesDetachedActionBeforeRender(t *testing.
 	}
 	if got := app.detachedItems[0].Display; !strings.Contains(got, "$ echo ready") || !strings.Contains(got, "\nready\n") {
 		t.Fatalf("preview display = %q", got)
+	}
+}
+
+func TestApp_GlobalTabDoesNotSwallowPreviewTab(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	capture := app.ui.GetInputCapture()
+	if capture == nil {
+		t.Fatal("expected global input capture")
+	}
+	tab := tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone)
+
+	if got := capture(tab); got != nil {
+		t.Fatalf("tab without preview = %v, want nil so main focus cycle handles it", got)
+	}
+
+	app.pages.AddPage("cmdlog-preview", tview.NewBox(), true, true)
+	defer app.pages.RemovePage("cmdlog-preview")
+
+	if got := capture(tab); got == nil || got.Key() != tcell.KeyTAB {
+		t.Fatalf("tab with preview should pass through to preview, got %#v", got)
 	}
 }
 

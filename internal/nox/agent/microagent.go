@@ -53,6 +53,10 @@ type detachedActionController interface {
 	CloseDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
 }
 
+type speechPublisher interface {
+	EmitAgentSpeech(tid task.TaskID, speech string) error
+}
+
 // Agent is the unified MicroAgent implementation.
 //
 // It runs a cheap loop by default (reacting to events, maintaining tiny local state).
@@ -79,7 +83,10 @@ type Agent struct {
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
-	lastLLMRequestUnix int64
+	lastLLMRequestUnix   int64
+	lastPublishedStatus  llmreply.Status
+	lastPublishedBlocked bool
+	hasPublishedStatus   bool
 
 	// Local-only state.
 	local LocalContext
@@ -127,6 +134,9 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		local: LocalContext{
 			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
 		},
+		lastPublishedStatus:       llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
+		lastPublishedBlocked:      true,
+		hasPublishedStatus:        true,
 		pendingApprovalActionIDs:  map[uint64]struct{}{},
 		pendingDescendantBlockers: map[task.TaskID]struct{}{},
 	}
@@ -160,7 +170,28 @@ func (a *Agent) publishStatus(blocked bool) {
 	if a == nil || a.overviewProvider == nil {
 		return
 	}
-	_ = a.overviewProvider.UpdateAgentStatus(a.taskID, a.local.SelfStatus, blocked)
+	status := a.local.SelfStatus
+	status.Speech = ""
+	if a.hasPublishedStatus && a.lastPublishedBlocked == blocked && a.lastPublishedStatus == status {
+		return
+	}
+	a.lastPublishedStatus = status
+	a.lastPublishedBlocked = blocked
+	a.hasPublishedStatus = true
+	_ = a.overviewProvider.UpdateAgentStatus(a.taskID, status, blocked)
+}
+
+func (a *Agent) publishSpeech(speech string) {
+	if a == nil || a.overviewProvider == nil {
+		return
+	}
+	speech = strings.TrimSpace(speech)
+	if speech == "" {
+		return
+	}
+	if publisher, ok := a.overviewProvider.(speechPublisher); ok {
+		_ = publisher.EmitAgentSpeech(a.taskID, speech)
+	}
 }
 
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
@@ -735,6 +766,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
 				setStatusBlocked(statusBlocks)
 				a.publishStatus(a.blocked)
+				a.publishSpeech(reply.Status.Speech)
 				if !a.blocked {
 					schedulePendingPreempt()
 				}
