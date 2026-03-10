@@ -14,7 +14,7 @@ func parseFieldActionBlock(kind ActionKind, text string) (Action, error) {
 
 	switch kind {
 	case KindFilesystem:
-		if err := rejectUnknownFields(fields, "method", "path", "start_line", "line_count", "filename_regex", "content", "exclude", "recurse"); err != nil {
+		if err := rejectUnknownFields(fields, "method", "path", "start_line", "line_count", "filename_regex", "content", "content_regex", "exclude", "recurse"); err != nil {
 			return Action{}, fmt.Errorf("filesystem: %w", err)
 		}
 		method, ok, err := singleField(fields, "method")
@@ -42,6 +42,7 @@ func parseFieldActionBlock(kind ActionKind, text string) (Action, error) {
 		}
 		payload.FilenameRegex, _ = optionalStringField(fields, "filename_regex")
 		payload.Contents = nonEmptyRepeatedFields(fields, "content")
+		payload.ContentRegexes = nonEmptyRepeatedFields(fields, "content_regex")
 		payload.Excludes = nonEmptyRepeatedFields(fields, "exclude")
 		switch strings.ToLower(strings.TrimSpace(payload.Method)) {
 		case "read_range":
@@ -65,8 +66,8 @@ func parseFieldActionBlock(kind ActionKind, text string) (Action, error) {
 			if strings.TrimSpace(payload.FilenameRegex) != "" {
 				return Action{}, fmt.Errorf("filesystem: search does not support filename_regex")
 			}
-			if len(payload.Contents) == 0 {
-				return Action{}, fmt.Errorf("filesystem: search.content is required and repeatable")
+			if len(payload.Contents) == 0 && len(payload.ContentRegexes) == 0 {
+				return Action{}, fmt.Errorf("filesystem: search requires at least one content or content_regex field")
 			}
 		default:
 			return Action{}, fmt.Errorf("filesystem: method must be one of list, read_range, search")

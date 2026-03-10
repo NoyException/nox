@@ -100,10 +100,15 @@ Allowed fields:
 - `content` string or literal block, `search` only, repeatable and required
   - one content needle per field
   - repeating `content` unions the match set
+- `content_regex` string or literal block, `search` only, repeatable
+  - one regexp pattern per field
+  - repeating `content_regex` unions the match set
+  - `search` requires at least one `content` or `content_regex`
 
 Search semantics:
 
 - `search` checks file content only
+- plain-text `content` and regexp `content_regex` are both supported and are ORed together
 - `search` no longer filters by `filename_regex`
 - `search` skips hidden entries, common noisy directories such as `.git` / `node_modules`, and likely binary files by default
 - each rendered match line is `relative/path:line| content`
@@ -132,6 +137,7 @@ recurse: true
 exclude: runs/archive
 content: HandleAction
 content: Dispatch
+content_regex: Action[A-Za-z_ ]+
 ```
 
 ### `terminal`

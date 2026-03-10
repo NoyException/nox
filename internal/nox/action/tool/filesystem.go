@@ -56,30 +56,31 @@ type filesystemSearchMatch struct {
 }
 
 type filesystemRenderedOutput struct {
-	Method         string                   `json:"method"`
-	Path           string                   `json:"path"`
-	Paths          []string                 `json:"paths,omitempty"`
-	ResolvedPath   string                   `json:"resolved_path"`
-	ResolvedPaths  []string                 `json:"resolved_paths,omitempty"`
-	ProjectRoot    string                   `json:"project_root"`
-	Stale          bool                     `json:"stale"`
-	StartLine      int                      `json:"start_line"`
-	EndLine        int                      `json:"end_line"`
-	LineCount      int                      `json:"line_count"`
-	TotalLines     int                      `json:"total_lines"`
-	RequestedCount int                      `json:"requested_count"`
-	Truncated      bool                     `json:"truncated"`
-	Lines          []filesystemRenderedLine `json:"lines"`
-	Entries        []string                 `json:"entries"`
-	Matches        []filesystemSearchMatch  `json:"matches"`
-	LimitedFiles   []string                 `json:"limited_files,omitempty"`
-	Recurse        bool                     `json:"recurse"`
-	FilenameRegex  string                   `json:"filename_regex,omitempty"`
-	ContentTerms   []string                 `json:"content_terms,omitempty"`
-	Excludes       []string                 `json:"excludes,omitempty"`
-	Meta           map[string]any           `json:"meta"`
-	Content        string                   `json:"content"`
-	Display        string                   `json:"display"`
+	Method            string                   `json:"method"`
+	Path              string                   `json:"path"`
+	Paths             []string                 `json:"paths,omitempty"`
+	ResolvedPath      string                   `json:"resolved_path"`
+	ResolvedPaths     []string                 `json:"resolved_paths,omitempty"`
+	ProjectRoot       string                   `json:"project_root"`
+	Stale             bool                     `json:"stale"`
+	StartLine         int                      `json:"start_line"`
+	EndLine           int                      `json:"end_line"`
+	LineCount         int                      `json:"line_count"`
+	TotalLines        int                      `json:"total_lines"`
+	RequestedCount    int                      `json:"requested_count"`
+	Truncated         bool                     `json:"truncated"`
+	Lines             []filesystemRenderedLine `json:"lines"`
+	Entries           []string                 `json:"entries"`
+	Matches           []filesystemSearchMatch  `json:"matches"`
+	LimitedFiles      []string                 `json:"limited_files,omitempty"`
+	Recurse           bool                     `json:"recurse"`
+	FilenameRegex     string                   `json:"filename_regex,omitempty"`
+	ContentTerms      []string                 `json:"content_terms,omitempty"`
+	ContentRegexTerms []string                 `json:"content_regex_terms,omitempty"`
+	Excludes          []string                 `json:"excludes,omitempty"`
+	Meta              map[string]any           `json:"meta"`
+	Content           string                   `json:"content"`
+	Display           string                   `json:"display"`
 }
 
 func (Filesystem) Spec() Spec {
@@ -296,6 +297,7 @@ func filesystemRenderMeta(snapshot map[string]any) map[string]any {
 		meta["resource_type"] = "search"
 		meta["recurse"] = snapshot["recurse"]
 		meta["content_terms"] = snapshot["content_terms"]
+		meta["content_regex_terms"] = snapshot["content_regex_terms"]
 		meta["excludes"] = stringSliceFromAny(snapshot["excludes"])
 		meta["returned_count"] = len(searchMatchSliceFromAny(snapshot["matches"]))
 		meta["limited_files"] = stringSliceFromAny(snapshot["limited_files"])
@@ -379,12 +381,12 @@ func filesystemSearchContent(matches []filesystemSearchMatch, limitedFiles []str
 	return strings.Join(lines, "\n")
 }
 
-func filesystemSearchDisplayText(text string, needles []string) string {
+func filesystemSearchDisplayText(text string, needles []string, regexes []*regexp.Regexp) string {
 	runes := []rune(text)
 	if len(runes) <= filesystemSearchMaxDisplayChars {
 		return text
 	}
-	matchStart, matchEnd := filesystemSearchFirstMatchWindow(text, needles)
+	matchStart, matchEnd := filesystemSearchFirstMatchWindow(text, needles, regexes)
 	if matchStart < 0 {
 		if len(runes) <= filesystemSearchMaxDisplayChars {
 			return text
@@ -411,7 +413,7 @@ func filesystemSearchDisplayText(text string, needles []string) string {
 	return clipped
 }
 
-func filesystemSearchFirstMatchWindow(text string, needles []string) (start int, end int) {
+func filesystemSearchFirstMatchWindow(text string, needles []string, regexes []*regexp.Regexp) (start int, end int) {
 	bestStart := -1
 	bestEnd := -1
 	for _, needle := range needles {
@@ -424,6 +426,21 @@ func filesystemSearchFirstMatchWindow(text string, needles []string) (start int,
 		}
 		runeStart := utf8.RuneCountInString(text[:idx])
 		runeEnd := runeStart + utf8.RuneCountInString(needle)
+		if bestStart < 0 || runeStart < bestStart {
+			bestStart = runeStart
+			bestEnd = runeEnd
+		}
+	}
+	for _, compiled := range regexes {
+		if compiled == nil {
+			continue
+		}
+		loc := compiled.FindStringIndex(text)
+		if len(loc) != 2 || loc[0] < 0 || loc[1] < loc[0] {
+			continue
+		}
+		runeStart := utf8.RuneCountInString(text[:loc[0]])
+		runeEnd := runeStart + utf8.RuneCountInString(text[loc[0]:loc[1]])
 		if bestStart < 0 || runeStart < bestStart {
 			bestStart = runeStart
 			bestEnd = runeEnd
@@ -663,6 +680,15 @@ func stringContainsAny(text string, needles []string) bool {
 	return false
 }
 
+func stringMatchesAnyRegex(text string, regexes []*regexp.Regexp) bool {
+	for _, compiled := range regexes {
+		if compiled != nil && compiled.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
+
 func minInt(a, b int) int {
 	if a < b {
 		return a
@@ -706,9 +732,16 @@ func filesystemRenderDisplay(snapshot map[string]any) string {
 	case "search":
 		b.WriteString(filesystemRenderPathHeader(snapshot))
 		b.WriteString("\n")
-		b.WriteString("search_content: ")
-		b.WriteString(strings.Join(stringSliceFromAny(snapshot["content_terms"]), " | "))
-		b.WriteString("\n")
+		if terms := stringSliceFromAny(snapshot["content_terms"]); len(terms) > 0 {
+			b.WriteString("search_content: ")
+			b.WriteString(strings.Join(terms, " | "))
+			b.WriteString("\n")
+		}
+		if regexTerms := stringSliceFromAny(snapshot["content_regex_terms"]); len(regexTerms) > 0 {
+			b.WriteString("search_content_regex: ")
+			b.WriteString(strings.Join(regexTerms, " | "))
+			b.WriteString("\n")
+		}
 		b.WriteString("content:\n```\n")
 		b.WriteString(strings.TrimRight(filesystemSearchContent(
 			searchMatchSliceFromAny(snapshot["matches"]),
@@ -984,8 +1017,17 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 	}
 	projectRoot, _ := base["project_root"].(string)
 	contentTerms := stringSliceInput(input["content"])
-	if len(contentTerms) == 0 {
-		return nil, fmt.Errorf("filesystem.search.content is required")
+	contentRegexTerms := stringSliceInput(input["content_regex"])
+	if len(contentTerms) == 0 && len(contentRegexTerms) == 0 {
+		return nil, fmt.Errorf("filesystem.search requires at least one content or content_regex field")
+	}
+	compiledRegexes := make([]*regexp.Regexp, 0, len(contentRegexTerms))
+	for _, pattern := range contentRegexTerms {
+		compiled, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("filesystem.search.content_regex is invalid: %v", err)
+		}
+		compiledRegexes = append(compiledRegexes, compiled)
 	}
 	excludes := filesystemNormalizeExcludePaths(stringSliceInput(input["exclude"]))
 	recurse := filesystemSearchShouldRecurse(info, input)
@@ -1027,7 +1069,7 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 		fileMatchCount := 0
 		for scanner.Scan() {
 			text := scanner.Text()
-			if stringContainsAny(text, contentTerms) {
+			if stringContainsAny(text, contentTerms) || stringMatchesAnyRegex(text, compiledRegexes) {
 				if fileMatchCount >= filesystemSearchMaxMatchesPerFile {
 					display := path
 					if strings.TrimSpace(projectRoot) != "" {
@@ -1051,7 +1093,7 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 				matches = append(matches, filesystemSearchMatch{
 					Path: filepath.ToSlash(display),
 					Line: lineNo,
-					Text: filesystemSearchDisplayText(text, contentTerms),
+					Text: filesystemSearchDisplayText(text, contentTerms, compiledRegexes),
 				})
 				fileMatchCount++
 				if len(matches) >= filesystemSearchMaxMatchedLines {
@@ -1125,6 +1167,7 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 	next := CloneMap(base)
 	next["recurse"] = recurse
 	next["content_terms"] = append([]string(nil), contentTerms...)
+	next["content_regex_terms"] = append([]string(nil), contentRegexTerms...)
 	next["excludes"] = append([]string(nil), excludes...)
 	next["matches"] = encodeFilesystemSearchMatches(matches)
 	next["limited_files"] = append([]string(nil), limitedFiles...)
@@ -1216,7 +1259,22 @@ func filesystemIsLikelyBinary(file *os.File) bool {
 	if bytesContainsZero(sample) {
 		return true
 	}
-	return !utf8.Valid(sample)
+	badControl := 0
+	for _, b := range sample {
+		if b == '\n' || b == '\r' || b == '\t' {
+			continue
+		}
+		if b < 0x20 || b == 0x7f {
+			badControl++
+		}
+	}
+	if len(sample) == 0 {
+		return false
+	}
+	if utf8.Valid(sample) {
+		return false
+	}
+	return badControl*10 > len(sample)
 }
 
 func bytesContainsZero(buf []byte) bool {

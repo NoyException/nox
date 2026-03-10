@@ -572,6 +572,68 @@ func TestFilesystemSearchMatchesContentLinesAcrossTerms(t *testing.T) {
 	}
 }
 
+func TestFilesystemSearchMatchesContentRegex(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "events.log"), []byte("prefix Action Handler suffix\nplain line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-regex",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 "events.log",
+			"content_regex":        []string{`Action[[:space:]]+Handler`},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 1 || got[0].Path != "events.log" || got[0].Line != 1 {
+		t.Fatalf("matches = %#v", got)
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "search_content_regex: Action[[:space:]]+Handler\n") {
+		t.Fatalf("display = %q", display)
+	}
+	if !strings.Contains(display, "events.log:1| prefix Action Handler suffix") {
+		t.Fatalf("display = %q", display)
+	}
+}
+
+func TestFilesystemSearchRejectsInvalidContentRegex(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "events.log"), []byte("Action Handler\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-invalid-regex",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 "events.log",
+			"content_regex":        []string{"["},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.OK {
+		t.Fatalf("expected invalid regex to fail, got %#v", res)
+	}
+	if !strings.Contains(res.Error, "content_regex is invalid") {
+		t.Fatalf("error = %q", res.Error)
+	}
+}
+
 func TestFilesystemSearchTruncatesResultsAfter1000MatchedLines(t *testing.T) {
 	dir := t.TempDir()
 	for fileIdx := 0; fileIdx < 25; fileIdx++ {
@@ -825,5 +887,69 @@ func TestFilesystemSearchSupportsMultiplePathsAndExclude(t *testing.T) {
 	}
 	if !strings.Contains(display, "paths: one.txt, two.txt") {
 		t.Fatalf("display = %q", display)
+	}
+}
+
+func TestFilesystemSearchFindsMatchesInDirectFilePath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("Action is here\nAnother Action line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-direct-file",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 "AGENTS.md",
+			"content":              "Action",
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 2 {
+		t.Fatalf("matches = %#v", got)
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "AGENTS.md:1| Action is here") || !strings.Contains(display, "AGENTS.md:2| Another Action line") {
+		t.Fatalf("display = %q", display)
+	}
+}
+
+func TestFilesystemSearchDoesNotSkipNonUTF8TextFiles(t *testing.T) {
+	dir := t.TempDir()
+	content := append([]byte{0xC4, 0xE3, 0xBA, 0xC3, ' '}, []byte("Action in ansi text\n")...)
+	if err := os.WriteFile(filepath.Join(dir, "legacy.txt"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-non-utf8",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 "legacy.txt",
+			"content":              "Action",
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 1 {
+		t.Fatalf("matches = %#v", got)
+	}
+	if !strings.Contains(got[0].Text, "Action") {
+		t.Fatalf("match text = %q", got[0].Text)
 	}
 }

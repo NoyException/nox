@@ -82,15 +82,16 @@ type KillPayload struct {
 }
 
 type FilesystemPayload struct {
-	Method        string   `json:"method"`
-	Path          string   `json:"path"`
-	Paths         []string `json:"paths,omitempty"`
-	StartLine     int      `json:"start_line,omitempty"`
-	LineCount     int      `json:"line_count,omitempty"`
-	FilenameRegex string   `json:"filename_regex,omitempty"`
-	Contents      []string `json:"contents,omitempty"`
-	Excludes      []string `json:"excludes,omitempty"`
-	Recurse       *bool    `json:"recurse,omitempty"`
+	Method         string   `json:"method"`
+	Path           string   `json:"path"`
+	Paths          []string `json:"paths,omitempty"`
+	StartLine      int      `json:"start_line,omitempty"`
+	LineCount      int      `json:"line_count,omitempty"`
+	FilenameRegex  string   `json:"filename_regex,omitempty"`
+	Contents       []string `json:"contents,omitempty"`
+	ContentRegexes []string `json:"content_regexes,omitempty"`
+	Excludes       []string `json:"excludes,omitempty"`
+	Recurse        *bool    `json:"recurse,omitempty"`
 }
 
 type TerminalPayload struct {

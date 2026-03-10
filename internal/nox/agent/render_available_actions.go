@@ -40,7 +40,9 @@ func RenderAvailableActions(actionSet *ActionSet) string {
 			b.WriteString("  filename_regex(string, list only, optional): regexp matched against entry file names. Omit it to list everything.\n")
 			b.WriteString("  recurse(bool, list/search optional): recurse into subdirectories when true. For search on a directory, omission defaults to true.\n")
 			b.WriteString("  exclude(string or literal block, list/search only, repeatable): workspace-relative path prefix to skip, such as `build`, `runs`, or `./build`.\n")
-			b.WriteString("  content(string or literal block, search only, repeatable and required): one content needle per field. Repeated fields are OR conditions, not AND.\n")
+			b.WriteString("  content(string or literal block, search only, repeatable): one plain-text content needle per field. Repeated fields are OR conditions, not AND.\n")
+			b.WriteString("  content_regex(string or literal block, search only, repeatable): one regexp pattern per field. Repeated fields are OR conditions.\n")
+			b.WriteString("  search requires at least one content or content_regex field.\n")
 			b.WriteString("  search matches file content only. Each rendered result line is `relative/path:line| content`.\n")
 			b.WriteString("  search skips hidden entries, common noisy directories like .git/node_modules, and likely binary files by default.\n")
 			b.WriteString("  Detached filesystem renders in Local Context are already refreshed before prompt assembly. Treat their displayed file content as current and do not re-read the same lines unless you need different lines.\n")
@@ -69,6 +71,7 @@ func RenderAvailableActions(actionSet *ActionSet) string {
 			b.WriteString("exclude: runs\n")
 			b.WriteString("content: needle\n")
 			b.WriteString("content: fallback needle\n")
+			b.WriteString("content_regex: Action[A-Za-z_ ]+\n")
 			b.WriteString("```\n")
 		case action.KindTerminal:
 			b.WriteString("- terminal: detached terminal action that executes content in either a new terminal or an existing pid\n")

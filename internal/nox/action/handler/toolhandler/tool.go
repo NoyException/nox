@@ -322,6 +322,9 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool
 		if len(p.Contents) > 0 {
 			input["content"] = append([]string(nil), p.Contents...)
 		}
+		if len(p.ContentRegexes) > 0 {
+			input["content_regex"] = append([]string(nil), p.ContentRegexes...)
+		}
 		if len(p.Excludes) > 0 {
 			input["exclude"] = append([]string(nil), p.Excludes...)
 		}

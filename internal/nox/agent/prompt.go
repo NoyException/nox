@@ -54,7 +54,7 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   - working: the task is still actively owned by you and can continue without supervisor input; this includes waiting for child progress or scheduled self-wake when such waiting is part of the current execution plan.\n")
 	b.WriteString("   - idle: there is currently no useful autonomous work to do and no active execution plan to maintain; wait until a new SAY or external event arrives.\n")
 	b.WriteString("   - finished: the task is currently complete in your judgment.\n")
-	b.WriteString("   - request_decision: further progress now requires a supervisor or user decision.\n")
+	b.WriteString("   - request_decision: further progress now requires a supervisor or user decision and cannot safely continue autonomously; this includes cases where instructions are ambiguous, required information is missing, or observed facts conflict with the user's statement or prior assumptions.\n")
 	b.WriteString("   **Summary requirements**:\n")
 	b.WriteString("   - Keep it short.\n")
 	b.WriteString("   **Speech requirements by state**:\n")

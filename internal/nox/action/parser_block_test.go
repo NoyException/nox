@@ -2,6 +2,7 @@ package action
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -58,7 +59,7 @@ func TestParseActionBlock_FilesystemFieldSyntax(t *testing.T) {
 }
 
 func TestParseActionBlock_FilesystemSearchSupportsRepeatableContent(t *testing.T) {
-	act, err := ParseActionBlock("filesystem", "method: search\npath: .\npath: runs/output.log\nrecurse: true\nexclude: build\nexclude: ./runs/tmp\ncontent: needle\ncontent: fallback\n")
+	act, err := ParseActionBlock("filesystem", "method: search\npath: .\npath: runs/output.log\nrecurse: true\nexclude: build\nexclude: ./runs/tmp\ncontent: needle\ncontent: fallback\ncontent_regex: Action[A-Za-z_ ]+\n")
 	if err != nil {
 		t.Fatalf("ParseActionBlock: %v", err)
 	}
@@ -71,11 +72,21 @@ func TestParseActionBlock_FilesystemSearchSupportsRepeatableContent(t *testing.T
 	if !reflect.DeepEqual(act.Filesystem.Contents, []string{"needle", "fallback"}) {
 		t.Fatalf("contents=%#v", act.Filesystem.Contents)
 	}
+	if !reflect.DeepEqual(act.Filesystem.ContentRegexes, []string{`Action[A-Za-z_ ]+`}) {
+		t.Fatalf("content_regexes=%#v", act.Filesystem.ContentRegexes)
+	}
 	if !reflect.DeepEqual(act.Filesystem.Paths, []string{".", "runs/output.log"}) {
 		t.Fatalf("paths=%#v", act.Filesystem.Paths)
 	}
 	if !reflect.DeepEqual(act.Filesystem.Excludes, []string{"build", "./runs/tmp"}) {
 		t.Fatalf("excludes=%#v", act.Filesystem.Excludes)
+	}
+}
+
+func TestParseActionBlock_FilesystemSearchRequiresContentOrRegex(t *testing.T) {
+	_, err := ParseActionBlock("filesystem", "method: search\npath: .\n")
+	if err == nil || !strings.Contains(err.Error(), "at least one content or content_regex") {
+		t.Fatalf("err=%v", err)
 	}
 }
 
