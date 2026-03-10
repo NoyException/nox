@@ -415,6 +415,52 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 	}
 }
 
+func TestProjection_PermissionRequestedAppearsInPendingApprovals(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	proj.Apply(event.Event{
+		Seq:    1,
+		Type:   event.TypePermissionRequested,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
+			ActionID: 9,
+			Tool:     "apply_patch",
+			Reason:   "write access denied by scope",
+			Target:   "supervisor",
+			Input:    map[string]any{"targets": []string{"foo.txt", "bar.txt"}},
+			RequestedScope: task.Scope{
+				Paths:   []string{"foo.txt", "bar.txt"},
+				Perms:   task.ScopeRW,
+				Network: task.NetworkDeny,
+			},
+		}),
+	})
+
+	items := proj.SnapshotPendingApprovals()
+	if len(items) != 1 {
+		t.Fatalf("len(items)=%d want 1", len(items))
+	}
+	if items[0].Target != "supervisor" {
+		t.Fatalf("target=%q want supervisor", items[0].Target)
+	}
+	if len(items[0].Scope.Paths) != 2 || items[0].Scope.Paths[0] != "foo.txt" || items[0].Scope.Paths[1] != "bar.txt" {
+		t.Fatalf("scope paths=%v", items[0].Scope.Paths)
+	}
+
+	proj.Apply(event.Event{
+		Seq:    2,
+		Type:   event.TypePermissionGranted,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.PermissionGrantedPayload{
+			ActionID: 9,
+			Tool:     "apply_patch",
+		}),
+	})
+	if got := proj.SnapshotPendingApprovals(); len(got) != 0 {
+		t.Fatalf("expected approvals to clear after permission grant, got %+v", got)
+	}
+}
+
 func TestApp_RenderPendingApprovalsShowsActionIDAndClearsWhenResolved(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(noopController{}, proj)

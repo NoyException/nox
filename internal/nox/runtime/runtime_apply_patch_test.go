@@ -140,7 +140,12 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 		t.Fatal(err)
 	}
 	var requested bool
+	var denied bool
+	var target string
 	for _, e := range evts {
+		if e.Type == event.TypePermissionDenied {
+			denied = true
+		}
 		if e.Type != event.TypePermissionRequested {
 			continue
 		}
@@ -150,11 +155,152 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 		}
 		if p.Tool == "apply_patch" && p.ActionID != 0 {
 			requested = true
+			target = p.Target
 			break
 		}
 	}
 	if !requested {
 		t.Fatalf("expected apply_patch to emit %s when scope is insufficient", event.TypePermissionRequested)
+	}
+	if denied {
+		t.Fatalf("apply_patch scope shortage should request permission, not emit %s", event.TypePermissionDenied)
+	}
+	if target != "supervisor" {
+		t.Fatalf("permission target = %q, want supervisor for apply_patch permission requests", target)
+	}
+}
+
+func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	ctx := context.Background()
+	parentID, err := rt.CreateTask(ctx, "parent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.PatchTask(ctx, parentID, task.Patch{
+		Scope: &task.Scope{
+			Paths:   []string{"."},
+			Perms:   task.ScopeRW,
+			Network: task.NetworkDeny,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	childID, err := rt.CreateChildTask(ctx, parentID, "child", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childAID, err := rt.SpawnAgent(ctx, childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	act := action.NewApplyPatchAction(`*** Begin Patch
+*** Update File: foo.txt
+@@
+-old
++new
+*** End Patch`)
+	if err := rt.HandleAction(ctx, agent.AgentID(childAID), childID, act); err != nil {
+		t.Fatalf("HandleAction: %v", err)
+	}
+
+	_ = rt.Close()
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypePermissionRequested {
+			continue
+		}
+		var p event.PermissionRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("decode permission request payload: %v", err)
+		}
+		if p.Tool == "apply_patch" && p.ActionID != 0 {
+			if p.Target != "supervisor" {
+				t.Fatalf("permission target = %q, want supervisor when direct parent scope covers request", p.Target)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected apply_patch to emit %s", event.TypePermissionRequested)
+}
+
+func TestRuntime_ApproveAll_ApprovesMixedApplyPatchAndTerminalRequests(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	ctx := context.Background()
+	tid, err := rt.CreateTask(ctx, "mixed approvals", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, agent.AgentID(aid), tid, action.NewApplyPatchAction(`*** Begin Patch
+*** Update File: foo.txt
+@@
+-old
++new
+*** End Patch`)); err != nil {
+		t.Fatalf("apply_patch HandleAction: %v", err)
+	}
+	if err := rt.HandleAction(ctx, agent.AgentID(aid), tid, action.NewTerminalAction(action.TerminalPayload{
+		TerminalType: "powershell.exe",
+		Content:      "Write-Output boot",
+	})); err != nil {
+		t.Fatalf("terminal HandleAction: %v", err)
+	}
+
+	if err := rt.ApproveUserTool(ctx, tid, 0, "approve all pending"); err != nil {
+		t.Fatalf("ApproveUserTool(all): %v", err)
+	}
+
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(filepath.Join(root, "foo.txt"))
+		if err == nil && string(data) == "new\n" {
+			if _, ok := rt.DetachedActionRecord(2); ok {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	data, err := os.ReadFile(filepath.Join(root, "foo.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "new\n" {
+		t.Fatalf("foo.txt=%q, want patched content after APPROVE ALL", string(data))
+	}
+	if _, ok := rt.DetachedActionRecord(2); !ok {
+		t.Fatalf("expected terminal detached action after APPROVE ALL")
 	}
 }
 

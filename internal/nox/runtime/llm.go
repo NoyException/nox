@@ -133,7 +133,7 @@ func llmRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool)
 	if prov == llm.ProviderHuman {
 		return 0, false
 	}
-	return time.Minute, true
+	return 2 * time.Minute, true
 }
 
 func LLMRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {

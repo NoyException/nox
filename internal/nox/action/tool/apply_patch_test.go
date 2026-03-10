@@ -110,3 +110,50 @@ func TestApplyPatch_MoveFile(t *testing.T) {
 		t.Fatalf("new.txt=%q", string(data))
 	}
 }
+
+func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("alpha\nbeta\ngamma\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := ParseApplyPatchDocument(strings.TrimSpace(`
+*** Begin Patch
+*** Update File: foo.txt
+@@
+-delta
++omega
+*** End Patch
+`))
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+	_, err = ApplyPatch(root, doc)
+	if err == nil {
+		t.Fatal("expected ApplyPatch to fail")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "failed to locate hunk 1") {
+		t.Fatalf("error=%q", msg)
+	}
+	if !strings.Contains(msg, "expected context:") && !strings.Contains(msg, "expected context\n") {
+		t.Fatalf("error=%q", msg)
+	}
+	if !strings.Contains(msg, ">1|alpha") {
+		t.Fatalf("error=%q", msg)
+	}
+}
+
+func TestParseApplyPatchDocument_SyntaxFailureIncludesPatchLine(t *testing.T) {
+	_, err := ParseApplyPatchDocument(strings.TrimSpace(`
+*** Begin Patch
+*** Add File: foo.txt
+hello
+*** End Patch
+`))
+	if err == nil {
+		t.Fatal("expected parse failure")
+	}
+	if !strings.Contains(err.Error(), "line 3") {
+		t.Fatalf("error=%q", err.Error())
+	}
+}

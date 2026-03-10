@@ -83,3 +83,67 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	}
 	drain(50 * time.Millisecond)
 }
+
+func TestAgent_ZeroNextWakeDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "root"})
+	requester := newRecordingLLMRequester(16)
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	actionID := uint64(0)
+	go a.Run(ctx, func(act action.Action) {
+		actionID++
+		switch act.Kind {
+		case action.KindTask:
+			a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+				Kind:     string(act.Kind),
+				ActionID: actionID,
+				Name:     "task",
+				Status:   "completed",
+				Summary:  "task patch applied",
+			})}
+		case action.KindApplyPatch:
+			a.Mailbox() <- event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
+				ActionID: actionID,
+				Tool:     "apply_patch",
+				Reason:   "write access denied by scope",
+				Target:   "user",
+			})}
+		}
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\nstate: working\nsummary: mixed actions\nspeech: regular task update can complete now, while apply_patch must wait for permission\n</status>\n<next_wake>0</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: update note\n```\n```apply_patch\ncontent: |\n  *** Begin Patch\n  *** Update File: foo.txt\n  @@\n  -old\n  +new\n  *** End Patch\n```"})}
+
+	time.Sleep(150 * time.Millisecond)
+	if got := len(requester.Calls()); got != 1 {
+		t.Fatalf("expected no second llm request before 250ms clamp, got %d calls", got)
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.approvalBlocked && a.blocked && len(a.local.ActionResults) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.approvalBlocked || !a.blocked {
+		t.Fatalf("expected approval blocking after apply_patch permission request, got blocked=%v approvalBlocked=%v", a.blocked, a.approvalBlocked)
+	}
+	if len(a.local.ActionResults) == 0 || a.local.ActionResults[0] != "A1: task patch applied" {
+		t.Fatalf("expected normal action result to land before next llm, got %#v", a.local.ActionResults)
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	if got := len(requester.Calls()); got != 1 {
+		t.Fatalf("expected blocked agent not to issue second llm request after clamp window, got %d calls", got)
+	}
+}

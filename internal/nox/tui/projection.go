@@ -18,10 +18,12 @@ import (
 type PendingApproval struct {
 	TaskID   task.TaskID
 	ActionID uint64
+	Target   string
 	Tool     string
 	Reason   string
 	Action   string
 	Input    map[string]any
+	Scope    task.Scope
 }
 
 type DetachedActionSnapshot struct {
@@ -207,6 +209,7 @@ func (p *Projection) Apply(evt event.Event) {
 		p.pendingUserApprovals[pl.ActionID] = PendingApproval{
 			TaskID:   tid,
 			ActionID: pl.ActionID,
+			Target:   "user",
 			Tool:     strings.TrimSpace(pl.Tool),
 			Reason:   strings.TrimSpace(pl.Reason),
 			Action:   summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
@@ -220,6 +223,44 @@ func (p *Projection) Apply(evt event.Event) {
 		delete(p.pendingUserApprovals, pl.ActionID)
 	case event.TypeUserApprovalRejected:
 		var pl event.UserApprovalRejectedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		delete(p.pendingUserApprovals, pl.ActionID)
+	case event.TypePermissionRequested:
+		var pl event.PermissionRequestedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		if pl.ActionID == 0 {
+			return
+		}
+		var tid task.TaskID
+		if evt.TaskID != nil {
+			tid = task.TaskID(*evt.TaskID)
+		}
+		target := strings.TrimSpace(pl.Target)
+		if target == "" {
+			target = "supervisor"
+		}
+		p.pendingUserApprovals[pl.ActionID] = PendingApproval{
+			TaskID:   tid,
+			ActionID: pl.ActionID,
+			Target:   target,
+			Tool:     strings.TrimSpace(pl.Tool),
+			Reason:   strings.TrimSpace(pl.Reason),
+			Action:   summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
+			Input:    cloneMap(pl.Input),
+			Scope:    decodeRequestedScope(pl.RequestedScope),
+		}
+	case event.TypePermissionGranted:
+		var pl event.PermissionGrantedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		delete(p.pendingUserApprovals, pl.ActionID)
+	case event.TypePermissionRejected:
+		var pl event.PermissionRejectedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
@@ -873,6 +914,21 @@ func cloneMap(in map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+func decodeRequestedScope(raw any) task.Scope {
+	if raw == nil {
+		return task.Scope{}
+	}
+	var scope task.Scope
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return task.Scope{}
+	}
+	if err := json.Unmarshal(data, &scope); err != nil {
+		return task.Scope{}
+	}
+	return scope
 }
 
 func summarizeApprovalInput(toolName string, input map[string]any) string {

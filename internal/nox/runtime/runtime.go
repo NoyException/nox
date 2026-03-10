@@ -760,12 +760,15 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 	}
 
 	before := r.approvalAncestorBlockState(tid)
-	resumes := make([]*action.ActionRequest, 0, 4)
+	type approvedRequest struct {
+		req permissionRequest
+	}
+	approved := make([]approvedRequest, 0, 4)
 	r.permMu.Lock()
 	kept := make([]permissionRequest, 0, len(r.permQueue))
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
-		if q.Target != protocol.PermissionTargetUser || q.ActionRequest == nil {
+		if q.ActionRequest == nil {
 			kept = append(kept, q)
 			continue
 		}
@@ -781,28 +784,54 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 			kept = append(kept, q)
 			continue
 		}
-		resumes = append(resumes, q.ActionRequest)
+		approved = append(approved, approvedRequest{req: q})
 	}
 	r.permQueue = kept
 	r.permMu.Unlock()
 	r.updateAncestorApprovalBlockState(ctx, tid, before)
-	if len(resumes) == 0 {
+	if len(approved) == 0 {
 		return fmt.Errorf("no pending user approval for task %d", tid)
 	}
 	if reason == "" {
-		reason = "user approved dangerous tool"
+		reason = "approved"
 	} else {
-		reason = "user approved dangerous tool: " + reason
+		reason = strings.TrimSpace(reason)
 	}
-	for _, resume := range resumes {
+	for _, item := range approved {
+		resume := item.req.ActionRequest
 		toolName := actionRequestNameOf(resume)
-		payload := event.UserApprovalGrantedPayload{ActionID: resume.ActionID, Tool: toolName, Reason: strings.TrimSpace(reason)}
-		_, _ = r.emit(ctx, event.TypeUserApprovalGranted, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(payload)})
-		go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+		switch item.req.Target {
+		case protocol.PermissionTargetSupervisor:
+			scopeReason := reason
+			if scopeReason == "" {
+				scopeReason = "supervisor permission granted"
+			}
+			if err := r.PatchTask(ctx, tid, task.Patch{Scope: &item.req.Scope}); err != nil {
+				return err
+			}
+			payload := event.PermissionGrantedPayload{Reason: scopeReason, GrantedScope: item.req.Scope, ActionID: resume.ActionID, Tool: toolName}
+			_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &tid, &aid, payload)
+			r.bus.Deliver(aid, event.Event{Type: event.TypePermissionGranted, Payload: event.MustMarshalPayload(payload)})
+			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+		default:
+			approvalReason := reason
+			if approvalReason == "" {
+				approvalReason = "user approved dangerous tool"
+			} else {
+				approvalReason = "user approved dangerous tool: " + approvalReason
+			}
+			payload := event.UserApprovalGrantedPayload{ActionID: resume.ActionID, Tool: toolName, Reason: strings.TrimSpace(approvalReason)}
+			_, _ = r.emit(ctx, event.TypeUserApprovalGranted, "runtime", &tid, &aid, payload)
+			r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(payload)})
+			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+		}
 	}
 	if !r.subtreeHasPendingApprovals(tid) {
-		payload := event.TaskApprovalUnblockedPayload{Reason: reason, SourceTaskID: uint64(tid)}
+		unblockReason := reason
+		if unblockReason == "" {
+			unblockReason = "approval granted"
+		}
+		payload := event.TaskApprovalUnblockedPayload{Reason: unblockReason, SourceTaskID: uint64(tid)}
 		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, payload)
 		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
 	}
@@ -816,12 +845,15 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 	}
 
 	before := r.approvalAncestorBlockState(tid)
-	rejects := make([]*action.ActionRequest, 0, 4)
+	type rejectedRequest struct {
+		req permissionRequest
+	}
+	rejects := make([]rejectedRequest, 0, 4)
 	r.permMu.Lock()
 	kept := make([]permissionRequest, 0, len(r.permQueue))
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
-		if q.Target != protocol.PermissionTargetUser || q.ActionRequest == nil {
+		if q.ActionRequest == nil {
 			kept = append(kept, q)
 			continue
 		}
@@ -837,7 +869,7 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 			kept = append(kept, q)
 			continue
 		}
-		rejects = append(rejects, q.ActionRequest)
+		rejects = append(rejects, rejectedRequest{req: q})
 	}
 	r.permQueue = kept
 	r.permMu.Unlock()
@@ -851,12 +883,19 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 	} else {
 		reason = "user rejected dangerous tool: " + reason
 	}
-	for _, reject := range rejects {
+	for _, item := range rejects {
+		reject := item.req.ActionRequest
 		toolName := actionRequestNameOf(reject)
-		_, _ = r.emit(ctx, event.TypeUserApprovalRejected, "runtime", &tid, &aid, event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
-		r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalRejected, Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
-		_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &tid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
-		r.bus.Deliver(aid, event.Event{Type: event.TypePermissionRejected, Payload: event.MustMarshalPayload(event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
+		switch item.req.Target {
+		case protocol.PermissionTargetSupervisor:
+			_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &tid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
+			r.bus.Deliver(aid, event.Event{Type: event.TypePermissionRejected, Payload: event.MustMarshalPayload(event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
+		default:
+			_, _ = r.emit(ctx, event.TypeUserApprovalRejected, "runtime", &tid, &aid, event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
+			r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalRejected, Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
+			_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &tid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
+			r.bus.Deliver(aid, event.Event{Type: event.TypePermissionRejected, Payload: event.MustMarshalPayload(event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
+		}
 		payload := event.ActionProgressPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "errored", Summary: reason, RenderKey: fmt.Sprintf("%d", reject.ActionID)}
 		_, _ = r.emit(ctx, event.TypeActionProgress, "runtime", &tid, &aid, payload)
 		r.bus.Deliver(aid, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})

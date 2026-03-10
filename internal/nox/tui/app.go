@@ -621,12 +621,29 @@ func (a *App) renderPendingApprovals(selected task.TaskID) {
 		if item.TaskID == 0 {
 			label = "task ?"
 		}
-		line := fmt.Sprintf("[yellow]%s[-]  [white]%s[-]  [aqua]%d[-]", label, item.Tool, item.ActionID)
+		target := strings.TrimSpace(item.Target)
+		if target == "" {
+			target = "user"
+		}
+		line := fmt.Sprintf("[yellow]%s[-]  [white]%s[-]  [gray](%s)[-]  [aqua]%d[-]", label, item.Tool, target, item.ActionID)
 		if strings.TrimSpace(item.Action) != "" {
 			line += fmt.Sprintf("\n  [white]action:[-] %s", strings.TrimSpace(item.Action))
 		}
 		if strings.TrimSpace(item.Reason) != "" {
 			line += fmt.Sprintf("\n  [white]reason:[-] %s", strings.TrimSpace(item.Reason))
+		}
+		if len(item.Scope.Paths) > 0 {
+			line += "\n  [white]scope paths:[-]"
+			for _, path := range item.Scope.Paths {
+				path = strings.TrimSpace(path)
+				if path == "" {
+					continue
+				}
+				line += fmt.Sprintf("\n    - %s", path)
+			}
+		}
+		if strings.TrimSpace(string(item.Scope.Perms)) != "" || strings.TrimSpace(string(item.Scope.Network)) != "" {
+			line += fmt.Sprintf("\n  [white]scope:[-] perms=%s network=%s", strings.TrimSpace(string(item.Scope.Perms)), strings.TrimSpace(string(item.Scope.Network)))
 		}
 		line += fmt.Sprintf("\n  [green]APPROVE %d %d [reason][-]  |  [red]REJECT %d %d [reason][-]\n", item.TaskID, item.ActionID, item.TaskID, item.ActionID)
 		_, _ = fmt.Fprint(a.approvals, line)

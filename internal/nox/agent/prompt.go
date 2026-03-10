@@ -76,7 +76,7 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("   **Summary requirements**:\n")
 	b.WriteString("   - Keep it short.\n")
 	b.WriteString("   **Speech requirements by state**:\n")
-	b.WriteString("   - working: only speak when you just get started, the execution plan changes, when a concrete step just completed, or when you need to explain why you are waiting.\n")
+	b.WriteString("   - working: speak only when new user input is received, when the execution plan changes, when a concrete step has just completed, or when you need to explain why you are waiting.\n")
 	b.WriteString("   - idle: speak only when there is a notable finding or a useful explanation of why you are idle.\n")
 	b.WriteString("   - finished: if you speak, use it as a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
 	b.WriteString("   - request_decision: speak when you need to explain what decision is needed now and what impact different choices would have.\n")
