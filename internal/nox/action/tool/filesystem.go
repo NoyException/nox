@@ -66,6 +66,7 @@ type filesystemRenderedOutput struct {
 	StartLine      int                      `json:"start_line"`
 	EndLine        int                      `json:"end_line"`
 	LineCount      int                      `json:"line_count"`
+	TotalLines     int                      `json:"total_lines"`
 	RequestedCount int                      `json:"requested_count"`
 	Truncated      bool                     `json:"truncated"`
 	Lines          []filesystemRenderedLine `json:"lines"`
@@ -284,6 +285,7 @@ func filesystemRenderMeta(snapshot map[string]any) map[string]any {
 		meta["start_line"] = snapshot["start_line"]
 		meta["end_line"] = snapshot["end_line"]
 		meta["line_count"] = snapshot["line_count"]
+		meta["total_lines"] = snapshot["total_lines"]
 		meta["requested_count"] = snapshot["requested_count"]
 		meta["truncated"] = snapshot["truncated"]
 		if rawMeta, ok := snapshot["meta"].(map[string]any); ok {
@@ -691,6 +693,9 @@ func filesystemRenderDisplay(snapshot map[string]any) string {
 	case "read_range":
 		b.WriteString(filesystemRenderPathHeader(snapshot))
 		b.WriteString("\n")
+		if totalLines, ok := numberToInt(snapshot["total_lines"]); ok && totalLines > 0 {
+			b.WriteString(fmt.Sprintf("total_lines: %d\n", totalLines))
+		}
 		if stale, _ := snapshot["stale"].(bool); stale && len(lineSliceFromAny(snapshot["lines"])) == 0 {
 			b.WriteString("content: (stale)")
 			return b.String()
@@ -904,15 +909,15 @@ func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[str
 	currentByLine := map[int]string{}
 	lineNo := 1
 	for scanner.Scan() {
-		if lineNo > maxLineNeeded {
-			break
+		if lineNo <= maxLineNeeded {
+			currentByLine[lineNo] = scanner.Text()
 		}
-		currentByLine[lineNo] = scanner.Text()
 		lineNo++
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
+	totalLines := lineNo - 1
 
 	if hasPrevOutput && strings.TrimSpace(prevOutput.Method) == "read_range" && sameFilesystemReadTarget(prevOutput, filesystemRenderedOutput{
 		Method:       "read_range",
@@ -952,6 +957,7 @@ func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[str
 		StartLine:      start,
 		EndLine:        end,
 		LineCount:      len(lines),
+		TotalLines:     totalLines,
 		RequestedCount: requestedEnd - start + 1,
 		Truncated:      truncated,
 		Lines:          lines,

@@ -96,7 +96,7 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	if !strings.Contains(s, "```task") || !strings.Contains(s, "method: add_child") {
 		t.Fatalf("system prompt should include unified task protocol code blocks")
 	}
-	if !strings.Contains(s, "state: working|idle|finished|request_decision") || !strings.Contains(s, "state=finished") {
+	if !strings.Contains(s, "state: working|idle|finished|request_decision") || !strings.Contains(s, "- finished: the task is currently complete in your judgment.") {
 		t.Fatalf("system prompt should document finished state")
 	}
 }

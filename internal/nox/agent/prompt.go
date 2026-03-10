@@ -53,7 +53,7 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   **Summary requirements**:\n")
 	b.WriteString("   - Keep it short.\n")
 	b.WriteString("   **Reasoning requirements by state**:\n")
-	b.WriteString("   - working: Only write reasoning when the execution plan changes, when a concrete step has just been completed, or when you need to explain why you are waiting. Otherwise leave the reasoning line empty as just `reasoning:`.\n")
+	b.WriteString("   - working: Only write reasoning when the execution plan changes, when a concrete step has just been completed, or when you need to explain why you are waiting. Otherwise leave the reasoning line empty as just `reasoning:`. DO NOT restate the same reasoning that already appears in recent reasoning memories.\n")
 	b.WriteString("   - idle: Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
 	b.WriteString("   - finished: Write a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
 	b.WriteString("   - request_decision: Explain what decision is needed now and what impact different choices would have.\n")

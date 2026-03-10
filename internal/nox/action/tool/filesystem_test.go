@@ -136,7 +136,7 @@ func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 	if res.Summary != wantSummary {
 		t.Fatalf("summary = %q, want %q", res.Summary, wantSummary)
 	}
-	if got, _ := res.Output["display"].(string); got != "method: read_range\npath: sample.txt\ncontent:\n```\n2|line2\n3|line3\n```" {
+	if got, _ := res.Output["display"].(string); got != "method: read_range\npath: sample.txt\ntotal_lines: 4\ncontent:\n```\n2|line2\n3|line3\n```" {
 		t.Fatalf("display = %q", got)
 	}
 }
@@ -185,7 +185,7 @@ func TestFilesystemReadRangeTruncatesRequestsOver500Lines(t *testing.T) {
 	if strings.Contains(res.Summary, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines+1, filesystemReadRangeMaxLines+1)) {
 		t.Fatalf("summary should not contain truncated-away line: %q", res.Summary)
 	}
-	if got, _ := res.Output["display"].(string); !strings.Contains(got, "method: read_range\npath: sample.txt\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
+	if got, _ := res.Output["display"].(string); !strings.Contains(got, "method: read_range\npath: sample.txt\ntotal_lines: 505\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
 		t.Fatalf("display should contain path header and numbered content, got %q", got)
 	}
 }
@@ -242,7 +242,7 @@ func TestFilesystemReadRangeRenderMarksStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if got, _ := rendered.Output["display"].(string); got != "method: read_range\npath: sample.txt\ncontent:\n```\n1|inserted\n2|line1\n```" {
+	if got, _ := rendered.Output["display"].(string); got != "method: read_range\npath: sample.txt\ntotal_lines: 3\ncontent:\n```\n1|inserted\n2|line1\n```" {
 		t.Fatalf("display = %q", got)
 	}
 	if stale, _ := rendered.Output["stale"].(bool); !stale {
@@ -299,6 +299,53 @@ func TestFilesystemReadRangeUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(display, "\n⋮\n") {
 		t.Fatalf("display = %q, want gap marker", display)
+	}
+}
+
+func TestFilesystemReadRangeUpdateRefreshesTotalLines(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(file, []byte("line1\nline2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := Filesystem{}
+	state, err := fs.Start(context.Background(), StartRequest{
+		ActionID: 1,
+		Name:     "filesystem",
+		Input: map[string]any{
+			"method":               "read_range",
+			"path":                 "sample.txt",
+			"start_line":           1,
+			"line_count":           1,
+			filesystemRootInputKey: dir,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if totalLines, _ := numberToInt(state.Snapshot["total_lines"]); totalLines != 2 {
+		t.Fatalf("initial total_lines=%v want=2", state.Snapshot["total_lines"])
+	}
+
+	if err := os.WriteFile(file, []byte("line1\nline2\nline3\nline4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err = fs.Update(context.Background(), state, ControlRequest{ActionID: 1})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if totalLines, _ := numberToInt(state.Snapshot["total_lines"]); totalLines != 4 {
+		t.Fatalf("updated total_lines=%v want=4", state.Snapshot["total_lines"])
+	}
+	rendered, err := fs.Render(state)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	display, _ := rendered.Output["display"].(string)
+	if !strings.Contains(display, "total_lines: 4\n") {
+		t.Fatalf("display = %q", display)
 	}
 }
 
