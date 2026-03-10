@@ -36,7 +36,7 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 	}
 
 sendLLM:
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: working\nsummary: need approval\nreasoning: the next action is useful but requires direct user approval before it can be executed safely\n</status>\n<next_wake>5s</next_wake>\n<close>none</close>\n```terminal\n{\"pid\":1234,\"content\":\"dir\"}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: working\nsummary: need approval\nreasoning: the next action is useful but requires direct user approval before it can be executed safely\n</status>\n<next_wake>5s</next_wake>\n<close>none</close>\n```terminal\npid: 1234\ncontent: |\n  dir\n```"})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -88,7 +88,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 	defer cancel()
 
 	go a.Run(ctx, func(action.Action) {})
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: need approval and guidance\nreasoning: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```terminal\n{\"pid\":1234,\"content\":\"dir\"}\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: need approval and guidance\nreasoning: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```terminal\npid: 1234\ncontent: |\n  dir\n```"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {

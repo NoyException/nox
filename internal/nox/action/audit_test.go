@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-func TestMarshalAudit_PatchAction(t *testing.T) {
-	b, err := MarshalAudit(Action{Kind: KindPatch, Patch: &PatchPayload{TaskID: 7, Patch: map[string]any{"summary": "done"}}})
+func TestMarshalAudit_TaskAction(t *testing.T) {
+	b, err := MarshalAudit(Action{Kind: KindTask, Task: &TaskPayload{Method: "patch", TaskID: 7, Summary: "done"}})
 	if err != nil {
 		t.Fatalf("MarshalAudit: %v", err)
 	}
@@ -14,12 +14,12 @@ func TestMarshalAudit_PatchAction(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if m["kind"] != string(KindPatch) {
-		t.Fatalf("expected kind %q, got %v", KindPatch, m["kind"])
+	if m["kind"] != string(KindTask) {
+		t.Fatalf("expected kind %q, got %v", KindTask, m["kind"])
 	}
-	patch, ok := m["patch"].(map[string]any)
-	if !ok || patch["task_id"] == nil {
-		t.Fatalf("expected patch payload, got %#v", m["patch"])
+	taskValue, ok := m["task"].(map[string]any)
+	if !ok || taskValue["task_id"] == nil {
+		t.Fatalf("expected task payload, got %#v", m["task"])
 	}
 }
 

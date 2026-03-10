@@ -144,23 +144,31 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nreasoning: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
 			"<close>none</close>\n" +
-			"```add_child\n" +
-			"{\"summary\":\"实现配置加载\",\"acceptance\":\"可从配置文件读取并通过现有测试\",\"deps\":[],\"splittable\":false}\n" +
+			"```task\n" +
+			"method: add_child\n" +
+			"summary: 实现配置加载\n" +
+			"acceptance: 可从配置文件读取并通过现有测试\n" +
+			"splittable: false\n" +
 			"```\n" +
 			"```filesystem\n" +
-			"{\"method\":\"list\",\"path\":\"!@#$\"}\n" +
+			"method: list\n" +
+			"path: !@#$\n" +
 			"```",
 		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<close>none</close>\n" +
 			"```terminal\n" +
-			"{\"terminal_type\":\"powershell.exe\",\"content\":\"dir\"}\n" +
+			"terminal_type: powershell.exe\n" +
+			"content: |\n" +
+			"  dir\n" +
 			"```",
 		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
 			"<close>none</close>\n" +
 			"```terminal\n" +
-			"{\"pid\":1234,\"content\":\"dir\"}\n" +
+			"pid: 1234\n" +
+			"content: |\n" +
+			"  dir\n" +
 			"```",
 	}))
 	_ = llmReg.Register(human.New())
@@ -397,6 +405,37 @@ func (r *Runtime) PatchTask(ctx context.Context, tid task.TaskID, patch task.Pat
 		return err
 	}
 	return nil
+}
+
+func (r *Runtime) DeleteTask(ctx context.Context, tid task.TaskID) error {
+	if tid == 0 {
+		return fmt.Errorf("task id is 0")
+	}
+	t, ok := r.store.Graph.Get(tid)
+	if !ok {
+		return fmt.Errorf("unknown task %d", tid)
+	}
+	if t.Status == task.StatusRunning {
+		return fmt.Errorf("task %d is still working", tid)
+	}
+	snap := r.Snapshot().Graph
+	if err := snap.DeleteTask(tid); err != nil {
+		return err
+	}
+	if aid, ok := r.store.AgentForTask(tid); ok {
+		r.bus.Unregister(aid)
+		r.mu.Lock()
+		cancel := r.agents[aid]
+		if cancel != nil {
+			cancel()
+		}
+		delete(r.agents, aid)
+		delete(r.agentObjs, aid)
+		r.mu.Unlock()
+	}
+	r.clearAgentStatus(tid)
+	_, err := r.emit(ctx, event.TypeTaskDeleted, "runtime", &tid, nil, event.TaskDeletedPayload{TaskID: uint64(tid)})
+	return err
 }
 
 func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) error {

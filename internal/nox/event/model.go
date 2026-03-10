@@ -31,6 +31,7 @@ func MustMarshalPayload(v any) json.RawMessage {
 
 const (
 	TypeTaskCreated       = "task_created"
+	TypeTaskDeleted       = "task_deleted"
 	TypeTaskStatusChanged = "task_status_changed"
 	TypeTaskBlocked       = "task_blocked"
 	TypeTaskUnblocked     = "task_unblocked"
@@ -77,6 +78,10 @@ const (
 )
 
 type TaskCreatedPayload struct {
+	TaskID uint64 `json:"task_id"`
+}
+
+type TaskDeletedPayload struct {
 	TaskID uint64 `json:"task_id"`
 }
 

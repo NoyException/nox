@@ -163,7 +163,7 @@ func TestHandleAction_FilesystemReadRangeAcrossActionsUsesUnionForSameFile(t *te
 	if !strings.Contains(display, "4|line4") || !strings.Contains(display, "5|line5") {
 		t.Fatalf("display = %q, want second range present", display)
 	}
-	if !strings.Contains(display, "\n...\n") {
+	if !strings.Contains(display, "\n⋮\n") {
 		t.Fatalf("display = %q, want gap marker", display)
 	}
 }

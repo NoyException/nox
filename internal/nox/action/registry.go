@@ -60,11 +60,11 @@ func (r *Registry) List() []Spec {
 
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
-	r.MustRegister(Spec{Kind: KindPatch, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "patch a task in the task graph"})
-	r.MustRegister(Spec{Kind: KindAddChild, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "create a child task"})
+	r.MustRegister(Spec{Kind: KindTask, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "add, patch, or delete a task in the task graph"})
 	r.MustRegister(Spec{Kind: KindSay, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "send a SAY message to a child task"})
 	r.MustRegister(Spec{Kind: KindStop, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "gracefully stop an agent"})
 	r.MustRegister(Spec{Kind: KindKill, Class: ClassRuntime, Lifecycle: LifecycleInstant, Description: "force kill an agent"})
+	r.MustRegister(Spec{Kind: KindApplyPatch, Class: ClassTool, Lifecycle: LifecycleInstant, Description: "apply a workspace patch"})
 	r.MustRegister(Spec{Kind: KindFilesystem, Class: ClassTool, Lifecycle: LifecycleDetached, Description: "start a detached filesystem action"})
 	r.MustRegister(Spec{Kind: KindTerminal, Class: ClassTool, Lifecycle: LifecycleDetached, Description: "start a detached terminal action"})
 	return r

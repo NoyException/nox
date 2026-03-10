@@ -42,9 +42,14 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 			entry.Text = summarizeTerminalAction(*act.Terminal)
 			break
 		}
-	case action.KindPatch:
-		if act.Patch != nil {
-			entry.Text = summarizePatchAction(tid, *act.Patch)
+	case action.KindApplyPatch:
+		if act.ApplyPatch != nil {
+			entry.Text = summarizeApplyPatchAction(*act.ApplyPatch)
+			break
+		}
+	case action.KindTask:
+		if act.Task != nil {
+			entry.Text = summarizeTaskAction(tid, *act.Task)
 			break
 		}
 	case action.KindSay:
@@ -78,8 +83,15 @@ func summarizeFilesystemAction(req action.FilesystemPayload) string {
 	if method := strings.TrimSpace(req.Method); method != "" {
 		parts = append(parts, method)
 	}
-	if path := strings.TrimSpace(req.Path); path != "" {
+	if len(req.Paths) > 1 {
+		parts = append(parts, strings.Join(req.Paths, ","))
+	} else if path := strings.TrimSpace(req.Path); path != "" {
 		parts = append(parts, path)
+	} else if len(req.Paths) == 1 {
+		parts = append(parts, strings.TrimSpace(req.Paths[0]))
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Method), "search") && len(req.Contents) > 0 {
+		parts = append(parts, truncateSummary(strings.Join(req.Contents, " | "), 32))
 	}
 	return strings.Join(parts, " ")
 }
@@ -101,16 +113,56 @@ func summarizeTerminalAction(req action.TerminalPayload) string {
 	return "terminal"
 }
 
-func summarizePatchAction(current task.TaskID, a action.PatchPayload) string {
-	target := a.TaskID
-	if target == 0 {
-		target = uint64(current)
+func summarizeApplyPatchAction(req action.ApplyPatchPayload) string {
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		return "apply_patch"
 	}
-	keys := patchKeys(a.Patch)
-	if len(keys) == 0 {
-		return fmt.Sprintf("patch task %d", target)
+	files := make([]string, 0, 4)
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "*** Update File: "):
+			files = append(files, strings.TrimSpace(strings.TrimPrefix(line, "*** Update File: ")))
+		case strings.HasPrefix(line, "*** Add File: "):
+			files = append(files, strings.TrimSpace(strings.TrimPrefix(line, "*** Add File: ")))
+		case strings.HasPrefix(line, "*** Delete File: "):
+			files = append(files, strings.TrimSpace(strings.TrimPrefix(line, "*** Delete File: ")))
+		}
 	}
-	return fmt.Sprintf("patch task %d [%s]", target, strings.Join(keys, ", "))
+	if len(files) == 0 {
+		return "apply_patch"
+	}
+	if len(files) == 1 {
+		return "apply_patch " + truncateSummary(files[0], 64)
+	}
+	return fmt.Sprintf("apply_patch %d files: %s", len(files), truncateSummary(strings.Join(files, ", "), 64))
+}
+
+func summarizeTaskAction(current task.TaskID, a action.TaskPayload) string {
+	method := strings.TrimSpace(a.Method)
+	switch method {
+	case "add_child":
+		summary := truncateSummary(strings.TrimSpace(a.Summary), 64)
+		if summary == "" {
+			return "task add_child"
+		}
+		return "task add_child " + summary
+	case "patch":
+		target := a.TaskID
+		if target == 0 {
+			target = uint64(current)
+		}
+		keys := taskPayloadKeys(a)
+		if len(keys) == 0 {
+			return fmt.Sprintf("task patch %d", target)
+		}
+		return fmt.Sprintf("task patch %d [%s]", target, strings.Join(keys, ", "))
+	case "delete":
+		return fmt.Sprintf("task delete %d", a.TaskID)
+	default:
+		return "task"
+	}
 }
 
 func summarizeSayAction(a action.SayPayload) string {
@@ -135,17 +187,28 @@ func summarizeReason(prefix, reason string) string {
 	return prefix + ": " + truncateSummary(reason, 72)
 }
 
-func patchKeys(v any) []string {
-	m, ok := v.(map[string]any)
-	if !ok || len(m) == 0 {
-		return nil
+func taskPayloadKeys(a action.TaskPayload) []string {
+	keys := make([]string, 0, 6)
+	if strings.TrimSpace(a.Summary) != "" {
+		keys = append(keys, "summary")
 	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		k = strings.TrimSpace(k)
-		if k != "" {
-			keys = append(keys, k)
-		}
+	if strings.TrimSpace(a.Acceptance) != "" {
+		keys = append(keys, "acceptance")
+	}
+	if strings.TrimSpace(a.Priority) != "" {
+		keys = append(keys, "priority")
+	}
+	if len(a.Deps) > 0 {
+		keys = append(keys, "deps")
+	}
+	if a.Scope != nil {
+		keys = append(keys, "scope")
+	}
+	if a.Splittable != nil {
+		keys = append(keys, "splittable")
+	}
+	if len(a.Notes) > 0 {
+		keys = append(keys, "notes")
 	}
 	sort.Strings(keys)
 	return keys

@@ -19,11 +19,11 @@ const (
 )
 
 const (
-	KindPatch      ActionKind = "patch"
-	KindAddChild   ActionKind = "add_child"
+	KindTask       ActionKind = "task"
 	KindSay        ActionKind = "say"
 	KindStop       ActionKind = "stop"
 	KindKill       ActionKind = "kill"
+	KindApplyPatch ActionKind = "apply_patch"
 	KindFilesystem ActionKind = "filesystem"
 	KindTerminal   ActionKind = "terminal"
 )
@@ -52,9 +52,18 @@ type ActionRequest struct {
 	SkipPermissionCheck bool          `json:"skip_permission_check,omitempty"`
 }
 
-type PatchPayload struct {
-	TaskID uint64 `json:"task_id"`
-	Patch  any    `json:"patch"`
+type TaskPayload struct {
+	Method     string   `json:"method"`
+	TaskID     uint64   `json:"task_id,omitempty"`
+	Summary    string   `json:"summary,omitempty"`
+	Acceptance string   `json:"acceptance,omitempty"`
+	Priority   string   `json:"priority,omitempty"`
+	Deps       []uint64 `json:"deps,omitempty"`
+	DepRefs    []string `json:"dep_refs,omitempty"`
+	Ref        string   `json:"ref,omitempty"`
+	Scope      any      `json:"scope,omitempty"`
+	Notes      []string `json:"notes,omitempty"`
+	Splittable *bool    `json:"splittable,omitempty"`
 }
 
 type SayPayload struct {
@@ -72,24 +81,16 @@ type KillPayload struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
-type AddChildPayload struct {
-	Summary    string   `json:"summary"`
-	Acceptance string   `json:"acceptance,omitempty"`
-	Priority   string   `json:"priority,omitempty"`
-	Deps       []uint64 `json:"deps,omitempty"`
-	Scope      any      `json:"scope,omitempty"`
-	Notes      []string `json:"notes,omitempty"`
-	Splittable *bool    `json:"splittable,omitempty"`
-}
-
 type FilesystemPayload struct {
-	Method        string `json:"method"`
-	Path          string `json:"path"`
-	StartLine     int    `json:"start_line,omitempty"`
-	LineCount     int    `json:"line_count,omitempty"`
-	FilenameRegex string `json:"filename_regex,omitempty"`
-	Content       string `json:"content,omitempty"`
-	MaxResults    int    `json:"max_results,omitempty"`
+	Method        string   `json:"method"`
+	Path          string   `json:"path"`
+	Paths         []string `json:"paths,omitempty"`
+	StartLine     int      `json:"start_line,omitempty"`
+	LineCount     int      `json:"line_count,omitempty"`
+	FilenameRegex string   `json:"filename_regex,omitempty"`
+	Contents      []string `json:"contents,omitempty"`
+	Excludes      []string `json:"excludes,omitempty"`
+	Recurse       *bool    `json:"recurse,omitempty"`
 }
 
 type TerminalPayload struct {
@@ -98,15 +99,20 @@ type TerminalPayload struct {
 	TerminalType string `json:"terminal_type,omitempty"`
 }
 
+type ApplyPatchPayload struct {
+	Content string `json:"content"`
+}
+
 type Action struct {
 	RawText string     `json:"raw_text,omitempty"`
 	Kind    ActionKind `json:"kind"`
+	BatchID string     `json:"-"`
 
-	Patch      *PatchPayload      `json:"patch,omitempty"`
-	AddChild   *AddChildPayload   `json:"add_child,omitempty"`
+	Task       *TaskPayload       `json:"task,omitempty"`
 	Say        *SayPayload        `json:"say,omitempty"`
 	Stop       *StopPayload       `json:"stop,omitempty"`
 	Kill       *KillPayload       `json:"kill,omitempty"`
+	ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 	Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 	Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 }
@@ -115,29 +121,25 @@ func (a Action) Audit() any {
 	out := struct {
 		Kind       ActionKind         `json:"kind"`
 		RawText    string             `json:"raw_text,omitempty"`
-		Patch      *PatchPayload      `json:"patch,omitempty"`
-		AddChild   *AddChildPayload   `json:"add_child,omitempty"`
+		Task       *TaskPayload       `json:"task,omitempty"`
 		Say        *SayPayload        `json:"say,omitempty"`
 		Stop       *StopPayload       `json:"stop,omitempty"`
 		Kill       *KillPayload       `json:"kill,omitempty"`
+		ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 		Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 		Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 	}{
 		Kind:       a.Kind,
 		RawText:    a.RawText,
-		Patch:      a.Patch,
-		AddChild:   a.AddChild,
+		Task:       a.Task,
 		Say:        a.Say,
 		Stop:       a.Stop,
 		Kill:       a.Kill,
+		ApplyPatch: a.ApplyPatch,
 		Filesystem: a.Filesystem,
 		Terminal:   a.Terminal,
 	}
 	return out
-}
-
-func NewPatchAction(taskID uint64, patch any) Action {
-	return Action{Kind: KindPatch, Patch: &PatchPayload{TaskID: taskID, Patch: patch}}
 }
 
 func NewSayAction(targetTaskID uint64, message string) Action {
@@ -152,8 +154,8 @@ func NewKillAction(targetTaskID uint64, reason string) Action {
 	return Action{Kind: KindKill, Kill: &KillPayload{TargetTaskID: targetTaskID, Reason: reason}}
 }
 
-func NewAddChildAction(payload AddChildPayload) Action {
-	return Action{Kind: KindAddChild, AddChild: &payload}
+func NewTaskAction(payload TaskPayload) Action {
+	return Action{Kind: KindTask, Task: &payload}
 }
 
 func NewFilesystemAction(payload FilesystemPayload) Action {
@@ -162,4 +164,8 @@ func NewFilesystemAction(payload FilesystemPayload) Action {
 
 func NewTerminalAction(payload TerminalPayload) Action {
 	return Action{Kind: KindTerminal, Terminal: &payload}
+}
+
+func NewApplyPatchAction(content string) Action {
+	return Action{Kind: KindApplyPatch, ApplyPatch: &ApplyPatchPayload{Content: content}}
 }

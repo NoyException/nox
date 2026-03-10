@@ -50,6 +50,54 @@ func TestFilesystemListReturnsSortedEntries(t *testing.T) {
 	}
 }
 
+func TestFilesystemListSupportsMultiplePathsAndExclude(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "dir1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dir1", "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dir1", "skip.txt"), []byte("skip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "top.txt"), []byte("top"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "build", "gen.txt"), []byte("gen"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "1b",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "list",
+			"path":                 []string{"dir1", "top.txt", "build"},
+			"exclude":              []string{"dir1/skip.txt", "./build"},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := stringSliceFromAny(res.Output["entries"])
+	want := []string{"dir1/keep.txt", "top.txt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entries = %#v, want %#v", got, want)
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "paths: dir1, top.txt, build") {
+		t.Fatalf("display = %q", display)
+	}
+}
+
 func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
@@ -88,16 +136,16 @@ func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 	if res.Summary != wantSummary {
 		t.Fatalf("summary = %q, want %q", res.Summary, wantSummary)
 	}
-	if got, _ := res.Output["display"].(string); got != "path: sample.txt\ncontent:\n```\n2|line2\n3|line3\n```" {
+	if got, _ := res.Output["display"].(string); got != "method: read_range\npath: sample.txt\ncontent:\n```\n2|line2\n3|line3\n```" {
 		t.Fatalf("display = %q", got)
 	}
 }
 
-func TestFilesystemReadRangeTruncatesRequestsOver300Lines(t *testing.T) {
+func TestFilesystemReadRangeTruncatesRequestsOver500Lines(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	var content strings.Builder
-	for i := 1; i <= 305; i++ {
+	for i := 1; i <= 505; i++ {
 		content.WriteString(fmt.Sprintf("line%d\n", i))
 	}
 	if err := os.WriteFile(file, []byte(content.String()), 0o600); err != nil {
@@ -111,7 +159,7 @@ func TestFilesystemReadRangeTruncatesRequestsOver300Lines(t *testing.T) {
 			"method":               "read_range",
 			"path":                 "sample.txt",
 			"start_line":           float64(1),
-			"line_count":           float64(305),
+			"line_count":           float64(505),
 			filesystemRootInputKey: dir,
 		},
 	}, nil)
@@ -137,7 +185,7 @@ func TestFilesystemReadRangeTruncatesRequestsOver300Lines(t *testing.T) {
 	if strings.Contains(res.Summary, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines+1, filesystemReadRangeMaxLines+1)) {
 		t.Fatalf("summary should not contain truncated-away line: %q", res.Summary)
 	}
-	if got, _ := res.Output["display"].(string); !strings.Contains(got, "path: sample.txt\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
+	if got, _ := res.Output["display"].(string); !strings.Contains(got, "method: read_range\npath: sample.txt\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
 		t.Fatalf("display should contain path header and numbered content, got %q", got)
 	}
 }
@@ -194,7 +242,7 @@ func TestFilesystemReadRangeRenderMarksStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if got, _ := rendered.Output["display"].(string); got != "path: sample.txt\ncontent:\n```\n1|inserted\n2|line1\n```" {
+	if got, _ := rendered.Output["display"].(string); got != "method: read_range\npath: sample.txt\ncontent:\n```\n1|inserted\n2|line1\n```" {
 		t.Fatalf("display = %q", got)
 	}
 	if stale, _ := rendered.Output["stale"].(bool); !stale {
@@ -249,7 +297,7 @@ func TestFilesystemReadRangeUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
 	if !strings.Contains(display, "30|line30") || !strings.Contains(display, "50|line50") {
 		t.Fatalf("display = %q, want second range", display)
 	}
-	if !strings.Contains(display, "\n...\n") {
+	if !strings.Contains(display, "\n⋮\n") {
 		t.Fatalf("display = %q, want gap marker", display)
 	}
 }
@@ -298,7 +346,7 @@ func TestMergeFilesystemRenderedOutput_ReadRangeUsesUnionAndGapMarker(t *testing
 	if !strings.Contains(display, "1|line1") || !strings.Contains(display, "20|line20") || !strings.Contains(display, "30|line30") || !strings.Contains(display, "50|line50") {
 		t.Fatalf("display = %q", display)
 	}
-	if !strings.Contains(display, "\n...\n") {
+	if !strings.Contains(display, "\n⋮\n") {
 		t.Fatalf("display should contain gap marker, got %q", display)
 	}
 }
@@ -381,7 +429,7 @@ func TestFilesystemRejectsMissingMethod(t *testing.T) {
 	}
 }
 
-func TestFilesystemSearchMatchesFilenameAndContentIntersection(t *testing.T) {
+func TestFilesystemListSupportsFilenameRegexAndRecurse(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "nested"), 0o755); err != nil {
 		t.Fatal(err)
@@ -399,13 +447,13 @@ func TestFilesystemSearchMatchesFilenameAndContentIntersection(t *testing.T) {
 	}
 
 	res, err := (Filesystem{}).Run(context.Background(), Request{
-		ID:   "search-1",
+		ID:   "list-1",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
+			"method":               "list",
 			"path":                 ".",
-			"filename_regex":       `^alpha\.go$`,
-			"content":              "needle",
+			"filename_regex":       `\.go$`,
+			"recurse":              true,
 			filesystemRootInputKey: dir,
 		},
 	}, nil)
@@ -415,24 +463,31 @@ func TestFilesystemSearchMatchesFilenameAndContentIntersection(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("expected OK result, got error: %s", res.Error)
 	}
-	got, ok := res.Output["files"].([]string)
+	got, ok := res.Output["entries"].([]string)
 	if !ok {
-		t.Fatalf("files type = %T, want []string", res.Output["files"])
+		t.Fatalf("entries type = %T, want []string", res.Output["entries"])
 	}
-	want := []string{"nested/alpha.go"}
+	want := []string{"nested/alpha.go", "nested/beta.go", "nested/gamma_test.go"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("files = %#v, want %#v", got, want)
+		t.Fatalf("entries = %#v, want %#v", got, want)
 	}
-	if !strings.Contains(res.Summary, "filesystem.search . -> 1 matches") || !strings.Contains(res.Summary, "nested/alpha.go") {
-		t.Fatalf("unexpected filesystem search summary: %q", res.Summary)
+	if !strings.Contains(res.Summary, `filesystem.list "." -> 3 entries`) {
+		t.Fatalf("unexpected filesystem list summary: %q", res.Summary)
 	}
 }
 
-func TestFilesystemSearchTruncatesResults(t *testing.T) {
+func TestFilesystemSearchMatchesContentLinesAcrossTerms(t *testing.T) {
 	dir := t.TempDir()
-	for i := 0; i < filesystemSearchDefaultMaxResults+5; i++ {
-		name := filepath.Join(dir, fmt.Sprintf("match-%02d.txt", i))
-		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"nested/alpha.go":  "line1\nneedle here\nline3\n",
+		"nested/beta.go":   "fallback hit\nline2\n",
+		"nested/gamma.txt": "miss\n",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -443,7 +498,8 @@ func TestFilesystemSearchTruncatesResults(t *testing.T) {
 		Input: map[string]any{
 			"method":               "search",
 			"path":                 ".",
-			"filename_regex":       `^match-\d+\.txt$`,
+			"recurse":              true,
+			"content":              []string{"needle", "fallback"},
 			filesystemRootInputKey: dir,
 		},
 	}, nil)
@@ -453,21 +509,60 @@ func TestFilesystemSearchTruncatesResults(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("expected OK result, got error: %s", res.Error)
 	}
-	got, ok := res.Output["files"].([]string)
-	if !ok {
-		t.Fatalf("files type = %T, want []string", res.Output["files"])
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 2 {
+		t.Fatalf("matches = %#v", got)
 	}
-	if len(got) != filesystemSearchDefaultMaxResults {
-		t.Fatalf("expected %d files, got %d", filesystemSearchDefaultMaxResults, len(got))
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "method: search\n") {
+		t.Fatalf("display = %q", display)
+	}
+	if !strings.Contains(display, "search_content: needle | fallback\n") {
+		t.Fatalf("display = %q", display)
+	}
+	if !strings.Contains(display, "nested/alpha.go:2| needle here") || !strings.Contains(display, "nested/beta.go:1| fallback hit") {
+		t.Fatalf("display = %q", display)
+	}
+}
+
+func TestFilesystemSearchTruncatesResultsAfter1000MatchedLines(t *testing.T) {
+	dir := t.TempDir()
+	for fileIdx := 0; fileIdx < 25; fileIdx++ {
+		var content strings.Builder
+		for lineIdx := 1; lineIdx <= filesystemSearchMaxMatchesPerFile+5; lineIdx++ {
+			content.WriteString(fmt.Sprintf("needle line %d-%d\n", fileIdx, lineIdx))
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("match-%02d.txt", fileIdx)), []byte(content.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-3",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 ".",
+			"content":              []string{"needle"},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != filesystemSearchMaxMatchedLines {
+		t.Fatalf("expected %d matches, got %d", filesystemSearchMaxMatchedLines, len(got))
 	}
 	if truncated, _ := res.Output["truncated"].(bool); !truncated {
 		t.Fatalf("expected truncated=true, got %#v", res.Output["truncated"])
 	}
-	if total, _ := res.Output["total_matches"].(int); total != filesystemSearchDefaultMaxResults+5 {
-		t.Fatalf("total_matches = %#v, want %d", res.Output["total_matches"], filesystemSearchDefaultMaxResults+5)
-	}
-	if !strings.Contains(res.Summary, "truncated to 30") {
-		t.Fatalf("expected truncation summary, got %q", res.Summary)
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "... (more matches omitted)") {
+		t.Fatalf("expected display truncation marker, got %q", display)
 	}
 }
 
@@ -482,12 +577,12 @@ func TestFilesystemSearchSkipsLargeFilesForContentMatch(t *testing.T) {
 	}
 
 	res, err := (Filesystem{}).Run(context.Background(), Request{
-		ID:   "search-3",
+		ID:   "search-4",
 		Name: "filesystem",
 		Input: map[string]any{
 			"method":               "search",
 			"path":                 ".",
-			"content":              "needle",
+			"content":              []string{"needle"},
 			filesystemRootInputKey: dir,
 		},
 	}, nil)
@@ -497,18 +592,191 @@ func TestFilesystemSearchSkipsLargeFilesForContentMatch(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("expected OK result, got error: %s", res.Error)
 	}
-	got, ok := res.Output["files"].([]string)
-	if !ok {
-		t.Fatalf("files type = %T, want []string", res.Output["files"])
-	}
-	want := []string{"small.txt"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("files = %#v, want %#v", got, want)
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 1 || got[0].Path != "small.txt" || got[0].Line != 1 {
+		t.Fatalf("matches = %#v", got)
 	}
 	if skipped, _ := res.Output["skipped_large_files"].(int); skipped != 1 {
 		t.Fatalf("skipped_large_files = %#v, want 1", res.Output["skipped_large_files"])
 	}
 	if !strings.Contains(res.Summary, "skipped 1 large files") {
 		t.Fatalf("expected skipped-large-files summary, got %q", res.Summary)
+	}
+}
+
+func TestFilesystemSearchDefaultsToRecursiveAndSkipsHiddenIgnoredAndBinaryEntries(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nested", "good.txt"), []byte("needle here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".hidden.txt"), []byte("needle hidden\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("needle git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nested", "binary.dat"), append([]byte{0x00, 0x01, 0x02}, []byte("needle")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-5",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 ".",
+			"content":              []string{"needle"},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 1 || got[0].Path != "nested/good.txt" || got[0].Line != 1 {
+		t.Fatalf("matches = %#v", got)
+	}
+	display, _ := res.Output["display"].(string)
+	if strings.Contains(display, ".git/") || strings.Contains(display, ".hidden.txt") || strings.Contains(display, "binary.dat") {
+		t.Fatalf("display unexpectedly included skipped entries: %q", display)
+	}
+}
+
+func TestFilesystemSearchLimitsMatchesPerFileToPreserveDiversity(t *testing.T) {
+	dir := t.TempDir()
+	var many strings.Builder
+	for i := 1; i <= filesystemSearchMaxMatchesPerFile+10; i++ {
+		many.WriteString(fmt.Sprintf("needle many %d\n", i))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(many.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("needle b1\nneedle b2\nneedle b3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-6",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 ".",
+			"content":              []string{"needle"},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != filesystemSearchMaxMatchesPerFile+3 {
+		t.Fatalf("matches=%d want=%d (%#v)", len(got), filesystemSearchMaxMatchesPerFile+3, got)
+	}
+	perFile := map[string]int{}
+	for _, match := range got {
+		perFile[match.Path]++
+	}
+	if perFile["a.txt"] != filesystemSearchMaxMatchesPerFile {
+		t.Fatalf("a.txt matches=%d want=%d", perFile["a.txt"], filesystemSearchMaxMatchesPerFile)
+	}
+	if perFile["b.txt"] != 3 {
+		t.Fatalf("b.txt matches=%d want=3", perFile["b.txt"])
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, fmt.Sprintf("... (a.txt reached the per-file match limit of %d)", filesystemSearchMaxMatchesPerFile)) {
+		t.Fatalf("display missing per-file limit marker: %q", display)
+	}
+}
+
+func TestFilesystemSearchTruncatesVeryLongMatchedLinesAroundFirstMatch(t *testing.T) {
+	dir := t.TempDir()
+	longLine := strings.Repeat("a", 220) + "needle" + strings.Repeat("z", 220)
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(longLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-7",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 ".",
+			"content":              []string{"needle"},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 1 {
+		t.Fatalf("matches = %#v", got)
+	}
+	if !strings.Contains(got[0].Text, "needle") {
+		t.Fatalf("truncated text should still contain match, got %q", got[0].Text)
+	}
+	if got[0].Text == longLine {
+		t.Fatalf("expected truncated display text, got full line")
+	}
+	if !strings.HasPrefix(got[0].Text, "...") || !strings.HasSuffix(got[0].Text, "...") {
+		t.Fatalf("expected both-side truncation markers, got %q", got[0].Text)
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "events.jsonl:1| ...") {
+		t.Fatalf("display = %q", display)
+	}
+}
+
+func TestFilesystemSearchSupportsMultiplePathsAndExclude(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "one.txt"), []byte("needle one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "two.txt"), []byte("needle two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-8",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 []string{"one.txt", "two.txt"},
+			"exclude":              []string{"./two.txt"},
+			"content":              []string{"needle"},
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 1 || got[0].Path != "one.txt" {
+		t.Fatalf("matches = %#v", got)
+	}
+	display, _ := res.Output["display"].(string)
+	if strings.Contains(display, "two.txt:") {
+		t.Fatalf("display = %q", display)
+	}
+	if !strings.Contains(display, "paths: one.txt, two.txt") {
+		t.Fatalf("display = %q", display)
 	}
 }

@@ -33,8 +33,7 @@ type ActionSet struct {
 func NewActionSetDefault(tools *tool.Registry) *ActionSet {
 	as := &ActionSet{allowed: map[string]ActionID{}}
 	// Minimal control actions always available.
-	as.Allow(ActionID{Kind: action.KindPatch, Name: "patch"})
-	as.Allow(ActionID{Kind: action.KindAddChild, Name: "add_child"})
+	as.Allow(ActionID{Kind: action.KindTask, Name: "task"})
 
 	// HACP actions: parent -> child / user -> agent.
 	as.Allow(ActionID{Kind: action.KindSay, Name: "say"})
@@ -45,6 +44,7 @@ func NewActionSetDefault(tools *tool.Registry) *ActionSet {
 	if tools != nil {
 		if _, ok := tools.GetSpec("filesystem"); ok {
 			as.Allow(ActionID{Kind: action.KindFilesystem, Name: "filesystem"})
+			as.Allow(ActionID{Kind: action.KindApplyPatch, Name: "apply_patch"})
 		}
 		if _, ok := tools.GetSpec("terminal"); ok {
 			as.Allow(ActionID{Kind: action.KindTerminal, Name: "terminal"})
@@ -123,6 +123,16 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 		if strings.TrimSpace(act.Filesystem.Path) == "" {
 			return fmt.Errorf("filesystem.path is empty")
 		}
+		switch strings.TrimSpace(act.Filesystem.Method) {
+		case "read_range":
+			if act.Filesystem.StartLine <= 0 || act.Filesystem.LineCount <= 0 {
+				return fmt.Errorf("filesystem.read_range requires positive start_line and line_count")
+			}
+		case "search":
+			if len(act.Filesystem.Contents) == 0 {
+				return fmt.Errorf("filesystem.search.content is empty")
+			}
+		}
 		return nil
 	case action.KindTerminal:
 		if act.Terminal == nil {
@@ -140,20 +150,32 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 			return fmt.Errorf("terminal requires exactly one of pid or terminal_type")
 		}
 		return nil
-	case action.KindPatch:
-		if !s.Allows(action.KindPatch, "patch") {
-			return fmt.Errorf("patch not allowed")
+	case action.KindApplyPatch:
+		if !s.Allows(action.KindApplyPatch, "apply_patch") {
+			return fmt.Errorf("apply_patch not allowed")
 		}
-		if act.Patch == nil || act.Patch.TaskID == 0 {
-			return fmt.Errorf("patch task_id is 0")
+		if act.ApplyPatch == nil || strings.TrimSpace(act.ApplyPatch.Content) == "" {
+			return fmt.Errorf("apply_patch.content is empty")
 		}
 		return nil
-	case action.KindAddChild:
-		if !s.Allows(action.KindAddChild, "add_child") {
-			return fmt.Errorf("add_child not allowed")
+	case action.KindTask:
+		if !s.Allows(action.KindTask, "task") {
+			return fmt.Errorf("task not allowed")
 		}
-		if act.AddChild == nil || strings.TrimSpace(act.AddChild.Summary) == "" {
-			return fmt.Errorf("add_child summary is empty")
+		if act.Task == nil {
+			return fmt.Errorf("task payload is nil")
+		}
+		switch strings.TrimSpace(act.Task.Method) {
+		case "add_child":
+			if strings.TrimSpace(act.Task.Summary) == "" {
+				return fmt.Errorf("task add_child summary is empty")
+			}
+		case "patch", "delete":
+			if act.Task.TaskID == 0 {
+				return fmt.Errorf("task %s task_id is 0", strings.TrimSpace(act.Task.Method))
+			}
+		default:
+			return fmt.Errorf("task.method is invalid")
 		}
 		return nil
 	case action.KindSay:

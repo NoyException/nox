@@ -27,11 +27,12 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	}
 
 	act := action.Action{
-		Kind:    action.KindPatch,
-		RawText: "```patch\n{bad json}\n```",
-		Patch: &action.PatchPayload{
+		Kind:    action.KindTask,
+		RawText: "```task\nmethod: patch\ntask_id: 1\ndeps: nope\n```",
+		Task: &action.TaskPayload{
+			Method: "patch",
 			TaskID: uint64(tid),
-			Patch:  map[string]any{"deps": "not-an-array"},
+			Scope:  map[string]any{"paths": "not-an-array"},
 		},
 	}
 	if err := rt.HandleAction(ctx, aid, tid, act); err != nil {

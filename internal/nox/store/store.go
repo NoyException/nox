@@ -75,6 +75,21 @@ func (s *MemStore) Apply(evt event.Event) error {
 		}
 		return s.Graph.Add(&p.Task)
 
+	case event.TypeTaskDeleted:
+		if evt.TaskID == nil {
+			return fmt.Errorf("task_deleted missing task_id")
+		}
+		tid := task.TaskID(*evt.TaskID)
+		if err := s.Graph.DeleteTask(tid); err != nil {
+			return err
+		}
+		for aid, bound := range s.Agents {
+			if bound == tid {
+				delete(s.Agents, aid)
+			}
+		}
+		return nil
+
 	case event.TypeTaskStatusChanged:
 		if evt.TaskID == nil {
 			return fmt.Errorf("task_status_changed missing task_id")

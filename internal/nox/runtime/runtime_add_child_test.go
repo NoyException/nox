@@ -6,6 +6,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -68,16 +69,14 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask dep: %v", err)
 	}
-	act := action.Action{
-		Kind: action.KindAddChild,
-		AddChild: &action.AddChildPayload{
-			Summary:    "implement child task",
-			Acceptance: "tests pass",
-			Priority:   string(task.P1),
-			Deps:       []uint64{uint64(depID)},
-			Notes:      []string{"split from parent"},
-		},
-	}
+	act := action.NewTaskAction(action.TaskPayload{
+		Method:     "add_child",
+		Summary:    "implement child task",
+		Acceptance: "tests pass",
+		Priority:   string(task.P1),
+		Deps:       []uint64{uint64(depID)},
+		Notes:      []string{"split from parent"},
+	})
 	if err := rt.HandleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
@@ -109,6 +108,64 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	}
 }
 
+func TestRuntime_HandleAction_AddChildCanDependOnEarlierAddChildInSameReply(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateTask(ctx, "root", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	acts, err := action.ParseActions("```task\n" +
+		"method: add_child\n" +
+		"ref: prep\n" +
+		"summary: prepare shared inputs\n" +
+		"```\n" +
+		"```task\n" +
+		"method: add_child\n" +
+		"summary: execute main work\n" +
+		"dep_refs: prep\n" +
+		"```\n")
+	if err != nil {
+		t.Fatalf("ParseActions: %v", err)
+	}
+	if len(acts) != 2 {
+		t.Fatalf("len(actions)=%d", len(acts))
+	}
+	for _, act := range acts {
+		if err := rt.HandleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
+			t.Fatalf("HandleAction(%s): %v", act.Kind, err)
+		}
+	}
+
+	root, _ := rt.TaskByID(rootID)
+	if len(root.Children) != 2 {
+		t.Fatalf("expected two children, got %#v", root.Children)
+	}
+	first, ok := rt.TaskByID(root.Children[0])
+	if !ok {
+		t.Fatalf("first child missing")
+	}
+	second, ok := rt.TaskByID(root.Children[1])
+	if !ok {
+		t.Fatalf("second child missing")
+	}
+	if first.Summary != "prepare shared inputs" {
+		t.Fatalf("first summary=%q", first.Summary)
+	}
+	if second.Summary != "execute main work" {
+		t.Fatalf("second summary=%q", second.Summary)
+	}
+	if len(second.Deps) != 1 || second.Deps[0] != first.ID {
+		t.Fatalf("second deps=%#v, want [%d]", second.Deps, first.ID)
+	}
+}
+
 func TestRuntime_CreateChildTask_RejectsNonSplittableParent(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
@@ -127,5 +184,41 @@ func TestRuntime_CreateChildTask_RejectsNonSplittableParent(t *testing.T) {
 	}
 	if _, err := rt.CreateChildTask(ctx, rootID, "child", nil, false); err == nil {
 		t.Fatalf("expected non-splittable parent rejection")
+	}
+}
+
+func TestRuntime_HandleAction_TaskDeleteDeletesFinishedLeafTask(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateTask(ctx, "root", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	childID, err := rt.CreateChildTask(ctx, rootID, "finished child", nil, false)
+	if err != nil {
+		t.Fatalf("CreateChildTask: %v", err)
+	}
+	if _, err := rt.EmitEvent(ctx, event.TypeTaskStatusChanged, "test", &childID, nil, event.TaskStatusChangedPayload{From: "pending", To: string(task.StatusFinished)}); err != nil {
+		t.Fatalf("EmitEvent: %v", err)
+	}
+
+	act := action.NewTaskAction(action.TaskPayload{
+		Method: "delete",
+		TaskID: uint64(childID),
+	})
+	if err := rt.HandleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
+		t.Fatalf("HandleAction: %v", err)
+	}
+	if _, ok := rt.TaskByID(childID); ok {
+		t.Fatalf("task %d should have been deleted", childID)
+	}
+	root, _ := rt.TaskByID(rootID)
+	if len(root.Children) != 0 {
+		t.Fatalf("root children = %#v", root.Children)
 	}
 }

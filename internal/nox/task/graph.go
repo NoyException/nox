@@ -179,6 +179,34 @@ func (g *Graph) AddChild(parentID TaskID, child *Task) error {
 	return nil
 }
 
+func (g *Graph) DeleteTask(id TaskID) error {
+	if g == nil {
+		return fmt.Errorf("graph is nil")
+	}
+	t, ok := g.Tasks[id]
+	if !ok {
+		return fmt.Errorf("unknown task %d", id)
+	}
+	if len(t.Children) > 0 {
+		return fmt.Errorf("task %d still has child tasks", id)
+	}
+	for otherID, other := range g.Tasks {
+		if otherID == id || other == nil {
+			continue
+		}
+		if slices.Contains(other.Deps, id) {
+			return fmt.Errorf("task %d is still depended on by task %d", id, otherID)
+		}
+	}
+	if t.Parent != nil {
+		if parent, ok := g.Tasks[*t.Parent]; ok && parent != nil {
+			parent.Children = slices.DeleteFunc(parent.Children, func(childID TaskID) bool { return childID == id || childID == 0 })
+		}
+	}
+	delete(g.Tasks, id)
+	return nil
+}
+
 func (g *Graph) Clone() *Graph {
 	out := NewGraph()
 	if g == nil {

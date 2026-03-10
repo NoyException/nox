@@ -29,11 +29,15 @@ type DefaultEngine struct {
 }
 
 func NewDefault(rt *runtime.Runtime, requiresNetwork func(string) bool) *DefaultEngine {
+	instant := runtimehandler.NewDefaultInstantHandlers(rt)
+	for kind, handler := range toolhandler.NewDefaultInstantHandlers(rt) {
+		instant[kind] = handler
+	}
 	return &DefaultEngine{
 		rt:               rt,
 		nextActionID:     1,
 		registry:         action.NewDefaultRegistry(),
-		instantHandlers:  runtimehandler.NewDefaultInstantHandlers(rt),
+		instantHandlers:  instant,
 		detachedHandlers: toolhandler.NewDefaultDetachedHandlers(rt, requiresNetwork),
 		detachedActions:  protocol.NewDetachedActionManager(),
 	}

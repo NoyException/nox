@@ -1,14 +1,12 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
@@ -53,9 +51,9 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   - finished: the task is currently complete in your judgment.\n")
 	b.WriteString("   - request_decision: further progress now requires a supervisor or user decision.\n")
 	b.WriteString("   **Summary requirements**:\n")
-	b.WriteString("   - Keep it to exactly one sentence that concisely states the current situation.\n")
+	b.WriteString("   - Keep it short.\n")
 	b.WriteString("   **Reasoning requirements by state**:\n")
-	b.WriteString("   - working: Clearly state what you just completed and what you are preparing to do next. If nothing materially changed and you are still executing the same previously stated step, you may leave the reasoning line empty as just `reasoning:`.\n")
+	b.WriteString("   - working: Only write reasoning when the execution plan changes, when a concrete step has just been completed, or when you need to explain why you are waiting. Otherwise leave the reasoning line empty as just `reasoning:`.\n")
 	b.WriteString("   - idle: Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
 	b.WriteString("   - finished: Write a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
 	b.WriteString("   - request_decision: Explain what decision is needed now and what impact different choices would have.\n")
@@ -64,21 +62,17 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
 	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>5s) wake intervals for child-progress checks or external waits.\n")
 	b.WriteString("3) A close block wrapped exactly as <close>...</close>.\n")
-	b.WriteString("   Use this block to declare which action logs or detached action snapshots should be closed and removed from Local Context.\n")
-	b.WriteString("   Closing a detached action also releases its underlying resources.\n")
-	b.WriteString("   Id rules already used by the runtime:\n")
-	b.WriteString("   - Action Results entries use A1, A2, ...\n")
-	b.WriteString("   - Detached Action Snapshots use the same A{id} ids.\n")
-	b.WriteString("   - Action Errors entries also use the same A{id} ids.\n")
-	b.WriteString("   Inside the block, output exactly one line:\n")
-	b.WriteString("   none\n")
-	b.WriteString("   or\n")
-	b.WriteString("   A2\n")
-	b.WriteString("   Only include ids that are already present in Local Context and are truly no longer useful for future reasoning.\n")
+	b.WriteString("   Close action snapshots, results or errors that are no longer needed for future reasoning.\n")
+	b.WriteString("   Do not close entries that may still be referenced in the next step, or entries whose underlying action is still running.\n")
+	b.WriteString("   Prefer closing older entries once their information has been incorporated into your reasoning.\n")
+	b.WriteString("   When closing, list the action ids separated by commas inside the block (for example: A2 or A2, A5).\n\n")
+	b.WriteString("   If nothing should be closed, output none.\n")
 	b.WriteString("4) One or more action blocks as markdown fenced code blocks.\n")
-	b.WriteString("   Each action MUST be a single JSON object, and the fence language tag MUST be the action kind (filesystem, terminal, patch, ...).\n")
+	b.WriteString("   The fence language tag MUST be the action kind (filesystem, terminal, task, ...).\n")
+	b.WriteString("   Inside each action block, use the restricted field syntax only:\n")
+	b.WriteString("   - single-line field: key: value\n")
+	b.WriteString("   - multi-line field: key: | followed by lines indented with two spaces\n")
 	b.WriteString("   Actions of the same type can be reused and are encouraged.\n")
-	b.WriteString("   Do not wrap actions in an outer JSON envelope.\n")
 	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
 	b.WriteString("\n")
@@ -91,18 +85,17 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("</status>\n")
 	b.WriteString("<next_wake>5s</next_wake>\n")
 	b.WriteString("<close>A1, A2</close>\n")
-	b.WriteString("```patch\n")
-	b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
+	b.WriteString("```task\n")
+	b.WriteString("method: patch\n")
+	b.WriteString("task_id: 123\n")
+	b.WriteString("note: need supervisor decision on compatibility path\n")
 	b.WriteString("```\n\n")
 
-	b.WriteString("## Decision Policy")
-	b.WriteString("Follow these priorities in order:\n")
-	b.WriteString("- If the task is already complete, use state=finished instead of emitting any finish action.\n")
+	b.WriteString("## Decision Policy\n")
+	b.WriteString("- Do not use working merely to justify periodic polling without a concrete awaited event, active detached action, child progress expectation, or retry condition.\n")
+	b.WriteString("- Prefer filesystem for inspection and apply_patch for file edits; use terminal only when shell execution is actually necessary for validation, build, test, or interacting with command-line tools.\n")
 	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
-	b.WriteString("- Avoid habitual polling. If no specific event, retry condition, or expected child progress justifies a wake, prefer idle with no actions.")
-	b.WriteString("- Use request_decision only when a real supervisor/user choice is required and no safe default exists.\n")
-	b.WriteString("- Use working only when there is an active plan being advanced, including intentional waiting with a concrete future check.\n")
-	b.WriteString("- Use idle only when there is no useful autonomous action and no active plan to maintain.\n")
+	b.WriteString("- Avoid repeating the same action if it already produced the needed information and no new condition justifies repeating it.\n")
 
 	return b.String()
 }
@@ -428,113 +421,6 @@ func filterNonEmpty(items []string) []string {
 		}
 	}
 	return out
-}
-
-func RenderAvailableActions(actionSet *ActionSet) string {
-	if actionSet == nil {
-		return "(no action set)"
-	}
-
-	ids := actionSet.List()
-	if len(ids) == 0 {
-		return "(no actions allowed)"
-	}
-
-	// Stable output.
-	sort.Slice(ids, func(i, j int) bool {
-		if ids[i].Kind != ids[j].Kind {
-			return ids[i].Kind < ids[j].Kind
-		}
-		return ids[i].Name < ids[j].Name
-	})
-
-	var b strings.Builder
-	for i, id := range ids {
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		switch id.Kind {
-		case action.KindFilesystem:
-			b.WriteString("- filesystem: detached filesystem action for list/read_range/search\n")
-			b.WriteString("  Detached filesystem renders in Local Context are already refreshed before prompt assembly. Treat their displayed file content as current and do not re-read the same lines unless you need different lines.\n")
-			b.WriteString("  example list:\n")
-			b.WriteString("```filesystem\n")
-			b.WriteString("{\"method\":\"list\",\"path\":\".\"}\n")
-			b.WriteString("```\n")
-			b.WriteString("  example read_range:\n")
-			b.WriteString("```filesystem\n")
-			b.WriteString("{\"method\":\"read_range\",\"path\":\"go.mod\",\"start_line\":1,\"line_count\":21}\n")
-			b.WriteString("```\n")
-			b.WriteString("  example search:\n")
-			b.WriteString("```filesystem\n")
-			b.WriteString("{\"method\":\"search\",\"path\":\".\",\"filename_regex\":\".*\\\\.go$\",\"content\":\"needle\"}\n")
-			b.WriteString("```\n")
-		case action.KindTerminal:
-			b.WriteString("- terminal: detached terminal action that executes content in either a new terminal or an existing pid\n")
-			b.WriteString("  Exactly one of terminal_type or pid is required.\n")
-			b.WriteString("  When using an existing terminal pid, prefer setting <next_wake> to at least 2s so command output has time to arrive unless you have a specific reason to wake sooner.\n")
-			b.WriteString("  When creating a new terminal with terminal_type, prefer setting <next_wake> to at least 4s because startup and first output usually take longer.\n")
-			b.WriteString("  example new terminal:\n")
-			b.WriteString("```terminal\n")
-			b.WriteString(renderTerminalCreateJSONExample() + "\n")
-			b.WriteString("```\n")
-			b.WriteString("  example existing terminal:\n")
-			b.WriteString("```terminal\n")
-			b.WriteString("{\"pid\":1234,\"content\":\"dir\"}\n")
-			b.WriteString("```\n")
-		case action.KindAddChild:
-			b.WriteString("- add_child: create a new child task under the focused task\n")
-			b.WriteString("  fields: summary(required), acceptance(optional), priority(optional), deps(optional), scope(optional), notes(optional), splittable(optional, default false for new child tasks)\n")
-			b.WriteString("  If work naturally decomposes into several independent semantic subproblems, you may emit multiple add_child actions in one reply.\n")
-			b.WriteString("  example:\n")
-			b.WriteString("```add_child\n")
-			b.WriteString("{\"summary\":\"实现配置加载\",\"acceptance\":\"可从配置文件读取并通过现有测试\",\"deps\":[123],\"splittable\":false}\n")
-			b.WriteString("```\n")
-		case action.KindPatch:
-			b.WriteString("- patch: request a patch to the focused task itself; use this only for task metadata updates, not for creating tree children\n")
-			b.WriteString("  Patch schema is task.Patch (fields optional): summary, acceptance, priority, deps, scope, splittable, append_notes\n") // TODO: 语义不够清晰
-			b.WriteString("  Patch never creates semantic child tasks; use add_child for that.\n")
-			b.WriteString("  example:\n")
-			b.WriteString("```patch\n")
-			b.WriteString("{\"task_id\": 123, \"patch\": {\"append_notes\": [\"need supervisor decision on compatibility path\"]}}\n")
-			b.WriteString("```\n")
-		case action.KindSay:
-			b.WriteString("- say: send a non-blocking message to a child task's agent\n")
-			b.WriteString("  When a child is idle or requests your decision, prefer this to reply and get it back to work.\n")
-			b.WriteString("  example:\n")
-			b.WriteString("```say\n")
-			b.WriteString("{\"target_task_id\": 123, \"message\": \"...\"}\n")
-			b.WriteString("```\n")
-		case action.KindStop:
-			b.WriteString("- stop: gracefully stop/pause this agent at a safe point\n")
-			b.WriteString("  example:\n")
-			b.WriteString("```stop\n")
-			b.WriteString("{\"target_task_id\": 123, \"reason\": \"...\"}\n")
-			b.WriteString("```\n")
-		case action.KindKill:
-			b.WriteString("- kill: emergency terminate this agent\n")
-			b.WriteString("  example:\n")
-			b.WriteString("```kill\n")
-			b.WriteString("{\"target_task_id\": 123, \"reason\": \"...\"}\n")
-			b.WriteString("```\n")
-		default:
-			b.WriteString(fmt.Sprintf("- %s/%s\n", id.Kind, id.Name))
-			b.WriteString("  example:\n")
-			b.WriteString(fmt.Sprintf("```%s\n", id.Kind))
-			b.WriteString("{}\n")
-			b.WriteString("```\n")
-		}
-	}
-	return strings.TrimRight(b.String(), "\\n")
-}
-
-func renderTerminalCreateJSONExample() string {
-	example := map[string]any{"terminal_type": defaultPromptTerminalShell(), "content": "dir"}
-	b, err := json.Marshal(example)
-	if err != nil {
-		return `{"terminal_type":"powershell.exe","content":"dir"}`
-	}
-	return string(b)
 }
 
 func defaultPromptTerminalShell() string {

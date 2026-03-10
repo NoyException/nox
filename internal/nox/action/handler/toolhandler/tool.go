@@ -2,6 +2,8 @@ package toolhandler
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,6 +20,10 @@ type actionHandler struct {
 	requiresNetwork func(string) bool
 }
 
+type applyPatchActionHandler struct {
+	rt *runtime.Runtime
+}
+
 type detachedStartRequest struct {
 	ActionID  uint64
 	Name      string
@@ -31,6 +37,66 @@ func NewDefaultDetachedHandlers(rt *runtime.Runtime, requiresNetwork func(string
 		action.KindFilesystem: h,
 		action.KindTerminal:   h,
 	}
+}
+
+func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protocol.InstantHandler {
+	return map[action.ActionKind]protocol.InstantHandler{
+		action.KindApplyPatch: applyPatchActionHandler{rt: rt},
+	}
+}
+
+func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
+	inv.EmitRequested(ctx, inv.ActionID, "")
+	if inv.Action.ApplyPatch == nil || strings.TrimSpace(inv.Action.ApplyPatch.Content) == "" {
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", "apply_patch.content is required")
+		return nil
+	}
+	doc, err := tool.ParseApplyPatchDocument(inv.Action.ApplyPatch.Content)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", err.Error())
+		return nil
+	}
+	taskState, ok := h.rt.TaskByID(inv.TaskID)
+	if !ok {
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", fmt.Sprintf("unknown task %d", inv.TaskID))
+		return nil
+	}
+	if !inv.SkipPermissionCheck() {
+		if requestedScope, reason, needs := patchPermissionRequest(h.rt.ProjectRoot(), taskState.Scope, doc.TargetPaths()); needs {
+			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionDenied, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionDeniedPayload{Reason: reason})
+			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionRequestedPayload{
+				Reason:         reason,
+				RequestedScope: requestedScope,
+				Target:         "supervisor",
+				ActionID:       inv.ActionID,
+				Tool:           "apply_patch",
+				Input:          map[string]any{"targets": doc.TargetPaths()},
+			})
+			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskBlockedPayload{Reason: "permission denied"})
+			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
+				TaskID:  inv.TaskID,
+				AgentID: inv.AgentID,
+				Reason:  reason,
+				Scope:   requestedScope,
+				Target:  protocol.PermissionTargetSupervisor,
+				ActionRequest: &action.ActionRequest{
+					Kind:                action.KindApplyPatch,
+					ActionID:            inv.ActionID,
+					Action:              inv.Action,
+					SkipPermissionCheck: true,
+				},
+			})
+			inv.EmitFailed(ctx, inv.ActionID, "apply_patch", "permission denied")
+			return nil
+		}
+	}
+	report, err := tool.ApplyPatch(h.rt.ProjectRoot(), doc)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", err.Error())
+		return nil
+	}
+	inv.FinishResult(ctx, tool.SummarizeApplyPatch(report))
+	return nil
 }
 
 func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error {
@@ -238,7 +304,11 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool
 		p := inv.Action.Filesystem
 		input := map[string]any{
 			"method": p.Method,
-			"path":   p.Path,
+		}
+		if len(p.Paths) > 1 {
+			input["path"] = append([]string(nil), p.Paths...)
+		} else {
+			input["path"] = p.Path
 		}
 		if strings.EqualFold(strings.TrimSpace(p.Method), "read_range") || p.StartLine != 0 {
 			input["start_line"] = p.StartLine
@@ -249,11 +319,14 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool
 		if strings.TrimSpace(p.FilenameRegex) != "" {
 			input["filename_regex"] = p.FilenameRegex
 		}
-		if strings.TrimSpace(p.Content) != "" {
-			input["content"] = p.Content
+		if len(p.Contents) > 0 {
+			input["content"] = append([]string(nil), p.Contents...)
 		}
-		if p.MaxResults > 0 {
-			input["max_results"] = p.MaxResults
+		if len(p.Excludes) > 0 {
+			input["exclude"] = append([]string(nil), p.Excludes...)
+		}
+		if p.Recurse != nil {
+			input["recurse"] = *p.Recurse
 		}
 		return detachedStartRequest{Name: "filesystem", Input: input}, true
 	case action.KindTerminal:
@@ -313,4 +386,107 @@ func toolRequiresNetworkExec(exec tool.Detached, name string, input map[string]a
 		return true
 	}
 	return fallback(name)
+}
+
+func patchPermissionRequest(projectRoot string, scope task.Scope, targets []string) (task.Scope, string, bool) {
+	requested := task.Scope{
+		Paths:   append([]string(nil), scope.Paths...),
+		Perms:   scope.Perms,
+		Network: scope.Network,
+	}
+	reasons := make([]string, 0, 2)
+	if scope.Perms != task.ScopeRW {
+		requested.Perms = task.ScopeRW
+		reasons = append(reasons, "write access denied by scope")
+	}
+	missingPaths := missingScopePaths(projectRoot, scope.Paths, targets)
+	if len(missingPaths) > 0 {
+		requested.Paths = appendUniquePaths(requested.Paths, missingPaths...)
+		reasons = append(reasons, "target path outside current scope")
+	}
+	if len(reasons) == 0 {
+		return task.Scope{}, "", false
+	}
+	return requested, strings.Join(reasons, "; "), true
+}
+
+func missingScopePaths(projectRoot string, scopePaths, targets []string) []string {
+	if len(targets) == 0 {
+		return nil
+	}
+	root := strings.TrimSpace(projectRoot)
+	allowed := make([]string, 0, len(scopePaths))
+	for _, path := range scopePaths {
+		resolved, err := resolveScopePath(root, path)
+		if err == nil {
+			allowed = append(allowed, resolved)
+		}
+	}
+	var missing []string
+	for _, target := range targets {
+		resolved, err := resolveScopePath(root, target)
+		if err != nil {
+			missing = append(missing, filepath.ToSlash(filepath.Clean(target)))
+			continue
+		}
+		if !pathWithinAny(resolved, allowed) {
+			missing = append(missing, filepath.ToSlash(filepath.Clean(target)))
+		}
+	}
+	return missing
+}
+
+func appendUniquePaths(existing []string, extra ...string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(existing)+len(extra))
+	for _, path := range existing {
+		key := filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	for _, path := range extra {
+		key := filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, key)
+	}
+	return out
+}
+
+func resolveScopePath(projectRoot, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("empty scope path")
+	}
+	if projectRoot == "" {
+		return filepath.Abs(filepath.FromSlash(raw))
+	}
+	if filepath.IsAbs(raw) {
+		return filepath.Abs(raw)
+	}
+	return filepath.Abs(filepath.Join(projectRoot, filepath.FromSlash(raw)))
+}
+
+func pathWithinAny(target string, allowed []string) bool {
+	for _, root := range allowed {
+		rel, err := filepath.Rel(root, target)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
 }

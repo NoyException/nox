@@ -81,17 +81,20 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 		t.Fatalf("system prompt should render action logs with action ids")
 	}
 	actions := RenderAvailableActions(as)
-	if !strings.Contains(actions, "```filesystem") || !strings.Contains(actions, `"method":"list"`) || !strings.Contains(actions, `"path":"."`) {
+	if !strings.Contains(actions, "```filesystem") || !strings.Contains(actions, "method: list") || !strings.Contains(actions, "path: .") {
 		t.Fatalf("available actions should include filesystem action examples")
 	}
 	if !strings.Contains(s, "```filesystem") {
-		t.Fatalf("system prompt should include filesystem JSON protocol code blocks")
+		t.Fatalf("system prompt should include filesystem protocol code blocks")
+	}
+	if !strings.Contains(s, "```apply_patch") {
+		t.Fatalf("system prompt should include apply_patch protocol code blocks")
 	}
 	if strings.Contains(s, "```finish") {
-		t.Fatalf("system prompt should not include finish JSON protocol code blocks")
+		t.Fatalf("system prompt should not include finish protocol code blocks")
 	}
-	if !strings.Contains(s, "```add_child") {
-		t.Fatalf("system prompt should include add_child JSON protocol code blocks")
+	if !strings.Contains(s, "```task") || !strings.Contains(s, "method: add_child") {
+		t.Fatalf("system prompt should include unified task protocol code blocks")
 	}
 	if !strings.Contains(s, "state: working|idle|finished|request_decision") || !strings.Contains(s, "state=finished") {
 		t.Fatalf("system prompt should document finished state")
@@ -182,14 +185,18 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 
 func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.T) {
 	tReg := tool.NewRegistry()
+	_ = tReg.Register(tool.Filesystem{})
 	_ = tReg.Register(tool.Terminal{Manager: nil})
 	as := NewActionSetDefault(tReg)
 
 	actions := RenderAvailableActions(as)
-	if !strings.Contains(actions, "```terminal") || !strings.Contains(actions, `"terminal_type":"powershell.exe"`) || !strings.Contains(actions, `"content":"dir"`) {
+	if !strings.Contains(actions, "```terminal") || !strings.Contains(actions, "terminal_type: powershell.exe") || !strings.Contains(actions, "content: |") {
 		t.Fatalf("terminal example should use terminal action fields, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, `"pid":1234`) || !strings.Contains(actions, `"content":"dir"`) {
+	if !strings.Contains(actions, "```apply_patch") || !strings.Contains(actions, "*** Begin Patch") {
+		t.Fatalf("apply_patch example should use literal block syntax, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "pid: 1234") || !strings.Contains(actions, "content: |") {
 		t.Fatalf("terminal existing-pid example should use pid + content, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "at least 2s") || !strings.Contains(actions, "at least 4s") {

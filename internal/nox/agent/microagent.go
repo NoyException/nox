@@ -389,8 +389,7 @@ func (a *Agent) refreshActionSet() {
 	o := a.overview()
 	base := NewActionSetDefault(a.tools)
 	if t, ok := o.Graph.Get(a.taskID); ok && !t.Splittable {
-		base.Deny(ActionID{Kind: action.KindPatch, Name: "patch"})
-		base.Deny(ActionID{Kind: action.KindAddChild, Name: "add_child"})
+		base.Deny(ActionID{Kind: action.KindTask, Name: "task"})
 		base.Deny(ActionID{Kind: action.KindSay, Name: "say"})
 		base.Deny(ActionID{Kind: action.KindStop, Name: "stop"})
 		base.Deny(ActionID{Kind: action.KindKill, Name: "kill"})

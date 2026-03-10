@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nox/internal/nox/action"
 )
@@ -18,11 +20,28 @@ import (
 const filesystemRootInputKey = "__project_root"
 const filesystemSeedRenderOutputInputKey = "__seed_render_output"
 const filesystemListMaxEntries = 30
-const filesystemReadRangeMaxLines = 300
-const filesystemSearchDefaultMaxResults = 30
+const filesystemReadRangeMaxLines = 500
+const filesystemSearchMaxMatchedLines = 1000
+const filesystemSearchMaxMatchesPerFile = 50
+const filesystemSearchMaxDisplayChars = 240
 const filesystemSearchMaxFileSizeBytes int64 = 1 << 20
 
 type Filesystem struct{}
+
+var errFilesystemSearchTruncated = errors.New("filesystem search truncated")
+
+var filesystemIgnoredSearchDirs = map[string]struct{}{
+	".git":         {},
+	".hg":          {},
+	".svn":         {},
+	"node_modules": {},
+	"vendor":       {},
+	"dist":         {},
+	"build":        {},
+	"target":       {},
+	".next":        {},
+	".cache":       {},
+}
 
 type filesystemRenderedLine struct {
 	Line int    `json:"line"`
@@ -30,10 +49,18 @@ type filesystemRenderedLine struct {
 	Hash string `json:"hash,omitempty"`
 }
 
+type filesystemSearchMatch struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Text string `json:"text"`
+}
+
 type filesystemRenderedOutput struct {
 	Method         string                   `json:"method"`
 	Path           string                   `json:"path"`
+	Paths          []string                 `json:"paths,omitempty"`
 	ResolvedPath   string                   `json:"resolved_path"`
+	ResolvedPaths  []string                 `json:"resolved_paths,omitempty"`
 	ProjectRoot    string                   `json:"project_root"`
 	Stale          bool                     `json:"stale"`
 	StartLine      int                      `json:"start_line"`
@@ -43,7 +70,12 @@ type filesystemRenderedOutput struct {
 	Truncated      bool                     `json:"truncated"`
 	Lines          []filesystemRenderedLine `json:"lines"`
 	Entries        []string                 `json:"entries"`
-	Files          []string                 `json:"files"`
+	Matches        []filesystemSearchMatch  `json:"matches"`
+	LimitedFiles   []string                 `json:"limited_files,omitempty"`
+	Recurse        bool                     `json:"recurse"`
+	FilenameRegex  string                   `json:"filename_regex,omitempty"`
+	ContentTerms   []string                 `json:"content_terms,omitempty"`
+	Excludes       []string                 `json:"excludes,omitempty"`
 	Meta           map[string]any           `json:"meta"`
 	Content        string                   `json:"content"`
 	Display        string                   `json:"display"`
@@ -57,7 +89,7 @@ func (Filesystem) Spec() Spec {
 			{
 				Name:        "list",
 				Description: "List a directory and persist the latest directory snapshot.",
-				InputSchema: `{"method":"list","path":"."}`,
+				InputSchema: `{"method":"list","path":".","recurse":true,"filename_regex":".*\\.go$"}`,
 			},
 			{
 				Name:        "read_range",
@@ -67,14 +99,14 @@ func (Filesystem) Spec() Spec {
 			{
 				Name:        "search",
 				Description: "Search files and persist the latest result snapshot.",
-				InputSchema: `{"method":"search","path":".","filename_regex":".*\\.go$","content":"needle"}`,
+				InputSchema: `{"method":"search","path":".","recurse":true,"content":["needle","fallback"]}`,
 			},
 		},
 		Methods: []OperationSpec{
 			{
 				Name:        "list",
 				Description: "List a directory and persist the latest directory snapshot.",
-				InputSchema: `{"method":"list","path":"."}`,
+				InputSchema: `{"method":"list","path":".","recurse":true,"filename_regex":".*\\.go$"}`,
 			},
 			{
 				Name:        "read_range",
@@ -84,7 +116,7 @@ func (Filesystem) Spec() Spec {
 			{
 				Name:        "search",
 				Description: "Search files and persist the latest result snapshot.",
-				InputSchema: `{"method":"search","path":".","filename_regex":".*\\.go$","content":"needle"}`,
+				InputSchema: `{"method":"search","path":".","recurse":true,"content":["needle","fallback"]}`,
 			},
 		},
 	}
@@ -106,16 +138,18 @@ func FilesystemRenderKeyForInput(projectRoot string, input map[string]any) (stri
 	}
 	method, _ := input["method"].(string)
 	method = strings.TrimSpace(strings.ToLower(method))
-	pathValue, _ := input["path"].(string)
-	pathValue = strings.TrimSpace(pathValue)
-	if method == "" || pathValue == "" {
+	requestedPaths := filesystemPathInputs(input["path"])
+	if method == "" || len(requestedPaths) == 0 {
 		return "", fmt.Errorf("filesystem method/path are required")
 	}
-	resolvedPath, _, err := resolveFilesystemPath(projectRoot, pathValue)
+	if method == "read_range" && len(requestedPaths) != 1 {
+		return "", fmt.Errorf("filesystem.read_range requires exactly one path")
+	}
+	resolvedPaths, _, err := resolveFilesystemPaths(projectRoot, requestedPaths)
 	if err != nil {
 		return "", err
 	}
-	return filesystemRenderKey(method, resolvedPath), nil
+	return filesystemRenderKey(method, resolvedPaths), nil
 }
 
 func (Filesystem) Cancel(_ context.Context, state State, _ ControlRequest) (State, error) {
@@ -136,38 +170,47 @@ func (Filesystem) Update(_ context.Context, state State, req ControlRequest) (St
 
 	method, _ := input["method"].(string)
 	method = strings.TrimSpace(strings.ToLower(method))
-	pathValue, _ := input["path"].(string)
-	pathValue = strings.TrimSpace(pathValue)
-	if method == "" || pathValue == "" {
+	requestedPaths := filesystemPathInputs(input["path"])
+	if method == "" || len(requestedPaths) == 0 {
 		state.Status = StatusErrored
 		state.Error = "filesystem.input.method and filesystem.input.path are required"
 		state.Summary = state.Error
 		return state, nil
 	}
+	if method == "read_range" && len(requestedPaths) != 1 {
+		state.Status = StatusErrored
+		state.Error = "filesystem.read_range requires exactly one path"
+		state.Summary = state.Error
+		return state, nil
+	}
 
 	projectRoot, _ := input[filesystemRootInputKey].(string)
-	resolvedPath, rootForOutput, err := resolveFilesystemPath(projectRoot, pathValue)
+	resolvedPaths, rootForOutput, err := resolveFilesystemPaths(projectRoot, requestedPaths)
 	if err != nil {
 		state.Status = StatusErrored
 		state.Error = err.Error()
 		state.Summary = err.Error()
 		return state, nil
 	}
+	resolvedPath := resolvedPaths[0]
+	pathValue := requestedPaths[0]
 
-	state.RenderKey = filesystemRenderKey(method, resolvedPath)
+	state.RenderKey = filesystemRenderKey(method, resolvedPaths)
 	base := map[string]any{
-		"input":         CloneMap(input),
-		"method":        method,
-		"path":          pathValue,
-		"resolved_path": resolvedPath,
-		"project_root":  rootForOutput,
-		"stale":         false,
+		"input":          CloneMap(input),
+		"method":         method,
+		"path":           pathValue,
+		"paths":          append([]string(nil), requestedPaths...),
+		"resolved_path":  resolvedPath,
+		"resolved_paths": append([]string(nil), resolvedPaths...),
+		"project_root":   rootForOutput,
+		"stale":          false,
 	}
 
 	var next map[string]any
 	switch method {
 	case "list":
-		next, err = updateFilesystemListSnapshot(resolvedPath, base)
+		next, err = updateFilesystemListSnapshot(resolvedPath, input, base)
 	case "read_range":
 		next, err = updateFilesystemReadSnapshot(resolvedPath, input, base, state.Snapshot)
 	case "search":
@@ -221,15 +264,20 @@ func (f Filesystem) Run(ctx context.Context, req Request, _ func(delta string)) 
 func filesystemRenderMeta(snapshot map[string]any) map[string]any {
 	method, _ := snapshot["method"].(string)
 	meta := map[string]any{
-		"method":        method,
-		"path":          snapshot["path"],
-		"resolved_path": snapshot["resolved_path"],
-		"stale":         snapshot["stale"],
+		"method":         method,
+		"path":           snapshot["path"],
+		"paths":          stringSliceFromAny(snapshot["paths"]),
+		"resolved_path":  snapshot["resolved_path"],
+		"resolved_paths": stringSliceFromAny(snapshot["resolved_paths"]),
+		"stale":          snapshot["stale"],
 	}
 	switch method {
 	case "list":
 		meta["resource_type"] = "directory"
 		meta["entry_count"] = len(stringSliceFromAny(snapshot["entries"]))
+		meta["recurse"] = snapshot["recurse"]
+		meta["filename_regex"] = snapshot["filename_regex"]
+		meta["excludes"] = stringSliceFromAny(snapshot["excludes"])
 	case "read_range":
 		meta["resource_type"] = "file"
 		meta["file_type"] = "file"
@@ -244,9 +292,11 @@ func filesystemRenderMeta(snapshot map[string]any) map[string]any {
 		}
 	case "search":
 		meta["resource_type"] = "search"
-		meta["filename_regex"] = snapshot["filename_regex"]
-		meta["content_query"] = snapshot["content"]
-		meta["returned_count"] = snapshot["returned_count"]
+		meta["recurse"] = snapshot["recurse"]
+		meta["content_terms"] = snapshot["content_terms"]
+		meta["excludes"] = stringSliceFromAny(snapshot["excludes"])
+		meta["returned_count"] = len(searchMatchSliceFromAny(snapshot["matches"]))
+		meta["limited_files"] = stringSliceFromAny(snapshot["limited_files"])
 		meta["total_matches"] = snapshot["total_matches"]
 		meta["truncated"] = snapshot["truncated"]
 		meta["skipped_large_files"] = snapshot["skipped_large_files"]
@@ -266,7 +316,11 @@ func filesystemRenderContent(snapshot map[string]any) string {
 	case "read_range":
 		return filesystemReadContent(lineSliceFromAny(snapshot["lines"]))
 	case "search":
-		return strings.Join(stringSliceFromAny(snapshot["files"]), "\n")
+		return filesystemSearchContent(
+			searchMatchSliceFromAny(snapshot["matches"]),
+			stringSliceFromAny(snapshot["limited_files"]),
+			boolValue(snapshot["truncated"]),
+		)
 	default:
 		return ""
 	}
@@ -298,12 +352,82 @@ func filesystemReadContent(lines []map[string]any) string {
 		lineNo, _ := numberToInt(line["line"])
 		text, _ := line["text"].(string)
 		if prevLineNo > 0 && lineNo-prevLineNo > 1 {
-			rendered = append(rendered, "...")
+			rendered = append(rendered, "⋮")
 		}
 		rendered = append(rendered, fmt.Sprintf("%d|%s", lineNo, text))
 		prevLineNo = lineNo
 	}
 	return strings.Join(rendered, "\n")
+}
+
+func filesystemSearchContent(matches []filesystemSearchMatch, limitedFiles []string, truncated bool) string {
+	if len(matches) == 0 {
+		return "(no matches)"
+	}
+	lines := make([]string, 0, len(matches)+len(limitedFiles)+1)
+	for _, match := range matches {
+		lines = append(lines, fmt.Sprintf("%s:%d| %s", filepath.ToSlash(match.Path), match.Line, match.Text))
+	}
+	for _, path := range limitedFiles {
+		lines = append(lines, fmt.Sprintf("... (%s reached the per-file match limit of %d)", filepath.ToSlash(path), filesystemSearchMaxMatchesPerFile))
+	}
+	if truncated {
+		lines = append(lines, "... (more matches omitted)")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func filesystemSearchDisplayText(text string, needles []string) string {
+	runes := []rune(text)
+	if len(runes) <= filesystemSearchMaxDisplayChars {
+		return text
+	}
+	matchStart, matchEnd := filesystemSearchFirstMatchWindow(text, needles)
+	if matchStart < 0 {
+		if len(runes) <= filesystemSearchMaxDisplayChars {
+			return text
+		}
+		return string(runes[:filesystemSearchMaxDisplayChars-3]) + "..."
+	}
+	leftContext := maxInt((filesystemSearchMaxDisplayChars-(matchEnd-matchStart))/2, 0)
+	start := matchStart - leftContext
+	if start < 0 {
+		start = 0
+	}
+	end := start + filesystemSearchMaxDisplayChars
+	if end > len(runes) {
+		end = len(runes)
+		start = maxInt(end-filesystemSearchMaxDisplayChars, 0)
+	}
+	clipped := string(runes[start:end])
+	if start > 0 {
+		clipped = "..." + clipped
+	}
+	if end < len(runes) {
+		clipped += "..."
+	}
+	return clipped
+}
+
+func filesystemSearchFirstMatchWindow(text string, needles []string) (start int, end int) {
+	bestStart := -1
+	bestEnd := -1
+	for _, needle := range needles {
+		if strings.TrimSpace(needle) == "" {
+			continue
+		}
+		idx := strings.Index(text, needle)
+		if idx < 0 {
+			continue
+		}
+		runeStart := utf8.RuneCountInString(text[:idx])
+		runeEnd := runeStart + utf8.RuneCountInString(needle)
+		if bestStart < 0 || runeStart < bestStart {
+			bestStart = runeStart
+			bestEnd = runeEnd
+		}
+	}
+	return bestStart, bestEnd
 }
 
 func mergeFilesystemRenderedOutput(current, incoming map[string]any) map[string]any {
@@ -443,6 +567,100 @@ func stringValue(v any) string {
 	return s
 }
 
+func stringSliceInput(v any) []string {
+	switch vv := v.(type) {
+	case []string:
+		out := make([]string, 0, len(vv))
+		for _, item := range vv {
+			item = strings.TrimSpace(item)
+			if item != "" {
+				out = append(out, item)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(vv))
+		for _, item := range vv {
+			if s, ok := item.(string); ok {
+				s = strings.TrimSpace(s)
+				if s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	case string:
+		vv = strings.TrimSpace(vv)
+		if vv == "" {
+			return nil
+		}
+		return []string{vv}
+	default:
+		return nil
+	}
+}
+
+func encodeFilesystemSearchMatches(matches []filesystemSearchMatch) []map[string]any {
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(matches))
+	for _, match := range matches {
+		out = append(out, map[string]any{
+			"path": match.Path,
+			"line": match.Line,
+			"text": match.Text,
+		})
+	}
+	return out
+}
+
+func searchMatchSliceFromAny(v any) []filesystemSearchMatch {
+	switch vv := v.(type) {
+	case []filesystemSearchMatch:
+		return append([]filesystemSearchMatch(nil), vv...)
+	case []map[string]any:
+		out := make([]filesystemSearchMatch, 0, len(vv))
+		for _, item := range vv {
+			line, _ := numberToInt(item["line"])
+			text, _ := item["text"].(string)
+			path, _ := item["path"].(string)
+			if line <= 0 || strings.TrimSpace(path) == "" {
+				continue
+			}
+			out = append(out, filesystemSearchMatch{Path: path, Line: line, Text: text})
+		}
+		return out
+	case []any:
+		out := make([]filesystemSearchMatch, 0, len(vv))
+		for _, raw := range vv {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			line, _ := numberToInt(item["line"])
+			text, _ := item["text"].(string)
+			path, _ := item["path"].(string)
+			if line <= 0 || strings.TrimSpace(path) == "" {
+				continue
+			}
+			out = append(out, filesystemSearchMatch{Path: path, Line: line, Text: text})
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func stringContainsAny(text string, needles []string) bool {
+	for _, needle := range needles {
+		if needle != "" && strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func minInt(a, b int) int {
 	if a < b {
 		return a
@@ -459,19 +677,19 @@ func maxInt(a, b int) int {
 
 func filesystemRenderDisplay(snapshot map[string]any) string {
 	method, _ := snapshot["method"].(string)
-	path, _ := snapshot["path"].(string)
 	var b strings.Builder
+	b.WriteString("method: ")
+	b.WriteString(strings.TrimSpace(method))
+	b.WriteString("\n")
 	switch strings.TrimSpace(method) {
 	case "list":
-		b.WriteString("path: ")
-		b.WriteString(strings.TrimSpace(path))
+		b.WriteString(filesystemRenderPathHeader(snapshot))
 		b.WriteString("\n")
 		b.WriteString("content:\n```\n")
 		b.WriteString(strings.TrimRight(filesystemListContent(stringSliceFromAny(snapshot["entries"])), "\n"))
 		b.WriteString("\n```")
 	case "read_range":
-		b.WriteString("path: ")
-		b.WriteString(strings.TrimSpace(path))
+		b.WriteString(filesystemRenderPathHeader(snapshot))
 		b.WriteString("\n")
 		if stale, _ := snapshot["stale"].(bool); stale && len(lineSliceFromAny(snapshot["lines"])) == 0 {
 			b.WriteString("content: (stale)")
@@ -481,19 +699,31 @@ func filesystemRenderDisplay(snapshot map[string]any) string {
 		b.WriteString(strings.TrimRight(filesystemReadContent(lineSliceFromAny(snapshot["lines"])), "\n"))
 		b.WriteString("\n```")
 	case "search":
-		b.WriteString("path: ")
-		b.WriteString(strings.TrimSpace(path))
+		b.WriteString(filesystemRenderPathHeader(snapshot))
+		b.WriteString("\n")
+		b.WriteString("search_content: ")
+		b.WriteString(strings.Join(stringSliceFromAny(snapshot["content_terms"]), " | "))
 		b.WriteString("\n")
 		b.WriteString("content:\n```\n")
-		b.WriteString(strings.TrimRight(strings.Join(stringSliceFromAny(snapshot["files"]), "\n"), "\n"))
-		if len(stringSliceFromAny(snapshot["files"])) == 0 {
-			b.WriteString("(no matches)")
-		}
+		b.WriteString(strings.TrimRight(filesystemSearchContent(
+			searchMatchSliceFromAny(snapshot["matches"]),
+			stringSliceFromAny(snapshot["limited_files"]),
+			boolValue(snapshot["truncated"]),
+		), "\n"))
 		b.WriteString("\n```")
 	default:
 		return ""
 	}
 	return b.String()
+}
+
+func filesystemRenderPathHeader(snapshot map[string]any) string {
+	paths := stringSliceFromAny(snapshot["paths"])
+	if len(paths) <= 1 {
+		path, _ := snapshot["path"].(string)
+		return "path: " + strings.TrimSpace(path)
+	}
+	return "paths: " + strings.Join(paths, ", ")
 }
 
 func filesystemPruneEmptyMeta(in map[string]any) map[string]any {
@@ -512,23 +742,107 @@ func filesystemPruneEmptyMeta(in map[string]any) map[string]any {
 	return out
 }
 
-func updateFilesystemListSnapshot(resolvedPath string, base map[string]any) (map[string]any, error) {
-	entries, err := os.ReadDir(resolvedPath)
-	if err != nil {
-		return nil, err
-	}
-	items := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() {
-			name += "/"
+func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]any) (map[string]any, error) {
+	recurse := boolValue(input["recurse"])
+	filenameRegex, _ := input["filename_regex"].(string)
+	filenameRegex = strings.TrimSpace(filenameRegex)
+	var compiled *regexp.Regexp
+	var err error
+	if filenameRegex != "" {
+		compiled, err = regexp.Compile(filenameRegex)
+		if err != nil {
+			return nil, fmt.Errorf("filesystem.list.filename_regex is invalid: %v", err)
 		}
-		items = append(items, name)
+	}
+	projectRoot, _ := base["project_root"].(string)
+	excludes := filesystemNormalizeExcludePaths(stringSliceInput(input["exclude"]))
+	resolvedPaths := stringSliceFromAny(base["resolved_paths"])
+	if len(resolvedPaths) == 0 && strings.TrimSpace(resolvedPath) != "" {
+		resolvedPaths = []string{resolvedPath}
+	}
+	items := make([]string, 0)
+	for _, root := range resolvedPaths {
+		info, err := os.Stat(root)
+		if err != nil {
+			return nil, err
+		}
+		if info.IsDir() {
+			if recurse {
+				err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+					if err != nil || info == nil {
+						return nil
+					}
+					if path == root {
+						return nil
+					}
+					if filesystemPathExcluded(path, projectRoot, excludes) {
+						if info.IsDir() {
+							return filepath.SkipDir
+						}
+						return nil
+					}
+					if compiled != nil && !compiled.MatchString(info.Name()) {
+						return nil
+					}
+					entry := filesystemListEntryPath(path, root, projectRoot, len(resolvedPaths) > 1)
+					if info.IsDir() {
+						entry += "/"
+					}
+					items = append(items, entry)
+					return nil
+				})
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range entries {
+				entryPath := filepath.Join(root, entry.Name())
+				if filesystemPathExcluded(entryPath, projectRoot, excludes) {
+					continue
+				}
+				if compiled != nil && !compiled.MatchString(entry.Name()) {
+					continue
+				}
+				name := filesystemListEntryPath(entryPath, root, projectRoot, len(resolvedPaths) > 1)
+				if entry.IsDir() {
+					name += "/"
+				}
+				items = append(items, filepath.ToSlash(name))
+			}
+			continue
+		}
+		if filesystemPathExcluded(root, projectRoot, excludes) {
+			continue
+		}
+		if compiled != nil && !compiled.MatchString(info.Name()) {
+			continue
+		}
+		items = append(items, filesystemListEntryPath(root, root, projectRoot, true))
 	}
 	sort.Strings(items)
 	next := CloneMap(base)
 	next["entries"] = items
+	next["recurse"] = recurse
+	next["filename_regex"] = filenameRegex
+	next["excludes"] = append([]string(nil), excludes...)
 	return next, nil
+}
+
+func filesystemListEntryPath(path, root, projectRoot string, forceProjectRelative bool) string {
+	if forceProjectRelative && strings.TrimSpace(projectRoot) != "" {
+		if rel, err := filepath.Rel(projectRoot, path); err == nil {
+			return filepath.ToSlash(rel)
+		}
+	}
+	if rel, err := filepath.Rel(root, path); err == nil && strings.TrimSpace(rel) != "" && rel != "." {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(filepath.Base(path))
 }
 
 func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[string]any) (map[string]any, error) {
@@ -662,129 +976,304 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("filesystem.search.path must be a directory")
-	}
-
-	filenameRegex, _ := input["filename_regex"].(string)
-	filenameRegex = strings.TrimSpace(filenameRegex)
-	contentNeedle, _ := input["content"].(string)
-	contentNeedle = strings.TrimSpace(contentNeedle)
 	projectRoot, _ := base["project_root"].(string)
-	if filenameRegex == "" && contentNeedle == "" {
-		return nil, fmt.Errorf("filesystem.search requires filename_regex and/or content")
+	contentTerms := stringSliceInput(input["content"])
+	if len(contentTerms) == 0 {
+		return nil, fmt.Errorf("filesystem.search.content is required")
 	}
-
-	maxResults := filesystemSearchDefaultMaxResults
-	if raw, ok := input["max_results"]; ok {
-		parsed, ok := numberToInt(raw)
-		if !ok || parsed <= 0 {
-			return nil, fmt.Errorf("filesystem.search.max_results must be a positive integer")
-		}
-		maxResults = parsed
+	excludes := filesystemNormalizeExcludePaths(stringSliceInput(input["exclude"]))
+	recurse := filesystemSearchShouldRecurse(info, input)
+	resolvedPaths := stringSliceFromAny(base["resolved_paths"])
+	if len(resolvedPaths) == 0 && strings.TrimSpace(resolvedPath) != "" {
+		resolvedPaths = []string{resolvedPath}
 	}
-
-	var compiled *regexp.Regexp
-	if filenameRegex != "" {
-		compiled, err = regexp.Compile(filenameRegex)
-		if err != nil {
-			return nil, fmt.Errorf("filesystem.search.filename_regex is invalid: %v", err)
-		}
-	}
-
-	matches := make([]string, 0, maxResults)
+	matches := make([]filesystemSearchMatch, 0, minInt(filesystemSearchMaxMatchedLines, 32))
+	limitedFiles := make([]string, 0, 4)
+	limitedSet := map[string]struct{}{}
 	skippedLargeFiles := 0
-	walkErr := filepath.Walk(resolvedPath, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info == nil {
-			return nil
-		}
-		if info.IsDir() {
-			return nil
-		}
-		if compiled != nil && !compiled.MatchString(info.Name()) {
-			return nil
-		}
-		if contentNeedle != "" {
-			if info.Size() > filesystemSearchMaxFileSizeBytes {
-				skippedLargeFiles++
-				return nil
-			}
-			data, err := os.ReadFile(path)
-			if err != nil || !strings.Contains(string(data), contentNeedle) {
-				return nil
-			}
-		}
-		display := path
-		if strings.TrimSpace(projectRoot) != "" {
-			if rel, relErr := filepath.Rel(projectRoot, path); relErr == nil {
-				display = rel
-			}
-		}
-		matches = append(matches, filepath.ToSlash(display))
-		return nil
-	})
-	if walkErr != nil {
-		return nil, walkErr
-	}
-
-	sort.Strings(matches)
-	totalMatches := len(matches)
 	truncated := false
-	if len(matches) > maxResults {
-		matches = matches[:maxResults]
-		truncated = true
+	appendFileMatches := func(path string, info os.FileInfo) error {
+		if filesystemPathExcluded(path, projectRoot, excludes) {
+			return nil
+		}
+		if path != resolvedPath && filesystemSearchShouldSkipFile(path) {
+			return nil
+		}
+		if info.Size() > filesystemSearchMaxFileSizeBytes {
+			skippedLargeFiles++
+			return nil
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		defer func() { _ = file.Close() }()
+		if filesystemIsLikelyBinary(file) {
+			return nil
+		}
+		if _, err := file.Seek(0, 0); err != nil {
+			return nil
+		}
+		scanner := bufio.NewScanner(file)
+		buf := make([]byte, 0, 64*1024)
+		scanner.Buffer(buf, 1024*1024)
+		lineNo := 1
+		fileMatchCount := 0
+		for scanner.Scan() {
+			text := scanner.Text()
+			if stringContainsAny(text, contentTerms) {
+				if fileMatchCount >= filesystemSearchMaxMatchesPerFile {
+					display := path
+					if strings.TrimSpace(projectRoot) != "" {
+						if rel, relErr := filepath.Rel(projectRoot, path); relErr == nil {
+							display = rel
+						}
+					}
+					display = filepath.ToSlash(display)
+					if _, ok := limitedSet[display]; !ok {
+						limitedSet[display] = struct{}{}
+						limitedFiles = append(limitedFiles, display)
+					}
+					break
+				}
+				display := path
+				if strings.TrimSpace(projectRoot) != "" {
+					if rel, relErr := filepath.Rel(projectRoot, path); relErr == nil {
+						display = rel
+					}
+				}
+				matches = append(matches, filesystemSearchMatch{
+					Path: filepath.ToSlash(display),
+					Line: lineNo,
+					Text: filesystemSearchDisplayText(text, contentTerms),
+				})
+				fileMatchCount++
+				if len(matches) >= filesystemSearchMaxMatchedLines {
+					truncated = true
+					return errFilesystemSearchTruncated
+				}
+			}
+			lineNo++
+		}
+		return scanner.Err()
+	}
+	for _, root := range resolvedPaths {
+		rootInfo, statErr := os.Stat(root)
+		if statErr != nil {
+			return nil, statErr
+		}
+		switch {
+		case rootInfo.IsDir() && recurse:
+			err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+				if err != nil || info == nil {
+					return nil
+				}
+				if info.IsDir() {
+					if path != root && filesystemPathExcluded(path, projectRoot, excludes) {
+						return filepath.SkipDir
+					}
+					if path != root && filesystemSearchShouldSkipDir(path) {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if appendErr := appendFileMatches(path, info); appendErr != nil {
+					return appendErr
+				}
+				return nil
+			})
+			if err != nil && err != errFilesystemSearchTruncated {
+				return nil, err
+			}
+		case rootInfo.IsDir():
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range entries {
+				entryPath := filepath.Join(root, entry.Name())
+				if entry.IsDir() || filesystemSearchShouldSkipFile(entryPath) || filesystemPathExcluded(entryPath, projectRoot, excludes) {
+					continue
+				}
+				entryInfo, infoErr := entry.Info()
+				if infoErr != nil {
+					continue
+				}
+				if appendErr := appendFileMatches(entryPath, entryInfo); appendErr != nil {
+					if appendErr == errFilesystemSearchTruncated {
+						break
+					}
+					return nil, appendErr
+				}
+			}
+		default:
+			if err := appendFileMatches(root, rootInfo); err != nil && err != errFilesystemSearchTruncated {
+				return nil, err
+			}
+		}
+		if truncated {
+			break
+		}
 	}
 
 	next := CloneMap(base)
-	next["filename_regex"] = filenameRegex
-	next["content"] = contentNeedle
-	next["max_results"] = maxResults
-	next["files"] = matches
-	next["total_matches"] = totalMatches
-	next["returned_count"] = len(matches)
+	next["recurse"] = recurse
+	next["content_terms"] = append([]string(nil), contentTerms...)
+	next["excludes"] = append([]string(nil), excludes...)
+	next["matches"] = encodeFilesystemSearchMatches(matches)
+	next["limited_files"] = append([]string(nil), limitedFiles...)
+	next["total_matches"] = len(matches)
 	next["truncated"] = truncated
 	next["skipped_large_files"] = skippedLargeFiles
-	linked := make([]string, 0, len(matches))
-	for _, match := range matches {
-		linked = append(linked, filesystemRenderKey("read_range", filepath.FromSlash(match)))
-	}
-	next["linked_render_keys"] = linked
 	return next, nil
 }
 
-func filesystemRenderKey(method, resolvedPath string) string {
-	switch method {
-	case "read_range":
-		return "file:" + filepath.Clean(resolvedPath)
-	case "list":
-		return "dir:" + filepath.Clean(resolvedPath)
-	default:
-		return method + ":" + filepath.Clean(resolvedPath)
+func filesystemSearchShouldRecurse(info os.FileInfo, input map[string]any) bool {
+	if info == nil || !info.IsDir() {
+		return false
 	}
+	if raw, ok := input["recurse"]; ok {
+		return boolValue(raw)
+	}
+	return true
+}
+
+func filesystemNormalizeExcludePaths(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	seen := map[string]struct{}{}
+	for _, raw := range values {
+		normalized := filepath.ToSlash(filepath.Clean(strings.TrimSpace(raw)))
+		normalized = strings.TrimPrefix(normalized, "./")
+		if normalized == "." || normalized == "" {
+			continue
+		}
+		if _, ok := seen[normalized]; ok {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		out = append(out, normalized)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func filesystemPathExcluded(path, projectRoot string, excludes []string) bool {
+	if len(excludes) == 0 {
+		return false
+	}
+	normalized := filepath.ToSlash(filepath.Clean(path))
+	if strings.TrimSpace(projectRoot) != "" {
+		if rel, err := filepath.Rel(projectRoot, path); err == nil {
+			normalized = filepath.ToSlash(filepath.Clean(rel))
+		}
+	}
+	normalized = strings.TrimPrefix(normalized, "./")
+	for _, exclude := range excludes {
+		if normalized == exclude || strings.HasPrefix(normalized, exclude+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func filesystemSearchShouldSkipDir(path string) bool {
+	name := filepath.Base(path)
+	if name == "." || name == string(filepath.Separator) {
+		return false
+	}
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	_, ignored := filesystemIgnoredSearchDirs[name]
+	return ignored
+}
+
+func filesystemSearchShouldSkipFile(path string) bool {
+	name := filepath.Base(path)
+	return strings.HasPrefix(name, ".")
+}
+
+func filesystemIsLikelyBinary(file *os.File) bool {
+	const sniffBytes = 8192
+	buf := make([]byte, sniffBytes)
+	n, err := file.Read(buf)
+	if n == 0 {
+		return false
+	}
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		// Continue with the bytes that were read.
+	}
+	sample := buf[:n]
+	if bytesContainsZero(sample) {
+		return true
+	}
+	return !utf8.Valid(sample)
+}
+
+func bytesContainsZero(buf []byte) bool {
+	for _, b := range buf {
+		if b == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func filesystemRenderKey(method string, resolvedPaths []string) string {
+	cleaned := make([]string, 0, len(resolvedPaths))
+	for _, path := range resolvedPaths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		cleaned = append(cleaned, filepath.Clean(path))
+	}
+	if len(cleaned) == 1 {
+		switch method {
+		case "read_range":
+			return "file:" + cleaned[0]
+		case "list":
+			return "dir:" + cleaned[0]
+		default:
+			return method + ":" + cleaned[0]
+		}
+	}
+	return method + ":" + strings.Join(cleaned, "|")
 }
 
 func summarizeFilesystemSnapshot(snapshot map[string]any) string {
 	method, _ := snapshot["method"].(string)
-	path, _ := snapshot["path"].(string)
+	pathLabel := filesystemSummaryPathLabel(snapshot)
 	switch method {
 	case "list":
-		return summarizeFilesystemList(path, stringSliceFromAny(snapshot["entries"]))
+		return summarizeFilesystemList(pathLabel, stringSliceFromAny(snapshot["entries"]))
 	case "read_range":
 		lines := lineSliceFromAny(snapshot["lines"])
 		truncated, _ := snapshot["truncated"].(bool)
 		start, _ := numberToInt(snapshot["start_line"])
 		requestedCount, _ := numberToInt(snapshot["requested_count"])
 		end, _ := numberToInt(snapshot["end_line"])
-		return summarizeFilesystemReadRange(path, lines, truncated, start, requestedCount, end)
+		return summarizeFilesystemReadRange(pathLabel, lines, truncated, start, requestedCount, end)
 	case "search":
-		files := stringSliceFromAny(snapshot["files"])
+		matches := searchMatchSliceFromAny(snapshot["matches"])
 		totalMatches, _ := numberToInt(snapshot["total_matches"])
-		truncated, _ := snapshot["truncated"].(bool)
+		truncated := boolValue(snapshot["truncated"])
 		skipped, _ := numberToInt(snapshot["skipped_large_files"])
-		return summarizeFilesystemSearch(path, files, totalMatches, truncated, skipped)
+		return summarizeFilesystemSearch(pathLabel, matches, totalMatches, truncated, skipped)
 	default:
-		return fmt.Sprintf("filesystem %s %s", method, path)
+		return fmt.Sprintf("filesystem %s %s", method, pathLabel)
 	}
+}
+
+func filesystemSummaryPathLabel(snapshot map[string]any) string {
+	paths := stringSliceFromAny(snapshot["paths"])
+	if len(paths) > 1 {
+		return strings.Join(paths, ",")
+	}
+	path, _ := snapshot["path"].(string)
+	return path
 }
 
 func summarizeFilesystemList(path string, entries []string) string {
@@ -826,16 +1315,20 @@ func filesystemLineHash(text string) string {
 	return fmt.Sprintf("%x", sum[:8])
 }
 
-func summarizeFilesystemSearch(path string, files []string, totalMatches int, truncated bool, skippedLargeFiles int) string {
+func summarizeFilesystemSearch(path string, matches []filesystemSearchMatch, totalMatches int, truncated bool, skippedLargeFiles int) string {
 	summary := fmt.Sprintf("filesystem.search %s -> %d matches", strings.TrimSpace(path), totalMatches)
 	if truncated {
-		summary += fmt.Sprintf(" (truncated to %d)", len(files))
+		summary += fmt.Sprintf(" (stopped after %d)", filesystemSearchMaxMatchedLines)
 	}
 	if skippedLargeFiles > 0 {
 		summary += fmt.Sprintf("; skipped %d large files", skippedLargeFiles)
 	}
-	if len(files) > 0 {
-		summary += ": " + strings.Join(files, ", ")
+	if len(matches) > 0 {
+		preview := make([]string, 0, minInt(len(matches), 3))
+		for _, match := range matches[:minInt(len(matches), 3)] {
+			preview = append(preview, fmt.Sprintf("%s:%d", match.Path, match.Line))
+		}
+		summary += ": " + strings.Join(preview, ", ")
 	}
 	return summary
 }
@@ -871,6 +1364,70 @@ func resolveFilesystemPath(projectRoot, requestedPath string) (resolved string, 
 		return "", normalizedRoot, fmt.Errorf("filesystem: path %q escapes project root %q", requestedPath, normalizedRoot)
 	}
 	return resolved, normalizedRoot, nil
+}
+
+func resolveFilesystemPaths(projectRoot string, requestedPaths []string) (resolved []string, normalizedRoot string, err error) {
+	if len(requestedPaths) == 0 {
+		return nil, "", fmt.Errorf("filesystem.input.path is required")
+	}
+	out := make([]string, 0, len(requestedPaths))
+	seen := map[string]struct{}{}
+	var root string
+	for _, requestedPath := range requestedPaths {
+		path, resolvedRoot, err := resolveFilesystemPath(projectRoot, requestedPath)
+		if err != nil {
+			return nil, "", err
+		}
+		if root == "" {
+			root = resolvedRoot
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+	if len(out) == 0 {
+		return nil, "", fmt.Errorf("filesystem.input.path is required")
+	}
+	return out, root, nil
+}
+
+func filesystemPathInputs(v any) []string {
+	switch vv := v.(type) {
+	case string:
+		value := strings.TrimSpace(vv)
+		if value == "" {
+			return nil
+		}
+		return []string{value}
+	case []string:
+		return filesystemNormalizeInputPaths(vv)
+	case []any:
+		values := make([]string, 0, len(vv))
+		for _, raw := range vv {
+			s, ok := raw.(string)
+			if !ok {
+				continue
+			}
+			values = append(values, s)
+		}
+		return filesystemNormalizeInputPaths(values)
+	default:
+		return nil
+	}
+}
+
+func filesystemNormalizeInputPaths(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		out = append(out, value)
+	}
+	return out
 }
 
 func pathWithinRoot(root, target string) bool {

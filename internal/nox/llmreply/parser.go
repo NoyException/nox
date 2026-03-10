@@ -217,12 +217,13 @@ func parseClose(body string) ([]string, error) {
 }
 
 // ParseLLMReplyToActions parses an LLM reply that contains one or more markdown fenced
-// code blocks, where the fence language tag is the action kind (filesystem/terminal/patch/add_child/say/stop/kill)
-// and the body is a single JSON object.
+// code blocks, where the fence language tag is the action kind (filesystem/terminal/task/say/stop/kill/apply_patch)
+// and the body uses the restricted action block syntax.
 //
 // Example:
 // ```filesystem
-// {"method":"list","path":"."}
+// method: list
+// path: .
 // ```
 func ParseLLMReplyToActions(text string) ([]action.Action, error) {
 	return action.ParseActions(text)

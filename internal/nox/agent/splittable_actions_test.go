@@ -14,11 +14,12 @@ import (
 func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	as := NewActionSetDefault(nil)
 	rendered := RenderAvailableActions(as)
-	if !strings.Contains(rendered, "```add_child") || !strings.Contains(strings.ToLower(rendered), "splittable(optional") {
-		t.Fatalf("expected add_child docs in actions, got:\n%s", rendered)
+	lower := strings.ToLower(rendered)
+	if !strings.Contains(rendered, "```task") || !strings.Contains(lower, "method(string, required): one of add_child, patch, delete.") {
+		t.Fatalf("expected task docs in actions, got:\n%s", rendered)
 	}
-	if !strings.Contains(strings.ToLower(rendered), "patch schema is task.patch") || !strings.Contains(strings.ToLower(rendered), "splittable") {
-		t.Fatalf("expected patch splittable docs in actions, got:\n%s", rendered)
+	if !strings.Contains(lower, "task_id(int, patch/delete only)") || !strings.Contains(lower, "dep_refs(comma-separated strings, add_child only)") || !strings.Contains(lower, "splittable(bool, optional)") {
+		t.Fatalf("expected unified task docs in actions, got:\n%s", rendered)
 	}
 }
 
@@ -43,10 +44,7 @@ func TestAgent_TaskOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.T) 
 		t.Fatalf("timed out waiting for llm request")
 	}
 
-	if a.actionSet.Allows(action.KindPatch, "patch") {
-		t.Fatalf("patch should be hidden for non-splittable task")
-	}
-	if a.actionSet.Allows(action.KindAddChild, "add_child") {
-		t.Fatalf("add_child should be hidden for non-splittable task")
+	if a.actionSet.Allows(action.KindTask, "task") {
+		t.Fatalf("task should be hidden for non-splittable task")
 	}
 }
