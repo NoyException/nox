@@ -142,7 +142,7 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		delete(p.agentStatusByTask, task.TaskID(*evt.TaskID))
-	case event.TypeTaskBlocked:
+	case event.TypeTaskApprovalBlocked:
 		if evt.TaskID == nil {
 			return
 		}
@@ -150,7 +150,7 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 
-	case event.TypeTaskUnblocked:
+	case event.TypeTaskApprovalUnblocked:
 		if evt.TaskID == nil {
 			return
 		}

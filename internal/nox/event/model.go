@@ -30,11 +30,11 @@ func MustMarshalPayload(v any) json.RawMessage {
 }
 
 const (
-	TypeTaskCreated       = "task_created"
-	TypeTaskDeleted       = "task_deleted"
-	TypeTaskStatusChanged = "task_status_changed"
-	TypeTaskBlocked       = "task_blocked"
-	TypeTaskUnblocked     = "task_unblocked"
+	TypeTaskCreated           = "task_created"
+	TypeTaskDeleted           = "task_deleted"
+	TypeTaskStatusChanged     = "task_status_changed"
+	TypeTaskApprovalBlocked   = "task_blocked"
+	TypeTaskApprovalUnblocked = "task_unblocked"
 
 	TypeAgentDiagnosticRequested = "agent_diagnostic_requested"
 
@@ -90,12 +90,14 @@ type TaskStatusChangedPayload struct {
 	To   string `json:"to"`
 }
 
-type TaskBlockedPayload struct {
-	Reason string `json:"reason"`
+type TaskApprovalBlockedPayload struct {
+	Reason       string `json:"reason"`
+	SourceTaskID uint64 `json:"source_task_id,omitempty"`
 }
 
-type TaskUnblockedPayload struct {
-	Reason string `json:"reason"`
+type TaskApprovalUnblockedPayload struct {
+	Reason       string `json:"reason"`
+	SourceTaskID uint64 `json:"source_task_id,omitempty"`
 }
 
 type AgentSpawnedPayload struct {

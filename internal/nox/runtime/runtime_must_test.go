@@ -174,7 +174,7 @@ func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
 		if e.Type == event.TypeUserApprovalGranted {
 			hasGrant = true
 		}
-		if e.Type == event.TypeTaskUnblocked {
+		if e.Type == event.TypeTaskApprovalUnblocked {
 			hasUnblock = true
 		}
 	}
@@ -255,7 +255,7 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 			}
 			rejected = true
 		}
-		if e.Type == event.TypeTaskUnblocked {
+		if e.Type == event.TypeTaskApprovalUnblocked {
 			unblocked = true
 		}
 	}
@@ -263,7 +263,147 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 		t.Fatalf("expected %s event", event.TypeUserApprovalRejected)
 	}
 	if !unblocked {
-		t.Fatalf("expected %s event", event.TypeTaskUnblocked)
+		t.Fatalf("expected %s event", event.TypeTaskApprovalUnblocked)
+	}
+}
+
+func TestRuntime_ApproveAll_ApprovesAllPendingUserRequestsForSameTask(t *testing.T) {
+	ctx := context.Background()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(ctx, "bulk approvals", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, aid, tid, action.NewTerminalAction(action.TerminalPayload{TerminalType: "powershell.exe", Content: "Write-Output first"})); err != nil {
+		t.Fatalf("first terminal action: %v", err)
+	}
+	if err := rt.HandleAction(ctx, aid, tid, action.NewTerminalAction(action.TerminalPayload{TerminalType: "powershell.exe", Content: "Write-Output second"})); err != nil {
+		t.Fatalf("second terminal action: %v", err)
+	}
+
+	if err := rt.ApproveUserTool(ctx, tid, 0, "approve all pending"); err != nil {
+		t.Fatalf("ApproveUserTool(all): %v", err)
+	}
+
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, ok := rt.DetachedActionRecord(1); ok {
+			if _, ok := rt.DetachedActionRecord(2); ok {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := rt.DetachedActionRecord(1); !ok {
+		t.Fatalf("expected detached action record 1 after APPROVE ALL")
+	}
+	if _, ok := rt.DetachedActionRecord(2); !ok {
+		t.Fatalf("expected detached action record 2 after APPROVE ALL")
+	}
+
+	_ = rt.Close()
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requested, granted int
+	for _, e := range evts {
+		switch e.Type {
+		case event.TypeUserApprovalRequested:
+			requested++
+		case event.TypeUserApprovalGranted:
+			granted++
+		}
+	}
+	if requested != 2 || granted != 2 {
+		t.Fatalf("expected 2 approval requests and 2 grants, got requested=%d granted=%d", requested, granted)
+	}
+}
+
+func TestRuntime_ApprovalBlocking_PropagatesToAncestors(t *testing.T) {
+	ctx := context.Background()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateTaskDetailed(ctx, "root", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID, err := rt.CreateTaskDetailed(ctx, "parent", nil, &rootID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID, err := rt.CreateTaskDetailed(ctx, "child", nil, &parentID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := rt.SpawnAgent(ctx, rootID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(ctx, parentID); err != nil {
+		t.Fatal(err)
+	}
+	childAID, err := rt.SpawnAgent(ctx, childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, childAID, childID, action.NewTerminalAction(action.TerminalPayload{TerminalType: "powershell.exe", Content: "Write-Output child"})); err != nil {
+		t.Fatalf("child terminal action: %v", err)
+	}
+	if err := rt.ApproveUserTool(ctx, childID, 0, "approved"); err != nil {
+		t.Fatalf("ApproveUserTool child: %v", err)
+	}
+
+	_ = rt.Close()
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	blocked := map[uint64]bool{}
+	unblocked := map[uint64]bool{}
+	for _, e := range evts {
+		switch e.Type {
+		case event.TypeTaskApprovalBlocked:
+			var p event.TaskApprovalBlockedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("decode blocked payload: %v", err)
+			}
+			if p.SourceTaskID == uint64(childID) && e.TaskID != nil {
+				blocked[*e.TaskID] = true
+			}
+		case event.TypeTaskApprovalUnblocked:
+			var p event.TaskApprovalUnblockedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("decode unblocked payload: %v", err)
+			}
+			if p.SourceTaskID == uint64(childID) && e.TaskID != nil {
+				unblocked[*e.TaskID] = true
+			}
+		}
+	}
+	if !blocked[uint64(rootID)] || !blocked[uint64(parentID)] {
+		t.Fatalf("expected approval blocking to propagate to root and parent, got blocked=%v", blocked)
+	}
+	if !unblocked[uint64(rootID)] || !unblocked[uint64(parentID)] {
+		t.Fatalf("expected ancestor unblock after approval, got unblocked=%v", unblocked)
 	}
 }
 

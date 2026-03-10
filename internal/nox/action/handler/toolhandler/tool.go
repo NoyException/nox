@@ -63,16 +63,18 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 	}
 	if !inv.SkipPermissionCheck() {
 		if requestedScope, reason, needs := patchPermissionRequest(h.rt.ProjectRoot(), taskState.Scope, doc.TargetPaths()); needs {
-			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionDenied, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionDeniedPayload{Reason: reason})
-			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionRequestedPayload{
+			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
 				RequestedScope: requestedScope,
 				Target:         "supervisor",
 				ActionID:       inv.ActionID,
 				Tool:           "apply_patch",
 				Input:          map[string]any{"targets": doc.TargetPaths()},
-			})
-			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskBlockedPayload{Reason: "permission denied"})
+			}
+			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionDenied, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionDeniedPayload{Reason: reason})
+			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+			h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
+			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "permission denied", SourceTaskID: uint64(inv.TaskID)})
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
 				TaskID:  inv.TaskID,
 				AgentID: inv.AgentID,
@@ -86,7 +88,6 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 					SkipPermissionCheck: true,
 				},
 			})
-			inv.EmitFailed(ctx, inv.ActionID, "apply_patch", "permission denied")
 			return nil
 		}
 	}
@@ -142,13 +143,15 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		if reason == "" {
 			reason = "dangerous tool requires direct user approval"
 		}
-		_, _ = h.rt.EmitEvent(ctx, event.TypeUserApprovalRequested, "runtime", &inv.TaskID, &inv.AgentID, event.UserApprovalRequestedPayload{
+		requestPayload := event.UserApprovalRequestedPayload{
 			ActionID: reqID,
 			Tool:     req.Name,
 			Reason:   reason,
 			Input:    req.Input,
-		})
-		_, _ = h.rt.EmitEvent(ctx, event.TypeTaskBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskBlockedPayload{Reason: "waiting for direct user approval"})
+		}
+		_, _ = h.rt.EmitEvent(ctx, event.TypeUserApprovalRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+		h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
+		_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for direct user approval", SourceTaskID: uint64(inv.TaskID)})
 		resume.SkipUserApproval = true
 		h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
 			TaskID:        inv.TaskID,
@@ -163,16 +166,18 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		if !inv.SkipPermissionCheck() && toolRequiresNetworkExec(exec, req.Name, req.Input, h.requiresNetwork) && t.Scope.Network == task.NetworkDeny {
 			reason := "network denied by scope"
 			requested := task.Scope{Paths: t.Scope.Paths, Perms: t.Scope.Perms, Network: task.NetworkAllow}
-			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionDenied, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionDeniedPayload{Reason: reason})
-			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionRequestedPayload{
+			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
 				RequestedScope: requested,
 				Target:         "supervisor",
 				ActionID:       reqID,
 				Tool:           req.Name,
 				Input:          req.Input,
-			})
-			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskBlockedPayload{Reason: "permission denied"})
+			}
+			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionDenied, "runtime", &inv.TaskID, &inv.AgentID, event.PermissionDeniedPayload{Reason: reason})
+			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+			h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
+			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "permission denied", SourceTaskID: uint64(inv.TaskID)})
 			resume.SkipPermissionCheck = true
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
 				TaskID:        inv.TaskID,
@@ -182,7 +187,6 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 				Target:        protocol.PermissionTargetSupervisor,
 				ActionRequest: &resume,
 			})
-			inv.EmitFailed(ctx, reqID, req.Name, "permission denied")
 			return nil
 		}
 	}

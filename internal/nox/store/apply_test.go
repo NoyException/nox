@@ -52,14 +52,14 @@ func TestApply_TaskBlockedAndUnblocked_DoNotMutatePrimaryTaskStatus(t *testing.T
 		t.Fatal(err)
 	}
 
-	if err := s.Apply(mk(2, event.TypeTaskBlocked, 2, event.TaskBlockedPayload{Reason: "manual"})); err != nil {
+	if err := s.Apply(mk(2, event.TypeTaskApprovalBlocked, 2, event.TaskApprovalBlockedPayload{Reason: "manual"})); err != nil {
 		t.Fatal(err)
 	}
 	if s.Graph.Tasks[2].Status != task.StatusRunning {
 		t.Fatalf("expected running to remain unchanged while blocked, got %s", s.Graph.Tasks[2].Status)
 	}
 
-	if err := s.Apply(mk(3, event.TypeTaskUnblocked, 2, event.TaskUnblockedPayload{Reason: "manual"})); err != nil {
+	if err := s.Apply(mk(3, event.TypeTaskApprovalUnblocked, 2, event.TaskApprovalUnblockedPayload{Reason: "manual"})); err != nil {
 		t.Fatal(err)
 	}
 	if s.Graph.Tasks[2].Status != task.StatusRunning {

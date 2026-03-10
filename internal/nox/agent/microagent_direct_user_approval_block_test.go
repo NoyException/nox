@@ -37,6 +37,7 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 
 sendLLM:
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwait for user approval on the terminal step; after approval, run it and inspect the output.\n</working_memory>\n<status>\nstate: working\nsummary: need approval\nspeech: the next action is useful but requires direct user approval before it can be executed safely\n</status>\n<next_wake>5s</next_wake>\n<close>none</close>\n```terminal\npid: 1234\ncontent: |\n  dir\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 1, Tool: "terminal", Reason: "needs approval"})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -89,6 +90,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 
 	go a.Run(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nthere are two blockers: user approval and supervisor guidance; wait for both before resuming execution.\n</working_memory>\n<status>\nstate: request_decision\nsummary: need approval and guidance\nspeech: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```terminal\npid: 1234\ncontent: |\n  dir\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 2, Tool: "terminal", Reason: "needs approval"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -118,4 +120,49 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 	if a.blocked || a.statusBlocked || a.approvalBlocked {
 		t.Fatal("expected agent to resume only after both blocking sources are cleared")
 	}
+}
+
+func TestAgent_MultipleApprovalRequests_StayBlockedUntilAllResolved(t *testing.T) {
+	reg := tool.NewRegistry()
+	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
+		t.Fatalf("register terminal: %v", err)
+	}
+
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, reg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetTaskID: 1, Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 1, Tool: "terminal", Reason: "first"})}
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 2, Tool: "terminal", Reason: "second"})}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.blocked && a.approvalBlocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.blocked || !a.approvalBlocked {
+		t.Fatal("expected agent to block while multiple approval requests are pending")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{ActionID: 1, Tool: "terminal", Reason: "approved"})}
+	time.Sleep(100 * time.Millisecond)
+	if !a.blocked || !a.approvalBlocked {
+		t.Fatal("expected remaining pending approval to keep agent blocked")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{ActionID: 2, Tool: "terminal", Reason: "approved"})}
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !a.blocked && !a.approvalBlocked {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected agent to unblock only after all approval requests are resolved")
 }

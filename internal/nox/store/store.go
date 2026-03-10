@@ -105,7 +105,7 @@ func (s *MemStore) Apply(evt event.Event) error {
 		t.Status = task.Status(p.To)
 		return nil
 
-	case event.TypeTaskBlocked:
+	case event.TypeTaskApprovalBlocked:
 		if evt.TaskID == nil {
 			return fmt.Errorf("task_blocked missing task_id")
 		}
@@ -114,7 +114,7 @@ func (s *MemStore) Apply(evt event.Event) error {
 		}
 		return nil
 
-	case event.TypeTaskUnblocked:
+	case event.TypeTaskApprovalUnblocked:
 		if evt.TaskID == nil {
 			return fmt.Errorf("task_unblocked missing task_id")
 		}

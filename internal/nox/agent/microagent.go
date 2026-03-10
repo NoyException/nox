@@ -86,6 +86,9 @@ type Agent struct {
 
 	// Local-only state.
 	local LocalContext
+
+	pendingApprovalActionIDs  map[uint64]struct{}
+	pendingDescendantBlockers map[task.TaskID]struct{}
 }
 
 // NewAgent creates a unified agent.
@@ -127,6 +130,8 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		local: LocalContext{
 			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
 		},
+		pendingApprovalActionIDs:  map[uint64]struct{}{},
+		pendingDescendantBlockers: map[task.TaskID]struct{}{},
 	}
 }
 
@@ -518,11 +523,13 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 		a.blockedWakeFor = 0
 	}
 	refreshBlocked := func() {
+		a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
 		blocked := a.statusBlocked || a.approvalBlocked || a.llmInFlight
 		if a.blocked == blocked {
 			return
 		}
 		a.blocked = blocked
+		a.publishStatus(a.blocked)
 		if blocked {
 			pauseWake()
 			return
@@ -533,8 +540,31 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 		a.statusBlocked = v
 		refreshBlocked()
 	}
-	setApprovalBlocked := func(v bool) {
-		a.approvalBlocked = v
+	addApprovalBlock := func(actionID uint64) {
+		if actionID != 0 {
+			a.pendingApprovalActionIDs[actionID] = struct{}{}
+		}
+		a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
+		refreshBlocked()
+	}
+	removeApprovalBlock := func(actionID uint64) {
+		if actionID != 0 {
+			delete(a.pendingApprovalActionIDs, actionID)
+		}
+		a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
+		refreshBlocked()
+	}
+	addDescendantApprovalBlock := func(sourceTaskID task.TaskID) {
+		if sourceTaskID != 0 && sourceTaskID != a.taskID {
+			a.pendingDescendantBlockers[sourceTaskID] = struct{}{}
+		}
+		a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
+		refreshBlocked()
+	}
+	removeDescendantApprovalBlock := func(sourceTaskID task.TaskID) {
+		if sourceTaskID != 0 {
+			delete(a.pendingDescendantBlockers, sourceTaskID)
+		}
 		refreshBlocked()
 	}
 	setLLMInFlight := func(v bool) {
@@ -598,8 +628,46 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 				}
 
-			case event.TypeUserApprovalGranted, event.TypeUserApprovalRejected, event.TypePermissionGranted, event.TypePermissionRejected:
-				setApprovalBlocked(false)
+			case event.TypeUserApprovalRequested:
+				var p event.UserApprovalRequestedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					addApprovalBlock(p.ActionID)
+				}
+			case event.TypePermissionRequested:
+				var p event.PermissionRequestedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					addApprovalBlock(p.ActionID)
+				}
+			case event.TypeUserApprovalGranted:
+				var p event.UserApprovalGrantedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					removeApprovalBlock(p.ActionID)
+				}
+			case event.TypeUserApprovalRejected:
+				var p event.UserApprovalRejectedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					removeApprovalBlock(p.ActionID)
+				}
+			case event.TypePermissionGranted:
+				var p event.PermissionGrantedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					removeApprovalBlock(p.ActionID)
+				}
+			case event.TypePermissionRejected:
+				var p event.PermissionRejectedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					removeApprovalBlock(p.ActionID)
+				}
+			case event.TypeTaskApprovalBlocked:
+				var p event.TaskApprovalBlockedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					addDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
+				}
+			case event.TypeTaskApprovalUnblocked:
+				var p event.TaskApprovalUnblockedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					removeDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
+				}
 
 			case event.TypeActionProgress:
 				var p event.ActionProgressPayload
@@ -666,9 +734,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				}
 
 				statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
-				approvalBlocks := a.hasDirectUserApprovalAction(reply.Actions)
 				setStatusBlocked(statusBlocks)
-				setApprovalBlocked(approvalBlocks)
 				a.publishStatus(a.blocked)
 				if !a.blocked {
 					schedulePendingPreempt()
