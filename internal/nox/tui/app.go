@@ -396,6 +396,13 @@ func (a *App) refreshLeft() {
 			SetExpansion(1).
 			SetTextColor(tcell.ColorWhite)
 		a.tasks.SetCell(row, 0, cell)
+		summary := ""
+		if tid != 0 {
+			summary = strings.TrimSpace(a.proj.SnapshotAgentStatus(tid).Summary)
+		}
+		a.tasks.SetCell(row, 1, tview.NewTableCell(summary).
+			SetExpansion(2).
+			SetTextColor(tcell.ColorGray))
 	}
 	switch {
 	case selected != 0:

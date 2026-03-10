@@ -72,9 +72,9 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 	}
 
 	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
-		State:     llmreply.StateFinished,
-		Summary:   "task complete",
-		Reasoning: "Implemented the requested task. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
+		State:   llmreply.StateFinished,
+		Summary: "task complete",
+		Speech:  "Implemented the requested task. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
 	}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -91,9 +91,9 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 	}
 
 	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
-		State:     llmreply.StateWorking,
-		Summary:   "reworking after acceptance feedback",
-		Reasoning: "Reopening the task after feedback and continuing with the next change.",
+		State:   llmreply.StateWorking,
+		Summary: "reworking after acceptance feedback",
+		Speech:  "Reopening the task after feedback and continuing with the next change.",
 	}, false); err != nil {
 		t.Fatal(err)
 	}

@@ -200,7 +200,8 @@ func TestAgent_LLMResultReady_ClosesObsoleteActionLogs(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		Text: "" +
-			"<status>\nstate: idle\nsummary: 已完成关键整理。\nreasoning: 已完成关键整理并确认仅需保留最新日志供后续参考，因此清理旧日志并进入空闲等待下一步输入。\n</status>\n" +
+			"<working_memory>\n关键整理已完成；下一轮如果没有新输入则保持空闲，不必重新处理旧日志。\n</working_memory>\n" +
+			"<status>\nstate: idle\nsummary: 已完成关键整理。\nspeech: 已完成关键整理并确认仅需保留最新日志供后续参考，因此清理旧日志并进入空闲等待下一步输入。\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<close>A1, A3</close>\n",
 	})}
@@ -213,7 +214,7 @@ func TestAgent_LLMResultReady_ClosesObsoleteActionLogs(t *testing.T) {
 		}
 		if len(a.local.ActionResults) == 1 && len(a.local.ActionErrors) == 1 && len(a.local.ReasoningMem.Entries) == 1 {
 			entry := a.local.ReasoningMem.Entries[0]
-			if a.local.ActionResults[0] == "A2: keep result" && a.local.ActionErrors[0] == "A4: keep error" && entry.UnixTime == 1710000100 && entry.LLMReply != nil && entry.LLMReply.Status.Reasoning != "" {
+			if a.local.ActionResults[0] == "A2: keep result" && a.local.ActionErrors[0] == "A4: keep error" && entry.UnixTime == 1710000100 && entry.LLMReply != nil && entry.LLMReply.Status.Speech != "" {
 				return
 			}
 		}
@@ -221,6 +222,28 @@ func TestAgent_LLMResultReady_ClosesObsoleteActionLogs(t *testing.T) {
 	}
 
 	t.Fatalf("expected obsolete numbered logs to be pruned; got results=%#v errors=%#v mem=%#v", a.local.ActionResults, a.local.ActionErrors, a.local.ReasoningMem)
+}
+
+func TestAgent_LLMResultReady_StoresWorkingMemory(t *testing.T) {
+	a := NewAgent(1, 1)
+	a.local.WorkingMemory = "old memory"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		Text: "<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\nstate: idle\nsummary: waiting after storing memory\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n",
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if strings.Contains(a.local.WorkingMemory, "new filesystem result next turn") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected working memory to be overwritten, got %q", a.local.WorkingMemory)
 }
 
 func TestAgent_LLMResultReady_CloseRemovesDetachedSnapshotAndReleasesResources(t *testing.T) {
@@ -241,7 +264,7 @@ func TestAgent_LLMResultReady_CloseRemovesDetachedSnapshotAndReleasesResources(t
 
 	go a.Run(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<status>\nstate: idle\nsummary: closed old detached action\nreasoning: the detached terminal is no longer needed for future reasoning, so it should be closed and removed now.\n</status>\n<next_wake>1s</next_wake>\n<close>A7</close>\n",
+		Text: "<working_memory>\nthe detached terminal is obsolete; close it now and keep future attention on newer snapshots only.\n</working_memory>\n<status>\nstate: idle\nsummary: closed old detached action\nspeech: the detached terminal is no longer needed for future reasoning, so it should be closed and removed now.\n</status>\n<next_wake>1s</next_wake>\n<close>A7</close>\n",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)

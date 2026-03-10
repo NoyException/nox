@@ -280,6 +280,8 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	out.DetachedActions = cloneDetachedActionSnapshots(in.DetachedActions)
 	out.ActionResults = append([]string(nil), in.ActionResults...)
 	out.ActionErrors = append([]string(nil), in.ActionErrors...)
+	out.PreviousTurnActionIDs = append([]uint64(nil), in.PreviousTurnActionIDs...)
+	out.WorkingMemory = in.WorkingMemory
 	if len(in.ReasoningMem.Entries) > 0 {
 		out.ReasoningMem.Entries = make([]llmreply.ReasoningMemEntry, len(in.ReasoningMem.Entries))
 		copy(out.ReasoningMem.Entries, in.ReasoningMem.Entries)
@@ -332,6 +334,18 @@ func formatActionProgressSummary(p event.ActionProgressPayload) string {
 	default:
 		return "action progress"
 	}
+}
+
+func appendPreviousTurnActionID(ids []uint64, actionID uint64) []uint64 {
+	if actionID == 0 {
+		return ids
+	}
+	for _, existing := range ids {
+		if existing == actionID {
+			return ids
+		}
+	}
+	return append(ids, actionID)
 }
 
 func formatActionTimeoutSummary(p event.ActionTimeoutPayload) string {
@@ -590,6 +604,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeActionProgress:
 				var p event.ActionProgressPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
 					if key, snap, ok := detachedActionSnapshotFromProgress(p); ok {
 						if a.local.DetachedActions == nil {
 							a.local.DetachedActions = map[string]DetachedActionSnapshot{}
@@ -611,6 +626,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeActionTimeout:
 				var p event.ActionTimeoutPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
 					if summary := strings.TrimSpace(formatActionTimeoutSummary(p)); summary != "" {
 						a.local.ActionErrors = llmreply.UpsertActionLog(a.local.ActionErrors, llmreply.ActionLogKindError, p.ActionID, summary)
 						preempt = true
@@ -624,7 +640,11 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					continue
 				}
 				setLLMInFlight(false)
+				a.local.PreviousTurnActionIDs = nil
 				reply := llmreply.ParseLLMReply(p.Text)
+				if reply.WorkingMemorySet {
+					a.local.WorkingMemory = reply.WorkingMemory
+				}
 				a.local.SelfStatus = reply.Status
 				a.local.ReasoningMem.AppendLLMReply(reply, a.lastLLMRequestUnix)
 				scheduleWake(reply.NextWake)

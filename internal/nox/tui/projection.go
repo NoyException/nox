@@ -267,6 +267,12 @@ func (p *Projection) SnapshotTasks() []*task.Task {
 	return out
 }
 
+func (p *Projection) SnapshotAgentStatus(taskID task.TaskID) llmreply.Status {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.agentStatusByTask[taskID]
+}
+
 func (p *Projection) SnapshotEvents() []event.Event {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

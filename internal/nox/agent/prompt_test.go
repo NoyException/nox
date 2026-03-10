@@ -17,7 +17,9 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 3, Status: task.StatusPending, Summary: "grandchild", Parent: ptrTaskID(2)})
 
 	lc := LocalContext{
-		SelfStatus: llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
+		SelfStatus:            llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
+		WorkingMemory:         "remember the completed filesystem check and continue from the last planned validation step.",
+		PreviousTurnActionIDs: []uint64{1},
 		DetachedActions: map[string]DetachedActionSnapshot{
 			"file:go.mod": {
 				ActionID:  1,
@@ -68,16 +70,28 @@ func TestBuildSystemPrompt_IncludesRequiredSections(t *testing.T) {
 	if !strings.Contains(s, "### Self Status") || !strings.Contains(s, "### Action Results") || !strings.Contains(s, "### Child Status") {
 		t.Fatalf("system prompt should render LocalContext as markdown sections")
 	}
-	if !strings.Contains(s, "### Detached Action Snapshots") || !strings.Contains(s, "A1: status=`completed`") {
+	if !strings.Contains(s, "### Detached Action Snapshots") || !strings.Contains(s, "A1 [just updated]: status=`completed`") {
 		t.Fatalf("system prompt should render detached action snapshots")
+	}
+	if !strings.Contains(s, "A1 [just updated]: status=`completed`") {
+		t.Fatalf("system prompt should mark recently updated detached actions")
 	}
 	if !strings.Contains(s, "path: go.mod") {
 		t.Fatalf("system prompt should render detached action display")
 	}
-	if !strings.Contains(s, "<status>") || !strings.Contains(s, "reasoning:") || strings.Contains(s, "<status_summary>") {
+	if !strings.Contains(s, "### Previous Turn Working Memory") || !strings.Contains(s, "that is what you should do in this turn") {
+		t.Fatalf("system prompt should render previous turn working memory guidance")
+	}
+	if !strings.Contains(s, "<status>") || !strings.Contains(s, "speech:") || strings.Contains(s, "<status_summary>") {
 		t.Fatalf("system prompt should document the new status protocol")
 	}
-	if !strings.Contains(s, "A1: filesystem.list . -> 3 entries") {
+	if !strings.Contains(s, "<working_memory>") || !strings.Contains(s, "This is plain text, can be multi-line") {
+		t.Fatalf("system prompt should document the working_memory block")
+	}
+	if !strings.Contains(s, "appended to dialogue history") || !strings.Contains(s, "omit the speech field entirely") {
+		t.Fatalf("system prompt should document optional appended speech semantics")
+	}
+	if !strings.Contains(s, "A1 [just updated]: filesystem.list . -> 3 entries") {
 		t.Fatalf("system prompt should render action logs with action ids")
 	}
 	actions := RenderAvailableActions(as)
@@ -133,7 +147,9 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 3, Status: task.StatusRunning, Summary: "queued", Parent: ptrTaskID(1)})
 	_ = g.Add(&task.Task{ID: 9, Status: task.StatusPending, Summary: "running child", Parent: ptrTaskID(1)})
 	lc := LocalContext{
-		SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
+		SelfStatus:            llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
+		WorkingMemory:         "keep the old good lines, inspect fresh output, then continue from the next planned step.",
+		PreviousTurnActionIDs: []uint64{1},
 		DetachedActions: map[string]DetachedActionSnapshot{
 			"file:go.mod": {
 				ActionID: 1,
@@ -148,7 +164,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 			Entries: []llmreply.ReasoningMemEntry{{
 				Kind:     llmreply.ReasoningMemEntryKindAgent,
 				UnixTime: 1710000001,
-				LLMReply: &llmreply.LLMReply{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "queued", Reasoning: "waiting for parent reply"}},
+				LLMReply: &llmreply.LLMReply{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "queued", Speech: "waiting for parent reply"}},
 			}},
 		},
 		LLMParseErrors: []string{"bad format"},
@@ -163,13 +179,16 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"- task 3: state=`working`; summary=queued",
 		"- task 9: state=`pending`; summary=running child",
 		"### Detached Action Snapshots",
-		"A1: status=`completed`",
+		"A1 [just updated]: status=`completed`",
 		"path: go.mod",
 		"1|module github.com/nox",
 		"```",
 		"### Action Results",
-		"- A1: result line",
-		"### Reasoning Memories",
+		"- A1 [just updated]: result line",
+		"### Previous Turn Working Memory",
+		"that is what you should do in this turn",
+		"keep the old good lines, inspect fresh output",
+		"### Dialogue History",
 		"03:00:00.001 You: waiting for parent reply",
 		"### Parse Errors of Your Last Output",
 	}

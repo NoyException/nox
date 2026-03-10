@@ -42,7 +42,7 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	if !ok || a1 == 0 {
 		t.Fatalf("expected agent for task 1")
 	}
-	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<status>\nstate: finished\nsummary: dependency work is complete.\nreasoning: Implemented the dependency task and verified task 1 is complete. Main changed files: dependency inputs for task 1 only. Tests or validation run: synthetic runtime graph import integration validation. Further outlook: none.\n</status>\n<next_wake>0</next_wake>\n<close>none</close>"})})
+	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<working_memory>\ndependency work is done; next turn can stay idle unless new review or follow-up arrives.\n</working_memory>\n<status>\nstate: finished\nsummary: dependency work is complete.\nspeech: Implemented the dependency task and verified task 1 is complete. Main changed files: dependency inputs for task 1 only. Tests or validation run: synthetic runtime graph import integration validation. Further outlook: none.\n</status>\n<next_wake>0</next_wake>\n<close>none</close>"})})
 
 	deadlineDone := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadlineDone) {

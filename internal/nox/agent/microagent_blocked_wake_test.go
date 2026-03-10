@@ -59,7 +59,7 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	nextLLM(800 * time.Millisecond)
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<status>\nstate: request_decision\nsummary: waiting for approval to continue processing safely\nreasoning: the next step could proceed soon but still depends on external approval, so the wake should stay paused while blocked\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: waiting for approval\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwaiting for approval; if it arrives, continue from the pending task patch immediately.\n</working_memory>\n<status>\nstate: request_decision\nsummary: waiting for approval to continue processing safely\nspeech: the next step could proceed soon but still depends on external approval, so the wake should stay paused while blocked\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: waiting for approval\n```"})}
 	waitForBlocked(true, 500*time.Millisecond)
 	time.Sleep(300 * time.Millisecond)
 	if a.blockedWakeFor < 900*time.Millisecond || a.blockedWakeFor > 1100*time.Millisecond {

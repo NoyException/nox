@@ -14,11 +14,13 @@ type DetachedActionSnapshot struct {
 }
 
 type LocalContext struct {
-	DetachedActions map[string]DetachedActionSnapshot `json:"detached_actions,omitempty"`
-	ActionResults   []string                          `json:"action_results,omitempty"`
-	ActionErrors    []string                          `json:"action_errors,omitempty"`
-	ReasoningMem    llmreply.ReasoningMem             `json:"reasoning_mem,omitempty"`
-	SelfStatus      llmreply.Status                   `json:"self_status,omitempty"`
+	DetachedActions       map[string]DetachedActionSnapshot `json:"detached_actions,omitempty"`
+	ActionResults         []string                          `json:"action_results,omitempty"`
+	ActionErrors          []string                          `json:"action_errors,omitempty"`
+	PreviousTurnActionIDs []uint64                          `json:"previous_turn_action_ids,omitempty"`
+	WorkingMemory         string                            `json:"working_memory,omitempty"`
+	ReasoningMem          llmreply.ReasoningMem             `json:"reasoning_mem,omitempty"`
+	SelfStatus            llmreply.Status                   `json:"self_status,omitempty"`
 
 	// LLMParseErrors records recent parse/validation failures of LLM replies.
 	// It is included in the next system prompt so the model can self-correct its format.

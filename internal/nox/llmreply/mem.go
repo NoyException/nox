@@ -50,7 +50,7 @@ func (m *ReasoningMem) AppendLLMReply(reply *LLMReply, timestamp int64) {
 	if len(reply.ParseErrors) > 0 {
 		return
 	}
-	if reply.Status.State == StateWorking && strings.TrimSpace(reply.Status.Reasoning) == "" {
+	if strings.TrimSpace(reply.Status.Speech) == "" {
 		return
 	}
 	m.appendEntry(ReasoningMemEntry{

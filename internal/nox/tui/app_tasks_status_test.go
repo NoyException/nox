@@ -59,6 +59,26 @@ func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 	}
 }
 
+func TestApp_RefreshLeftShowsProjectedSummaryInSecondColumn(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(1)
+	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+		Status: llmreply.Status{State: llmreply.StateIdle, Summary: "waiting for parent"},
+	})})
+	app := NewApp(noopController{}, proj)
+
+	app.refreshLeft()
+
+	cell := app.tasks.GetCell(0, 1)
+	if cell == nil {
+		t.Fatal("expected summary cell")
+	}
+	if got := cell.Text; got != "waiting for parent" {
+		t.Fatalf("summary cell = %q", got)
+	}
+}
+
 func TestApp_HandleCommand_CheckLogsQueuedMessage(t *testing.T) {
 	app := NewApp(noopController{}, NewProjection(10, 10))
 	app.handleCommand("CHECK 1")

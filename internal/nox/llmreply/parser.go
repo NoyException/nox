@@ -10,6 +10,9 @@ import (
 )
 
 const (
+	workingMemoryStart = "<working_memory>"
+	workingMemoryEnd   = "</working_memory>"
+
 	statusStart = "<status>"
 	statusEnd   = "</status>"
 
@@ -21,10 +24,12 @@ const (
 )
 
 type LLMReply struct {
-	Status   Status          `json:"status,omitempty"`
-	NextWake time.Duration   `json:"next_wake,omitempty"`
-	CloseIDs []string        `json:"close_ids,omitempty"`
-	Actions  []action.Action `json:"actions,omitempty"`
+	WorkingMemory    string          `json:"working_memory,omitempty"`
+	WorkingMemorySet bool            `json:"working_memory_set,omitempty"`
+	Status           Status          `json:"status,omitempty"`
+	NextWake         time.Duration   `json:"next_wake,omitempty"`
+	CloseIDs         []string        `json:"close_ids,omitempty"`
+	Actions          []action.Action `json:"actions,omitempty"`
 
 	ParseErrors []string `json:"parse_errors,omitempty"`
 }
@@ -33,7 +38,15 @@ func ParseLLMReply(text string) *LLMReply {
 	var out LLMReply
 	var errs []string
 
-	status, rest, err := ExtractStatus(text)
+	workingMemory, rest, err := ExtractWorkingMemory(text)
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("working_memory: %v", err))
+	} else {
+		out.WorkingMemory = workingMemory
+		out.WorkingMemorySet = true
+	}
+
+	status, rest, err := ExtractStatus(rest)
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("status: %v", err))
 	}
@@ -67,11 +80,27 @@ func ParseLLMReply(text string) *LLMReply {
 	return &out
 }
 
+func ExtractWorkingMemory(text string) (workingMemory string, rest string, err error) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	start := strings.Index(text, workingMemoryStart)
+	end := strings.Index(text, workingMemoryEnd)
+	if start < 0 || end < 0 || end < start {
+		return "", text, fmt.Errorf("missing <working_memory>...</working_memory>")
+	}
+	start += len(workingMemoryStart)
+	body := strings.TrimSpace(text[start:end])
+	if strings.EqualFold(body, "none") {
+		body = ""
+	}
+	rest = strings.TrimSpace(text[:start-len(workingMemoryStart)] + text[end+len(workingMemoryEnd):])
+	return body, rest, nil
+}
+
 // ExtractStatus extracts the required status part from an LLM reply.
 // Expected body format:
 // state: working|idle|finished|request_decision
 // summary: ...
-// reasoning: ...
+// speech: ... (optional)
 // It returns the parsed payload and the remaining text with the status block removed.
 func ExtractStatus(text string) (Status, string, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -115,8 +144,8 @@ func parseStatus(body string) (Status, error) {
 			out.State = parsed
 		case "summary":
 			out.Summary = val
-		case "reasoning":
-			out.Reasoning = val
+		case "speech":
+			out.Speech = val
 		}
 	}
 	if out.State == "" {
@@ -124,9 +153,6 @@ func parseStatus(body string) (Status, error) {
 	}
 	if strings.TrimSpace(out.Summary) == "" {
 		return Status{}, fmt.Errorf("status.summary is required")
-	}
-	if out.State != StateWorking && strings.TrimSpace(out.Reasoning) == "" {
-		return Status{}, fmt.Errorf("status.reasoning is required unless state is working")
 	}
 	return out, nil
 }

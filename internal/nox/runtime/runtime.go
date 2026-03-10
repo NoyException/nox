@@ -141,7 +141,8 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 
 	llmReg := llm.NewRegistry()
 	_ = llmReg.Register(llmmock.New([]string{
-		"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nreasoning: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
+		"<working_memory>\nwait for supervisor guidance; once it arrives, continue from the chosen task split without re-planning from scratch.\n</working_memory>\n" +
+			"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nspeech: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
 			"<close>none</close>\n" +
 			"```task\n" +
@@ -154,7 +155,8 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 			"method: list\n" +
 			"path: !@#$\n" +
 			"```",
-		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
+		"<working_memory>\nstart the terminal validation now; after it runs, inspect its output on the next turn.\n</working_memory>\n" +
+			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<close>none</close>\n" +
 			"```terminal\n" +
@@ -162,7 +164,8 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 			"content: |\n" +
 			"  dir\n" +
 			"```",
-		"<status>\nstate: working\nsummary: mock response 2\nreasoning: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
+		"<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
+			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
 			"<close>none</close>\n" +
 			"```terminal\n" +

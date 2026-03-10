@@ -29,7 +29,7 @@ func ParseStatusState(v string) (State, error) {
 }
 
 type Status struct {
-	State     State  `json:"state"`
-	Summary   string `json:"summary,omitempty"`
-	Reasoning string `json:"reasoning,omitempty"`
+	State   State  `json:"state"`
+	Summary string `json:"summary,omitempty"`
+	Speech  string `json:"speech,omitempty"`
 }

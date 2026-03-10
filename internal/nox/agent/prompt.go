@@ -39,12 +39,17 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("\n\n")
 
 	b.WriteString("## Return Format\n")
-	b.WriteString("You MUST output FOUR parts in this order:\n")
-	b.WriteString("1) A status block wrapped exactly as <status>...</status>.\n")
-	b.WriteString("   Inside that block, you MUST output exactly three lines:\n")
+	b.WriteString("You MUST output FIVE parts in this order:\n")
+	b.WriteString("1) A working memory block wrapped exactly as <working_memory>...</working_memory>.\n")
+	b.WriteString("   This is plain text, can be multi-line, and is not structure-parsed.\n")
+	b.WriteString("   It overwrites the previous working memory, so write it using both the previous memory and the new facts from this turn.\n")
+	b.WriteString("   It should capture key facts, important thinking, the plan, what you are doing in this turn, and what the next turn should do after this turn finishes.\n")
+	b.WriteString("   If you want to clear it, write none.\n")
+	b.WriteString("2) A status block wrapped exactly as <status>...</status>.\n")
+	b.WriteString("   Inside that block, you MUST output these fields:\n")
 	b.WriteString("   - state: working|idle|finished|request_decision\n")
-	b.WriteString("   - summary: one-sentence summary only, no bullets, no extra lines\n")
-	b.WriteString("   - reasoning: state-specific oral-style reasoning only, will be appended to reasoning memories\n")
+	b.WriteString("   - summary: a brief description of what you are currently doing\n")
+	b.WriteString("   - speech: optional appended speech, will be appended to dialogue history\n")
 	b.WriteString("   **State meanings**:\n")
 	b.WriteString("   - working: the task is still actively owned by you and can continue without supervisor input; this includes waiting for child progress or scheduled self-wake when such waiting is part of the current execution plan.\n")
 	b.WriteString("   - idle: there is currently no useful autonomous work to do and no active execution plan to maintain; wait until a new SAY or external event arrives.\n")
@@ -52,22 +57,24 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   - request_decision: further progress now requires a supervisor or user decision.\n")
 	b.WriteString("   **Summary requirements**:\n")
 	b.WriteString("   - Keep it short.\n")
-	b.WriteString("   **Reasoning requirements by state**:\n")
-	b.WriteString("   - working: Only write reasoning when the execution plan changes, when a concrete step has just been completed, or when you need to explain why you are waiting. Otherwise leave the reasoning line empty as just `reasoning:`. DO NOT restate the same reasoning that already appears in recent reasoning memories.\n")
-	b.WriteString("   - idle: Mainly state what has already been completed and any notable findings. If the task is not finished, explain why you are idle.\n")
-	b.WriteString("   - finished: Write a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
-	b.WriteString("   - request_decision: Explain what decision is needed now and what impact different choices would have.\n")
-	b.WriteString("2) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
+	b.WriteString("   **Speech requirements by state**:\n")
+	b.WriteString("   - working: only speak when the execution plan changes, when a concrete step just completed, or when you need to explain why you are waiting.\n")
+	b.WriteString("   - idle: speak only when there is a notable finding or a useful explanation of why you are idle.\n")
+	b.WriteString("   - finished: if you speak, use it as a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
+	b.WriteString("   - request_decision: speak when you need to explain what decision is needed now and what impact different choices would have.\n")
+	b.WriteString("   > If there is no necessary new speech, omit the speech field entirely. `speech:` with an empty value is also accepted and treated as omitted.\n")
+	b.WriteString("   > Do not speak unless you have a concrete new update, decision request, waiting reason, or completion summary worth appending to dialogue history.\n")
+	b.WriteString("3) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
 	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 10s, 1m. Use 0 to wake ASAP.\n")
 	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
 	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>5s) wake intervals for child-progress checks or external waits.\n")
-	b.WriteString("3) A close block wrapped exactly as <close>...</close>.\n")
+	b.WriteString("4) A close block wrapped exactly as <close>...</close>.\n")
 	b.WriteString("   Close action snapshots, results or errors that are no longer needed for future reasoning.\n")
 	b.WriteString("   Do not close entries that may still be referenced in the next step, or entries whose underlying action is still running.\n")
 	b.WriteString("   Prefer closing older entries once their information has been incorporated into your reasoning.\n")
-	b.WriteString("   When closing, list the action ids separated by commas inside the block (for example: A2 or A2, A5).\n\n")
+	b.WriteString("   When closing, list the action ids separated by commas inside the block (for example: A2 or A2, A5).\n")
 	b.WriteString("   If nothing should be closed, output none.\n")
-	b.WriteString("4) One or more action blocks as markdown fenced code blocks.\n")
+	b.WriteString("5) One or more action blocks as markdown fenced code blocks.\n")
 	b.WriteString("   The fence language tag MUST be the action kind (filesystem, terminal, task, ...).\n")
 	b.WriteString("   Inside each action block, use the restricted field syntax only:\n")
 	b.WriteString("   - single-line field: key: value\n")
@@ -76,12 +83,19 @@ func BuildSystemPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext
 	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
 	b.WriteString("\n")
-	b.WriteString("Do NOT output any other prose outside <status>, <next_wake>, <close>, and action code blocks.\n")
+	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <close>, and action code blocks.\n")
 	b.WriteString("Exact example:\n")
+	b.WriteString("<working_memory>\n")
+	b.WriteString("Goal: add nonce-based challenge to the login protocol.\n\n")
+	b.WriteString("Facts:\n- Login handled by AuthHandler.Login() in auth_handler.go.\n- LoginRequest currently has username and password fields.\n\n")
+	b.WriteString("Plan:\n1. Add GET /auth/nonce endpoint.\n2. Extend LoginRequest with nonce.\n3. Verify nonce before issuing session token.\n\n")
+	b.WriteString("This turn:\nAdd nonce verification logic in AuthHandler.Login().\n\n")
+	b.WriteString("Next turn:\nExtend LoginRequest struct and update client request format.\n")
+	b.WriteString("</working_memory>\n")
 	b.WriteString("<status>\n")
-	b.WriteString("state: idle\n")
-	b.WriteString("summary: 初次启动，当前等待进一步指定。\n")
-	b.WriteString("reasoning: 初次启动尚未获得可执行任务或父级补充说明，因此先保持空闲并等待新的 SAY，再依据新输入决定下一步行动。\n")
+	b.WriteString("state: working\n")
+	b.WriteString("summary: 正在为登录接口增加 nonce 挑战以防止重放攻击。\n")
+	b.WriteString("speech: 已拿到完整链路，开工。我计划先修改登录处理逻辑以拒绝缺少或无效 nonce 的请求。\n")
 	b.WriteString("</status>\n")
 	b.WriteString("<next_wake>5s</next_wake>\n")
 	b.WriteString("<close>A1, A2</close>\n")
@@ -225,6 +239,12 @@ func oneLine(s string) string {
 
 func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalContext) string {
 	sections := make([]string, 0, 8)
+	recent := make(map[uint64]struct{}, len(lc.PreviousTurnActionIDs))
+	for _, id := range lc.PreviousTurnActionIDs {
+		if id != 0 {
+			recent[id] = struct{}{}
+		}
+	}
 
 	if self := renderStatusBlock("Self Status", lc.SelfStatus); self != "" {
 		sections = append(sections, self)
@@ -232,19 +252,22 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 	if child := renderOverviewChildStatuses(overview, focus); child != "" {
 		sections = append(sections, child)
 	}
-	if block := renderDetachedActionsSection(lc.DetachedActions); block != "" {
+	if block := renderDetachedActionsSection(lc.DetachedActions, recent); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Action Results", lc.ActionResults); block != "" {
+	if block := renderStringListSection("Action Results", lc.ActionResults, recent); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Action Errors", lc.ActionErrors); block != "" {
+	if block := renderStringListSection("Action Errors", lc.ActionErrors, recent); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderWorkingMemory(lc.WorkingMemory); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderReasoningMemories(lc.ReasoningMem.Entries); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors); block != "" {
+	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors, nil); block != "" {
 		sections = append(sections, block)
 	}
 
@@ -254,7 +277,7 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 	return strings.Join(sections, "\n\n")
 }
 
-func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot) string {
+func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot, recent map[uint64]struct{}) string {
 	if len(actions) == 0 {
 		return ""
 	}
@@ -274,6 +297,9 @@ func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot) str
 		if snap.ActionID != 0 {
 			label = fmt.Sprintf("A%d", snap.ActionID)
 		}
+		if _, ok := recent[snap.ActionID]; ok {
+			label += " [just updated]"
+		}
 		if snap.Status != "" {
 			parts = append(parts, fmt.Sprintf("status=`%s`", snap.Status))
 		}
@@ -291,7 +317,7 @@ func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot) str
 	return b.String()
 }
 
-func renderStringListSection(title string, items []string) string {
+func renderStringListSection(title string, items []string, recent map[uint64]struct{}) string {
 	items = filterNonEmpty(items)
 	if len(items) == 0 {
 		return ""
@@ -302,7 +328,7 @@ func renderStringListSection(title string, items []string) string {
 	b.WriteString(title)
 	for _, item := range items {
 		b.WriteString("\n- ")
-		b.WriteString(renderLocalContextItem(item))
+		b.WriteString(renderLocalContextItem(item, recent))
 	}
 	return b.String()
 }
@@ -331,12 +357,16 @@ func renderIndentedBlock(text string) string {
 	return b.String()
 }
 
-func renderLocalContextItem(item string) string {
+func renderLocalContextItem(item string, recent map[uint64]struct{}) string {
 	kind, id, body, ok := llmreply.ParseActionLog(item)
 	if !ok {
 		return oneLine(item)
 	}
-	return fmt.Sprintf("%s%d: %s", kind, id, oneLine(body))
+	label := fmt.Sprintf("%s%d", kind, id)
+	if _, ok := recent[uint64(id)]; ok {
+		label += " [just updated]"
+	}
+	return fmt.Sprintf("%s: %s", label, oneLine(body))
 }
 
 func renderStatusBlock(title string, st llmreply.Status) string {
@@ -356,6 +386,18 @@ func renderStatusBlock(title string, st llmreply.Status) string {
 		b.WriteString("\n- summary: ")
 		b.WriteString(summary)
 	}
+	return b.String()
+}
+
+func renderWorkingMemory(memory string) string {
+	memory = strings.TrimSpace(memory)
+	if memory == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("### Previous Turn Working Memory\n")
+	b.WriteString("> This is the working memory written in the previous turn. If it mentions what to do next, that is what you should do in this turn.\n\n")
+	b.WriteString(renderIndentedBlock(memory))
 	return b.String()
 }
 
@@ -395,16 +437,16 @@ func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) str
 
 func renderReasoningMemories(entries []llmreply.ReasoningMemEntry) string {
 	if len(entries) == 0 {
-		return "### Reasoning Memories\n(empty)"
+		return "### Dialogue History\n(empty)"
 	}
 	var b strings.Builder
-	b.WriteString("### Reasoning Memories")
+	b.WriteString("### Dialogue History")
 	for _, e := range entries {
 		b.WriteString(fmt.Sprintf("\n%s ", time.UnixMilli(e.UnixTime).Format("15:04:05.000")))
 		switch e.Kind {
 		case llmreply.ReasoningMemEntryKindAgent:
 			b.WriteString("You: ")
-			b.WriteString(oneLine(e.LLMReply.Status.Reasoning))
+			b.WriteString(oneLine(e.LLMReply.Status.Speech))
 		case llmreply.ReasoningMemEntryKindUser:
 			b.WriteString("User: ")
 			b.WriteString(oneLine(e.UserSay))

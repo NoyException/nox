@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestCmdLog_RingBuffer(t *testing.T) {
@@ -54,6 +55,28 @@ func TestEventToCmdLogEntries_IrrelevantEvent(t *testing.T) {
 	entries := EventToCmdLogEntries(evt)
 	if len(entries) != 0 {
 		t.Fatalf("expected no entries, got %#v", entries)
+	}
+}
+
+func TestEventToCmdLogEntries_StatusUpdatedUsesSpeechHint(t *testing.T) {
+	tid := uint64(7)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeStatusUpdated,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+			Status: llmreply.Status{State: llmreply.StateRequestDecision, Summary: "waiting", Speech: "need parent choice now"},
+		}),
+	}
+	entries := EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogHint {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogHint)
+	}
+	if entries[0].Text != "request_decision need parent choice now" {
+		t.Fatalf("text=%q", entries[0].Text)
 	}
 }
 
