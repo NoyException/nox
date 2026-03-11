@@ -18,6 +18,8 @@ type LocalContext struct {
 	ActionResults         []string                          `json:"action_results,omitempty"`
 	ActionErrors          []string                          `json:"action_errors,omitempty"`
 	PreviousTurnActionIDs []uint64                          `json:"previous_turn_action_ids,omitempty"`
+	CurrentTurn           uint64                            `json:"current_turn,omitempty"`
+	ActionUpdatedTurns    map[uint64]uint64                 `json:"action_updated_turns,omitempty"`
 	WorkingMemory         string                            `json:"working_memory,omitempty"`
 	ReasoningMem          llmreply.ReasoningMem             `json:"reasoning_mem,omitempty"`
 	SelfStatus            llmreply.Status                   `json:"self_status,omitempty"`
@@ -45,6 +47,17 @@ func cloneAnyMap(in map[string]any) map[string]any {
 		return nil
 	}
 	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneUint64Map(in map[uint64]uint64) map[uint64]uint64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[uint64]uint64, len(in))
 	for k, v := range in {
 		out[k] = v
 	}

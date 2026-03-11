@@ -58,8 +58,17 @@ func TestApplyPatch_UpdateAddDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyPatch: %v", err)
 	}
-	if got := SummarizeApplyPatch(report); !strings.Contains(got, "apply_patch 3 files") {
+	if got := SummarizeApplyPatch(report); !strings.Contains(got, "apply_patch success: 3 files") {
 		t.Fatalf("summary=%q", got)
+	}
+	if len(report.ReadRanges) != 2 {
+		t.Fatalf("read ranges=%#v", report.ReadRanges)
+	}
+	if got := report.ReadRanges[0]; got.Path != "foo.txt" || got.StartLine != 1 || got.LineCount != 2 {
+		t.Fatalf("first read range=%#v", got)
+	}
+	if got := report.ReadRanges[1]; got.Path != "dir/bar.txt" || got.StartLine != 1 || got.LineCount != 1 {
+		t.Fatalf("second read range=%#v", got)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "foo.txt"))
 	if err != nil {
@@ -113,15 +122,17 @@ func TestApplyPatch_MoveFile(t *testing.T) {
 
 func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("alpha\nbeta\ngamma\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("intro\nalpha\nbeta\ngamma\nomega\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := ParseApplyPatchDocument(strings.TrimSpace(`
 *** Begin Patch
 *** Update File: foo.txt
 @@
+ alpha
+ beta
 -delta
-+omega
++theta
 *** End Patch
 `))
 	if err != nil {
@@ -138,7 +149,13 @@ func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
 	if !strings.Contains(msg, "expected context:") && !strings.Contains(msg, "expected context\n") {
 		t.Fatalf("error=%q", msg)
 	}
-	if !strings.Contains(msg, ">1|alpha") {
+	if !strings.Contains(msg, "match failed at file line 4") {
+		t.Fatalf("error=%q", msg)
+	}
+	if !strings.Contains(msg, " 2|alpha") || !strings.Contains(msg, ">3|beta") || !strings.Contains(msg, "!4|gamma") || !strings.Contains(msg, " 5|omega") {
+		t.Fatalf("error=%q", msg)
+	}
+	if strings.Contains(msg, ">1|intro") {
 		t.Fatalf("error=%q", msg)
 	}
 }
@@ -157,3 +174,29 @@ hello
 		t.Fatalf("error=%q", err.Error())
 	}
 }
+
+func TestExplainApplyPatchFailure_LocateHunkIncludesActionableHints(t *testing.T) {
+	msg := ExplainApplyPatchFailure(assertStaticError("apply_patch: foo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new"))
+	if !strings.Contains(msg, "Problem:\na patch hunk could not be located in the current file content") {
+		t.Fatalf("msg=%q", msg)
+	}
+	if !strings.Contains(msg, "How to fix:") || !strings.Contains(msg, "Read the target file again") {
+		t.Fatalf("msg=%q", msg)
+	}
+}
+
+func TestExplainApplyPatchFailure_SyntaxIssueIncludesPatchGuidance(t *testing.T) {
+	msg := ExplainApplyPatchFailure(assertStaticError("apply_patch: unexpected line \"hello\""))
+	if !strings.Contains(msg, "Problem:\nthe patch text is malformed") {
+		t.Fatalf("msg=%q", msg)
+	}
+	if !strings.Contains(msg, "*** Begin Patch") || !strings.Contains(msg, "each hunk must start with `@@`") {
+		t.Fatalf("msg=%q", msg)
+	}
+}
+
+func assertStaticError(msg string) error { return staticErr(msg) }
+
+type staticErr string
+
+func (e staticErr) Error() string { return string(e) }

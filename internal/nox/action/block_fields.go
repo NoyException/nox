@@ -47,17 +47,19 @@ func parseFieldMap(text string) (fieldMap, error) {
 			blockLines := make([]string, 0)
 			for i < len(lines) {
 				next := lines[i]
-				if strings.HasPrefix(next, "  ") {
-					blockLines = append(blockLines, next[2:])
+				if strings.HasPrefix(next, "|") {
+					blockLines = append(blockLines, next[1:])
 					i++
 					continue
 				}
 				if strings.TrimSpace(next) == "" {
-					blockLines = append(blockLines, "")
-					i++
-					continue
+					break
 				}
-				break
+				parts := strings.SplitN(next, ":", 2)
+				if len(parts) == 2 && fieldKeyPattern.MatchString(strings.TrimSpace(parts[0])) {
+					break
+				}
+				return nil, fmt.Errorf("invalid literal block line %q", next)
 			}
 			out[key] = append(out[key], fieldValue{Text: strings.Join(blockLines, "\n"), Block: true})
 			continue

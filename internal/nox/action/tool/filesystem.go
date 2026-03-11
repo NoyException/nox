@@ -1,7 +1,6 @@
 package tool
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -930,27 +929,23 @@ func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[str
 		}
 	}
 
-	f, err := os.Open(resolvedPath)
+	data, err := os.ReadFile(resolvedPath)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-
-	scanner := bufio.NewScanner(f)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-	currentByLine := map[int]string{}
-	lineNo := 1
-	for scanner.Scan() {
-		if lineNo <= maxLineNeeded {
-			currentByLine[lineNo] = scanner.Text()
-		}
-		lineNo++
-	}
-	if err := scanner.Err(); err != nil {
+	decoded, err := decodeTextFile(data)
+	if err != nil {
 		return nil, err
 	}
-	totalLines := lineNo - 1
+	fileLines, _ := splitPatchLines(decoded.Text)
+	currentByLine := map[int]string{}
+	for idx, text := range fileLines {
+		lineNo := idx + 1
+		if lineNo <= maxLineNeeded {
+			currentByLine[lineNo] = text
+		}
+	}
+	totalLines := len(fileLines)
 
 	if hasPrevOutput && strings.TrimSpace(prevOutput.Method) == "read_range" && sameFilesystemReadTarget(prevOutput, filesystemRenderedOutput{
 		Method:       "read_range",
@@ -1051,24 +1046,18 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 			skippedLargeFiles++
 			return nil
 		}
-		file, err := os.Open(path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil
 		}
-		defer func() { _ = file.Close() }()
-		if filesystemIsLikelyBinary(file) {
+		decoded, err := decodeTextFile(data)
+		if err != nil {
 			return nil
 		}
-		if _, err := file.Seek(0, 0); err != nil {
-			return nil
-		}
-		scanner := bufio.NewScanner(file)
-		buf := make([]byte, 0, 64*1024)
-		scanner.Buffer(buf, 1024*1024)
-		lineNo := 1
+		fileLines, _ := splitPatchLines(decoded.Text)
 		fileMatchCount := 0
-		for scanner.Scan() {
-			text := scanner.Text()
+		for idx, text := range fileLines {
+			lineNo := idx + 1
 			if stringContainsAny(text, contentTerms) || stringMatchesAnyRegex(text, compiledRegexes) {
 				if fileMatchCount >= filesystemSearchMaxMatchesPerFile {
 					display := path
@@ -1101,9 +1090,8 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 					return errFilesystemSearchTruncated
 				}
 			}
-			lineNo++
 		}
-		return scanner.Err()
+		return nil
 	}
 	for _, root := range resolvedPaths {
 		rootInfo, statErr := os.Stat(root)

@@ -34,8 +34,8 @@ Inside an action fence, each field must use one of these forms:
 ```text
 key: value
 key: |
-  line 1
-  line 2
+|line 1
+|line 2
 ```
 
 Rules:
@@ -43,9 +43,9 @@ Rules:
 1. `key` must match `[a-z][a-z0-9_]*`
 2. `key: value` stores a single-line string value
 3. `key: |` starts a literal multi-line block
-4. lines inside a literal block must be indented by at least two spaces
-5. the first two spaces of each literal line are stripped; remaining content is preserved verbatim
-6. blank lines inside a literal block are preserved
+4. lines inside a literal block must start with `|`
+5. the first `|` of each literal line is stripped; remaining content is preserved verbatim
+6. `|` by itself represents a blank line inside the literal block
 7. comments are not supported
 8. nested objects are not supported
 9. arrays are not supported as a generic syntax feature
@@ -165,7 +165,7 @@ Example:
 ```terminal
 terminal_type: powershell.exe
 content: |
-  go test ./...
+|go test ./...
 ```
 
 ### `task`
@@ -291,17 +291,18 @@ Allowed fields:
 
 - `content` literal block, required
   - patch body in the custom `*** Begin Patch` / `*** End Patch` format
+  - agent should always emit patch text as UTF-8; runtime will decode and convert target file encodings automatically when supported
 
 Planned shape:
 
 ```apply_patch
 content: |
-  *** Begin Patch
-  *** Update File: foo.go
-  @@
-  -old
-  +new
-  *** End Patch
+|*** Begin Patch
+|*** Update File: foo.go
+|@@
+|-old
+|+new
+|*** End Patch
 ```
 
 Reason:
@@ -317,7 +318,7 @@ The parser must fail clearly on:
 - invalid field line without `:`
 - invalid key name
 - duplicate non-repeatable field
-- invalid literal block indentation
+- invalid literal block line format
 - missing required field
 - unsupported field for the given action
 - invalid integer / boolean / enum conversion

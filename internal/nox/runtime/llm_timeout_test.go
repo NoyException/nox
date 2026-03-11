@@ -34,6 +34,32 @@ func TestLLMRequestTimeout_Defaults(t *testing.T) {
 	}
 }
 
+func TestLLMContextTimeout_Defaults(t *testing.T) {
+	timeout, hasTimeout := llmContextTimeoutForTest(llm.ProviderMock, 0)
+	if !hasTimeout {
+		t.Fatal("mock provider should keep a default context timeout")
+	}
+	if timeout != 10*time.Minute {
+		t.Fatalf("default context timeout = %s, want %s", timeout, 10*time.Minute)
+	}
+
+	timeout, hasTimeout = llmContextTimeoutForTest(llm.ProviderHuman, 0)
+	if hasTimeout {
+		t.Fatal("human provider should not have a default context timeout")
+	}
+	if timeout != 0 {
+		t.Fatalf("human default context timeout = %s, want 0", timeout)
+	}
+
+	timeout, hasTimeout = llmContextTimeoutForTest(llm.ProviderHuman, 10_000)
+	if !hasTimeout {
+		t.Fatal("explicit context timeout should be preserved for human provider")
+	}
+	if timeout != 10*time.Second {
+		t.Fatalf("explicit context timeout = %s, want %s", timeout, 10*time.Second)
+	}
+}
+
 func TestLLMRequestContext_NoTimeoutDoesNotExpireEarly(t *testing.T) {
 	ctx, cancel := llmRequestContextForTest(context.Background(), 0, false)
 	defer cancel()

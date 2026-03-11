@@ -20,6 +20,8 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 		SelfStatus:            llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
 		WorkingMemory:         "remember the completed filesystem check and continue from the last planned validation step.",
 		PreviousTurnActionIDs: []uint64{1},
+		CurrentTurn:           2,
+		ActionUpdatedTurns:    map[uint64]uint64{1: 2},
 		DetachedActions: map[string]DetachedActionSnapshot{
 			"file:go.mod": {
 				ActionID:  1,
@@ -137,6 +139,8 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		SelfStatus:            llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
 		WorkingMemory:         "keep the old good lines, inspect fresh output, then continue from the next planned step.",
 		PreviousTurnActionIDs: []uint64{1},
+		CurrentTurn:           3,
+		ActionUpdatedTurns:    map[uint64]uint64{1: 3, 7: 1},
 		DetachedActions: map[string]DetachedActionSnapshot{
 			"file:go.mod": {
 				ActionID: 1,
@@ -147,6 +151,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 			},
 		},
 		ActionResults: []string{"A1: result line"},
+		ActionErrors:  []string{"A7: apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nDetails:\nfoo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new\n\nHow to fix:\n- Read the target file again before writing a new patch."},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{{
 				Kind:     llmreply.ReasoningMemEntryKindAgent,
@@ -172,6 +177,14 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"```",
 		"### Action Results",
 		"- A1 [just updated]: result line",
+		"### Action Errors",
+		"- A7 [2 turn ago]:",
+		"  apply_patch failed",
+		"  Problem:",
+		"  a patch hunk could not be located in the current file content",
+		"  Details:",
+		"  foo.txt: failed to locate hunk 1",
+		"  How to fix:",
 		"### Previous Turn Working Memory",
 		"that is what you should do in this turn",
 		"keep the old good lines, inspect fresh output",

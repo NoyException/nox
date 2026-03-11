@@ -76,19 +76,19 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("   **Summary requirements**:\n")
 	b.WriteString("   - Keep it short.\n")
 	b.WriteString("   **Speech requirements by state**:\n")
-	b.WriteString("   - working: speak only when new user input is received, when the execution plan changes, when a concrete step has just completed, or when you need to explain why you are waiting.\n")
-	b.WriteString("   - idle: speak only when there is a notable finding or a useful explanation of why you are idle.\n")
-	b.WriteString("   - finished: if you speak, use it as a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
-	b.WriteString("   - request_decision: speak when you need to explain what decision is needed now and what impact different choices would have.\n")
-	b.WriteString("   > If there is no necessary new speech, omit the speech field entirely. `speech:` with an empty value is also accepted and treated as omitted.\n")
-	b.WriteString("   > Do not speak unless you have a concrete new update, decision request, waiting reason, or completion summary worth appending to dialogue history.\n")
+	b.WriteString("   - working: speak ONLY when the user has just said something, when the execution plan changes, when a concrete step has just completed, or when you need to explain why you are waiting.\n")
+	b.WriteString("   - idle: a useful explanation of why you are idle.\n")
+	b.WriteString("   - finished: a completion summary covering what was implemented, the main changed files, what tests or validations were run, and any further outlook if relevant.\n")
+	b.WriteString("   - request_decision: explain what decision is needed now and what impact different choices would have.\n")
+	b.WriteString("   > If there is no necessary new speech, omit the speech field entirely.\n")
+	b.WriteString("   > Do NOT repeat previously reported information, even in different wording. Only speak when there is a new result, decision, or discovery worth reporting.\n")
 	b.WriteString("3) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
 	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 10s, 1m. Use 0 to wake ASAP.\n")
 	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
 	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>5s) wake intervals for child-progress checks or external waits.\n")
 	b.WriteString("4) A close block wrapped exactly as <close>...</close>.\n")
 	b.WriteString("   Close action snapshots, results or errors that are no longer needed for future reasoning.\n")
-	b.WriteString("   Do not close entries that may still be referenced in the next step, or entries whose underlying action is still running.\n")
+	b.WriteString("   NEVER close recent entries related to the current or planned edit target (such as read results, patch attempts, or errors) until the edit is completed or a new stable state is established.\n")
 	b.WriteString("   Prefer closing older entries once their information has been incorporated into your reasoning.\n")
 	b.WriteString("   When closing, list the action ids separated by commas inside the block (for example: A2 or A2, A5).\n")
 	b.WriteString("   If nothing should be closed, output none.\n")
@@ -96,7 +96,8 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("   The fence language tag MUST be the action kind (filesystem, terminal, task, ...).\n")
 	b.WriteString("   Inside each action block, use the restricted field syntax only:\n")
 	b.WriteString("   - single-line field: key: value\n")
-	b.WriteString("   - multi-line field: key: | followed by lines indented with two spaces\n")
+	b.WriteString("   - multi-line field: key: | followed by lines that each start with |\n")
+	b.WriteString("     Example: content: | then |go test ./... on the next line.\n")
 	b.WriteString("   Actions of the same type can be reused and are encouraged.\n")
 	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
@@ -251,12 +252,6 @@ func oneLine(s string) string {
 
 func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalContext) string {
 	sections := make([]string, 0, 7)
-	recent := make(map[uint64]struct{}, len(lc.PreviousTurnActionIDs))
-	for _, id := range lc.PreviousTurnActionIDs {
-		if id != 0 {
-			recent[id] = struct{}{}
-		}
-	}
 
 	if self := renderStatusBlock("Self Status", lc.SelfStatus); self != "" {
 		sections = append(sections, self)
@@ -264,19 +259,19 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 	if child := renderOverviewChildStatuses(overview, focus); child != "" {
 		sections = append(sections, child)
 	}
-	if block := renderDetachedActionsSection(lc.DetachedActions, recent); block != "" {
+	if block := renderDetachedActionsSection(lc.DetachedActions, lc.CurrentTurn, lc.ActionUpdatedTurns); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Action Results", lc.ActionResults, recent); block != "" {
+	if block := renderStringListSection("Action Results", lc.ActionResults, lc.CurrentTurn, lc.ActionUpdatedTurns); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Action Errors", lc.ActionErrors, recent); block != "" {
+	if block := renderStringListSection("Action Errors", lc.ActionErrors, lc.CurrentTurn, lc.ActionUpdatedTurns); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderWorkingMemory(lc.WorkingMemory); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors, nil); block != "" {
+	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors, lc.CurrentTurn, nil); block != "" {
 		sections = append(sections, block)
 	}
 
@@ -286,7 +281,7 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 	return strings.Join(sections, "\n\n")
 }
 
-func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot, recent map[uint64]struct{}) string {
+func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot, currentTurn uint64, updatedTurns map[uint64]uint64) string {
 	if len(actions) == 0 {
 		return ""
 	}
@@ -306,9 +301,7 @@ func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot, rec
 		if snap.ActionID != 0 {
 			label = fmt.Sprintf("A%d", snap.ActionID)
 		}
-		if _, ok := recent[snap.ActionID]; ok {
-			label += " [just updated]"
-		}
+		label += actionTurnSuffix(snap.ActionID, currentTurn, updatedTurns)
 		if snap.Status != "" {
 			parts = append(parts, fmt.Sprintf("status=`%s`", snap.Status))
 		}
@@ -326,7 +319,7 @@ func renderDetachedActionsSection(actions map[string]DetachedActionSnapshot, rec
 	return b.String()
 }
 
-func renderStringListSection(title string, items []string, recent map[uint64]struct{}) string {
+func renderStringListSection(title string, items []string, currentTurn uint64, updatedTurns map[uint64]uint64) string {
 	items = filterNonEmpty(items)
 	if len(items) == 0 {
 		return ""
@@ -337,7 +330,7 @@ func renderStringListSection(title string, items []string, recent map[uint64]str
 	b.WriteString(title)
 	for _, item := range items {
 		b.WriteString("\n- ")
-		b.WriteString(renderLocalContextItem(item, recent))
+		b.WriteString(renderLocalContextItem(item, currentTurn, updatedTurns))
 	}
 	return b.String()
 }
@@ -366,16 +359,37 @@ func renderIndentedBlock(text string) string {
 	return b.String()
 }
 
-func renderLocalContextItem(item string, recent map[uint64]struct{}) string {
+func renderLocalContextItem(item string, currentTurn uint64, updatedTurns map[uint64]uint64) string {
 	kind, id, body, ok := llmreply.ParseActionLog(item)
 	if !ok {
+		item = strings.TrimSpace(item)
+		if strings.Contains(item, "\n") {
+			return "\n" + renderIndentedBlock(item)
+		}
 		return oneLine(item)
 	}
 	label := fmt.Sprintf("%s%d", kind, id)
-	if _, ok := recent[uint64(id)]; ok {
-		label += " [just updated]"
+	label += actionTurnSuffix(uint64(id), currentTurn, updatedTurns)
+	body = strings.TrimSpace(body)
+	if strings.Contains(body, "\n") {
+		return fmt.Sprintf("%s:\n%s", label, renderIndentedBlock(body))
 	}
 	return fmt.Sprintf("%s: %s", label, oneLine(body))
+}
+
+func actionTurnSuffix(actionID, currentTurn uint64, updatedTurns map[uint64]uint64) string {
+	if actionID == 0 || len(updatedTurns) == 0 {
+		return ""
+	}
+	lastTurn, ok := updatedTurns[actionID]
+	if !ok || currentTurn < lastTurn {
+		return ""
+	}
+	diff := currentTurn - lastTurn
+	if diff == 0 {
+		return " [just updated]"
+	}
+	return fmt.Sprintf(" [%d turn ago]", diff)
 }
 
 func renderStatusBlock(title string, st llmreply.Status) string {
@@ -470,8 +484,8 @@ func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) str
 func filterNonEmpty(items []string) []string {
 	out := make([]string, 0, len(items))
 	for _, item := range items {
-		if s := oneLine(item); s != "" {
-			out = append(out, s)
+		if strings.TrimSpace(item) != "" {
+			out = append(out, item)
 		}
 	}
 	return out

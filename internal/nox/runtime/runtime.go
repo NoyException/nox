@@ -162,7 +162,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 			"```terminal\n" +
 			"terminal_type: powershell.exe\n" +
 			"content: |\n" +
-			"  dir\n" +
+			"|dir\n" +
 			"```",
 		"<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
@@ -171,7 +171,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 			"```terminal\n" +
 			"pid: 1234\n" +
 			"content: |\n" +
-			"  dir\n" +
+			"|dir\n" +
 			"```",
 	}))
 	_ = llmReg.Register(human.New())

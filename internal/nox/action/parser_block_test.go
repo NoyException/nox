@@ -7,7 +7,7 @@ import (
 )
 
 func TestParseFieldMap_LiteralAndRepeatedFields(t *testing.T) {
-	fields, err := parseFieldMap("content: |\n  line 1\n  line 2\nscope_path: internal\nscope_path: cmd\n")
+	fields, err := parseFieldMap("content: |\n|line 1\n|line 2\nscope_path: internal\nscope_path: cmd\n")
 	if err != nil {
 		t.Fatalf("parseFieldMap: %v", err)
 	}
@@ -23,8 +23,22 @@ func TestParseFieldMap_LiteralAndRepeatedFields(t *testing.T) {
 	}
 }
 
+func TestParseFieldMap_LiteralBlockPreservesBlankLinesAndLeadingSpacesAfterPipe(t *testing.T) {
+	fields, err := parseFieldMap("content: |\n|line 1\n|\n|  indented\n")
+	if err != nil {
+		t.Fatalf("parseFieldMap: %v", err)
+	}
+	value, ok, err := singleField(fields, "content")
+	if err != nil {
+		t.Fatalf("singleField(content): %v", err)
+	}
+	if !ok || value != "line 1\n\n  indented" {
+		t.Fatalf("content=%q ok=%v", value, ok)
+	}
+}
+
 func TestParseActionBlock_TerminalFieldSyntax(t *testing.T) {
-	act, err := ParseActionBlock("terminal", "terminal_type: powershell.exe\ncontent: |\n  go test ./...\n  echo done\n")
+	act, err := ParseActionBlock("terminal", "terminal_type: powershell.exe\ncontent: |\n|go test ./...\n|echo done\n")
 	if err != nil {
 		t.Fatalf("ParseActionBlock: %v", err)
 	}
@@ -130,12 +144,12 @@ func TestParseActionBlock_TaskPatchFieldSyntax(t *testing.T) {
 func TestParseActionBlock_ApplyPatchFieldSyntax(t *testing.T) {
 	act, err := ParseActionBlock("apply_patch", ""+
 		"content: |\n"+
-		"  *** Begin Patch\n"+
-		"  *** Update File: foo.txt\n"+
-		"  @@\n"+
-		"  -old\n"+
-		"  +new\n"+
-		"  *** End Patch\n")
+		"|*** Begin Patch\n"+
+		"|*** Update File: foo.txt\n"+
+		"|@@\n"+
+		"|-old\n"+
+		"|+new\n"+
+		"|*** End Patch\n")
 	if err != nil {
 		t.Fatalf("ParseActionBlock: %v", err)
 	}
@@ -182,5 +196,12 @@ func TestParseActionBlock_RejectsLegacyJSONSyntax(t *testing.T) {
 	_, err := ParseActionBlock("filesystem", `{"method":"list","path":"."}`)
 	if err == nil {
 		t.Fatal("expected legacy JSON syntax to be rejected")
+	}
+}
+
+func TestParseActionBlock_RejectsIndentedLiteralBlocks(t *testing.T) {
+	_, err := ParseActionBlock("terminal", "terminal_type: powershell.exe\ncontent: |\n  go test ./...\n  echo done\n")
+	if err == nil || !strings.Contains(err.Error(), "invalid literal block line") {
+		t.Fatalf("err=%v", err)
 	}
 }

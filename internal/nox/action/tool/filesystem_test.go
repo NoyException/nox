@@ -953,3 +953,78 @@ func TestFilesystemSearchDoesNotSkipNonUTF8TextFiles(t *testing.T) {
 		t.Fatalf("match text = %q", got[0].Text)
 	}
 }
+
+func TestFilesystemReadRange_DecodesGBKToUTF8Display(t *testing.T) {
+	dir := t.TempDir()
+	data, err := encodeGBKForTest("你好\r\n第二行\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "legacy.txt"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "read-gbk",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "read_range",
+			"path":                 "legacy.txt",
+			"start_line":           1,
+			"line_count":           2,
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	lines := lineSliceFromAny(res.Output["lines"])
+	if len(lines) != 2 {
+		t.Fatalf("lines = %#v", lines)
+	}
+	if got, _ := lines[0]["text"].(string); got != "你好" {
+		t.Fatalf("line1=%q", got)
+	}
+	if got, _ := res.Output["display"].(string); !strings.Contains(got, "1|你好") || !strings.Contains(got, "2|第二行") {
+		t.Fatalf("display=%q", got)
+	}
+}
+
+func TestFilesystemSearch_DecodesUTF16ToUTF8Display(t *testing.T) {
+	dir := t.TempDir()
+	content := encodeUTF16ForTest("第一行\r\nAction 在这里\r\n", true, true)
+	if err := os.WriteFile(filepath.Join(dir, "utf16.txt"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Filesystem{}).Run(context.Background(), Request{
+		ID:   "search-utf16",
+		Name: "filesystem",
+		Input: map[string]any{
+			"method":               "search",
+			"path":                 "utf16.txt",
+			"content":              "Action",
+			filesystemRootInputKey: dir,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected OK result, got error: %s", res.Error)
+	}
+	got := searchMatchSliceFromAny(res.Output["matches"])
+	if len(got) != 1 {
+		t.Fatalf("matches = %#v", got)
+	}
+	if got[0].Text != "Action 在这里" {
+		t.Fatalf("match text = %q", got[0].Text)
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "utf16.txt:2|Action 在这里") {
+		t.Fatalf("display = %q", display)
+	}
+}

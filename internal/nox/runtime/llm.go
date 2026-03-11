@@ -82,8 +82,9 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 	// Merge metadata from action + prompt system.
 	metadata := map[string]any{"task_id": uint64(tid), "agent_id": uint64(aid)}
 
-	timeout, hasTimeout := llmRequestTimeout(prov, 0)
-	ctxLLM, cancel := llmRequestContext(ctx, timeout, hasTimeout)
+	requestTimeout, _ := llmRequestTimeout(prov, 0)
+	contextTimeout, hasContextTimeout := llmContextTimeout(prov, 0)
+	ctxLLM, cancel := llmRequestContext(ctx, contextTimeout, hasContextTimeout)
 	defer cancel()
 
 	_, _ = r.emit(ctx, event.TypeLLMRequested, "runtime", &tid, &aid, event.LLMRequestedPayload{
@@ -95,7 +96,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		Metadata:  metadata,
 	})
 
-	llmReq := llm.Request{ID: requestID, Provider: prov, Model: model, Stream: false, Messages: msgs, Metadata: metadata, Timeout: timeout}
+	llmReq := llm.Request{ID: requestID, Provider: prov, Model: model, Stream: false, Messages: msgs, Metadata: metadata, Timeout: requestTimeout}
 
 	res, err := client.Complete(ctxLLM, llmReq)
 	if err != nil {
@@ -138,6 +139,20 @@ func llmRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool)
 
 func LLMRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
 	return llmRequestTimeout(prov, timeoutMS)
+}
+
+func llmContextTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	if timeoutMS > 0 {
+		return time.Duration(timeoutMS) * time.Millisecond, true
+	}
+	if prov == llm.ProviderHuman {
+		return 0, false
+	}
+	return 10 * time.Minute, true
+}
+
+func LLMContextTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	return llmContextTimeout(prov, timeoutMS)
 }
 
 func llmRequestContext(ctx context.Context, timeout time.Duration, hasTimeout bool) (context.Context, context.CancelFunc) {

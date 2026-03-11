@@ -212,6 +212,13 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			}
 		}
 
+		// When the input field is focused, Ctrl+C clears the current input
+		// instead of propagating to the default application interrupt path.
+		if ev.Key() == tcell.KeyCtrlC && a.ui.GetFocus() == a.input {
+			a.input.SetText("")
+			return nil
+		}
+
 		// Tab cycles between input, detached action list, and command log.
 		if ev.Key() == tcell.KeyTAB {
 			a.focusNextPane()
@@ -543,21 +550,39 @@ func (a *App) openCmdLogPreview(index int) {
 		return
 	}
 	entry := a.cmdlogItems[index]
-	if strings.TrimSpace(entry.Detail) == "" {
+	if strings.TrimSpace(entry.Detail) == "" && strings.TrimSpace(entry.Prompt) == "" && strings.TrimSpace(entry.Reply) == "" {
 		return
 	}
 	view := tview.NewTextView().SetDynamicColors(true)
-	view.SetBorder(true).SetTitle("LLM Call")
+	view.SetBorder(true).SetTitle("Detail")
 	view.SetScrollable(true)
 	view.SetWrap(true)
 	view.SetWordWrap(true)
-	tabs := []struct {
+	tabs := make([]struct {
 		name    string
 		content string
-	}{
-		{name: "Meta", content: strings.TrimSpace(entry.Detail)},
-		{name: "Prompt", content: strings.TrimSpace(entry.Prompt)},
-		{name: "Reply", content: strings.TrimSpace(entry.Reply)},
+	}, 0, 3)
+	if detail := strings.TrimSpace(entry.Detail); detail != "" {
+		name := "Detail"
+		if entry.Kind == CmdLogLLM {
+			name = "Meta"
+		}
+		tabs = append(tabs, struct {
+			name    string
+			content string
+		}{name: name, content: detail})
+	}
+	if prompt := strings.TrimSpace(entry.Prompt); prompt != "" {
+		tabs = append(tabs, struct {
+			name    string
+			content string
+		}{name: "Prompt", content: prompt})
+	}
+	if reply := strings.TrimSpace(entry.Reply); reply != "" {
+		tabs = append(tabs, struct {
+			name    string
+			content string
+		}{name: "Reply", content: reply})
 	}
 	tabIndex := 0
 	currentContent := func() string {
@@ -574,7 +599,7 @@ func (a *App) openCmdLogPreview(index int) {
 		}
 		text += fmt.Sprintf("\n\n[gray]C copy current page, Tab switch page, Enter/Esc close[-]\n[gray]Current page: %s[-]", tabs[tabIndex].name)
 		view.SetText(text)
-		view.SetTitle("LLM Call - " + tabs[tabIndex].name)
+		view.SetTitle("Detail - " + tabs[tabIndex].name)
 	}
 	render("")
 	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {

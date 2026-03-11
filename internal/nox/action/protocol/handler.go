@@ -27,6 +27,7 @@ type ResumeInfo struct {
 type Invocation struct {
 	Events          EventSink
 	DetachedActions *DetachedActionManager
+	DispatchAction  func(context.Context, action.Action) error
 	AgentID         agent.AgentID
 	TaskID          task.TaskID
 	ActionID        uint64
@@ -393,6 +394,13 @@ func (inv Invocation) EmitEnd(ctx context.Context, actionID uint64, name, status
 func (inv Invocation) FinishResult(ctx context.Context, summary string) {
 	inv.EmitResult(ctx, inv.ActionID, "", summary, nil)
 	inv.EmitEnd(ctx, inv.ActionID, string(inv.Action.Kind), "ok", true)
+}
+
+func (inv Invocation) DispatchFollowUp(ctx context.Context, act action.Action) error {
+	if inv.DispatchAction == nil {
+		return fmt.Errorf("follow-up dispatch is unavailable")
+	}
+	return inv.DispatchAction(ctx, act)
 }
 
 func (inv Invocation) SkipUserApproval() bool {

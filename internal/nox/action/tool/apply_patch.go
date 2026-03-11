@@ -37,8 +37,15 @@ type PatchLine struct {
 	Text string
 }
 
+type ApplyPatchReadRange struct {
+	Path      string
+	StartLine int
+	LineCount int
+}
+
 type ApplyPatchReport struct {
-	Files []string
+	Files      []string
+	ReadRanges []ApplyPatchReadRange
 }
 
 func ParseApplyPatchDocument(content string) (PatchDocument, error) {
@@ -207,6 +214,7 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 	}
 
 	touched := make([]string, 0, len(doc.Ops))
+	readRanges := make([]ApplyPatchReadRange, 0, len(doc.Ops))
 	for _, op := range doc.Ops {
 		switch op.Kind {
 		case PatchOpAdd:
@@ -224,6 +232,13 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 				return ApplyPatchReport{}, err
 			}
 			touched = append(touched, filepath.ToSlash(op.Path))
+			if len(op.Add) > 0 {
+				readRanges = append(readRanges, ApplyPatchReadRange{
+					Path:      filepath.ToSlash(op.Path),
+					StartLine: 1,
+					LineCount: len(op.Add),
+				})
+			}
 		case PatchOpDelete:
 			target, err := resolvePatchPath(rootAbs, op.Path)
 			if err != nil {
@@ -238,7 +253,7 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 			if err != nil {
 				return ApplyPatchReport{}, err
 			}
-			updated, err := applyPatchUpdateFile(target, op)
+			updated, ranges, err := applyPatchUpdateFile(target, op)
 			if err != nil {
 				return ApplyPatchReport{}, err
 			}
@@ -269,11 +284,18 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 			}
 			_ = finalPath
 			touched = append(touched, displayPath)
+			for _, rng := range ranges {
+				rng.Path = displayPath
+				readRanges = append(readRanges, rng)
+			}
 		default:
 			return ApplyPatchReport{}, fmt.Errorf("apply_patch: unsupported op kind %q", op.Kind)
 		}
 	}
-	return ApplyPatchReport{Files: touched}, nil
+	return ApplyPatchReport{
+		Files:      touched,
+		ReadRanges: mergeApplyPatchReadRanges(readRanges),
+	}, nil
 }
 
 func resolvePatchPath(rootAbs, raw string) (string, error) {
@@ -295,24 +317,36 @@ func resolvePatchPath(rootAbs, raw string) (string, error) {
 	return target, nil
 }
 
-func applyPatchUpdateFile(path string, op PatchOp) ([]byte, error) {
+func applyPatchUpdateFile(path string, op PatchOp) ([]byte, []ApplyPatchReadRange, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	original, hadFinalNewline := splitPatchLines(string(data))
-	updated, err := applyPatchHunks(filepath.ToSlash(op.Path), original, op.Hunks)
+	decoded, err := decodeTextFile(data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	text := strings.Join(updated, "\n")
+	original, hadFinalNewline := splitPatchLines(decoded.Text)
+	updated, ranges, err := applyPatchHunks(filepath.ToSlash(op.Path), original, op.Hunks)
+	if err != nil {
+		return nil, nil, err
+	}
+	lineEnding := decoded.LineEnding
+	if lineEnding == "" {
+		lineEnding = "\n"
+	}
+	text := strings.Join(updated, lineEnding)
 	if hadFinalNewline && len(updated) > 0 {
-		text += "\n"
+		text += lineEnding
 	}
 	if hadFinalNewline && len(updated) == 0 {
 		text = ""
 	}
-	return []byte(text), nil
+	encoded, err := encodeTextFile(text, decoded.Encoding)
+	if err != nil {
+		return nil, nil, err
+	}
+	return encoded, ranges, nil
 }
 
 func splitPatchLines(text string) ([]string, bool) {
@@ -327,41 +361,55 @@ func splitPatchLines(text string) ([]string, bool) {
 	return strings.Split(text, "\n"), hadFinalNewline
 }
 
-func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]string, error) {
+func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]string, []ApplyPatchReadRange, error) {
 	cursor := 0
 	result := make([]string, 0, len(original))
+	ranges := make([]ApplyPatchReadRange, 0, len(hunks))
 	for hunkIndex, hunk := range hunks {
 		start, err := locatePatchHunk(path, original, cursor, hunkIndex, hunk)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		result = append(result, original[cursor:start]...)
 		pos := start
+		rangeStart := len(result) + 1
+		changed := false
 		for _, line := range hunk.Lines {
 			switch line.Kind {
 			case ' ':
 				if pos >= len(original) || original[pos] != line.Text {
-					return nil, fmt.Errorf("apply_patch: %s: hunk %d context mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
-						path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, pos))
+					return nil, nil, fmt.Errorf("apply_patch: %s: hunk %d context mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
+						path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos))
 				}
 				result = append(result, original[pos])
 				pos++
 			case '-':
 				if pos >= len(original) || original[pos] != line.Text {
-					return nil, fmt.Errorf("apply_patch: %s: hunk %d delete mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
-						path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, pos))
+					return nil, nil, fmt.Errorf("apply_patch: %s: hunk %d delete mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
+						path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos))
 				}
+				changed = true
 				pos++
 			case '+':
+				changed = true
 				result = append(result, line.Text)
 			default:
-				return nil, fmt.Errorf("invalid patch line kind %q", string(line.Kind))
+				return nil, nil, fmt.Errorf("invalid patch line kind %q", string(line.Kind))
+			}
+		}
+		if changed {
+			rangeEnd := len(result)
+			if rangeEnd >= rangeStart {
+				ranges = append(ranges, ApplyPatchReadRange{
+					StartLine: rangeStart,
+					LineCount: rangeEnd - rangeStart + 1,
+				})
 			}
 		}
 		cursor = pos
 	}
 	result = append(result, original[cursor:]...)
-	return result, nil
+	return result, ranges, nil
 }
 
 func locatePatchHunk(path string, original []string, cursor int, hunkIndex int, hunk PatchHunk) (int, error) {
@@ -375,24 +423,38 @@ func locatePatchHunk(path string, original []string, cursor int, hunkIndex int, 
 	if len(needle) == 0 {
 		return cursor, nil
 	}
+	bestMatched := 0
+	bestAnchor := cursor
 	for start := cursor; start+len(needle) <= len(original); start++ {
-		match := true
-		for offset, want := range needle {
-			if original[start+offset] != want {
-				match = false
-				break
-			}
+		matched := 0
+		for matched < len(needle) && original[start+matched] == needle[matched] {
+			matched++
 		}
-		if match {
+		if matched == len(needle) {
 			return start, nil
+		}
+		if matched > bestMatched {
+			bestMatched = matched
+			bestAnchor = start + matched - 1
 		}
 	}
 	searchStart := cursor
 	if searchStart < 0 {
 		searchStart = 0
 	}
-	return 0, fmt.Errorf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nnearby lines:\n%s",
-		path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1, formatPatchNearbyLines(original, searchStart))
+	anchor := searchStart
+	if bestMatched > 0 {
+		anchor = bestAnchor
+	}
+	failedAt := searchStart
+	if bestMatched > 0 {
+		failedAt = bestAnchor + 1
+	}
+	if failedAt < 0 {
+		failedAt = 0
+	}
+	return 0, fmt.Errorf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nmatch failed at file line %d\nnearby lines:\n%s",
+		path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1, failedAt+1, formatPatchNearbyLines(original, anchor, failedAt))
 }
 
 func withPatchLine(err error, index int) error {
@@ -413,33 +475,82 @@ func actualPatchLine(lines []string, index int) string {
 	return lines[index]
 }
 
-func formatPatchNearbyLines(lines []string, center int) string {
+func patchNearbyAnchor(start, current int) int {
+	anchor := current - 1
+	if anchor < start {
+		anchor = current
+	}
+	return anchor
+}
+
+func formatPatchNearbyLines(lines []string, anchor int, failed int) string {
 	if len(lines) == 0 {
 		return "(file is empty)"
 	}
-	start := center - 2
+	if anchor < 0 {
+		anchor = 0
+	}
+	if anchor >= len(lines) {
+		anchor = len(lines) - 1
+	}
+	start := anchor - 1
 	if start < 0 {
 		start = 0
 	}
-	end := center + 2
+	end := anchor + 2
 	if end >= len(lines) {
 		end = len(lines) - 1
 	}
 	var b strings.Builder
 	for i := start; i <= end; i++ {
 		marker := " "
-		if i == center {
+		switch {
+		case i == failed:
+			marker = "!"
+		case i == anchor:
 			marker = ">"
 		}
 		b.WriteString(marker)
 		b.WriteString(strconv.Itoa(i + 1))
 		b.WriteString("|")
 		b.WriteString(lines[i])
-		if i != end {
+		if i != end || failed == len(lines) {
 			b.WriteString("\n")
 		}
 	}
+	if failed == len(lines) {
+		b.WriteString("!")
+		b.WriteString(strconv.Itoa(failed + 1))
+		b.WriteString("|<EOF>")
+	}
 	return b.String()
+}
+
+func mergeApplyPatchReadRanges(ranges []ApplyPatchReadRange) []ApplyPatchReadRange {
+	if len(ranges) == 0 {
+		return nil
+	}
+	merged := make([]ApplyPatchReadRange, 0, len(ranges))
+	for _, rng := range ranges {
+		if strings.TrimSpace(rng.Path) == "" || rng.StartLine <= 0 || rng.LineCount <= 0 {
+			continue
+		}
+		if len(merged) == 0 {
+			merged = append(merged, rng)
+			continue
+		}
+		last := &merged[len(merged)-1]
+		lastEnd := last.StartLine + last.LineCount - 1
+		currentEnd := rng.StartLine + rng.LineCount - 1
+		if last.Path == rng.Path && rng.StartLine <= lastEnd+1 {
+			if currentEnd > lastEnd {
+				last.LineCount = currentEnd - last.StartLine + 1
+			}
+			continue
+		}
+		merged = append(merged, rng)
+	}
+	return merged
 }
 
 func formatExpectedHunkContext(hunk PatchHunk) string {
@@ -459,10 +570,10 @@ func formatExpectedHunkContext(hunk PatchHunk) string {
 
 func SummarizeApplyPatch(report ApplyPatchReport) string {
 	if len(report.Files) == 0 {
-		return "apply_patch"
+		return "apply_patch success"
 	}
 	if len(report.Files) == 1 {
-		return "apply_patch " + report.Files[0]
+		return "apply_patch success: " + report.Files[0]
 	}
-	return fmt.Sprintf("apply_patch %d files: %s", len(report.Files), strings.Join(report.Files, ", "))
+	return fmt.Sprintf("apply_patch success: %d files: %s", len(report.Files), strings.Join(report.Files, ", "))
 }

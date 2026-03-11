@@ -86,7 +86,7 @@ func PruneNumberedLogs(items []string, removable map[string]struct{}) []string {
 }
 
 func FormatActionLog(kind ActionLogKind, actionID uint64, text string) string {
-	text = oneLine(text)
+	text = strings.TrimSpace(text)
 	if actionID == 0 || text == "" {
 		return ""
 	}

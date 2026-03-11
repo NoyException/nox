@@ -88,12 +88,15 @@ func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid tas
 			DeliverAgent: e.rt.DeliverAgentEvent,
 		},
 		DetachedActions: e.detachedActions,
-		AgentID:         aid,
-		TaskID:          tid,
-		ActionID:        actionID,
-		Action:          act,
-		Spec:            spec,
-		Resume:          resumeInfo,
+		DispatchAction: func(ctx context.Context, follow action.Action) error {
+			return e.Dispatch(ctx, aid, tid, follow, nil)
+		},
+		AgentID:  aid,
+		TaskID:   tid,
+		ActionID: actionID,
+		Action:   act,
+		Spec:     spec,
+		Resume:   resumeInfo,
 	}
 
 	//zap.L().Info("handling action",

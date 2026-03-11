@@ -309,6 +309,7 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	out.ActionResults = append([]string(nil), in.ActionResults...)
 	out.ActionErrors = append([]string(nil), in.ActionErrors...)
 	out.PreviousTurnActionIDs = append([]uint64(nil), in.PreviousTurnActionIDs...)
+	out.ActionUpdatedTurns = cloneUint64Map(in.ActionUpdatedTurns)
 	out.WorkingMemory = in.WorkingMemory
 	if len(in.ReasoningMem.Entries) > 0 {
 		out.ReasoningMem.Entries = make([]llmreply.ReasoningMemEntry, len(in.ReasoningMem.Entries))
@@ -324,6 +325,48 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	return out
 }
 
+func markActionUpdatedTurn(lc *LocalContext, actionID uint64) {
+	if lc == nil || actionID == 0 {
+		return
+	}
+	if lc.ActionUpdatedTurns == nil {
+		lc.ActionUpdatedTurns = map[uint64]uint64{}
+	}
+	lc.ActionUpdatedTurns[actionID] = lc.CurrentTurn
+}
+
+func pruneActionUpdatedTurns(lc *LocalContext) {
+	if lc == nil || len(lc.ActionUpdatedTurns) == 0 {
+		return
+	}
+	keep := make(map[uint64]struct{}, len(lc.ActionUpdatedTurns))
+	for _, item := range lc.ActionResults {
+		_, actionID, _, ok := llmreply.ParseActionLog(item)
+		if ok && actionID != 0 {
+			keep[actionID] = struct{}{}
+		}
+	}
+	for _, item := range lc.ActionErrors {
+		_, actionID, _, ok := llmreply.ParseActionLog(item)
+		if ok && actionID != 0 {
+			keep[actionID] = struct{}{}
+		}
+	}
+	for _, snap := range lc.DetachedActions {
+		if snap.ActionID != 0 {
+			keep[snap.ActionID] = struct{}{}
+		}
+	}
+	for actionID := range lc.ActionUpdatedTurns {
+		if _, ok := keep[actionID]; !ok {
+			delete(lc.ActionUpdatedTurns, actionID)
+		}
+	}
+	if len(lc.ActionUpdatedTurns) == 0 {
+		lc.ActionUpdatedTurns = nil
+	}
+}
+
 func detachedActionSnapshotKey(actionID uint64, renderKey string) string {
 	if key := strings.TrimSpace(renderKey); key != "" {
 		return key
@@ -335,6 +378,9 @@ func detachedActionSnapshotKey(actionID uint64, renderKey string) string {
 }
 
 func detachedActionSnapshotFromProgress(p event.ActionProgressPayload) (string, DetachedActionSnapshot, bool) {
+	if !isDetachedActionKind(p.Kind) {
+		return "", DetachedActionSnapshot{}, false
+	}
 	key := detachedActionSnapshotKey(p.ActionID, p.RenderKey)
 	if key == "" {
 		return "", DetachedActionSnapshot{}, false
@@ -703,6 +749,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.ActionProgressPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
+					markActionUpdatedTurn(&a.local, p.ActionID)
 					if key, snap, ok := detachedActionSnapshotFromProgress(p); ok {
 						if a.local.DetachedActions == nil {
 							a.local.DetachedActions = map[string]DetachedActionSnapshot{}
@@ -725,6 +772,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.ActionTimeoutPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
+					markActionUpdatedTurn(&a.local, p.ActionID)
 					if summary := strings.TrimSpace(formatActionTimeoutSummary(p)); summary != "" {
 						a.local.ActionErrors = llmreply.UpsertActionLog(a.local.ActionErrors, llmreply.ActionLogKindError, p.ActionID, summary)
 						preempt = true
@@ -738,6 +786,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					continue
 				}
 				setLLMInFlight(false)
+				a.local.CurrentTurn++
 				a.local.PreviousTurnActionIDs = nil
 				reply := llmreply.ParseLLMReply(p.Text)
 				if reply.WorkingMemorySet {
@@ -754,6 +803,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.local.ActionResults = llmreply.PruneActionLogs(a.local.ActionResults, removable)
 					a.local.ActionErrors = llmreply.PruneActionLogs(a.local.ActionErrors, removable)
 					a.local.DetachedActions = closeDetachedActions(ctx, a.overviewProvider, a.local.DetachedActions, removable)
+					pruneActionUpdatedTurns(&a.local)
 				}
 				a.local.LLMParseErrors = reply.ParseErrors
 				if len(reply.ParseErrors) > 0 {

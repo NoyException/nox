@@ -108,6 +108,32 @@ func TestEventToCmdLogEntries_AgentSpokeProducesChatEntry(t *testing.T) {
 	}
 }
 
+func TestEventToCmdLogEntries_ActionProgressErrorUsesFirstLineAndKeepsDetail(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeActionProgress,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 9,
+			Name:     "apply_patch",
+			Status:   "errored",
+			Summary:  "apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nHow to fix:\n- Read the file again.",
+		}),
+	}
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Text != "apply_patch: apply_patch failed" {
+		t.Fatalf("text=%q", entries[0].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "How to fix:") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+}
+
 func TestProjection_ApplyIfNew_DedupesRepeatedSeqForLogs(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)

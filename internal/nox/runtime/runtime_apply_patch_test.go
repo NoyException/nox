@@ -60,12 +60,48 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
+	var snap agent.LocalContext
+	var ok bool
+	var sawReadRange bool
 	for time.Now().Before(deadline) {
-		snap, ok := rt.AgentLocalContextSnapshot(aid)
+		snap, ok = rt.AgentLocalContextSnapshot(aid)
 		if ok && len(snap.ActionResults) > 0 {
+			for _, entry := range snap.ActionResults {
+				if strings.Contains(entry, "apply_patch success") {
+					for _, detached := range snap.DetachedActions {
+						if detached.Name != "filesystem" || detached.Status != "completed" {
+							continue
+						}
+						method, _ := detached.Output["method"].(string)
+						if method != "read_range" {
+							continue
+						}
+						if strings.Contains(detached.Display, "path: foo.txt") && strings.Contains(detached.Display, "1|new") && strings.Contains(detached.Display, "2|keep") {
+							sawReadRange = true
+							break
+						}
+					}
+				}
+			}
+		}
+		if ok && len(snap.ActionResults) > 0 && sawReadRange {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if !ok {
+		t.Fatalf("expected agent local context for %d", aid)
+	}
+	if !containsActionLogSubstring(snap.ActionResults, "apply_patch success") {
+		t.Fatalf("expected apply_patch success result, got %#v", snap.ActionResults)
+	}
+	for _, detached := range snap.DetachedActions {
+		if detached.Kind == string(action.KindApplyPatch) {
+			t.Fatalf("apply_patch should not be stored in detached snapshots, got %#v", snap.DetachedActions)
+		}
+	}
+	if !sawReadRange {
+		t.Fatalf("expected follow-up filesystem.read_range snapshot, got %#v", snap.DetachedActions)
 	}
 
 	data, err := os.ReadFile(filepath.Join(root, "foo.txt"))

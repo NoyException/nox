@@ -464,14 +464,19 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if pld.Status != "errored" && pld.Status != "timed_out" && pld.Status != "cancelled" {
 			return nil
 		}
-		reason := strings.TrimSpace(pld.Summary)
+		detail := strings.TrimSpace(pld.Summary)
+		reason := detail
 		if reason == "" {
 			reason = "action " + strings.TrimSpace(pld.Status)
 		}
 		if name := strings.TrimSpace(pld.Name); name != "" {
-			reason = name + ": " + reason
+			if detail != "" {
+				reason = name + ": " + firstNonEmptyLine(detail)
+			} else {
+				reason = name + ": " + reason
+			}
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason, Detail: detail}}
 	case event.TypeActionTimeout:
 		var pld event.ActionTimeoutPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -882,6 +887,16 @@ func formatLLMCallMeta(call LLMCallSnapshot) string {
 		b.WriteString(strings.TrimSpace(call.FailedReason))
 	}
 	return b.String()
+}
+
+func firstNonEmptyLine(text string) string {
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 func appendRing[T any](buf []T, v T, max int) []T {

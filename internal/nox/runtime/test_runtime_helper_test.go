@@ -21,6 +21,10 @@ func llmRequestTimeoutForTest(prov llm.Provider, timeoutMS int64) (time.Duration
 	return runtimepkg.LLMRequestTimeout(prov, timeoutMS)
 }
 
+func llmContextTimeoutForTest(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	return runtimepkg.LLMContextTimeout(prov, timeoutMS)
+}
+
 func llmRequestContextForTest(ctx context.Context, timeout time.Duration, hasTimeout bool) (context.Context, context.CancelFunc) {
 	return runtimepkg.LLMRequestContext(ctx, timeout, hasTimeout)
 }

@@ -48,17 +48,17 @@ func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protoc
 func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
 	inv.EmitRequested(ctx, inv.ActionID, "")
 	if inv.Action.ApplyPatch == nil || strings.TrimSpace(inv.Action.ApplyPatch.Content) == "" {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", "apply_patch.content is required")
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(fmt.Errorf("apply_patch: content is required")))
 		return nil
 	}
 	doc, err := tool.ParseApplyPatchDocument(inv.Action.ApplyPatch.Content)
 	if err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", err.Error())
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err))
 		return nil
 	}
 	taskState, ok := h.rt.TaskByID(inv.TaskID)
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", fmt.Sprintf("unknown task %d", inv.TaskID))
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(fmt.Errorf("apply_patch: unknown task %d", inv.TaskID)))
 		return nil
 	}
 	if !inv.SkipPermissionCheck() {
@@ -92,11 +92,34 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 	}
 	report, err := tool.ApplyPatch(h.rt.ProjectRoot(), doc)
 	if err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", err.Error())
+		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err))
 		return nil
 	}
-	inv.FinishResult(ctx, tool.SummarizeApplyPatch(report))
+	summary := tool.SummarizeApplyPatch(report)
+	if followUpErrors := dispatchApplyPatchReadRanges(ctx, inv, report); len(followUpErrors) > 0 {
+		summary += "\nfollow-up read_range dispatch failed:\n" + strings.Join(followUpErrors, "\n")
+	}
+	inv.FinishResult(ctx, summary)
 	return nil
+}
+
+func dispatchApplyPatchReadRanges(ctx context.Context, inv protocol.Invocation, report tool.ApplyPatchReport) []string {
+	errs := make([]string, 0, len(report.ReadRanges))
+	for _, rng := range report.ReadRanges {
+		if strings.TrimSpace(rng.Path) == "" || rng.StartLine <= 0 || rng.LineCount <= 0 {
+			continue
+		}
+		err := inv.DispatchFollowUp(ctx, action.NewFilesystemAction(action.FilesystemPayload{
+			Method:    "read_range",
+			Path:      rng.Path,
+			StartLine: rng.StartLine,
+			LineCount: rng.LineCount,
+		}))
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("- %s lines %d-%d: %v", rng.Path, rng.StartLine, rng.StartLine+rng.LineCount-1, err))
+		}
+	}
+	return errs
 }
 
 func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error {

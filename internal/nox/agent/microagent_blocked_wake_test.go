@@ -121,7 +121,7 @@ func TestAgent_ZeroNextWakeDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *te
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\nstate: working\nsummary: mixed actions\nspeech: regular task update can complete now, while apply_patch must wait for permission\n</status>\n<next_wake>0</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: update note\n```\n```apply_patch\ncontent: |\n  *** Begin Patch\n  *** Update File: foo.txt\n  @@\n  -old\n  +new\n  *** End Patch\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\nstate: working\nsummary: mixed actions\nspeech: regular task update can complete now, while apply_patch must wait for permission\n</status>\n<next_wake>0</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: update note\n```\n```apply_patch\ncontent: |\n|*** Begin Patch\n|*** Update File: foo.txt\n|@@\n|-old\n|+new\n|*** End Patch\n```"})}
 
 	time.Sleep(150 * time.Millisecond)
 	if got := len(requester.Calls()); got != 1 {

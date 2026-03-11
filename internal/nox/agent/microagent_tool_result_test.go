@@ -103,7 +103,7 @@ func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextResults(t *tes
 		}
 		if len(a.local.ActionResults) > 0 {
 			summary := a.local.ActionResults[len(a.local.ActionResults)-1]
-			if strings.Contains(summary, "A1: say delivered to task 2") {
+			if strings.Contains(summary, "A1: say delivered to task 2") && a.local.ActionUpdatedTurns[1] == 0 {
 				return
 			}
 		}
@@ -188,6 +188,7 @@ func TestAgent_LLMResultReady_ClosesObsoleteActionLogs(t *testing.T) {
 	a := NewAgent(1, 1)
 	a.local.ActionResults = []string{"A1: old result", "A2: keep result"}
 	a.local.ActionErrors = []string{"A3: old error", "A4: keep error"}
+	a.local.ActionUpdatedTurns = map[uint64]uint64{1: 0, 2: 0, 3: 0, 4: 0}
 	a.local.ReasoningMem = llmreply.ReasoningMem{}
 	a.lastLLMRequestUnix = 1710000100
 	ctx, cancel := context.WithCancel(context.Background())
@@ -214,7 +215,7 @@ func TestAgent_LLMResultReady_ClosesObsoleteActionLogs(t *testing.T) {
 		}
 		if len(a.local.ActionResults) == 1 && len(a.local.ActionErrors) == 1 && len(a.local.ReasoningMem.Entries) == 1 {
 			entry := a.local.ReasoningMem.Entries[0]
-			if a.local.ActionResults[0] == "A2: keep result" && a.local.ActionErrors[0] == "A4: keep error" && entry.UnixTime == 1710000100 && entry.LLMReply != nil && entry.LLMReply.Status.Speech != "" {
+			if a.local.ActionResults[0] == "A2: keep result" && a.local.ActionErrors[0] == "A4: keep error" && entry.UnixTime == 1710000100 && entry.LLMReply != nil && entry.LLMReply.Status.Speech != "" && a.local.CurrentTurn == 1 && len(a.local.ActionUpdatedTurns) == 2 && a.local.ActionUpdatedTurns[2] == 0 && a.local.ActionUpdatedTurns[4] == 0 {
 				return
 			}
 		}

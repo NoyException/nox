@@ -19,21 +19,27 @@ import (
 // BaseURL is expected to already include any required version prefix, for example
 // https://api.openai.com/v1.
 type Client struct {
-	APIKey  string
-	BaseURL string
-	HTTP    *http.Client
-	MapRole func(role string) string
+	APIKey    string
+	BaseURL   string
+	HTTP      *http.Client
+	UserAgent string
+	MapRole   func(role string) string
 }
 
 func New(apiKey string) *Client {
-	return &Client{APIKey: apiKey, BaseURL: "https://api.openai.com/v1", HTTP: http.DefaultClient}
+	return &Client{
+		APIKey:    apiKey,
+		BaseURL:   "https://api.openai.com/v1",
+		HTTP:      http.DefaultClient,
+		UserAgent: "codex_cli_rs/0.77.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+	}
 }
 
 func (c *Client) Provider() llm.Provider { return llm.ProviderOpenAI }
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	client := c.buildClient()
-	resp, err := client.Chat.Completions.New(ctx, c.newParams(req))
+	resp, err := client.Chat.Completions.New(ctx, c.newParams(req), c.requestOptions(req)...)
 	if err != nil {
 		return llm.Response{}, err
 	}
@@ -62,7 +68,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 
 func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
 	client := c.buildClient()
-	stream := client.Chat.Completions.NewStreaming(ctx, c.newParams(req))
+	stream := client.Chat.Completions.NewStreaming(ctx, c.newParams(req), c.requestOptions(req)...)
 	return &chatCompletionStream{stream: stream}, nil
 }
 
@@ -84,17 +90,28 @@ func (c *Client) newParams(req llm.Request) openaiapi.ChatCompletionNewParams {
 }
 
 func (c *Client) buildClient() openaiapi.Client {
-	opts := make([]option.RequestOption, 0, 3)
+	opts := make([]option.RequestOption, 0, 4)
 	if strings.TrimSpace(c.APIKey) != "" {
 		opts = append(opts, option.WithAPIKey(strings.TrimSpace(c.APIKey)))
 	}
 	if strings.TrimSpace(c.BaseURL) != "" {
 		opts = append(opts, option.WithBaseURL(strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")))
 	}
+	if strings.TrimSpace(c.UserAgent) != "" {
+		opts = append(opts, option.WithHeader("User-Agent", strings.TrimSpace(c.UserAgent)))
+	}
 	if c.HTTP != nil {
 		opts = append(opts, option.WithHTTPClient(c.HTTP))
 	}
 	return openaiapi.NewClient(opts...)
+}
+
+func (c *Client) requestOptions(req llm.Request) []option.RequestOption {
+	opts := make([]option.RequestOption, 0, 1)
+	if req.Timeout > 0 {
+		opts = append(opts, option.WithRequestTimeout(req.Timeout))
+	}
+	return opts
 }
 
 func (c *Client) toMessages(ms []llm.Message) []openaiapi.ChatCompletionMessageParamUnion {
