@@ -17,6 +17,9 @@ func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *Actio
 	var b strings.Builder
 	b.WriteString("You are a MicroAgent running inside the nox runtime kernel.\n")
 	b.WriteString("Your job is to decide the next actions to make progress on the assigned task.\n\n")
+	b.WriteString("Conversation history policy:\n")
+	b.WriteString("- The most recent assistant message, if present, is the exact accepted reply envelope from the previous turn.\n")
+	b.WriteString("- Older assistant replies are compressed into developer transcript form and keep only speech; do not imitate their structure.\n\n")
 	b.WriteString("Environment:\n")
 	b.WriteString("- OS: ")
 	b.WriteString(runtime.GOOS)
@@ -26,19 +29,40 @@ func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *Actio
 	return b.String()
 }
 
-// BuildDeveloperContextPrompt constructs the first developer message.
-// It should describe the task tree and local context, but not dialogue history.
+// BuildDeveloperContextPrompt constructs the stable developer context message.
+// It should describe stable task structure, but not volatile local history.
 func BuildDeveloperContextPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext) string {
 	var b strings.Builder
 	b.WriteString("## Task Tree\n")
 	b.WriteString("The task marked **FOCUS** is the task you are directly responsible for.\n")
 	b.WriteString("In the tree, square brackets contain the task id, and parentheses contain the task status.\n")
 	b.WriteString(RenderTaskTree(overview, tid))
-	b.WriteString("\n\n")
+	return b.String()
+}
 
-	b.WriteString("## Local Context\n")
-	b.WriteString(RenderLocalContext(overview, tid, lc))
+func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, lc LocalContext) string {
+	var sections []string
 
+	if block := renderFocusTaskSummary(overview, tid); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderOverviewChildStatusesWithTitle(overview, tid, "Current Child Status"); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderCurrentDetachedActionRefs(lc.DetachedActions); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderCurrentParseErrors(lc.LLMParseErrors); block != "" {
+		sections = append(sections, block)
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("## Current Active State\n")
+	b.WriteString("This is the authoritative current state. Prefer it over older history if they differ.\n\n")
+	b.WriteString(strings.Join(sections, "\n\n"))
 	return b.String()
 }
 
@@ -102,8 +126,9 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
 	b.WriteString("\n")
-	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <close>, and action code blocks.\n\n")
-	b.WriteString("**Exact example**:\n")
+	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <close>, and action code blocks.\n")
+	b.WriteString("\n")
+	b.WriteString("### Exact example\n")
 	b.WriteString("<working_memory>\n")
 	b.WriteString("Goal: add nonce-based challenge to the login protocol.\n\n")
 	b.WriteString("Facts:\n- Login handled by AuthHandler.Login() in auth_handler.go.\n- LoginRequest currently has username and password fields.\n\n")
@@ -122,7 +147,10 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("method: patch\n")
 	b.WriteString("task_id: 123\n")
 	b.WriteString("note: need supervisor decision on compatibility path\n")
-	b.WriteString("```\n\n")
+	b.WriteString("```\n")
+	b.WriteString("\n")
+	b.WriteString("### Attention\n")
+	b.WriteString("Return exactly one complete reply envelope. Do NOT output a second round, a second plan, or a second <working_memory>/<status>/<next_wake>/<close> block set in the same response.\n")
 
 	return b.String()
 }
@@ -268,9 +296,6 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 	if block := renderStringListSection("Action Errors", lc.ActionErrors, lc.CurrentTurn, lc.ActionUpdatedTurns); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderWorkingMemory(lc.WorkingMemory); block != "" {
-		sections = append(sections, block)
-	}
 	if block := renderStringListSection("Parse Errors of Your Last Output", lc.LLMParseErrors, lc.CurrentTurn, nil); block != "" {
 		sections = append(sections, block)
 	}
@@ -412,42 +437,315 @@ func renderStatusBlock(title string, st llmreply.Status) string {
 	return b.String()
 }
 
-func renderWorkingMemory(memory string) string {
-	memory = strings.TrimSpace(memory)
-	if memory == "" {
+func renderFocusTaskSummary(overview *task.Overview, focus task.TaskID) string {
+	if overview == nil || overview.Graph == nil {
 		return ""
 	}
+	ft, ok := overview.Graph.Get(focus)
+	if !ok || ft == nil {
+		return ""
+	}
+
 	var b strings.Builder
-	b.WriteString("### Previous Turn Working Memory\n")
-	b.WriteString("> This is the working memory written in the previous turn. If it mentions what to do next, that is what you should do in this turn.\n\n")
-	b.WriteString(renderIndentedBlock(memory))
+	b.WriteString("### Focus Task")
+	b.WriteString("\n- task ")
+	b.WriteString(fmt.Sprintf("%d", focus))
+	if summary := oneLine(ft.Summary); summary != "" {
+		b.WriteString(": ")
+		b.WriteString(summary)
+	}
 	return b.String()
 }
 
-func BuildConversationHistoryMessages(entries []llmreply.ReasoningMemEntry) []LLMMessage {
-	if len(entries) == 0 {
+func renderCurrentDetachedActionRefs(actions map[string]DetachedActionSnapshot) string {
+	if len(actions) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(actions))
+	for key := range actions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	var b strings.Builder
+	b.WriteString("### Current Detached Actions")
+	for _, key := range keys {
+		snap := actions[key]
+		label := "A?"
+		if snap.ActionID != 0 {
+			label = fmt.Sprintf("A%d", snap.ActionID)
+		}
+		parts := make([]string, 0, 2)
+		if kind := strings.TrimSpace(snap.Kind); kind != "" {
+			parts = append(parts, kind)
+		}
+		if status := strings.TrimSpace(snap.Status); status != "" {
+			parts = append(parts, "status=`"+status+"`")
+		}
+		b.WriteString("\n- ")
+		b.WriteString(label)
+		if len(parts) > 0 {
+			b.WriteString(": ")
+			b.WriteString(strings.Join(parts, "; "))
+		}
+		if details := renderDetachedActionDetails(snap); details != "" {
+			b.WriteString("\n")
+			b.WriteString(details)
+		}
+	}
+	return b.String()
+}
+
+func renderCurrentActionLogRefs(title string, items []string) string {
+	items = filterNonEmpty(items)
+	if len(items) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("### ")
+	b.WriteString(title)
+	for _, item := range items {
+		b.WriteString("\n- ")
+		b.WriteString(renderCurrentActionLogRef(item))
+	}
+	return b.String()
+}
+
+func renderCurrentActionLogRef(item string) string {
+	kind, id, body, ok := llmreply.ParseActionLog(item)
+	if !ok {
+		return oneLine(item)
+	}
+	label := fmt.Sprintf("%s%d", kind, id)
+	body = oneLine(body)
+	if body == "" {
+		return label
+	}
+	return fmt.Sprintf("%s: %s", label, body)
+}
+
+func renderCurrentParseErrors(items []string) string {
+	items = filterNonEmpty(items)
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("### Current Parse Errors of Your Last Output")
+	for _, item := range items {
+		b.WriteString("\n- ")
+		b.WriteString(oneLine(item))
+	}
+	return b.String()
+}
+
+func BuildConversationHistoryMessages(_ *task.Overview, _ task.TaskID, lc LocalContext) []LLMMessage {
+	entries := normalizeReasoningMemEntries(lc.ReasoningMem.Entries)
+	latestAssistantTurn := latestAssistantReplyTurn(entries)
+	turns := collectHistoryTurns(entries, lc.ActionUpdatedTurns)
+	if len(turns) == 0 {
 		return nil
 	}
-	msgs := make([]LLMMessage, 0, len(entries))
-	for _, e := range entries {
-		switch e.Kind {
-		case llmreply.ReasoningMemEntryKindUser:
+
+	msgs := make([]LLMMessage, 0, len(turns)*3)
+	for _, turn := range turns {
+		for _, e := range entries {
+			if e.Turn != turn || e.Kind != llmreply.ReasoningMemEntryKindUser {
+				continue
+			}
 			if content := strings.TrimSpace(e.UserSay); content != "" {
 				msgs = append(msgs, LLMMessage{Role: "user", Content: content})
 			}
-		case llmreply.ReasoningMemEntryKindAgent:
-			if e.LLMReply == nil {
-				continue
-			}
-			if content := strings.TrimSpace(e.LLMReply.Status.Speech); content != "" {
-				msgs = append(msgs, LLMMessage{Role: "assistant", Content: content})
-			}
+		}
+
+		if transcript, role := renderTurnTranscript(turn, entries, latestAssistantTurn); transcript != "" {
+			msgs = append(msgs, LLMMessage{Role: role, Content: transcript})
+		}
+
+		if updates := renderTurnActionUpdates(turn, lc); updates != "" {
+			msgs = append(msgs, LLMMessage{Role: "developer", Content: updates})
 		}
 	}
 	return msgs
 }
 
+func normalizeReasoningMemEntries(entries []llmreply.ReasoningMemEntry) []llmreply.ReasoningMemEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]llmreply.ReasoningMemEntry, len(entries))
+	copy(out, entries)
+
+	var latestAssistantTurn uint64
+	for i := range out {
+		if out[i].Turn == 0 {
+			switch out[i].Kind {
+			case llmreply.ReasoningMemEntryKindAgent:
+				latestAssistantTurn++
+				out[i].Turn = latestAssistantTurn
+			case llmreply.ReasoningMemEntryKindUser:
+				out[i].Turn = latestAssistantTurn + 1
+			}
+			continue
+		}
+		if out[i].Kind == llmreply.ReasoningMemEntryKindAgent && out[i].Turn > latestAssistantTurn {
+			latestAssistantTurn = out[i].Turn
+		}
+	}
+	return out
+}
+
+func latestAssistantReplyTurn(entries []llmreply.ReasoningMemEntry) uint64 {
+	var latest uint64
+	for _, e := range entries {
+		if e.Kind != llmreply.ReasoningMemEntryKindAgent {
+			continue
+		}
+		if strings.TrimSpace(e.AssistantReply) == "" {
+			continue
+		}
+		if e.Turn > latest {
+			latest = e.Turn
+		}
+	}
+	return latest
+}
+
+func collectHistoryTurns(entries []llmreply.ReasoningMemEntry, updatedTurns map[uint64]uint64) []uint64 {
+	seen := map[uint64]struct{}{}
+	turns := make([]uint64, 0, len(entries)+len(updatedTurns))
+	for _, e := range entries {
+		if e.Turn == 0 {
+			continue
+		}
+		if _, ok := seen[e.Turn]; ok {
+			continue
+		}
+		seen[e.Turn] = struct{}{}
+		turns = append(turns, e.Turn)
+	}
+	for _, turn := range updatedTurns {
+		if turn == 0 {
+			continue
+		}
+		if _, ok := seen[turn]; ok {
+			continue
+		}
+		seen[turn] = struct{}{}
+		turns = append(turns, turn)
+	}
+	sort.Slice(turns, func(i, j int) bool { return turns[i] < turns[j] })
+	return turns
+}
+
+func renderTurnTranscript(turn uint64, entries []llmreply.ReasoningMemEntry, latestAssistantTurn uint64) (string, string) {
+	if turn == 0 {
+		return "", ""
+	}
+	if turn == latestAssistantTurn {
+		for _, e := range entries {
+			if e.Turn != turn || e.Kind != llmreply.ReasoningMemEntryKindAgent {
+				continue
+			}
+			if content := strings.TrimSpace(e.AssistantReply); content != "" {
+				return content, "assistant"
+			}
+		}
+	}
+
+	lines := make([]string, 0, 1)
+	for _, e := range entries {
+		if e.Turn != turn || e.Kind != llmreply.ReasoningMemEntryKindAgent || e.LLMReply == nil {
+			continue
+		}
+		if speech := oneLine(e.LLMReply.Status.Speech); speech != "" {
+			lines = append(lines, speech)
+		}
+	}
+	if len(lines) == 0 {
+		return "", ""
+	}
+	if len(lines) == 1 {
+		return "Assistant transcript: " + lines[0], "developer"
+	}
+	return "Assistant transcript:\n- " + strings.Join(lines, "\n- "), "developer"
+}
+
+func renderTurnActionUpdates(turn uint64, lc LocalContext) string {
+	detachedIDs := detachedActionIDSet(lc.DetachedActions)
+	sections := make([]string, 0, 3)
+	if block := renderDetachedActionCallSection(filterDetachedActionsByTurn(lc.DetachedActions, lc.ActionUpdatedTurns, turn), lc.CurrentTurn, lc.ActionUpdatedTurns); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderStringListSection("Instant Action Results", filterActionLogsByTurn(lc.ActionResults, lc.ActionUpdatedTurns, turn, detachedIDs), lc.CurrentTurn, lc.ActionUpdatedTurns); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderStringListSection("Instant Action Errors", filterActionLogsByTurn(lc.ActionErrors, lc.ActionUpdatedTurns, turn, detachedIDs), lc.CurrentTurn, lc.ActionUpdatedTurns); block != "" {
+		sections = append(sections, block)
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func renderDetachedActionCallSection(actions map[string]DetachedActionSnapshot, currentTurn uint64, updatedTurns map[uint64]uint64) string {
+	if len(actions) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(actions))
+	for key := range actions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	var b strings.Builder
+	b.WriteString("### Detached Action Calls")
+	for _, key := range keys {
+		snap := actions[key]
+		label := "A?"
+		if snap.ActionID != 0 {
+			label = fmt.Sprintf("A%d", snap.ActionID)
+		}
+		label += actionTurnSuffix(snap.ActionID, currentTurn, updatedTurns)
+
+		parts := make([]string, 0, 3)
+		if kind := strings.TrimSpace(snap.Kind); kind != "" {
+			parts = append(parts, kind)
+		}
+		if status := strings.TrimSpace(snap.Status); status != "" {
+			parts = append(parts, "status=`"+status+"`")
+		}
+		if summary := compactDetachedActionUpdateSummary(snap.Summary); summary != "" {
+			parts = append(parts, summary)
+		}
+
+		b.WriteString("\n- ")
+		b.WriteString(label)
+		if len(parts) > 0 {
+			b.WriteString(": ")
+			b.WriteString(strings.Join(parts, "; "))
+		}
+	}
+	return b.String()
+}
+
+func compactDetachedActionUpdateSummary(summary string) string {
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(summary, '\n'); idx >= 0 {
+		summary = summary[:idx]
+	}
+	return strings.TrimSpace(summary)
+}
+
 func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) string {
+	return renderOverviewChildStatusesWithTitle(overview, focus, "Child Status")
+}
+
+func renderOverviewChildStatusesWithTitle(overview *task.Overview, focus task.TaskID, title string) string {
 	if overview == nil || overview.Graph == nil {
 		return ""
 	}
@@ -456,14 +754,15 @@ func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) str
 		return ""
 	}
 	if len(ft.Children) == 0 {
-		return "### Child Status\n(no child tasks yet)"
+		return "### " + title + "\n(no child tasks yet)"
 	}
 
 	childIDs := append([]task.TaskID(nil), ft.Children...)
 	sort.Slice(childIDs, func(i, j int) bool { return childIDs[i] < childIDs[j] })
 
 	var b strings.Builder
-	b.WriteString("### Child Status")
+	b.WriteString("### ")
+	b.WriteString(title)
 	for _, cid := range childIDs {
 		ct, ok := overview.Graph.Get(cid)
 		if !ok || ct == nil {
@@ -479,6 +778,57 @@ func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) str
 		b.WriteString(strings.Join(parts, "; "))
 	}
 	return b.String()
+}
+
+func filterDetachedActionsByTurn(actions map[string]DetachedActionSnapshot, updatedTurns map[uint64]uint64, turn uint64) map[string]DetachedActionSnapshot {
+	if len(actions) == 0 || len(updatedTurns) == 0 || turn == 0 {
+		return nil
+	}
+	filtered := make(map[string]DetachedActionSnapshot)
+	for key, snap := range actions {
+		if snap.ActionID == 0 || updatedTurns[snap.ActionID] != turn {
+			continue
+		}
+		filtered[key] = snap
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return filtered
+}
+
+func filterActionLogsByTurn(items []string, updatedTurns map[uint64]uint64, turn uint64, excludedActionIDs map[uint64]struct{}) []string {
+	if len(items) == 0 || len(updatedTurns) == 0 || turn == 0 {
+		return nil
+	}
+	filtered := make([]string, 0, len(items))
+	for _, item := range items {
+		_, actionID, _, ok := llmreply.ParseActionLog(item)
+		if !ok || updatedTurns[actionID] != turn {
+			continue
+		}
+		if _, excluded := excludedActionIDs[actionID]; excluded {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+func detachedActionIDSet(actions map[string]DetachedActionSnapshot) map[uint64]struct{} {
+	if len(actions) == 0 {
+		return nil
+	}
+	ids := make(map[uint64]struct{}, len(actions))
+	for _, snap := range actions {
+		if snap.ActionID != 0 {
+			ids[snap.ActionID] = struct{}{}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
 }
 
 func filterNonEmpty(items []string) []string {

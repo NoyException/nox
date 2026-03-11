@@ -38,14 +38,14 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		prompt := agent.BuildDeveloperContextPrompt(rt.Overview(), parentID, agent.LocalContext{})
+		prompt := agent.BuildDeveloperCurrentStatePrompt(rt.Overview(), parentID, agent.LocalContext{})
 		if strings.Contains(prompt, "task 2: state=`request_decision`; summary=child") {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	prompt := agent.BuildDeveloperContextPrompt(rt.Overview(), parentID, agent.LocalContext{})
+	prompt := agent.BuildDeveloperCurrentStatePrompt(rt.Overview(), parentID, agent.LocalContext{})
 	t.Fatalf("prompt should render child status from overview, got:\n%s", prompt)
 }
 

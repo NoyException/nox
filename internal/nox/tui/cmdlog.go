@@ -70,6 +70,7 @@ func ParseLogLevel(s string) (LogLevel, error) {
 type CmdLogEntry struct {
 	TS   time.Time
 	Kind CmdLogKind
+	Key  string
 	// Level is used primarily for CmdLogRuntime. For other kinds it can stay 0.
 	Level LogLevel
 	Tid   task.TaskID // 0 means not task-bound
@@ -95,6 +96,14 @@ func NewCmdLog(max int) *CmdLog {
 func (l *CmdLog) Append(e CmdLogEntry) {
 	if e.TS.IsZero() {
 		e.TS = time.Now()
+	}
+	if key := strings.TrimSpace(e.Key); key != "" {
+		for i := range l.buf {
+			if strings.TrimSpace(l.buf[i].Key) == key {
+				l.buf[i] = e
+				return
+			}
+		}
 	}
 	l.buf = appendRing(l.buf, e, l.max)
 }

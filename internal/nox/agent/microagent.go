@@ -37,7 +37,8 @@ type LLMMessage struct {
 }
 
 type LLMRequest struct {
-	Messages []LLMMessage
+	RequestID string
+	Messages  []LLMMessage
 }
 
 type LLMRequester interface {
@@ -83,10 +84,14 @@ type Agent struct {
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
-	lastLLMRequestUnix   int64
-	lastPublishedStatus  llmreply.Status
-	lastPublishedBlocked bool
-	hasPublishedStatus   bool
+	lastLLMRequestUnix    int64
+	activeLLMRequestID    string
+	nextLLMRequestSeq     uint64
+	lastSettledRequestID  string
+	lastSettledRequestSeq uint64
+	lastPublishedStatus   llmreply.Status
+	lastPublishedBlocked  bool
+	hasPublishedStatus    bool
 
 	// Local-only state.
 	local LocalContext
@@ -199,12 +204,13 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	a.refreshDetachedActionSnapshots(ctx)
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
-	history := BuildConversationHistoryMessages(a.local.ReasoningMem.Entries)
+	history := BuildConversationHistoryMessages(a.overview(), a.taskID, a.local)
+	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
 	devReply := BuildDeveloperReplyPrompt(a.actionSet)
 	a.local.LLMParseErrors = nil
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]LLMMessage, 0, 3+len(history))
+	msgs := make([]LLMMessage, 0, 4+len(history))
 	if strings.TrimSpace(sys) != "" {
 		msgs = append(msgs, LLMMessage{Role: "system", Content: sys})
 	}
@@ -212,10 +218,38 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: devContext})
 	}
 	msgs = append(msgs, history...)
+	if strings.TrimSpace(currentState) != "" {
+		msgs = append(msgs, LLMMessage{Role: "developer", Content: currentState})
+	}
 	if strings.TrimSpace(devReply) != "" {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: devReply})
 	}
 	return LLMRequest{Messages: msgs}
+}
+
+func (a *Agent) nextLLMRequestID() string {
+	a.nextLLMRequestSeq++
+	return fmt.Sprintf("agent:%d:task:%d:req:%d", a.id, a.taskID, a.nextLLMRequestSeq)
+}
+
+func (a *Agent) reasoningTurnForIncomingUserSay() uint64 {
+	turn := a.local.CurrentTurn + 1
+	if a.llmInFlight || strings.TrimSpace(a.activeLLMRequestID) != "" {
+		return turn + 1
+	}
+	return turn
+}
+
+func parseAgentLLMRequestSeq(requestID string) (uint64, bool) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return 0, false
+	}
+	var aid, tid, seq uint64
+	if _, err := fmt.Sscanf(requestID, "agent:%d:task:%d:req:%d", &aid, &tid, &seq); err != nil || seq == 0 {
+		return 0, false
+	}
+	return seq, true
 }
 
 func (a *Agent) refreshDetachedActionSnapshots(ctx context.Context) {
@@ -310,7 +344,6 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	out.ActionErrors = append([]string(nil), in.ActionErrors...)
 	out.PreviousTurnActionIDs = append([]uint64(nil), in.PreviousTurnActionIDs...)
 	out.ActionUpdatedTurns = cloneUint64Map(in.ActionUpdatedTurns)
-	out.WorkingMemory = in.WorkingMemory
 	if len(in.ReasoningMem.Entries) > 0 {
 		out.ReasoningMem.Entries = make([]llmreply.ReasoningMemEntry, len(in.ReasoningMem.Entries))
 		copy(out.ReasoningMem.Entries, in.ReasoningMem.Entries)
@@ -673,7 +706,10 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				setLLMInFlight(false)
 				continue
 			}
-			_ = a.llmRequester.RequestLLM(ctx, a.id, a.taskID, a.buildLLMRequest(ctx))
+			req := a.buildLLMRequest(ctx)
+			req.RequestID = a.nextLLMRequestID()
+			a.activeLLMRequestID = req.RequestID
+			_ = a.llmRequester.RequestLLM(ctx, a.id, a.taskID, req)
 			continue
 
 		case e := <-a.mb:
@@ -691,7 +727,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					msg := strings.TrimSpace(p.Message)
 					if msg != "" {
-						a.local.ReasoningMem.AppendUserSay(msg, time.Now().UnixMilli())
+						a.local.ReasoningMem.AppendUserSay(msg, time.Now().UnixMilli(), a.reasoningTurnForIncomingUserSay())
 					}
 					if a.statusBlocked {
 						a.local.SelfStatus.State = llmreply.StateWorking
@@ -785,15 +821,36 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					zap.L().Error("Failed to parse LLMResultReady payload", zap.Error(err), zap.ByteString("payload", e.Payload))
 					continue
 				}
+				requestID := strings.TrimSpace(p.RequestID)
+				if requestID != "" {
+					if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
+						continue
+					}
+					if strings.TrimSpace(a.activeLLMRequestID) == "" {
+						if requestID == strings.TrimSpace(a.lastSettledRequestID) {
+							continue
+						}
+						if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
+							continue
+						}
+					}
+				}
 				setLLMInFlight(false)
+				if requestID != "" {
+					a.lastSettledRequestID = requestID
+					if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+						a.lastSettledRequestSeq = seq
+					}
+					if requestID == strings.TrimSpace(a.activeLLMRequestID) {
+						a.activeLLMRequestID = ""
+					}
+				}
 				a.local.CurrentTurn++
 				a.local.PreviousTurnActionIDs = nil
+				acceptedReply, _ := llmreply.SplitFirstEnvelopeAndTail(p.Text)
 				reply := llmreply.ParseLLMReply(p.Text)
-				if reply.WorkingMemorySet {
-					a.local.WorkingMemory = reply.WorkingMemory
-				}
 				a.local.SelfStatus = reply.Status
-				a.local.ReasoningMem.AppendLLMReply(reply, a.lastLLMRequestUnix)
+				a.local.ReasoningMem.AppendLLMReply(reply, acceptedReply, a.lastLLMRequestUnix, a.local.CurrentTurn)
 				scheduleWake(reply.NextWake)
 				if len(reply.CloseIDs) > 0 {
 					removable := make(map[string]struct{}, len(reply.CloseIDs))
@@ -828,7 +885,30 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeLLMFailed:
 				var p event.LLMFailedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					requestID := strings.TrimSpace(p.RequestID)
+					if requestID != "" {
+						if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
+							continue
+						}
+						if strings.TrimSpace(a.activeLLMRequestID) == "" {
+							if requestID == strings.TrimSpace(a.lastSettledRequestID) {
+								continue
+							}
+							if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
+								continue
+							}
+						}
+					}
 					setLLMInFlight(false)
+					if requestID != "" {
+						a.lastSettledRequestID = requestID
+						if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+							a.lastSettledRequestSeq = seq
+						}
+						if requestID == strings.TrimSpace(a.activeLLMRequestID) {
+							a.activeLLMRequestID = ""
+						}
+					}
 					reason := strings.TrimSpace(p.Reason)
 					if reason == "" {
 						reason = "LLM request failed; waiting for SAY to resume"

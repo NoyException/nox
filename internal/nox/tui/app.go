@@ -215,7 +215,11 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		// When the input field is focused, Ctrl+C clears the current input
 		// instead of propagating to the default application interrupt path.
 		if ev.Key() == tcell.KeyCtrlC && a.ui.GetFocus() == a.input {
-			a.input.SetText("")
+			if a.input.GetText() != "" {
+				a.input.SetText("")
+			} else {
+				a.ui.Stop()
+			}
 			return nil
 		}
 

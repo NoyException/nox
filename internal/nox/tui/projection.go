@@ -428,11 +428,12 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		return []CmdLogEntry{{
 			TS:     evt.TS,
 			Kind:   CmdLogLLM,
+			Key:    "llm:" + call.RequestID,
 			Tid:    call.TaskID,
 			Text:   text,
 			Detail: formatLLMCallMeta(call),
 			Prompt: formatLLMPrompt(call.Messages),
-			Reply:  call.ResponseText,
+			Reply:  formatLLMReplyForDisplay(call.ResponseText),
 		}}
 	case event.TypeLLMFailed:
 		var pld event.LLMFailedPayload
@@ -897,6 +898,22 @@ func firstNonEmptyLine(text string) string {
 		}
 	}
 	return ""
+}
+
+func formatLLMReplyForDisplay(text string) string {
+	accepted, tail := llmreply.SplitFirstEnvelopeAndTail(text)
+	accepted = strings.TrimSpace(accepted)
+	tail = strings.TrimSpace(tail)
+	switch {
+	case accepted == "" && tail == "":
+		return ""
+	case tail == "":
+		return accepted
+	case accepted == "":
+		return "[red]Ignored tail (not parsed, not executed, not stored in LocalContext):[-]\n" + tail
+	default:
+		return accepted + "\n\n[red]Ignored tail (not parsed, not executed, not stored in LocalContext):[-]\n[red]" + tail + "[-]"
+	}
 }
 
 func appendRing[T any](buf []T, v T, max int) []T {

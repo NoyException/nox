@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,5 +87,64 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 		}
 	case <-time.After(750 * time.Millisecond):
 		t.Fatalf("timed out waiting for llm request")
+	}
+}
+
+func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	requester := newRecordingLLMRequester(2)
+	a := NewAgentWithTools(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(_ action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	var first llmRequestCall
+	select {
+	case first = <-requester.ch:
+	case <-time.After(750 * time.Millisecond):
+		t.Fatalf("timed out waiting for first llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "follow-up after in-flight request"})}
+	time.Sleep(100 * time.Millisecond)
+	if len(requester.Calls()) != 1 {
+		t.Fatalf("follow-up say during in-flight should not issue a second llm request yet, got %d calls", len(requester.Calls()))
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: first.req.RequestID,
+		Text:      "<working_memory>\ncontinue from the previous start message.\n</working_memory>\n<status>\nstate: idle\nsummary: processed first request\nspeech: first request handled\n</status>\n<next_wake>0</next_wake>\n<close>none</close>\n",
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(a.local.ReasoningMem.Entries) >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(a.local.ReasoningMem.Entries) < 3 {
+		t.Fatalf("expected stored reasoning history after first reply, got %#v", a.local.ReasoningMem.Entries)
+	}
+	req := a.buildLLMRequest(context.Background())
+
+	assistantIdx := -1
+	userIdx := -1
+	for i, msg := range req.Messages {
+		if msg.Role == "assistant" && strings.Contains(msg.Content, "first request handled") {
+			assistantIdx = i
+		}
+		if msg.Role == "user" && msg.Content == "follow-up after in-flight request" {
+			userIdx = i
+		}
+	}
+	if assistantIdx == -1 || userIdx == -1 {
+		t.Fatalf("expected next request to contain previous assistant reply and follow-up user say, got %#v", req.Messages)
+	}
+	if assistantIdx >= userIdx {
+		t.Fatalf("expected in-flight user say to appear after previous assistant reply, got assistantIdx=%d userIdx=%d messages=%#v", assistantIdx, userIdx, req.Messages)
 	}
 }

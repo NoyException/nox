@@ -20,7 +20,6 @@ type LocalContext struct {
 	PreviousTurnActionIDs []uint64                          `json:"previous_turn_action_ids,omitempty"`
 	CurrentTurn           uint64                            `json:"current_turn,omitempty"`
 	ActionUpdatedTurns    map[uint64]uint64                 `json:"action_updated_turns,omitempty"`
-	WorkingMemory         string                            `json:"working_memory,omitempty"`
 	ReasoningMem          llmreply.ReasoningMem             `json:"reasoning_mem,omitempty"`
 	SelfStatus            llmreply.Status                   `json:"self_status,omitempty"`
 

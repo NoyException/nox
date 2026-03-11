@@ -85,9 +85,9 @@ func TestReasoningMem_SkipsEmptyWorkingReasoning(t *testing.T) {
 			Summary: "still executing the previous plan",
 			Speech:  "",
 		},
-	}, 1710000000)
-	if len(mem.Entries) != 0 {
-		t.Fatalf("entries=%#v, want empty", mem.Entries)
+	}, "<working_memory>\nkeep plan\n</working_memory>\n<status>\nstate: working\nsummary: still executing the previous plan\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>", 1710000000, 1)
+	if len(mem.Entries) != 1 {
+		t.Fatalf("entries=%#v, want one preserved assistant reply", mem.Entries)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
 			Summary: "mock response",
 		},
 		ParseErrors: []string{"status: some parse error"},
-	}, 1710000001)
+	}, "<working_memory>\nbad\n</working_memory>", 1710000001, 1)
 	if len(mem.Entries) != 0 {
 		t.Fatalf("entries=%#v, want empty", mem.Entries)
 	}
@@ -112,7 +112,7 @@ func TestReasoningMem_SkipsRepliesWithOmittedReasoning(t *testing.T) {
 			State:   llmreply.StateIdle,
 			Summary: "waiting for input",
 		},
-	}, 1710000002)
+	}, "", 1710000002, 1)
 	if len(mem.Entries) != 0 {
 		t.Fatalf("entries=%#v, want empty", mem.Entries)
 	}

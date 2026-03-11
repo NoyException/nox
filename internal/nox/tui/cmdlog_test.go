@@ -26,6 +26,21 @@ func TestCmdLog_RingBuffer(t *testing.T) {
 	}
 }
 
+func TestCmdLog_Append_UpsertsByKey(t *testing.T) {
+	l := NewCmdLog(3)
+	l.Append(CmdLogEntry{TS: time.Unix(1, 0), Kind: CmdLogLLM, Key: "llm:r1", Text: "first"})
+	l.Append(CmdLogEntry{TS: time.Unix(2, 0), Kind: CmdLogHint, Text: "keep"})
+	l.Append(CmdLogEntry{TS: time.Unix(3, 0), Kind: CmdLogLLM, Key: "llm:r1", Text: "second"})
+
+	snap := l.Snapshot()
+	if got, want := len(snap), 2; got != want {
+		t.Fatalf("len=%d want=%d snapshot=%#v", got, want, snap)
+	}
+	if snap[0].Text != "second" || snap[1].Text != "keep" {
+		t.Fatalf("unexpected snapshot: %#v", snap)
+	}
+}
+
 func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(3)
@@ -65,6 +80,9 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	if entries[0].Kind != CmdLogLLM {
 		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogLLM)
 	}
+	if entries[0].Key != "llm:r1" {
+		t.Fatalf("key=%q", entries[0].Key)
+	}
 	if entries[0].Text != "tokens=42" {
 		t.Fatalf("text=%q", entries[0].Text)
 	}
@@ -73,6 +91,120 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	}
 	if !strings.Contains(entries[0].Prompt, "[system]") || !strings.Contains(entries[0].Reply, "hello world") {
 		t.Fatalf("prompt/reply not populated: %#v", entries[0])
+	}
+}
+
+func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(3)
+	reqEvt := event.Event{
+		TS:     time.Unix(9, 0),
+		Type:   event.TypeLLMRequested,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
+			RequestID: "r2",
+			Provider:  "mock",
+			Model:     "m",
+			Messages: []json.RawMessage{
+				json.RawMessage(`{"role":"user","content":"hello"}`),
+			},
+		}),
+	}
+	proj.Apply(reqEvt)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeLLMResponded,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID: "r2",
+			Provider:  "mock",
+			Model:     "m",
+			Text: "" +
+				"<working_memory>\nfirst\n</working_memory>\n" +
+				"<status>\nstate: working\nsummary: ok\n</status>\n" +
+				"<next_wake>1s</next_wake>\n<close>none</close>\n" +
+				"```task\nmethod: patch\ntask_id: 1\nnote: first\n```\n" +
+				"<working_memory>\nsecond\n</working_memory>\n" +
+				"<status>\nstate: working\nsummary: bad\n</status>\n" +
+				"<next_wake>1s</next_wake>\n<close>none</close>\n",
+		}),
+	}
+	proj.Apply(evt)
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if !strings.Contains(entries[0].Reply, "note: first") {
+		t.Fatalf("reply=%q", entries[0].Reply)
+	}
+	if !strings.Contains(entries[0].Reply, "[red]Ignored tail") || !strings.Contains(entries[0].Reply, "summary: bad") {
+		t.Fatalf("reply=%q", entries[0].Reply)
+	}
+}
+
+func TestCmdLog_LLMRespondedSameRequestID_ReplacesExistingEntry(t *testing.T) {
+	proj := NewProjection(10, 10)
+	log := NewCmdLog(10)
+	tid := uint64(3)
+	reqEvt := event.Event{
+		TS:     time.Unix(9, 0),
+		Type:   event.TypeLLMRequested,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
+			RequestID: "r1",
+			Provider:  "mock",
+			Model:     "m",
+			Messages: []json.RawMessage{
+				json.RawMessage(`{"role":"user","content":"hello"}`),
+			},
+		}),
+	}
+	proj.Apply(reqEvt)
+
+	evt1 := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeLLMResponded,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID:   "r1",
+			Provider:    "mock",
+			Model:       "m",
+			Text:        "reply v1",
+			TotalTokens: 10,
+		}),
+	}
+	proj.Apply(evt1)
+	for _, entry := range proj.EventToCmdLogEntries(evt1) {
+		log.Append(entry)
+	}
+
+	evt2 := event.Event{
+		TS:     time.Unix(11, 0),
+		Type:   event.TypeLLMResponded,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID:   "r1",
+			Provider:    "mock",
+			Model:       "m",
+			Text:        "reply v2",
+			TotalTokens: 11,
+		}),
+	}
+	proj.Apply(evt2)
+	for _, entry := range proj.EventToCmdLogEntries(evt2) {
+		log.Append(entry)
+	}
+
+	snap := log.Snapshot()
+	if got, want := len(snap), 1; got != want {
+		t.Fatalf("len=%d want=%d snapshot=%#v", got, want, snap)
+	}
+	if snap[0].Key != "llm:r1" {
+		t.Fatalf("key=%q", snap[0].Key)
+	}
+	if !strings.Contains(snap[0].Reply, "reply v2") || strings.Contains(snap[0].Reply, "reply v1") {
+		t.Fatalf("reply=%q", snap[0].Reply)
 	}
 }
 

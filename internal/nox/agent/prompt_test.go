@@ -18,10 +18,9 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 
 	lc := LocalContext{
 		SelfStatus:            llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
-		WorkingMemory:         "remember the completed filesystem check and continue from the last planned validation step.",
 		PreviousTurnActionIDs: []uint64{1},
 		CurrentTurn:           2,
-		ActionUpdatedTurns:    map[uint64]uint64{1: 2},
+		ActionUpdatedTurns:    map[uint64]uint64{1: 2, 2: 2},
 		DetachedActions: map[string]DetachedActionSnapshot{
 			"file:go.mod": {
 				ActionID:  1,
@@ -33,18 +32,27 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 				Display:   "path: go.mod\ncontent:\n```\n1|module github.com/nox\n```",
 			},
 		},
-		ActionResults: []string{"A1: filesystem.list . -> 3 entries: cmd/, go.mod, internal/"},
+		ActionResults: []string{"A2: say delivered to task 3"},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{
 				{
-					Kind:     llmreply.ReasoningMemEntryKindUser,
+					Kind:     llmreply.ReasoningMemEntryKindAgent,
+					Turn:     1,
 					UnixTime: 1710000000,
-					UserSay:  "please continue",
+					LLMReply: &llmreply.LLMReply{Status: llmreply.Status{Speech: "older reply transcript"}},
 				},
 				{
-					Kind:     llmreply.ReasoningMemEntryKindAgent,
-					UnixTime: 1710000001,
-					LLMReply: &llmreply.LLMReply{Status: llmreply.Status{Speech: "I will inspect the current state first."}},
+					Kind:           llmreply.ReasoningMemEntryKindAgent,
+					Turn:           2,
+					UnixTime:       1710000001,
+					AssistantReply: "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\nstate: working\nsummary: inspect current state first\nspeech: I will inspect the current state first.\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```filesystem\nmethod: read_range\npath: go.mod\nstart_line: 1\nline_count: 20\n```",
+					LLMReply:       &llmreply.LLMReply{Status: llmreply.Status{Speech: "I will inspect the current state first."}},
+				},
+				{
+					Kind:     llmreply.ReasoningMemEntryKindUser,
+					Turn:     3,
+					UnixTime: 1710000002,
+					UserSay:  "please continue",
 				},
 			},
 		},
@@ -66,8 +74,8 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	}
 
 	req := a.buildLLMRequest(t.Context())
-	if len(req.Messages) != 5 {
-		t.Fatalf("expected 5 messages, got %d: %#v", len(req.Messages), req.Messages)
+	if len(req.Messages) != 8 {
+		t.Fatalf("expected 8 messages, got %d: %#v", len(req.Messages), req.Messages)
 	}
 	if req.Messages[0].Role != "system" {
 		t.Fatalf("message 0 role=%q", req.Messages[0].Role)
@@ -75,32 +83,62 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[0].Content, "Environment:") || strings.Contains(req.Messages[0].Content, "## Task Tree") {
 		t.Fatalf("system prompt should only contain identity and environment, got:\n%s", req.Messages[0].Content)
 	}
+	if strings.Contains(req.Messages[0].Content, "Prompt structure policy") {
+		t.Fatalf("system prompt should not narrate prompt layout, got:\n%s", req.Messages[0].Content)
+	}
 	if req.Messages[1].Role != "developer" {
 		t.Fatalf("message 1 role=%q", req.Messages[1].Role)
 	}
-	if !strings.Contains(req.Messages[1].Content, "## Task Tree") || !strings.Contains(req.Messages[1].Content, "## Local Context") {
-		t.Fatalf("first developer message should contain task tree and local context, got:\n%s", req.Messages[1].Content)
+	if !strings.Contains(req.Messages[1].Content, "## Task Tree") || strings.Contains(req.Messages[1].Content, "## Local Context") {
+		t.Fatalf("first developer message should contain only stable task context, got:\n%s", req.Messages[1].Content)
 	}
 	if strings.Contains(req.Messages[1].Content, "### Dialogue History") || strings.Contains(req.Messages[1].Content, "## Available Actions") || strings.Contains(req.Messages[1].Content, "## Return Format") {
 		t.Fatalf("first developer message should exclude history and reply instructions, got:\n%s", req.Messages[1].Content)
 	}
-	if req.Messages[2].Role != "user" || req.Messages[2].Content != "please continue" {
+	if req.Messages[2].Role != "developer" || req.Messages[2].Content != "Assistant transcript: older reply transcript" {
 		t.Fatalf("message 2=%#v", req.Messages[2])
 	}
-	if req.Messages[3].Role != "assistant" || req.Messages[3].Content != "I will inspect the current state first." {
+	if req.Messages[3].Role != "assistant" || !strings.Contains(req.Messages[3].Content, "<working_memory>") || !strings.Contains(req.Messages[3].Content, "I will inspect the current state first.") {
 		t.Fatalf("message 3=%#v", req.Messages[3])
 	}
-	if req.Messages[4].Role != "developer" {
-		t.Fatalf("message 4 role=%q", req.Messages[4].Role)
+	if req.Messages[4].Role != "developer" || !strings.Contains(req.Messages[4].Content, "### Detached Action Calls") || !strings.Contains(req.Messages[4].Content, "A1 [just updated]") {
+		t.Fatalf("message 4=%#v", req.Messages[4])
 	}
-	if !strings.Contains(req.Messages[4].Content, "## Available Actions") || !strings.Contains(req.Messages[4].Content, "## Return Format") {
-		t.Fatalf("final developer message should contain actions and reply format, got:\n%s", req.Messages[4].Content)
+	if strings.Contains(req.Messages[4].Content, "## Action Updates") {
+		t.Fatalf("history should not include an Action Updates wrapper, got:\n%s", req.Messages[4].Content)
 	}
-	if strings.Index(req.Messages[4].Content, "## Available Actions") > strings.Index(req.Messages[4].Content, "## Return Format") {
-		t.Fatalf("available actions should appear before return format, got:\n%s", req.Messages[4].Content)
+	if strings.Contains(req.Messages[4].Content, "1|module github.com/nox") {
+		t.Fatalf("history detached action updates should not include full display, got:\n%s", req.Messages[4].Content)
 	}
-	if !strings.Contains(req.Messages[4].Content, "```filesystem") || !strings.Contains(req.Messages[4].Content, "```apply_patch") || !strings.Contains(req.Messages[4].Content, "```task") {
-		t.Fatalf("final developer message should contain action examples, got:\n%s", req.Messages[4].Content)
+	if !strings.Contains(req.Messages[4].Content, "filesystem.read_range \"go.mod\" lines 1-2") || !strings.Contains(req.Messages[4].Content, "### Instant Action Results") || !strings.Contains(req.Messages[4].Content, "A2 [just updated]: say delivered to task 3") {
+		t.Fatalf("history should use detached-call and instant-result semantics, got:\n%s", req.Messages[4].Content)
+	}
+	if req.Messages[5].Role != "user" || req.Messages[5].Content != "please continue" {
+		t.Fatalf("message 5=%#v", req.Messages[5])
+	}
+	if req.Messages[6].Role != "developer" || !strings.Contains(req.Messages[6].Content, "## Current Active State") {
+		t.Fatalf("message 6=%#v", req.Messages[6])
+	}
+	if strings.Contains(req.Messages[6].Content, "### Current Agent Status") {
+		t.Fatalf("current active state should not repeat agent status, got:\n%s", req.Messages[6].Content)
+	}
+	if strings.Contains(req.Messages[6].Content, "### Current Action Results") || strings.Contains(req.Messages[6].Content, "### Current Action Errors") {
+		t.Fatalf("current active state should not repeat instant action logs, got:\n%s", req.Messages[6].Content)
+	}
+	if !strings.Contains(req.Messages[6].Content, "### Current Detached Actions") || !strings.Contains(req.Messages[6].Content, "A1: filesystem; status=`completed`") || !strings.Contains(req.Messages[6].Content, "1|module github.com/nox") {
+		t.Fatalf("current active state should include compact detached header plus display, got:\n%s", req.Messages[6].Content)
+	}
+	if req.Messages[7].Role != "developer" {
+		t.Fatalf("message 7 role=%q", req.Messages[7].Role)
+	}
+	if !strings.Contains(req.Messages[7].Content, "## Available Actions") || !strings.Contains(req.Messages[7].Content, "## Return Format") {
+		t.Fatalf("final developer message should contain actions and reply format, got:\n%s", req.Messages[7].Content)
+	}
+	if strings.Index(req.Messages[7].Content, "## Available Actions") > strings.Index(req.Messages[7].Content, "## Return Format") {
+		t.Fatalf("available actions should appear before return format, got:\n%s", req.Messages[7].Content)
+	}
+	if !strings.Contains(req.Messages[7].Content, "```filesystem") || !strings.Contains(req.Messages[7].Content, "```apply_patch") || !strings.Contains(req.Messages[7].Content, "```task") {
+		t.Fatalf("final developer message should contain action examples, got:\n%s", req.Messages[7].Content)
 	}
 }
 
@@ -137,7 +175,6 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 9, Status: task.StatusPending, Summary: "running child", Parent: ptrTaskID(1)})
 	lc := LocalContext{
 		SelfStatus:            llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
-		WorkingMemory:         "keep the old good lines, inspect fresh output, then continue from the next planned step.",
 		PreviousTurnActionIDs: []uint64{1},
 		CurrentTurn:           3,
 		ActionUpdatedTurns:    map[uint64]uint64{1: 3, 7: 1},
@@ -153,11 +190,19 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		ActionResults: []string{"A1: result line"},
 		ActionErrors:  []string{"A7: apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nDetails:\nfoo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new\n\nHow to fix:\n- Read the target file again before writing a new patch."},
 		ReasoningMem: llmreply.ReasoningMem{
-			Entries: []llmreply.ReasoningMemEntry{{
-				Kind:     llmreply.ReasoningMemEntryKindAgent,
-				UnixTime: 1710000001,
-				LLMReply: &llmreply.LLMReply{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "queued", Speech: "waiting for parent reply"}},
-			}},
+			Entries: []llmreply.ReasoningMemEntry{
+				{
+					Kind:     llmreply.ReasoningMemEntryKindAgent,
+					UnixTime: 1710000001,
+					LLMReply: &llmreply.LLMReply{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "queued", Speech: "older reply transcript"}},
+				},
+				{
+					Kind:           llmreply.ReasoningMemEntryKindAgent,
+					UnixTime:       1710000002,
+					AssistantReply: "<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\nstate: idle\nsummary: queued\nspeech: waiting for parent reply\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>",
+					LLMReply:       &llmreply.LLMReply{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "queued", Speech: "waiting for parent reply"}},
+				},
+			},
 		},
 		LLMParseErrors: []string{"bad format"},
 	}
@@ -185,9 +230,6 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"  Details:",
 		"  foo.txt: failed to locate hunk 1",
 		"  How to fix:",
-		"### Previous Turn Working Memory",
-		"that is what you should do in this turn",
-		"keep the old good lines, inspect fresh output",
 		"### Parse Errors of Your Last Output",
 	}
 	for _, w := range want {
@@ -200,6 +242,9 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	}
 	if strings.Contains(rendered, "Dialogue History") {
 		t.Fatalf("rendered LocalContext should not include dialogue history, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "### Previous Turn Working Memory") {
+		t.Fatalf("rendered LocalContext should not include working memory, got:\n%s", rendered)
 	}
 }
 

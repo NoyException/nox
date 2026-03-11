@@ -1348,18 +1348,26 @@ func summarizeFilesystemList(path string, entries []string) string {
 }
 
 func summarizeFilesystemReadRange(path string, lines []map[string]any, truncated bool, requestedStart, requestedCount, actualEnd int) string {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("filesystem.read_range %s", strings.TrimSpace(path)))
-	requestedEnd := requestedStart + requestedCount - 1
+	actualStart := requestedStart
+	actualRangeEnd := actualEnd
+	if len(lines) > 0 {
+		if lineNo, _ := numberToInt(lines[0]["line"]); lineNo > 0 {
+			actualStart = lineNo
+		}
+		if lineNo, _ := numberToInt(lines[len(lines)-1]["line"]); lineNo > 0 {
+			actualRangeEnd = lineNo
+		}
+	}
+	if actualRangeEnd < actualStart {
+		actualRangeEnd = actualStart
+	}
+
+	summary := fmt.Sprintf("filesystem.read_range %s lines %d-%d", strings.TrimSpace(path), actualStart, actualRangeEnd)
 	if truncated {
-		b.WriteString(fmt.Sprintf("\n[truncated] requested lines %d-%d exceeded %d lines; returned %d-%d", requestedStart, requestedEnd, filesystemReadRangeMaxLines, requestedStart, actualEnd))
+		requestedEnd := requestedStart + requestedCount - 1
+		summary += fmt.Sprintf(" (truncated from requested %d-%d)", requestedStart, requestedEnd)
 	}
-	for _, line := range lines {
-		lineNo, _ := numberToInt(line["line"])
-		text, _ := line["text"].(string)
-		b.WriteString(fmt.Sprintf("\n%d|%s", lineNo, text))
-	}
-	return b.String()
+	return summary
 }
 
 func filesystemLineHash(text string) string {

@@ -50,7 +50,10 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 
 	prov := r.llmDefaultProv
 	model := r.llmDefaultModel
-	requestID := fmt.Sprintf("%d:%d:%d", tid, aid, time.Now().UnixNano())
+	requestID := strings.TrimSpace(req.RequestID)
+	if requestID == "" {
+		requestID = fmt.Sprintf("%d:%d:%d", tid, aid, time.Now().UnixNano())
+	}
 
 	// Convert to audit-friendly raws.
 	msgRaws = make([]json.RawMessage, 0, len(msgs))

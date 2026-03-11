@@ -10,10 +10,12 @@ const (
 )
 
 type ReasoningMemEntry struct {
-	Kind     ReasoningMemEntryKind `json:"kind"`
-	UnixTime int64                 `json:"unix_time"`
-	UserSay  string                `json:"user_say,omitempty"`
-	LLMReply *LLMReply             `json:"llm_reply,omitempty"`
+	Kind           ReasoningMemEntryKind `json:"kind"`
+	Turn           uint64                `json:"turn,omitempty"`
+	UnixTime       int64                 `json:"unix_time"`
+	UserSay        string                `json:"user_say,omitempty"`
+	AssistantReply string                `json:"assistant_reply,omitempty"`
+	LLMReply       *LLMReply             `json:"llm_reply,omitempty"`
 }
 
 type ReasoningMem struct {
@@ -35,27 +37,31 @@ func (m *ReasoningMem) appendEntry(entry ReasoningMemEntry) {
 	}
 }
 
-func (m *ReasoningMem) AppendUserSay(say string, timestamp int64) {
+func (m *ReasoningMem) AppendUserSay(say string, timestamp int64, turn uint64) {
 	m.appendEntry(ReasoningMemEntry{
 		Kind:     ReasoningMemEntryKindUser,
+		Turn:     turn,
 		UnixTime: timestamp,
 		UserSay:  say,
 	})
 }
 
-func (m *ReasoningMem) AppendLLMReply(reply *LLMReply, timestamp int64) {
+func (m *ReasoningMem) AppendLLMReply(reply *LLMReply, acceptedReply string, timestamp int64, turn uint64) {
 	if reply == nil {
 		return
 	}
 	if len(reply.ParseErrors) > 0 {
 		return
 	}
-	if strings.TrimSpace(reply.Status.Speech) == "" {
+	acceptedReply = strings.TrimSpace(acceptedReply)
+	if acceptedReply == "" && strings.TrimSpace(reply.Status.Speech) == "" {
 		return
 	}
 	m.appendEntry(ReasoningMemEntry{
-		Kind:     ReasoningMemEntryKindAgent,
-		UnixTime: timestamp,
-		LLMReply: reply,
+		Kind:           ReasoningMemEntryKindAgent,
+		Turn:           turn,
+		UnixTime:       timestamp,
+		AssistantReply: acceptedReply,
+		LLMReply:       reply,
 	})
 }

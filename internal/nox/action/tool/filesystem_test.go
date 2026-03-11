@@ -132,7 +132,7 @@ func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 	if lineNo, _ := numberToInt(lines[1]["line"]); lineNo != 3 || lines[1]["text"] != "line3" {
 		t.Fatalf("unexpected second line: %#v", lines[1])
 	}
-	wantSummary := "filesystem.read_range sample.txt\n2|line2\n3|line3"
+	wantSummary := "filesystem.read_range sample.txt lines 2-3"
 	if res.Summary != wantSummary {
 		t.Fatalf("summary = %q, want %q", res.Summary, wantSummary)
 	}
@@ -176,14 +176,11 @@ func TestFilesystemReadRangeTruncatesRequestsOver500Lines(t *testing.T) {
 	if gotEnd, _ := numberToInt(res.Output["end_line"]); gotEnd != filesystemReadRangeMaxLines {
 		t.Fatalf("end_line = %v, want %d", res.Output["end_line"], filesystemReadRangeMaxLines)
 	}
-	if !strings.Contains(res.Summary, "[truncated]") {
+	if !strings.Contains(res.Summary, "truncated from requested 1-505") {
 		t.Fatalf("expected truncation notice in summary, got %q", res.Summary)
 	}
-	if !strings.Contains(res.Summary, "\n1|line1") || !strings.Contains(res.Summary, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
-		t.Fatalf("summary missing expected numbered lines: %q", res.Summary)
-	}
-	if strings.Contains(res.Summary, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines+1, filesystemReadRangeMaxLines+1)) {
-		t.Fatalf("summary should not contain truncated-away line: %q", res.Summary)
+	if res.Summary != "filesystem.read_range sample.txt lines 1-500 (truncated from requested 1-505)" {
+		t.Fatalf("unexpected summary: %q", res.Summary)
 	}
 	if got, _ := res.Output["display"].(string); !strings.Contains(got, "method: read_range\npath: sample.txt\ntotal_lines: 505\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
 		t.Fatalf("display should contain path header and numbered content, got %q", got)

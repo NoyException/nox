@@ -35,6 +35,7 @@ type LLMReply struct {
 }
 
 func ParseLLMReply(text string) *LLMReply {
+	text, _ = SplitFirstEnvelopeAndTail(text)
 	var out LLMReply
 	var errs []string
 
@@ -72,12 +73,56 @@ func ParseLLMReply(text string) *LLMReply {
 	}
 	out.Actions = actions
 
-	if status.State == StateWorking && len(actions) == 0 {
+	if status.State == StateWorking && len(out.Actions) == 0 {
 		errs = append(errs, fmt.Sprintf("actions: at least one action is required when status is working"))
 	}
 
 	out.ParseErrors = errs
 	return &out
+}
+
+func SplitFirstEnvelopeAndTail(text string) (accepted string, tail string) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if strings.TrimSpace(text) == "" {
+		return "", ""
+	}
+	closeStartIndex := strings.Index(text, closeStart)
+	closeEndIndex := strings.Index(text, closeEnd)
+	if closeStartIndex < 0 || closeEndIndex < 0 || closeEndIndex < closeStartIndex {
+		return text, ""
+	}
+	closeEndIndex += len(closeEnd)
+	rest := text[closeEndIndex:]
+	tailIndex := findNextEnvelopeStart(rest)
+	if tailIndex < 0 {
+		return text, ""
+	}
+	split := closeEndIndex + tailIndex
+	return strings.TrimSpace(text[:split]), strings.TrimSpace(text[split:])
+}
+
+func findNextEnvelopeStart(text string) int {
+	markers := []string{
+		workingMemoryStart,
+		statusStart,
+		nextWakeStart,
+		closeStart,
+	}
+	best := -1
+	for _, marker := range markers {
+		for _, idx := range []int{strings.Index(text, "\n"+marker), strings.Index(text, marker)} {
+			if idx < 0 {
+				continue
+			}
+			if strings.HasPrefix(text[idx:], "\n") {
+				idx++
+			}
+			if best < 0 || idx < best {
+				best = idx
+			}
+		}
+	}
+	return best
 }
 
 func ExtractWorkingMemory(text string) (workingMemory string, rest string, err error) {

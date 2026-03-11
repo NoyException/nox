@@ -225,26 +225,32 @@ func TestAgent_LLMResultReady_ClosesObsoleteActionLogs(t *testing.T) {
 	t.Fatalf("expected obsolete numbered logs to be pruned; got results=%#v errors=%#v mem=%#v", a.local.ActionResults, a.local.ActionErrors, a.local.ReasoningMem)
 }
 
-func TestAgent_LLMResultReady_StoresWorkingMemory(t *testing.T) {
+func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 	a := NewAgent(1, 1)
-	a.local.WorkingMemory = "old memory"
+	a.lastLLMRequestUnix = 1710000200
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\nstate: idle\nsummary: waiting after storing memory\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n",
+		Text: "<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\nstate: idle\nsummary: waiting after storing memory\nspeech: waiting after the new filesystem result was incorporated\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if strings.Contains(a.local.WorkingMemory, "new filesystem result next turn") {
-			return
+		if len(a.local.ReasoningMem.Entries) == 1 {
+			entry := a.local.ReasoningMem.Entries[0]
+			if entry.UnixTime == 1710000200 &&
+				strings.Contains(entry.AssistantReply, "new filesystem result next turn") &&
+				entry.LLMReply != nil &&
+				strings.Contains(entry.LLMReply.Status.Speech, "new filesystem result was incorporated") {
+				return
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected working memory to be overwritten, got %q", a.local.WorkingMemory)
+	t.Fatalf("expected accepted assistant reply to be stored, got %#v", a.local.ReasoningMem.Entries)
 }
 
 func TestAgent_LLMResultReady_CloseRemovesDetachedSnapshotAndReleasesResources(t *testing.T) {
@@ -315,9 +321,25 @@ func TestAgent_BuildLLMRequest_RefreshesDetachedSnapshotsBeforePrompt(t *testing
 		t.Fatalf("UpdateDetachedAction calls = %d want 1", provider.calls)
 	}
 	if len(req.Messages) < 2 {
-		t.Fatalf("expected system + developer messages, got %#v", req.Messages)
+		t.Fatalf("expected prompt messages, got %#v", req.Messages)
 	}
-	if !strings.Contains(req.Messages[1].Content, "$ echo ready") || !strings.Contains(req.Messages[1].Content, "ready") || strings.Contains(req.Messages[1].Content, "(no output yet)") {
-		t.Fatalf("developer context prompt should include refreshed detached render, got:\n%s", req.Messages[1].Content)
+	found := false
+	for _, msg := range req.Messages {
+		if msg.Role != "developer" {
+			continue
+		}
+		if strings.Contains(msg.Content, "### Current Detached Actions") &&
+			strings.Contains(msg.Content, "A7: terminal; status=`running`") &&
+			strings.Contains(msg.Content, "$ echo ready") &&
+			strings.Contains(msg.Content, "ready") &&
+			!strings.Contains(msg.Content, "(no output yet)") {
+			found = true
+		}
+		if strings.Contains(msg.Content, "### Current Detached Actions") && strings.Contains(msg.Content, "terminal pid=7 last output: ready") {
+			t.Fatalf("current detached actions first line should stay compact, got:\n%s", msg.Content)
+		}
+	}
+	if !found {
+		t.Fatalf("prompt should include refreshed detached render, got %#v", req.Messages)
 	}
 }
