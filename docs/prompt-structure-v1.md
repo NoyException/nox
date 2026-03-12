@@ -57,8 +57,7 @@ Within each turn, message order must be:
 
 1. user messages for that turn, if any
 2. turn transcript
-3. detached action calls for that turn
-4. instant action results or errors for that turn
+3. action events for that turn, ordered by when they happened
 
 ### 3.1 Turn Transcript
 
@@ -73,34 +72,38 @@ For all older assistant turns:
 - use a `developer` message
 - render only compressed transcript
 - keep only `status.speech`
-- do not keep old `<working_memory>`, `<status>`, `<next_wake>`, or `<close>` blocks
+- do not keep old `<working_memory>`, `<status>`, `<next_wake>`, or `<detach>` blocks
 - prefer a compact single-line form such as `Assistant transcript: ...`
 
 This makes the latest reply the only direct format example.
 
-### 3.2 Detached Action Calls
+### 3.2 Action Events
 
-Immediately after each turn transcript, render detached action calls for that same turn.
+Immediately after each turn transcript, render action events for that same turn.
 
-This keeps detached-action facts attached to the turn that produced them, instead of leaving them inside one large current-state dump.
+This keeps tool/runtime facts attached to the turn that produced them, instead of leaving them inside one large current-state dump.
 
-For detached actions, the history block should record only the turn-local call/update event, not the full current render.
+Action events are mixed together in one time-ordered list. Do not split them into subsection titles such as `Tracked Action Calls`, `Instant Action Results`, or `Instant Action Errors`.
 
-That means:
+Each event line must explicitly identify its kind:
 
-- show that the detached action was started, refreshed, or otherwise updated in that turn
-- keep only a short summary; if the tool summary is multi-line, keep only its first line
-- do not include the full detached display/output block here
+- unfinished snapshot
+- completed result
+- error
 
-History answers: what happened in that turn?
+For snapshots:
 
-### 3.3 Instant Action Results And Errors
+- do not store them as normal history entries
+- render them only from the current running snapshot set when assembling the current-state block
+- they represent still-in-progress work only
 
-After detached action calls, render instant action results and errors for that same turn.
+For results and errors:
 
-This section should only contain instant action results or errors.
+- they are ordered by when that result or error arrived
+- they should use the same display style as snapshots when display text exists
+- completed terminal output should remain visible as a rendered block; do not collapse it into summary-only form
 
-Do not wrap detached action calls, instant action results, and instant action errors inside an extra parent heading such as `Action Updates`. The subsection titles are enough.
+History answers: what happened in that turn, in the order it happened?
 
 ## 4. Developer Current Active State
 
@@ -108,16 +111,16 @@ After all turn history, add one short `developer` message for the authoritative 
 
 Its purpose is not to replay history. Its purpose is to answer: what is still active now?
 
-This block should be short in structure, but it may include full detached display blocks when they are still active now.
+This block should be short in structure, but it may include full action snapshot display blocks when they are still active now.
 
 Recommended contents:
 
 - current focus task id and summary
 - current child status, if relevant
-- current active detached action references
+- current active action snapshots
 - current parse errors from the last output, if any
 
-### 4.1 Current Active Action References
+### 4.1 Current Active Snapshots
 
 Do not render only bare `Action ID`s.
 
@@ -133,7 +136,7 @@ Each current action reference should therefore include at least:
 - kind or short action type
 - current status
 
-For detached actions, render them in two layers:
+For active snapshots, render them in two layers:
 
 1. first line: compact current identity only
 2. following indented block: current display/output
@@ -146,9 +149,13 @@ Recommended first-line format:
 - A18: terminal; status=`running`
 ```
 
-Then, if the detached action is still active and has display text, render the display as an indented block immediately below it.
+Then, if the snapshot has display text, render the display as an indented block immediately below it.
 
 This block answers: what is still active now, and what does it currently show?
+
+Only attached actions should display `A{id}`. If an action event or result is not attached, render it without an action id prefix.
+
+`<detach>` only removes an attached snapshot from this current-state block. It does not delete the corresponding history entry.
 
 This block is the final authoritative state summary. If older turn history conflicts with it, prefer this block.
 
@@ -176,8 +183,8 @@ The new layout fixes this by:
 
 - attaching action facts to the turn that produced them
 - keeping the latest assistant reply as the only raw assistant example
-- moving detached action current renders into the final authoritative current state
-- keeping detached action history entries short and event-oriented
+- moving active snapshot renders into the final authoritative current state
+- keeping history entries event-ordered instead of category-grouped
 
 ## Implementation Notes
 

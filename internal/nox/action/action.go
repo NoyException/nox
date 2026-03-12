@@ -6,7 +6,11 @@ type ActionKind string
 
 type ActionClass string
 
-type ActionLifecycle string
+type ActionExecutionMode string
+
+type ActionVisibility string
+
+type ActionClosePolicy string
 
 const (
 	ClassRuntime ActionClass = "runtime"
@@ -14,8 +18,20 @@ const (
 )
 
 const (
-	LifecycleInstant  ActionLifecycle = "instant"
-	LifecycleDetached ActionLifecycle = "detached"
+	ExecutionInline     ActionExecutionMode = "inline"
+	ExecutionGraceAsync ActionExecutionMode = "grace_async"
+	ExecutionAsync      ActionExecutionMode = "async"
+)
+
+const (
+	VisibilityEphemeral ActionVisibility = "ephemeral"
+	VisibilityAttached  ActionVisibility = "attached"
+)
+
+const (
+	ClosePolicyNotClosable ActionClosePolicy = "not_closable"
+	ClosePolicyManual      ActionClosePolicy = "manual"
+	ClosePolicyAuto        ActionClosePolicy = "auto"
 )
 
 const (
@@ -29,10 +45,35 @@ const (
 )
 
 type Spec struct {
-	Kind        ActionKind      `json:"kind"`
-	Class       ActionClass     `json:"class"`
-	Lifecycle   ActionLifecycle `json:"lifecycle"`
-	Description string          `json:"description,omitempty"`
+	Kind           ActionKind          `json:"kind"`
+	Class          ActionClass         `json:"class"`
+	ExecutionMode  ActionExecutionMode `json:"execution_mode"`
+	ExecutionGrace time.Duration       `json:"execution_grace,omitempty"`
+	Visibility     ActionVisibility    `json:"visibility"`
+	ClosePolicy    ActionClosePolicy   `json:"close_policy"`
+	Description    string              `json:"description,omitempty"`
+}
+
+func (s Spec) UsesTrackedExecution() bool {
+	switch s.ExecutionMode {
+	case ExecutionGraceAsync, ExecutionAsync:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s Spec) IsAttachedInCurrentState() bool {
+	return s.Visibility == VisibilityAttached
+}
+
+func (s Spec) AllowsExplicitClose() bool {
+	switch s.ClosePolicy {
+	case ClosePolicyManual, ClosePolicyAuto:
+		return true
+	default:
+		return false
+	}
 }
 
 type Rendered struct {

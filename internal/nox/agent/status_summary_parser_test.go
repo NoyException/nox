@@ -22,7 +22,7 @@ func TestExtractWorkingMemory(t *testing.T) {
 }
 
 func TestExtractStatus(t *testing.T) {
-	in := "<status>\nstate: idle\nsummary: hello\nspeech: finished current step and waiting for more input\n</status>\n<close>none</close>"
+	in := "<status>\nstate: idle\nsummary: hello\nspeech: finished current step and waiting for more input\n</status>\n<detach>none</detach>"
 	s, rest, err := llmreply.ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
@@ -85,7 +85,7 @@ func TestReasoningMem_SkipsEmptyWorkingReasoning(t *testing.T) {
 			Summary: "still executing the previous plan",
 			Speech:  "",
 		},
-	}, "<working_memory>\nkeep plan\n</working_memory>\n<status>\nstate: working\nsummary: still executing the previous plan\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>", 1710000000, 1)
+	}, "<working_memory>\nkeep plan\n</working_memory>\n<status>\nstate: working\nsummary: still executing the previous plan\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>", 1710000000, 1)
 	if len(mem.Entries) != 1 {
 		t.Fatalf("entries=%#v, want one preserved assistant reply", mem.Entries)
 	}
@@ -123,7 +123,7 @@ func TestParseLLMReply_FinishedWithoutActionsDoesNotReportActionParseError(t *te
 		"<working_memory>\nimplemented the requested change and the next turn can stay idle unless a new request arrives.\n</working_memory>\n" +
 		"<status>\nstate: finished\nsummary: mock response\nspeech: implemented the requested change and verified it.\n</status>\n" +
 		"<next_wake>1s</next_wake>\n" +
-		"<close>none</close>\n")
+		"<detach>none</detach>\n")
 	if !reply.WorkingMemorySet || !strings.Contains(reply.WorkingMemory, "implemented the requested change") {
 		t.Fatalf("working_memory=%q set=%v", reply.WorkingMemory, reply.WorkingMemorySet)
 	}

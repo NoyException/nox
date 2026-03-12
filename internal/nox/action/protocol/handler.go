@@ -63,6 +63,7 @@ type PermissionRequest struct {
 type DetachedActionRecord struct {
 	ActionID  uint64
 	Kind      action.ActionKind
+	Spec      action.Spec
 	TaskID    task.TaskID
 	AgentID   agent.AgentID
 	Name      string
@@ -299,11 +300,16 @@ func (inv Invocation) EmitRequested(ctx context.Context, actionID uint64, name s
 }
 
 func (inv Invocation) EmitStart(ctx context.Context, actionID uint64, name string) {
-	_, _ = inv.Events.Emit(ctx, event.TypeActionStart, "runtime", &inv.TaskID, &inv.AgentID, event.ActionStartPayload{
-		Kind:     string(inv.Action.Kind),
-		ActionID: actionID,
-		Name:     name,
-	})
+	payload := event.ActionStartPayload{
+		Kind:          string(inv.Action.Kind),
+		ActionID:      actionID,
+		Name:          name,
+		ExecutionMode: string(inv.Spec.ExecutionMode),
+		Visibility:    string(inv.Spec.Visibility),
+		ClosePolicy:   string(inv.Spec.ClosePolicy),
+	}
+	_, _ = inv.Events.Emit(ctx, event.TypeActionStart, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(payload)})
 }
 
 func (inv Invocation) EmitProgress(ctx context.Context, actionID uint64, name string, state tool.State, rendered action.Rendered) {
@@ -315,16 +321,20 @@ func (inv Invocation) EmitProgress(ctx context.Context, actionID uint64, name st
 		ActionID: actionID,
 		Name:     name,
 		State:    state,
+		Spec:     inv.Spec,
 	}, rendered)
 	payload := event.ActionProgressPayload{
-		Kind:      string(inv.Action.Kind),
-		ActionID:  actionID,
-		Name:      name,
-		Status:    string(state.Status),
-		Summary:   summary,
-		RenderKey: rendered.RenderKey,
-		Display:   rendered.Display,
-		Output:    rendered.Output,
+		Kind:          string(inv.Action.Kind),
+		ActionID:      actionID,
+		Name:          name,
+		Status:        string(state.Status),
+		Summary:       summary,
+		RenderKey:     rendered.RenderKey,
+		Display:       rendered.Display,
+		Output:        rendered.Output,
+		ExecutionMode: string(inv.Spec.ExecutionMode),
+		Visibility:    string(inv.Spec.Visibility),
+		ClosePolicy:   string(inv.Spec.ClosePolicy),
 	}
 	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
 	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
@@ -332,13 +342,16 @@ func (inv Invocation) EmitProgress(ctx context.Context, actionID uint64, name st
 
 func (inv Invocation) EmitResult(ctx context.Context, actionID uint64, name, summary string, output map[string]any) {
 	evtPayload := event.ActionProgressPayload{
-		Kind:      string(inv.Action.Kind),
-		ActionID:  actionID,
-		Name:      name,
-		Status:    string(tool.StatusCompleted),
-		RenderKey: FormatActionIDKey(actionID),
-		Output:    output,
-		Summary:   summary,
+		Kind:          string(inv.Action.Kind),
+		ActionID:      actionID,
+		Name:          name,
+		Status:        string(tool.StatusCompleted),
+		RenderKey:     FormatActionIDKey(actionID),
+		Output:        output,
+		Summary:       summary,
+		ExecutionMode: string(inv.Spec.ExecutionMode),
+		Visibility:    string(inv.Spec.Visibility),
+		ClosePolicy:   string(inv.Spec.ClosePolicy),
 	}
 	if actionID == 0 {
 		evtPayload.RenderKey = name
@@ -351,13 +364,21 @@ func (inv Invocation) EmitResult(ctx context.Context, actionID uint64, name, sum
 }
 
 func (inv Invocation) EmitFailed(ctx context.Context, actionID uint64, name, reason string) {
+	display := ""
+	if strings.Contains(strings.TrimSpace(reason), "\n") {
+		display = strings.TrimSpace(reason)
+	}
 	payload := event.ActionProgressPayload{
-		Kind:      string(inv.Action.Kind),
-		ActionID:  actionID,
-		Name:      name,
-		Status:    string(tool.StatusErrored),
-		Summary:   reason,
-		RenderKey: FormatActionIDKey(actionID),
+		Kind:          string(inv.Action.Kind),
+		ActionID:      actionID,
+		Name:          name,
+		Status:        string(tool.StatusErrored),
+		Summary:       reason,
+		RenderKey:     FormatActionIDKey(actionID),
+		Display:       display,
+		ExecutionMode: string(inv.Spec.ExecutionMode),
+		Visibility:    string(inv.Spec.Visibility),
+		ClosePolicy:   string(inv.Spec.ClosePolicy),
 	}
 	if payload.RenderKey == "" {
 		payload.RenderKey = name

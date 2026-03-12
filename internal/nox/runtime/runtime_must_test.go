@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/task"
 )
@@ -99,6 +100,85 @@ func TestRuntime_MUST3_DetachedFilesystemAction_IsNonBlocking(t *testing.T) {
 	if elapsed > 200*time.Millisecond {
 		t.Fatalf("expected detached action dispatch to be non-blocking, took %s", elapsed)
 	}
+}
+
+func TestRuntime_TerminalGraceAsync_DelaysFirstProgressUntilGraceExpires(t *testing.T) {
+	ctx := context.Background()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	reg := action.NewRegistry()
+	for _, spec := range action.NewDefaultRegistry().List() {
+		if spec.Kind == action.KindTerminal {
+			spec.ExecutionMode = action.ExecutionGraceAsync
+			spec.ExecutionGrace = 200 * time.Millisecond
+		}
+		reg.MustRegister(spec)
+	}
+	rt.ReplaceActionRegistry(reg)
+
+	tid, err := rt.CreateTask(ctx, "terminal grace", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, aid, tid, action.NewTerminalAction(action.TerminalPayload{
+		TerminalType: "powershell.exe",
+		Content:      "Start-Sleep -Milliseconds 1000",
+	})); err != nil {
+		t.Fatalf("terminal action: %v", err)
+	}
+	if err := rt.ApproveUserTool(ctx, tid, 0, "approved by user"); err != nil {
+		t.Fatalf("ApproveUserTool: %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("decode action_progress: %v", err)
+		}
+		if p.ActionID == 1 {
+			t.Fatalf("unexpected early action_progress before grace expiry: %+v", p)
+		}
+	}
+
+	deadline := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		evts, err = event.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range evts {
+			if e.Type != event.TypeActionProgress {
+				continue
+			}
+			var p event.ActionProgressPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("decode action_progress: %v", err)
+			}
+			if p.ActionID == 1 {
+				return
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("expected action_progress after grace expiry")
 }
 
 func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
@@ -437,22 +517,10 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	for time.Now().Before(deadline) {
 		snap, ok := rt.AgentLocalContextSnapshot(aid)
 		if ok {
-			foundResult := false
-			for _, line := range snap.ActionResults {
-				if strings.Contains(line, "escapes project root") {
-					foundResult = true
-					break
-				}
-			}
-			foundError := false
-			for _, line := range snap.ActionErrors {
-				if strings.Contains(line, "escapes project root") {
-					foundError = true
-					break
-				}
-			}
+			foundResult := runtimeHasActionEventSummary(snap.ActionEvents, agent.ActionEventKindResult, "escapes project root")
+			foundError := runtimeHasActionEventSummary(snap.ActionEvents, agent.ActionEventKindError, "escapes project root")
 			if foundResult {
-				t.Fatalf("expected detached failure payload to stay in ActionErrors, got results=%#v", snap.ActionResults)
+				t.Fatalf("expected detached failure payload to stay in error action events, got events=%#v", snap.ActionEvents)
 			}
 			if foundError {
 				return
@@ -462,7 +530,16 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	}
 
 	if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
-		t.Fatalf("expected detached failure in ActionErrors, got results=%#v errors=%#v", snap.ActionResults, snap.ActionErrors)
+		t.Fatalf("expected detached failure in action events, got events=%#v", snap.ActionEvents)
 	}
 	t.Fatalf("agent %d not found", aid)
+}
+
+func runtimeHasActionEventSummary(items []agent.ActionEventEntry, kind agent.ActionEventKind, needle string) bool {
+	for _, item := range items {
+		if item.EventKind == kind && strings.Contains(item.Summary, needle) {
+			return true
+		}
+	}
+	return false
 }

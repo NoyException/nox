@@ -110,9 +110,12 @@ type AgentExitPayload struct {
 }
 
 type ActionStartPayload struct {
-	Kind     string `json:"kind,omitempty"`
-	ActionID uint64 `json:"action_id,omitempty"`
-	Name     string `json:"name,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	ActionID      uint64 `json:"action_id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	ExecutionMode string `json:"execution_mode,omitempty"`
+	Visibility    string `json:"visibility,omitempty"`
+	ClosePolicy   string `json:"close_policy,omitempty"`
 }
 
 type ActionEndPayload struct {
@@ -123,14 +126,17 @@ type ActionEndPayload struct {
 }
 
 type ActionProgressPayload struct {
-	Kind      string         `json:"kind,omitempty"`
-	ActionID  uint64         `json:"action_id,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Status    string         `json:"status,omitempty"`
-	Summary   string         `json:"summary,omitempty"`
-	RenderKey string         `json:"render_key,omitempty"`
-	Display   string         `json:"display,omitempty"`
-	Output    map[string]any `json:"output,omitempty"`
+	Kind          string         `json:"kind,omitempty"`
+	ActionID      uint64         `json:"action_id,omitempty"`
+	Name          string         `json:"name,omitempty"`
+	Status        string         `json:"status,omitempty"`
+	Summary       string         `json:"summary,omitempty"`
+	RenderKey     string         `json:"render_key,omitempty"`
+	Display       string         `json:"display,omitempty"`
+	Output        map[string]any `json:"output,omitempty"`
+	ExecutionMode string         `json:"execution_mode,omitempty"`
+	Visibility    string         `json:"visibility,omitempty"`
+	ClosePolicy   string         `json:"close_policy,omitempty"`
 }
 
 type ActionTimeoutPayload struct {

@@ -116,7 +116,7 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: first.req.RequestID,
-		Text:      "<working_memory>\ncontinue from the previous start message.\n</working_memory>\n<status>\nstate: idle\nsummary: processed first request\nspeech: first request handled\n</status>\n<next_wake>0</next_wake>\n<close>none</close>\n",
+		Text:      "<working_memory>\ncontinue from the previous start message.\n</working_memory>\n<status>\nstate: idle\nsummary: processed first request\nspeech: first request handled\n</status>\n<next_wake>0</next_wake>\n<detach>none</detach>\n",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)

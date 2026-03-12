@@ -40,6 +40,7 @@ type terminalSession struct {
 	lastLine  string
 	lastErr   string
 	history   []terminalHistoryLine
+	markers   map[string]struct{}
 	once      sync.Once
 }
 
@@ -79,6 +80,7 @@ func (m *terminalManager) create(input map[string]any) (State, error) {
 		cancel:    cancel,
 		createdAt: time.Now(),
 		cmdName:   cmdName,
+		markers:   map[string]struct{}{},
 	}
 	m.mu.Lock()
 	m.sessions[pid] = s
@@ -111,13 +113,17 @@ func (m *terminalManager) create(input map[string]any) (State, error) {
 	content, _ := input["content"].(string)
 	content = strings.TrimSpace(content)
 	if content != "" {
-		if _, _, err := m.send(map[string]any{"pid": pid, "content": content}); err != nil {
+		sendInput := map[string]any{"pid": pid, "content": content}
+		if marker := strings.TrimSpace(firstNonEmptyString(input["__action_marker"])); marker != "" {
+			sendInput["__action_marker"] = marker
+		}
+		if _, _, err := m.send(sendInput); err != nil {
 			state.Status = StatusErrored
 			state.Error = err.Error()
 			state.Summary = err.Error()
 			return state, nil
 		}
-		sendSnapshot, summary, _, err := m.snapshot(pid)
+		sendSnapshot, summary, _, err := m.snapshot(pid, strings.TrimSpace(firstNonEmptyString(input["__action_marker"])))
 		if err != nil {
 			state.Status = StatusErrored
 			state.Error = err.Error()
@@ -142,6 +148,12 @@ func (m *terminalManager) send(input map[string]any) (map[string]any, string, er
 		return nil, "", fmt.Errorf("terminal.content is required")
 	}
 	payload := content
+	if marker := strings.TrimSpace(firstNonEmptyString(input["__action_marker"])); marker != "" {
+		if !strings.HasSuffix(payload, "\n") {
+			payload += "\n"
+		}
+		payload += "echo " + marker
+	}
 	if !strings.HasSuffix(payload, "\n") {
 		payload += "\n"
 	}
@@ -219,7 +231,7 @@ func (m *terminalManager) firstPID() int {
 	return 0
 }
 
-func (m *terminalManager) snapshot(pid int) (map[string]any, string, Status, error) {
+func (m *terminalManager) snapshot(pid int, actionMarker string) (map[string]any, string, Status, error) {
 	m.mu.RLock()
 	s := m.sessions[pid]
 	m.mu.RUnlock()
@@ -230,6 +242,33 @@ func (m *terminalManager) snapshot(pid int) (map[string]any, string, Status, err
 			"exited":       true,
 			"recent_lines": []string{},
 		}, fmt.Sprintf("terminal pid=%d exited", pid), StatusCompleted, nil
+	}
+	actionMarker = strings.TrimSpace(actionMarker)
+	if actionMarker != "" {
+		if _, done := s.markers[actionMarker]; done {
+			summary := fmt.Sprintf("terminal pid=%d completed", pid)
+			if strings.TrimSpace(s.lastLine) != "" {
+				summary = fmt.Sprintf("terminal pid=%d completed: %s", pid, s.lastLine)
+			}
+			recentLines := make([]string, 0, len(s.history))
+			for _, line := range s.history {
+				recentLines = append(recentLines, formatTerminalHistoryLine(line))
+			}
+			return map[string]any{
+				"pid":             pid,
+				"running":         false,
+				"exited":          true,
+				"session_running": true,
+				"terminal_type":   s.cmdName,
+				"last_input":      s.lastInput,
+				"last_output":     s.lastLine,
+				"last_error":      s.lastErr,
+				"action_marker":   actionMarker,
+				"terminal_types":  availableTerminalTypes(),
+				"created_at_unix": s.createdAt.UnixMilli(),
+				"recent_lines":    recentLines,
+			}, summary, StatusCompleted, nil
+		}
 	}
 	summary := fmt.Sprintf("terminal pid=%d running", pid)
 	if strings.TrimSpace(s.lastLine) != "" {
@@ -247,6 +286,7 @@ func (m *terminalManager) snapshot(pid int) (map[string]any, string, Status, err
 		"last_input":      s.lastInput,
 		"last_output":     s.lastLine,
 		"last_error":      s.lastErr,
+		"action_marker":   actionMarker,
 		"terminal_types":  availableTerminalTypes(),
 		"created_at_unix": s.createdAt.UnixMilli(),
 		"recent_lines":    recentLines,
@@ -276,6 +316,11 @@ func (m *terminalManager) forwardPipe(pid int, r io.Reader, isErr bool) {
 		line := scanner.Text()
 		m.mu.Lock()
 		if s := m.sessions[pid]; s != nil {
+			if marker := strings.TrimSpace(parseTerminalActionMarkerLine(line)); marker != "" {
+				s.markers[marker] = struct{}{}
+				m.mu.Unlock()
+				continue
+			}
 			if isErr {
 				s.lastErr = line
 			} else {
@@ -397,7 +442,9 @@ func (t Terminal) Start(_ context.Context, req StartRequest) (State, error) {
 		return State{}, fmt.Errorf("terminal manager is nil")
 	}
 	if pid, _ := numberToInt(req.Input["pid"]); pid > 0 {
-		if _, _, err := t.Manager.send(req.Input); err != nil {
+		input := CloneMap(req.Input)
+		input["__action_marker"] = terminalActionMarker(req.ActionID)
+		if _, _, err := t.Manager.send(input); err != nil {
 			return State{
 				ActionID: req.ActionID,
 				Name:     req.Name,
@@ -406,7 +453,7 @@ func (t Terminal) Start(_ context.Context, req StartRequest) (State, error) {
 				Error:    err.Error(),
 			}, nil
 		}
-		snapshot, summary, status, err := t.Manager.snapshot(pid)
+		snapshot, summary, status, err := t.Manager.snapshot(pid, terminalActionMarker(req.ActionID))
 		if err != nil {
 			return State{
 				ActionID: req.ActionID,
@@ -437,7 +484,9 @@ func (t Terminal) Start(_ context.Context, req StartRequest) (State, error) {
 			Error:    "terminal requires exactly one of pid or terminal_type",
 		}, nil
 	}
-	state, err := t.Manager.create(req.Input)
+	input := CloneMap(req.Input)
+	input["__action_marker"] = terminalActionMarker(req.ActionID)
+	state, err := t.Manager.create(input)
 	if err != nil {
 		return State{
 			ActionID: req.ActionID,
@@ -490,7 +539,7 @@ func (t Terminal) Update(_ context.Context, state State, req ControlRequest) (St
 	if pid <= 0 {
 		return state, nil
 	}
-	snapshot, summary, status, err := t.Manager.snapshot(pid)
+	snapshot, summary, status, err := t.Manager.snapshot(pid, firstNonEmptyString(state.Snapshot["action_marker"]))
 	if err != nil {
 		state.Status = StatusErrored
 		state.Error = err.Error()
@@ -507,6 +556,21 @@ func (t Terminal) Update(_ context.Context, state State, req ControlRequest) (St
 	return state, nil
 }
 
+func terminalActionMarker(actionID uint64) string {
+	if actionID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("__NOX_ACTION_DONE_%d__", actionID)
+}
+
+func parseTerminalActionMarkerLine(line string) string {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "__NOX_ACTION_DONE_") && strings.HasSuffix(line, "__") {
+		return line
+	}
+	return ""
+}
+
 func (t Terminal) Status(ctx context.Context, state State, req ControlRequest) (State, error) {
 	return t.Update(ctx, state, req)
 }
@@ -515,13 +579,15 @@ func (t Terminal) Render(state State) (action.Rendered, error) {
 	meta := map[string]any{
 		"terminal_type": firstNonEmptyString(state.Snapshot["terminal_type"]),
 		"pid":           state.Snapshot["pid"],
+		"running":       state.Snapshot["running"],
+		"exited":        state.Snapshot["exited"],
 	}
 	recentLines := stringSliceFromAny(state.Snapshot["recent_lines"])
 	if len(recentLines) == 0 {
 		if exited, _ := state.Snapshot["exited"].(bool); exited {
-			recentLines = []string{"(terminal exited)"}
+			recentLines = []string{"[received] < (no output)"}
 		} else {
-			recentLines = []string{"(no output yet)"}
+			recentLines = []string{"[received] < (no output yet)"}
 		}
 	}
 	content := strings.Join(recentLines, "\n")
@@ -566,27 +632,39 @@ func splitTerminalCommandLines(content string) []string {
 func formatTerminalHistoryLine(line terminalHistoryLine) string {
 	switch line.Source {
 	case "input":
-		return "$ " + line.Text
+		return "[sent] > " + line.Text
 	case "stderr":
-		return "[stderr] " + line.Text
+		return "[received][stderr] < " + line.Text
 	default:
-		return line.Text
+		return "[received] < " + line.Text
 	}
 }
 
 func terminalRenderDisplay(meta map[string]any, content string) string {
-	terminalType, _ := meta["terminal_type"].(string)
-	pid := fmt.Sprint(meta["pid"])
 	var b strings.Builder
-	b.WriteString("terminal_type: ")
-	b.WriteString(strings.TrimSpace(terminalType))
-	b.WriteString("\n")
-	b.WriteString("pid: ")
-	b.WriteString(strings.TrimSpace(pid))
-	b.WriteString("\n")
-	b.WriteString("content:\n```\n")
-	b.WriteString(strings.TrimRight(content, "\n"))
-	b.WriteString("\n```")
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line)
+	}
+	running, _ := meta["running"].(bool)
+	exited, _ := meta["exited"].(bool)
+	if b.Len() > 0 {
+		b.WriteByte('\n')
+	}
+	switch {
+	case running:
+		b.WriteString("[status] still running")
+	case exited:
+		b.WriteString("[status] completed")
+	default:
+		b.WriteString("[status] unknown")
+	}
 	return b.String()
 }
 

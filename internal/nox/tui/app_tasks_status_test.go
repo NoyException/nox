@@ -197,12 +197,14 @@ func TestProjection_ActionProgressTracksDetachedSnapshotByRenderKey(t *testing.T
 	proj := NewProjection(10, 10)
 	tid := uint64(1)
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:      string(action.KindFilesystem),
-		Name:      "filesystem",
-		ActionID:  1,
-		Status:    "completed",
-		RenderKey: "file:go.mod",
-		Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
+		Kind:          string(action.KindFilesystem),
+		Name:          "filesystem",
+		ActionID:      1,
+		Status:        "running",
+		RenderKey:     "file:go.mod",
+		Summary:       "filesystem.read_range \"go.mod\" lines 1-2",
+		Visibility:    string(action.VisibilityAttached),
+		ExecutionMode: string(action.ExecutionGraceAsync),
 		Output: map[string]any{
 			"method": "read_range",
 			"path":   "go.mod",
@@ -212,11 +214,11 @@ func TestProjection_ActionProgressTracksDetachedSnapshotByRenderKey(t *testing.T
 		},
 	})})
 
-	items := proj.SnapshotDetachedActions()
+	items := proj.SnapshotActionSnapshots()
 	if len(items) != 1 {
 		t.Fatalf("len(items)=%d want 1", len(items))
 	}
-	if items[0].RenderKey != "file:go.mod" || items[0].ActionID != 1 || items[0].Status != "completed" {
+	if items[0].RenderKey != "file:go.mod" || items[0].ActionID != 1 || items[0].Status != "running" {
 		t.Fatalf("unexpected detached action snapshot: %+v", items[0])
 	}
 
@@ -231,40 +233,44 @@ func TestProjection_ActionProgressTracksDetachedSnapshotByRenderKey(t *testing.T
 	}
 }
 
-func TestApp_RenderDetachedActionsShowsSnapshotsForSelectedTask(t *testing.T) {
+func TestApp_RenderActionSnapshotsShowsSnapshotsForSelectedTask(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(noopController{}, proj)
 	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
 	_ = proj.graph.Add(&task.Task{ID: 2, Summary: "other", Status: task.StatusRunning})
 
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: uint64Ptr(1), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:      string(action.KindFilesystem),
-		Name:      "filesystem",
-		ActionID:  1,
-		Status:    "completed",
-		RenderKey: "file:go.mod",
-		Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
+		Kind:          string(action.KindFilesystem),
+		Name:          "filesystem",
+		ActionID:      1,
+		Status:        "running",
+		RenderKey:     "file:go.mod",
+		Summary:       "filesystem.read_range \"go.mod\" lines 1-2",
+		Visibility:    string(action.VisibilityAttached),
+		ExecutionMode: string(action.ExecutionGraceAsync),
 	})})
 	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionProgress, TaskID: uint64Ptr(2), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:      string(action.KindTerminal),
-		Name:      "terminal",
-		ActionID:  2,
-		Status:    "running",
-		RenderKey: "terminal:123",
-		Summary:   "terminal pid=123 running",
+		Kind:          string(action.KindTerminal),
+		Name:          "terminal",
+		ActionID:      2,
+		Status:        "running",
+		RenderKey:     "terminal:123",
+		Summary:       "terminal pid=123 running",
+		Visibility:    string(action.VisibilityAttached),
+		ExecutionMode: string(action.ExecutionGraceAsync),
 	})})
 	proj.SelectTask(1)
 
 	app.refreshRight()
 	if got := app.detached.GetItemCount(); got != 1 {
-		t.Fatalf("detached item count = %d want 1", got)
+		t.Fatalf("snapshot item count = %d want 1", got)
 	}
 	main, secondary := app.detached.GetItemText(0)
-	if !strings.Contains(main, "A1 [completed]") || !strings.Contains(secondary, "filesystem") {
+	if !strings.Contains(main, "A1 [running]") || !strings.Contains(secondary, "filesystem") {
 		t.Fatalf("unexpected detached row: %q / %q", main, secondary)
 	}
-	if title := app.detached.GetTitle(); !strings.Contains(title, "task 1") {
-		t.Fatalf("detached title = %q", title)
+	if title := app.detached.GetTitle(); !strings.Contains(title, "Action Snapshots for task 1") {
+		t.Fatalf("snapshot title = %q", title)
 	}
 }
 
@@ -282,27 +288,29 @@ func TestApp_OpenDetachedPreview_RefreshesDetachedActionBeforeRender(t *testing.
 			ActionID:  1,
 			RenderKey: "terminal:123",
 			Summary:   "terminal pid=123 last output: ready",
-			Display:   "terminal_type: powershell.exe\npid: 123\ncontent:\n```\n$ echo ready\nready\n```",
+			Display:   "[sent] > echo ready\n[received] < ready\n[status] still running",
 		},
 	}
 	app := NewApp(ctrl, proj)
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: uint64Ptr(1), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:      string(action.KindTerminal),
-		Name:      "terminal",
-		ActionID:  1,
-		Status:    "running",
-		RenderKey: "terminal:123",
-		Summary:   "terminal pid=123 running",
-		Display:   "terminal_type: powershell.exe\npid: 123\ncontent:\n```\n(no output yet)\n```",
+		Kind:          string(action.KindTerminal),
+		Name:          "terminal",
+		ActionID:      1,
+		Status:        "running",
+		RenderKey:     "terminal:123",
+		Summary:       "terminal pid=123 running",
+		Display:       "[received] < (no output yet)\n[status] still running",
+		Visibility:    string(action.VisibilityAttached),
+		ExecutionMode: string(action.ExecutionGraceAsync),
 	})})
 
 	app.refreshRight()
-	app.openDetachedPreview(0)
+	app.openActionSnapshotPreview(0)
 
 	if ctrl.calls != 1 {
 		t.Fatalf("UpdateDetachedAction calls = %d want 1", ctrl.calls)
 	}
-	if got := app.detachedItems[0].Display; !strings.Contains(got, "$ echo ready") || !strings.Contains(got, "\nready\n") {
+	if got := app.actionSnapshotItems[0].Display; !strings.Contains(got, "[sent] > echo ready") || !strings.Contains(got, "[received] < ready") {
 		t.Fatalf("preview display = %q", got)
 	}
 }

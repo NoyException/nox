@@ -45,13 +45,8 @@ type LLMRequester interface {
 	RequestLLM(ctx context.Context, aid AgentID, tid task.TaskID, req LLMRequest) error
 }
 
-type detachedActionUpdater interface {
+type actionSnapshotUpdater interface {
 	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
-}
-
-type detachedActionController interface {
-	detachedActionUpdater
-	CloseDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
 }
 
 type speechPublisher interface {
@@ -75,6 +70,7 @@ type Agent struct {
 	statusBlocked   bool
 	approvalBlocked bool
 	llmInFlight     bool
+	actionBlocked   bool
 	pendingPreempt  bool
 	wakeDeadline    time.Time
 	blockedWakeFor  time.Duration
@@ -98,6 +94,7 @@ type Agent struct {
 
 	pendingApprovalActionIDs  map[uint64]struct{}
 	pendingDescendantBlockers map[task.TaskID]struct{}
+	pendingActionIDs          map[uint64]struct{}
 }
 
 // NewAgent creates a unified agent.
@@ -144,6 +141,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		hasPublishedStatus:        true,
 		pendingApprovalActionIDs:  map[uint64]struct{}{},
 		pendingDescendantBlockers: map[task.TaskID]struct{}{},
+		pendingActionIDs:          map[uint64]struct{}{},
 	}
 }
 
@@ -201,7 +199,7 @@ func (a *Agent) publishSpeech(speech string) {
 
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	a.refreshActionSet()
-	a.refreshDetachedActionSnapshots(ctx)
+	a.refreshActionSnapshots(ctx)
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
 	history := BuildConversationHistoryMessages(a.overview(), a.taskID, a.local)
@@ -252,20 +250,20 @@ func parseAgentLLMRequestSeq(requestID string) (uint64, bool) {
 	return seq, true
 }
 
-func (a *Agent) refreshDetachedActionSnapshots(ctx context.Context) {
-	if a == nil || len(a.local.DetachedActions) == 0 {
+func (a *Agent) refreshActionSnapshots(ctx context.Context) {
+	if a == nil || len(a.local.ActionSnapshots) == 0 {
 		return
 	}
-	updater, ok := a.overviewProvider.(detachedActionUpdater)
+	updater, ok := a.overviewProvider.(actionSnapshotUpdater)
 	if !ok {
 		return
 	}
 
-	next := cloneDetachedActionSnapshots(a.local.DetachedActions)
+	next := cloneActionSnapshots(a.local.ActionSnapshots)
 	if next == nil {
-		next = map[string]DetachedActionSnapshot{}
+		next = map[string]ActionSnapshot{}
 	}
-	for key, snap := range a.local.DetachedActions {
+	for key, snap := range a.local.ActionSnapshots {
 		if snap.ActionID == 0 {
 			continue
 		}
@@ -287,15 +285,27 @@ func (a *Agent) refreshDetachedActionSnapshots(ctx context.Context) {
 		}
 		refreshed.Display = strings.TrimSpace(rendered.Display)
 		refreshed.Output = cloneAnyMap(rendered.Output)
+		setActionSnapshotTurnMetadata(a.local.CurrentTurn, snap, &refreshed)
 
 		delete(next, key)
-		nextKey := detachedActionSnapshotKey(refreshed.ActionID, refreshed.RenderKey)
-		if nextKey == "" {
-			nextKey = key
+		if strings.EqualFold(refreshed.Status, string(tool.StatusRunning)) {
+			nextKey := actionSnapshotKey(refreshed.ActionID, refreshed.RenderKey)
+			if nextKey == "" {
+				nextKey = key
+			}
+			next[nextKey] = refreshed
+			continue
 		}
-		next[nextKey] = refreshed
+		clearDetachedActionID(&a.local, refreshed.ActionID)
+		markActionUpdatedTurn(&a.local, refreshed.ActionID)
+		if item, ok := actionEventFromSnapshotState(refreshed); ok {
+			upsertActionEvent(&a.local, item)
+		}
 	}
-	a.local.DetachedActions = next
+	a.local.ActionSnapshots = next
+	if len(a.local.ActionSnapshots) == 0 {
+		a.local.ActionSnapshots = nil
+	}
 }
 
 func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
@@ -339,9 +349,10 @@ func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
 
 func cloneLocalContext(in LocalContext) LocalContext {
 	out := in
-	out.DetachedActions = cloneDetachedActionSnapshots(in.DetachedActions)
-	out.ActionResults = append([]string(nil), in.ActionResults...)
-	out.ActionErrors = append([]string(nil), in.ActionErrors...)
+	out.ActionSnapshots = cloneActionSnapshots(in.ActionSnapshots)
+	out.ActionPolicies = cloneActionPolicyMap(in.ActionPolicies)
+	out.ActionEvents = cloneActionEvents(in.ActionEvents)
+	out.DetachedActionIDs = cloneActionIDSet(in.DetachedActionIDs)
 	out.PreviousTurnActionIDs = append([]uint64(nil), in.PreviousTurnActionIDs...)
 	out.ActionUpdatedTurns = cloneUint64Map(in.ActionUpdatedTurns)
 	if len(in.ReasoningMem.Entries) > 0 {
@@ -373,34 +384,41 @@ func pruneActionUpdatedTurns(lc *LocalContext) {
 		return
 	}
 	keep := make(map[uint64]struct{}, len(lc.ActionUpdatedTurns))
-	for _, item := range lc.ActionResults {
-		_, actionID, _, ok := llmreply.ParseActionLog(item)
-		if ok && actionID != 0 {
-			keep[actionID] = struct{}{}
-		}
-	}
-	for _, item := range lc.ActionErrors {
-		_, actionID, _, ok := llmreply.ParseActionLog(item)
-		if ok && actionID != 0 {
-			keep[actionID] = struct{}{}
-		}
-	}
-	for _, snap := range lc.DetachedActions {
+	for _, snap := range lc.ActionSnapshots {
 		if snap.ActionID != 0 {
 			keep[snap.ActionID] = struct{}{}
 		}
+	}
+	for _, item := range lc.ActionEvents {
+		if item.ActionID != 0 {
+			keep[item.ActionID] = struct{}{}
+		}
+	}
+	for actionID := range lc.DetachedActionIDs {
+		keep[actionID] = struct{}{}
 	}
 	for actionID := range lc.ActionUpdatedTurns {
 		if _, ok := keep[actionID]; !ok {
 			delete(lc.ActionUpdatedTurns, actionID)
 		}
 	}
+	for actionID := range lc.ActionPolicies {
+		if _, ok := keep[actionID]; !ok {
+			delete(lc.ActionPolicies, actionID)
+		}
+	}
 	if len(lc.ActionUpdatedTurns) == 0 {
 		lc.ActionUpdatedTurns = nil
 	}
+	if len(lc.ActionPolicies) == 0 {
+		lc.ActionPolicies = nil
+	}
+	if len(lc.DetachedActionIDs) == 0 {
+		lc.DetachedActionIDs = nil
+	}
 }
 
-func detachedActionSnapshotKey(actionID uint64, renderKey string) string {
+func actionSnapshotKey(actionID uint64, renderKey string) string {
 	if key := strings.TrimSpace(renderKey); key != "" {
 		return key
 	}
@@ -410,24 +428,110 @@ func detachedActionSnapshotKey(actionID uint64, renderKey string) string {
 	return fmt.Sprintf("%d", actionID)
 }
 
-func detachedActionSnapshotFromProgress(p event.ActionProgressPayload) (string, DetachedActionSnapshot, bool) {
-	if !isDetachedActionKind(p.Kind) {
-		return "", DetachedActionSnapshot{}, false
+func actionPolicySnapshotFromProgress(p event.ActionProgressPayload) (ActionPolicySnapshot, bool) {
+	if p.ActionID == 0 {
+		return ActionPolicySnapshot{}, false
 	}
-	key := detachedActionSnapshotKey(p.ActionID, p.RenderKey)
-	if key == "" {
-		return "", DetachedActionSnapshot{}, false
-	}
-	return key, DetachedActionSnapshot{
-		ActionID:  p.ActionID,
-		Kind:      strings.TrimSpace(p.Kind),
-		Name:      strings.TrimSpace(p.Name),
-		Status:    strings.TrimSpace(p.Status),
-		Summary:   strings.TrimSpace(p.Summary),
-		RenderKey: strings.TrimSpace(p.RenderKey),
-		Display:   strings.TrimSpace(p.Display),
-		Output:    cloneAnyMap(p.Output),
+	return ActionPolicySnapshot{
+		ExecutionMode: strings.TrimSpace(p.ExecutionMode),
+		Visibility:    strings.TrimSpace(p.Visibility),
+		ClosePolicy:   strings.TrimSpace(p.ClosePolicy),
 	}, true
+}
+
+func actionPolicySnapshotFromStart(p event.ActionStartPayload) (ActionPolicySnapshot, bool) {
+	if p.ActionID == 0 {
+		return ActionPolicySnapshot{}, false
+	}
+	return ActionPolicySnapshot{
+		ExecutionMode: strings.TrimSpace(p.ExecutionMode),
+		Visibility:    strings.TrimSpace(p.Visibility),
+		ClosePolicy:   strings.TrimSpace(p.ClosePolicy),
+	}, true
+}
+
+func shouldBlockOnActionStart(p event.ActionStartPayload) bool {
+	if p.ActionID == 0 {
+		return false
+	}
+	if action.ActionVisibility(strings.TrimSpace(p.Visibility)) != action.VisibilityAttached {
+		return false
+	}
+	switch action.ActionExecutionMode(strings.TrimSpace(p.ExecutionMode)) {
+	case action.ExecutionAsync, action.ExecutionGraceAsync:
+		return true
+	default:
+		return false
+	}
+}
+
+func shouldTrackActionSnapshot(p event.ActionProgressPayload) bool {
+	switch action.ActionVisibility(strings.TrimSpace(p.Visibility)) {
+	case action.VisibilityAttached:
+		return strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning))
+	case action.VisibilityEphemeral:
+		return false
+	}
+	if !isLegacyTrackedActionKind(p.Kind) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning))
+}
+
+func actionSnapshotFromProgress(p event.ActionProgressPayload) (string, ActionSnapshot, bool) {
+	if !shouldTrackActionSnapshot(p) {
+		return "", ActionSnapshot{}, false
+	}
+	key := actionSnapshotKey(p.ActionID, p.RenderKey)
+	if key == "" {
+		return "", ActionSnapshot{}, false
+	}
+	return key, ActionSnapshot{
+		ActionID:      p.ActionID,
+		Kind:          strings.TrimSpace(p.Kind),
+		Name:          strings.TrimSpace(p.Name),
+		Status:        strings.TrimSpace(p.Status),
+		Summary:       strings.TrimSpace(p.Summary),
+		RenderKey:     strings.TrimSpace(p.RenderKey),
+		Display:       strings.TrimSpace(p.Display),
+		Output:        cloneAnyMap(p.Output),
+		ExecutionMode: strings.TrimSpace(p.ExecutionMode),
+		Visibility:    strings.TrimSpace(p.Visibility),
+		ClosePolicy:   strings.TrimSpace(p.ClosePolicy),
+	}, true
+}
+
+func terminalLastInput(snapshot ActionSnapshot) string {
+	if snapshot.Output == nil {
+		return ""
+	}
+	if lastInput, _ := snapshot.Output["last_input"].(string); strings.TrimSpace(lastInput) != "" {
+		return strings.TrimSpace(lastInput)
+	}
+	return ""
+}
+
+func setActionSnapshotTurnMetadata(currentTurn uint64, prev ActionSnapshot, next *ActionSnapshot) {
+	if next == nil || next.Output == nil {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(next.Kind), string(action.KindTerminal)) {
+		return
+	}
+	lastInput := terminalLastInput(*next)
+	if lastInput == "" {
+		return
+	}
+	if terminalLastInput(prev) != lastInput {
+		next.Output["last_input_turn"] = currentTurn
+		return
+	}
+	if prev.Output == nil {
+		return
+	}
+	if turn, ok := prev.Output["last_input_turn"]; ok {
+		next.Output["last_input_turn"] = turn
+	}
 }
 
 func formatActionProgressSummary(p event.ActionProgressPayload) string {
@@ -470,7 +574,7 @@ func formatActionTimeoutSummary(p event.ActionTimeoutPayload) string {
 	return fmt.Sprintf("%s timed out: %s", name, reason)
 }
 
-func isDetachedActionKind(kind string) bool {
+func isLegacyTrackedActionKind(kind string) bool {
 	switch action.ActionKind(strings.TrimSpace(kind)) {
 	case action.KindFilesystem, action.KindTerminal:
 		return true
@@ -479,31 +583,82 @@ func isDetachedActionKind(kind string) bool {
 	}
 }
 
-func closeDetachedActions(ctx context.Context, provider task.OverviewProvider, snapshots map[string]DetachedActionSnapshot, removable map[string]struct{}) map[string]DetachedActionSnapshot {
-	if len(snapshots) == 0 || len(removable) == 0 {
-		return snapshots
+func parseDetachedActionID(ref string) (uint64, bool) {
+	ref = strings.TrimSpace(ref)
+	if len(ref) < 2 || (ref[0] != 'A' && ref[0] != 'a') {
+		return 0, false
 	}
-	controller, _ := provider.(detachedActionController)
-	next := make(map[string]DetachedActionSnapshot, len(snapshots))
-	for key, snap := range snapshots {
-		ref := ""
-		if snap.ActionID != 0 {
-			ref = fmt.Sprintf("A%d", snap.ActionID)
+	var actionID uint64
+	if _, err := fmt.Sscanf(ref, "A%d", &actionID); err == nil && actionID != 0 {
+		return actionID, true
+	}
+	if _, err := fmt.Sscanf(ref, "a%d", &actionID); err == nil && actionID != 0 {
+		return actionID, true
+	}
+	return 0, false
+}
+
+func isActionDetachedFromCurrent(lc LocalContext, actionID uint64) bool {
+	if actionID == 0 || len(lc.DetachedActionIDs) == 0 {
+		return false
+	}
+	_, ok := lc.DetachedActionIDs[actionID]
+	return ok
+}
+
+func rememberDetachedActionID(lc *LocalContext, actionID uint64) {
+	if lc == nil || actionID == 0 {
+		return
+	}
+	if lc.DetachedActionIDs == nil {
+		lc.DetachedActionIDs = map[uint64]struct{}{}
+	}
+	lc.DetachedActionIDs[actionID] = struct{}{}
+}
+
+func clearDetachedActionID(lc *LocalContext, actionID uint64) {
+	if lc == nil || actionID == 0 || len(lc.DetachedActionIDs) == 0 {
+		return
+	}
+	delete(lc.DetachedActionIDs, actionID)
+	if len(lc.DetachedActionIDs) == 0 {
+		lc.DetachedActionIDs = nil
+	}
+}
+
+func detachActionSnapshots(lc *LocalContext, detachable map[uint64]struct{}) {
+	if lc == nil || len(detachable) == 0 || len(lc.ActionSnapshots) == 0 {
+		return
+	}
+	for key, snap := range lc.ActionSnapshots {
+		if snap.ActionID == 0 {
+			continue
 		}
-		if ref != "" {
-			if _, drop := removable[ref]; drop {
-				if controller != nil {
-					_ = controller.CloseDetachedAction(ctx, snap.ActionID, nil)
-				}
-				continue
-			}
+		if action.ActionVisibility(strings.TrimSpace(snap.Visibility)) != action.VisibilityAttached {
+			continue
 		}
-		next[key] = snap
+		if _, ok := detachable[snap.ActionID]; ok {
+			rememberDetachedActionID(lc, snap.ActionID)
+			delete(lc.ActionSnapshots, key)
+		}
 	}
-	if len(next) == 0 {
-		return nil
+	if len(lc.ActionSnapshots) == 0 {
+		lc.ActionSnapshots = nil
 	}
-	return next
+}
+
+func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
+	if lc == nil || actionID == 0 || len(lc.ActionSnapshots) == 0 {
+		return
+	}
+	for key, snap := range lc.ActionSnapshots {
+		if snap.ActionID == actionID {
+			delete(lc.ActionSnapshots, key)
+		}
+	}
+	if len(lc.ActionSnapshots) == 0 {
+		lc.ActionSnapshots = nil
+	}
 }
 
 func (a *Agent) refreshActionSet() {
@@ -626,7 +781,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 	}
 	refreshBlocked := func() {
 		a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
-		blocked := a.statusBlocked || a.approvalBlocked || a.llmInFlight
+		a.actionBlocked = len(a.pendingActionIDs) > 0
+		blocked := a.statusBlocked || a.approvalBlocked || a.llmInFlight || a.actionBlocked
 		if a.blocked == blocked {
 			return
 		}
@@ -722,6 +878,23 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.logDiagnosticSnapshot(requestID)
 				}
 				continue
+			case event.TypeActionStart:
+				var p event.ActionStartPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					if policy, ok := actionPolicySnapshotFromStart(p); ok {
+						if a.local.ActionPolicies == nil {
+							a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
+						}
+						a.local.ActionPolicies[p.ActionID] = policy
+					}
+					if shouldBlockOnActionStart(p) {
+						if a.pendingActionIDs == nil {
+							a.pendingActionIDs = map[uint64]struct{}{}
+						}
+						a.pendingActionIDs[p.ActionID] = struct{}{}
+						refreshBlocked()
+					}
+				}
 			case event.TypeSayRequested:
 				var p event.SayRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
@@ -784,35 +957,60 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeActionProgress:
 				var p event.ActionProgressPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					if p.ActionID != 0 {
+						delete(a.pendingActionIDs, p.ActionID)
+						refreshBlocked()
+					}
+					markSupersededActionEventsByProgress(&a.local, p)
 					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
 					markActionUpdatedTurn(&a.local, p.ActionID)
-					if key, snap, ok := detachedActionSnapshotFromProgress(p); ok {
-						if a.local.DetachedActions == nil {
-							a.local.DetachedActions = map[string]DetachedActionSnapshot{}
+					if policy, ok := actionPolicySnapshotFromProgress(p); ok {
+						if a.local.ActionPolicies == nil {
+							a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
 						}
-						a.local.DetachedActions[key] = snap
+						a.local.ActionPolicies[p.ActionID] = policy
 					}
-					if summary := strings.TrimSpace(formatActionProgressSummary(p)); summary != "" {
-						switch strings.TrimSpace(p.Status) {
-						case string(tool.StatusErrored), string(tool.StatusTimedOut), string(tool.StatusCancelled):
-							a.local.ActionErrors = llmreply.UpsertActionLog(a.local.ActionErrors, llmreply.ActionLogKindError, p.ActionID, summary)
-						case string(tool.StatusCompleted):
-							if !isDetachedActionKind(p.Kind) {
-								a.local.ActionResults = llmreply.UpsertActionLog(a.local.ActionResults, llmreply.ActionLogKindResult, p.ActionID, summary)
-							}
+					if key, snap, ok := actionSnapshotFromProgress(p); ok && !isActionDetachedFromCurrent(a.local, p.ActionID) {
+						if a.local.ActionSnapshots == nil {
+							a.local.ActionSnapshots = map[string]ActionSnapshot{}
 						}
+						setActionSnapshotTurnMetadata(a.local.CurrentTurn, a.local.ActionSnapshots[key], &snap)
+						a.local.ActionSnapshots[key] = snap
+					} else if a.local.ActionSnapshots != nil {
+						removeActionSnapshotsByActionID(&a.local, p.ActionID)
 					}
+					if !strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning)) {
+						clearDetachedActionID(&a.local, p.ActionID)
+					}
+					if item, ok := actionEventFromProgress(p); ok {
+						upsertActionEvent(&a.local, item)
+					}
+				}
+
+			case event.TypeActionEnd:
+				var p event.ActionEndPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
+					delete(a.pendingActionIDs, p.ActionID)
+					clearDetachedActionID(&a.local, p.ActionID)
+					removeActionSnapshotsByActionID(&a.local, p.ActionID)
+					refreshBlocked()
 				}
 
 			case event.TypeActionTimeout:
 				var p event.ActionTimeoutPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					if p.ActionID != 0 {
+						delete(a.pendingActionIDs, p.ActionID)
+						clearDetachedActionID(&a.local, p.ActionID)
+						refreshBlocked()
+					}
 					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
 					markActionUpdatedTurn(&a.local, p.ActionID)
-					if summary := strings.TrimSpace(formatActionTimeoutSummary(p)); summary != "" {
-						a.local.ActionErrors = llmreply.UpsertActionLog(a.local.ActionErrors, llmreply.ActionLogKindError, p.ActionID, summary)
+					if item, ok := actionEventFromTimeout(p, a.local.ActionPolicies[p.ActionID]); ok {
+						upsertActionEvent(&a.local, item)
 						preempt = true
 					}
+					removeActionSnapshotsByActionID(&a.local, p.ActionID)
 				}
 
 			case event.TypeLLMResultReady:
@@ -852,14 +1050,16 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				a.local.SelfStatus = reply.Status
 				a.local.ReasoningMem.AppendLLMReply(reply, acceptedReply, a.lastLLMRequestUnix, a.local.CurrentTurn)
 				scheduleWake(reply.NextWake)
-				if len(reply.CloseIDs) > 0 {
-					removable := make(map[string]struct{}, len(reply.CloseIDs))
-					for _, id := range reply.CloseIDs {
-						removable[id] = struct{}{}
+				if len(reply.DetachIDs) > 0 {
+					detachable := make(map[uint64]struct{}, len(reply.DetachIDs))
+					for _, ref := range reply.DetachIDs {
+						actionID, ok := parseDetachedActionID(ref)
+						if !ok {
+							continue
+						}
+						detachable[actionID] = struct{}{}
 					}
-					a.local.ActionResults = llmreply.PruneActionLogs(a.local.ActionResults, removable)
-					a.local.ActionErrors = llmreply.PruneActionLogs(a.local.ActionErrors, removable)
-					a.local.DetachedActions = closeDetachedActions(ctx, a.overviewProvider, a.local.DetachedActions, removable)
+					detachActionSnapshots(&a.local, detachable)
 					pruneActionUpdatedTurns(&a.local)
 				}
 				a.local.LLMParseErrors = reply.ParseErrors

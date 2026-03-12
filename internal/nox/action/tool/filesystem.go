@@ -475,6 +475,50 @@ func mergeFilesystemRenderedOutput(current, incoming map[string]any) map[string]
 	return snapshot
 }
 
+func FilesystemReadRangeMergeOutputs(current, incoming map[string]any) (map[string]any, bool) {
+	currentOutput, ok := decodeFilesystemRenderedOutput(current)
+	if !ok || strings.TrimSpace(currentOutput.Method) != "read_range" {
+		return nil, false
+	}
+	incomingOutput, ok := decodeFilesystemRenderedOutput(incoming)
+	if !ok || strings.TrimSpace(incomingOutput.Method) != "read_range" {
+		return nil, false
+	}
+	if !sameFilesystemReadTarget(currentOutput, incomingOutput) {
+		return nil, false
+	}
+	merged, ok := mergeFilesystemReadOutputs(currentOutput, incomingOutput)
+	if !ok {
+		return nil, false
+	}
+	snapshot := encodeFilesystemRenderedOutput(merged)
+	if snapshot == nil {
+		return nil, false
+	}
+	snapshot["content"] = filesystemRenderContent(snapshot)
+	snapshot["display"] = filesystemRenderDisplay(snapshot)
+	snapshot["meta"] = filesystemRenderMeta(snapshot)
+	return snapshot, true
+}
+
+func FilesystemReadRangeMarkOutputStale(output map[string]any) (map[string]any, bool) {
+	renderedOutput, ok := decodeFilesystemRenderedOutput(output)
+	if !ok || strings.TrimSpace(renderedOutput.Method) != "read_range" {
+		return nil, false
+	}
+	renderedOutput.Stale = true
+	renderedOutput.Lines = nil
+	renderedOutput.LineCount = 0
+	snapshot := encodeFilesystemRenderedOutput(renderedOutput)
+	if snapshot == nil {
+		return nil, false
+	}
+	snapshot["content"] = filesystemRenderContent(snapshot)
+	snapshot["display"] = filesystemRenderDisplay(snapshot)
+	snapshot["meta"] = filesystemRenderMeta(snapshot)
+	return snapshot, true
+}
+
 func decodeFilesystemRenderedOutput(raw map[string]any) (filesystemRenderedOutput, bool) {
 	if len(raw) == 0 {
 		return filesystemRenderedOutput{}, false
@@ -754,6 +798,28 @@ func filesystemRenderDisplay(snapshot map[string]any) string {
 	return b.String()
 }
 
+// FilesystemReadRangePromptDisplay renders a read_range result for prompts after
+// filtering out lines that no longer match the current file content. If all
+// stored lines are stale, it returns "(stale)".
+func FilesystemReadRangePromptDisplay(output map[string]any) (string, bool) {
+	renderedOutput, ok := decodeFilesystemRenderedOutput(output)
+	if !ok || strings.TrimSpace(renderedOutput.Method) != "read_range" {
+		return "", false
+	}
+	filtered, err := filesystemPromptFilteredReadRange(renderedOutput)
+	if err != nil {
+		return "(stale)", true
+	}
+	if len(filtered.Lines) == 0 {
+		return "(stale)", true
+	}
+	snapshot := encodeFilesystemRenderedOutput(filtered)
+	if snapshot == nil {
+		return "(stale)", true
+	}
+	return filesystemRenderDisplay(snapshot), true
+}
+
 func filesystemRenderPathHeader(snapshot map[string]any) string {
 	paths := stringSliceFromAny(snapshot["paths"])
 	if len(paths) <= 1 {
@@ -777,6 +843,59 @@ func filesystemPruneEmptyMeta(in map[string]any) map[string]any {
 		out[key] = value
 	}
 	return out
+}
+
+func filesystemPromptFilteredReadRange(out filesystemRenderedOutput) (filesystemRenderedOutput, error) {
+	resolvedPath := strings.TrimSpace(out.ResolvedPath)
+	if resolvedPath == "" {
+		return out, fmt.Errorf("missing resolved path")
+	}
+	originalCount := len(out.Lines)
+	data, err := os.ReadFile(resolvedPath)
+	if err != nil {
+		return out, err
+	}
+	decoded, err := decodeTextFile(data)
+	if err != nil {
+		return out, err
+	}
+	fileLines, _ := splitPatchLines(decoded.Text)
+	currentByLine := make(map[int]string, len(out.Lines))
+	for _, line := range out.Lines {
+		if line.Line <= 0 || line.Line > len(fileLines) {
+			continue
+		}
+		currentByLine[line.Line] = fileLines[line.Line-1]
+	}
+	filteredLines := make([]filesystemRenderedLine, 0, len(out.Lines))
+	for _, line := range out.Lines {
+		currentText, ok := currentByLine[line.Line]
+		if !ok {
+			continue
+		}
+		if line.Hash != "" {
+			if filesystemLineHash(currentText) != line.Hash {
+				continue
+			}
+		} else if currentText != line.Text {
+			continue
+		}
+		filteredLines = append(filteredLines, line)
+	}
+	out.Lines = filteredLines
+	out.LineCount = len(filteredLines)
+	out.Stale = len(filteredLines) != originalCount
+	info, err := os.Stat(resolvedPath)
+	if err == nil {
+		out.TotalLines = len(fileLines)
+		out.Meta = CloneMap(out.Meta)
+		if out.Meta == nil {
+			out.Meta = map[string]any{}
+		}
+		out.Meta["size"] = info.Size()
+		out.Meta["mtime_unix_milli"] = info.ModTime().UnixMilli()
+	}
+	return out, nil
 }
 
 func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]any) (map[string]any, error) {

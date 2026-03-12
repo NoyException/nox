@@ -39,7 +39,7 @@ func runTUI(args []string) int {
 	logPath := fs.String("log", "", "path to events.jsonl (optional). If omitted, a new run dir is created")
 	connect := fs.Bool("connect", true, "start a runtime in-process and allow HACP commands")
 	createDemo := fs.Bool("demo", false, "create demo tasks on start (when -connect)")
-	rootSummary := fs.String("root-summary", "满足用户需求。若无需求，等待用户提出", "summary for the auto-created root task when starting with an empty graph (when -connect)")
+	rootSummary := fs.String("root-summary", "满足用户需求", "summary for the auto-created root task when starting with an empty graph (when -connect)")
 	logLevelStr := fs.String("log-level", "info", "minimum log level shown in the TUI Log panel: debug|info|warn|error")
 	logStderr := fs.Bool("log-stderr", false, "also write zap logs to stderr (may interfere with TUI rendering)")
 	llmProvider := fs.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|openai|deepseek")

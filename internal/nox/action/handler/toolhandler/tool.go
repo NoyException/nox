@@ -216,6 +216,7 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 	record := protocol.DetachedActionRecord{
 		ActionID:  reqID,
 		Kind:      inv.Action.Kind,
+		Spec:      inv.Spec,
 		TaskID:    inv.TaskID,
 		AgentID:   inv.AgentID,
 		Name:      req.Name,
@@ -243,21 +244,66 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		Action:          inv.Action,
 		Spec:            inv.Spec,
 		Resume:          inv.Resume,
-	}, exec, req, timeout)
+	}, exec, req, timeout, inv.Spec.ExecutionGrace)
 	return nil
 }
 
-func runDetachedToolStart(inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, timeout time.Duration) {
+func runDetachedToolStart(inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, timeout, grace time.Duration) {
 	ctx := context.Background()
 	ctxTool, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	state, err := exec.Start(ctxTool, tool.StartRequest{
+	if inv.Spec.ExecutionMode == action.ExecutionGraceAsync && grace > 0 {
+		runGraceAsyncDetachedToolStart(ctx, ctxTool, inv, exec, req, timeout, grace)
+		return
+	}
+	state, err := startDetachedTool(ctxTool, exec, req, timeout)
+	applyDetachedToolStartOutcome(ctx, inv, exec, req, state, err, 0)
+}
+
+type detachedStartOutcome struct {
+	state tool.State
+	err   error
+}
+
+func runGraceAsyncDetachedToolStart(ctx, ctxTool context.Context, inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, timeout, grace time.Duration) {
+	startedAt := time.Now()
+	outcomeCh := make(chan detachedStartOutcome, 1)
+	go func() {
+		state, err := startDetachedTool(ctxTool, exec, req, timeout)
+		outcomeCh <- detachedStartOutcome{state: state, err: err}
+	}()
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case outcome := <-outcomeCh:
+		remaining := grace - time.Since(startedAt)
+		if remaining < 0 {
+			remaining = 0
+		}
+		applyDetachedToolStartOutcome(ctx, inv, exec, req, outcome.state, outcome.err, remaining)
+	case <-timer.C:
+		_ = emitDetachedToolSnapshot(ctx, inv, req)
+		outcome := <-outcomeCh
+		applyDetachedToolStartOutcome(ctx, inv, exec, req, outcome.state, outcome.err, 0)
+	case <-ctxTool.Done():
+		outcome := <-outcomeCh
+		applyDetachedToolStartOutcome(ctx, inv, exec, req, outcome.state, outcome.err, 0)
+	}
+}
+
+func startDetachedTool(ctx context.Context, exec tool.Detached, req detachedStartRequest, timeout time.Duration) (tool.State, error) {
+	return exec.Start(ctx, tool.StartRequest{
 		ActionID:  req.ActionID,
 		Name:      req.Name,
 		Input:     tool.CloneMap(req.Input),
 		TimeoutMS: int64(timeout / time.Millisecond),
 	})
+}
+
+func applyDetachedToolStartOutcome(ctx context.Context, inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, state tool.State, err error, remainingGrace time.Duration) {
 	if err != nil {
 		status := tool.StatusErrored
 		if protocol.ErrorsIsDeadlineExceeded(err) {
@@ -286,7 +332,83 @@ func runDetachedToolStart(inv protocol.Invocation, exec tool.Detached, req detac
 		rec.State = protocol.CloneToolState(state)
 		rec.UpdatedAt = time.Now()
 	})
-	rendered, renderErr := exec.Render(protocol.CloneToolState(state))
+	if state.Status == tool.StatusRunning && remainingGrace > 0 {
+		state = waitDetachedToolGrace(ctx, inv, exec, req, state, remainingGrace)
+	}
+	if state.Status == tool.StatusRunning {
+		_ = emitDetachedToolSnapshot(ctx, inv, req)
+		return
+	}
+	emitDetachedToolState(ctx, inv, req, state)
+}
+
+func waitDetachedToolGrace(ctx context.Context, inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, state tool.State, grace time.Duration) tool.State {
+	deadline := time.Now().Add(grace)
+	current := protocol.CloneToolState(state)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return current
+		}
+		sleep := remaining
+		if sleep > 100*time.Millisecond {
+			sleep = 100 * time.Millisecond
+		}
+		timer := time.NewTimer(sleep)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return current
+		}
+		next, err := exec.Status(ctx, protocol.CloneToolState(current), tool.ControlRequest{ActionID: req.ActionID, Input: tool.CloneMap(req.Input)})
+		if err != nil {
+			current.Status = tool.StatusErrored
+			current.Error = err.Error()
+			current.Summary = err.Error()
+			inv.DetachedActions.Update(req.ActionID, func(rec *protocol.DetachedActionRecord) {
+				rec.State = protocol.CloneToolState(current)
+				rec.UpdatedAt = time.Now()
+			})
+			return current
+		}
+		current = protocol.CloneToolState(next)
+		inv.DetachedActions.Update(req.ActionID, func(rec *protocol.DetachedActionRecord) {
+			rec.State = protocol.CloneToolState(current)
+			rec.UpdatedAt = time.Now()
+		})
+		if current.Status != tool.StatusRunning {
+			return current
+		}
+	}
+}
+
+func emitDetachedToolSnapshot(ctx context.Context, inv protocol.Invocation, req detachedStartRequest) bool {
+	rec, ok := inv.DetachedActions.Get(req.ActionID)
+	if !ok {
+		return false
+	}
+	rendered, err := rec.Tool.Render(protocol.CloneToolState(rec.State))
+	if err != nil {
+		emitDetachedToolState(ctx, inv, req, tool.State{
+			ActionID:  req.ActionID,
+			Name:      req.Name,
+			RenderKey: protocol.FormatActionIDKey(req.ActionID),
+			Status:    tool.StatusErrored,
+			Summary:   err.Error(),
+			Error:     err.Error(),
+		})
+		return true
+	}
+	if rec.State.Status == tool.StatusRunning && strings.TrimSpace(rendered.Display) == "" {
+		return false
+	}
+	inv.EmitProgress(ctx, req.ActionID, req.Name, rec.State, rendered)
+	return true
+}
+
+func emitDetachedToolState(ctx context.Context, inv protocol.Invocation, req detachedStartRequest, state tool.State) {
+	_, rendered, renderErr := inv.DetachedActions.RenderAction(ctx, req.ActionID)
 	if renderErr != nil {
 		inv.DetachedActions.Update(req.ActionID, func(rec *protocol.DetachedActionRecord) {
 			rec.State.Status = tool.StatusErrored
@@ -307,17 +429,18 @@ func runDetachedToolStart(inv protocol.Invocation, exec tool.Detached, req detac
 		return
 	}
 	inv.EmitProgress(ctx, req.ActionID, req.Name, state, rendered)
-	if state.Status != tool.StatusRunning {
-		status := "ok"
-		if state.Status == tool.StatusCancelled {
-			status = "cancelled"
-		}
-		if state.Status == tool.StatusErrored || state.Status == tool.StatusTimedOut {
-			status = "error"
-		}
-		inv.EmitEnd(ctx, req.ActionID, req.Name, status, true)
-		inv.DetachedActions.MarkEnded(req.ActionID)
+	if state.Status == tool.StatusRunning {
+		return
 	}
+	status := "ok"
+	if state.Status == tool.StatusCancelled {
+		status = "cancelled"
+	}
+	if state.Status == tool.StatusErrored || state.Status == tool.StatusTimedOut {
+		status = "error"
+	}
+	inv.EmitEnd(ctx, req.ActionID, req.Name, status, true)
+	inv.DetachedActions.MarkEnded(req.ActionID)
 }
 
 func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool) {

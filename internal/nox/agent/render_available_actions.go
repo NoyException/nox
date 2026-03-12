@@ -32,7 +32,7 @@ func RenderAvailableActions(actionSet *ActionSet) string {
 		}
 		switch id.Kind {
 		case action.KindFilesystem:
-			b.WriteString("- filesystem: detached filesystem action for list/read_range/search. It's read-only. It never mutates files.\n")
+			b.WriteString("- filesystem: tracked filesystem action for list/read_range/search. It's read-only. It never mutates files.\n")
 			b.WriteString("  method(string, required): one of list, read_range, search.\n")
 			b.WriteString("  path(string or repeated field, required): workspace-relative path within the project root. list/search may repeat it to union multiple files or directories; read_range requires exactly one path.\n")
 			b.WriteString("  start_line(int, read_range only): 1-based first line to read.\n")
@@ -45,7 +45,8 @@ func RenderAvailableActions(actionSet *ActionSet) string {
 			b.WriteString("  search requires at least one content or content_regex field.\n")
 			b.WriteString("  search matches file content only. Each rendered result line is `relative/path:line| content`.\n")
 			b.WriteString("  search skips hidden entries, common noisy directories like .git/node_modules, and likely binary files by default.\n")
-			b.WriteString("  Detached filesystem renders in Local Context are already refreshed before prompt assembly. Treat their displayed file content as current and do not re-read the same lines unless you need different lines.\n")
+			b.WriteString("  If a filesystem action outlives its inline grace window, it may later appear as a snapshot in Current Active State.\n")
+			b.WriteString("  Snapshots always mean the tracked action is still in progress; they are not completed results.\n")
 			b.WriteString("  example list:\n")
 			b.WriteString("```filesystem\n")
 			b.WriteString("method: list\n")
@@ -74,12 +75,14 @@ func RenderAvailableActions(actionSet *ActionSet) string {
 			b.WriteString("content_regex: Action[A-Za-z_ ]+\n")
 			b.WriteString("```\n")
 		case action.KindTerminal:
-			b.WriteString("- terminal: detached terminal action that executes content in either a new terminal or an existing pid\n")
+			b.WriteString("- terminal: tracked terminal action that executes content in either a new terminal or an existing pid\n")
 			b.WriteString("  content(string or literal block, required): command text to execute.\n")
 			b.WriteString("  pid(int, optional): send content to an existing terminal. Mutually exclusive with terminal_type.\n")
 			b.WriteString("  terminal_type(string, optional): create a new terminal of this type and run content. Mutually exclusive with pid.\n")
 			b.WriteString("  Exactly one of terminal_type or pid is required.\n")
 			b.WriteString("  Use terminal when other tools cannot hit the information you need, for example when inspecting third-party libraries, external command help, or other environment data outside the workspace.\n")
+			b.WriteString("  If a terminal action outlives its inline grace window, it may later appear as a snapshot in Current Active State.\n")
+			b.WriteString("  Snapshots always mean the tracked action is still in progress; they are not completed results.\n")
 			b.WriteString("  When using an existing terminal pid, prefer setting <next_wake> to at least 2s so command output has time to arrive unless you have a specific reason to wake sooner.\n")
 			b.WriteString("  When creating a new terminal with terminal_type, prefer setting <next_wake> to at least 4s because startup and first output usually take longer.\n")
 			b.WriteString("  example new terminal:\n")

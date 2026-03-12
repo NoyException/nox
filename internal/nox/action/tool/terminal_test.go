@@ -43,17 +43,11 @@ func TestTerminalCreatesSessionReturnsPIDWithoutCreationDelta(t *testing.T) {
 		t.Fatalf("content = %q, want non-empty readable render content", content)
 	}
 	display, _ := res.Output["display"].(string)
-	if !strings.Contains(display, "terminal_type: powershell.exe") {
-		t.Fatalf("display = %q, want terminal_type header", display)
+	if !strings.Contains(display, "[sent] > Write-Output ready") {
+		t.Fatalf("display = %q, want sent command event", display)
 	}
-	if !strings.Contains(display, fmt.Sprintf("pid: %d", pid)) {
-		t.Fatalf("display = %q, want pid header", display)
-	}
-	if !strings.Contains(display, "content:\n```") {
-		t.Fatalf("display = %q, want fenced content", display)
-	}
-	if !strings.Contains(display, "$ Write-Output ready") {
-		t.Fatalf("display = %q, want executed command in history", display)
+	if !strings.Contains(display, "[status]") {
+		t.Fatalf("display = %q, want status line", display)
 	}
 }
 
@@ -84,10 +78,83 @@ func TestTerminalSendWritesIntoExistingSession(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 	display, _ := res.Output["display"].(string)
-	if !strings.Contains(display, fmt.Sprintf("pid: %d", pid)) {
-		t.Fatalf("display = %q, want pid header", display)
+	if !strings.Contains(display, "[sent] > Write-Output ready") {
+		t.Fatalf("display = %q, want send command event", display)
 	}
-	if !strings.Contains(display, "$ Write-Output ready") {
-		t.Fatalf("display = %q, want send command in history", display)
+	if !strings.Contains(display, "[status]") {
+		t.Fatalf("display = %q, want status line", display)
+	}
+}
+
+func TestTerminalUpdateMarksCommandCompletedWhileSessionStaysAlive(t *testing.T) {
+	mgr := NewTerminalManagerForRuntime()
+	defer CloseAllTerminalsForRuntime(mgr)
+	term := NewTerminalForRuntime(mgr)
+
+	state, err := term.Start(context.Background(), StartRequest{
+		ActionID: 1,
+		Name:     "terminal",
+		Input: map[string]any{
+			"terminal_type": "powershell.exe",
+			"content":       "Write-Output ready",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	pid, _ := numberToInt(state.Snapshot["pid"])
+	if pid <= 0 {
+		t.Fatalf("pid = %#v, want positive int", state.Snapshot["pid"])
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err = term.Update(context.Background(), state, ControlRequest{ActionID: 1})
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if state.Status == StatusCompleted {
+			if !mgr.(*terminalManager).hasSession(pid) {
+				t.Fatalf("terminal session pid=%d should stay alive after command completion", pid)
+			}
+			rendered, err := term.Render(state)
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			if !strings.Contains(rendered.Display, "[status] completed") {
+				t.Fatalf("display = %q, want completed status", rendered.Display)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	t.Fatalf("expected terminal action to complete while session stayed alive, got status=%s snapshot=%#v", state.Status, state.Snapshot)
+}
+
+func TestTerminalRenderExitedSessionShowsCompleted(t *testing.T) {
+	term := NewTerminalForRuntime(nil)
+	rendered, err := term.Render(State{
+		ActionID:  1,
+		Name:      "terminal",
+		RenderKey: "terminal:42",
+		Status:    StatusCompleted,
+		Summary:   "terminal pid=42 exited",
+		Snapshot: map[string]any{
+			"pid":           42,
+			"running":       false,
+			"exited":        true,
+			"terminal_type": "powershell.exe",
+			"recent_lines":  []string{"[sent] > go test ./...", "[received] < ok"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(rendered.Display, "[status] completed") {
+		t.Fatalf("display = %q, want completed status", rendered.Display)
+	}
+	if strings.Contains(rendered.Display, "[status] unknown") {
+		t.Fatalf("display = %q, should not be unknown", rendered.Display)
 	}
 }

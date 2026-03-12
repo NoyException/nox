@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
@@ -26,16 +27,19 @@ type PendingApproval struct {
 	Scope    task.Scope
 }
 
-type DetachedActionSnapshot struct {
-	TaskID    task.TaskID
-	ActionID  uint64
-	Kind      string
-	Name      string
-	Status    string
-	Summary   string
-	RenderKey string
-	Display   string
-	Output    map[string]any
+type ActionSnapshot struct {
+	TaskID        task.TaskID
+	ActionID      uint64
+	Kind          string
+	Name          string
+	Status        string
+	Summary       string
+	RenderKey     string
+	Display       string
+	Output        map[string]any
+	ExecutionMode string
+	Visibility    string
+	ClosePolicy   string
 }
 
 type LLMCallSnapshot struct {
@@ -73,7 +77,7 @@ type Projection struct {
 
 	selectedTask         task.TaskID
 	pendingUserApprovals map[uint64]PendingApproval
-	detachedActions      map[string]DetachedActionSnapshot
+	actionSnapshots      map[string]ActionSnapshot
 	llmCalls             map[string]LLMCallSnapshot
 
 	// Dedup guard: when tailers reconnect or files are re-read, we may see the
@@ -91,7 +95,7 @@ func NewProjection(maxEvents, _ int) *Projection {
 		agentStatusByTask:    map[task.TaskID]llmreply.Status{},
 		maxEvents:            maxEvents,
 		pendingUserApprovals: map[uint64]PendingApproval{},
-		detachedActions:      map[string]DetachedActionSnapshot{},
+		actionSnapshots:      map[string]ActionSnapshot{},
 		llmCalls:             map[string]LLMCallSnapshot{},
 	}
 }
@@ -358,20 +362,35 @@ func (p *Projection) Apply(evt event.Event) {
 		if key == "" {
 			return
 		}
+		if strings.TrimSpace(pl.Visibility) != "" {
+			if !strings.EqualFold(strings.TrimSpace(pl.Visibility), "attached") || !strings.EqualFold(strings.TrimSpace(pl.Status), "running") {
+				delete(p.actionSnapshots, key)
+				return
+			}
+		} else if strings.TrimSpace(pl.Kind) != string(action.KindFilesystem) && strings.TrimSpace(pl.Kind) != string(action.KindTerminal) {
+			delete(p.actionSnapshots, key)
+			return
+		} else if !strings.EqualFold(strings.TrimSpace(pl.Status), "running") {
+			delete(p.actionSnapshots, key)
+			return
+		}
 		var tid task.TaskID
 		if evt.TaskID != nil {
 			tid = task.TaskID(*evt.TaskID)
 		}
-		p.detachedActions[key] = DetachedActionSnapshot{
-			TaskID:    tid,
-			ActionID:  pl.ActionID,
-			Kind:      strings.TrimSpace(pl.Kind),
-			Name:      strings.TrimSpace(pl.Name),
-			Status:    strings.TrimSpace(pl.Status),
-			Summary:   strings.TrimSpace(pl.Summary),
-			RenderKey: strings.TrimSpace(pl.RenderKey),
-			Display:   strings.TrimSpace(pl.Display),
-			Output:    cloneMap(pl.Output),
+		p.actionSnapshots[key] = ActionSnapshot{
+			TaskID:        tid,
+			ActionID:      pl.ActionID,
+			Kind:          strings.TrimSpace(pl.Kind),
+			Name:          strings.TrimSpace(pl.Name),
+			Status:        strings.TrimSpace(pl.Status),
+			Summary:       strings.TrimSpace(pl.Summary),
+			RenderKey:     strings.TrimSpace(pl.RenderKey),
+			Display:       strings.TrimSpace(pl.Display),
+			Output:        cloneMap(pl.Output),
+			ExecutionMode: strings.TrimSpace(pl.ExecutionMode),
+			Visibility:    strings.TrimSpace(pl.Visibility),
+			ClosePolicy:   strings.TrimSpace(pl.ClosePolicy),
 		}
 	}
 }
@@ -543,18 +562,18 @@ func (p *Projection) SnapshotEvents() []event.Event {
 	return out
 }
 
-func (p *Projection) SnapshotDetachedActions() []DetachedActionSnapshot {
+func (p *Projection) SnapshotActionSnapshots() []ActionSnapshot {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	keys := make([]string, 0, len(p.detachedActions))
-	for key := range p.detachedActions {
+	keys := make([]string, 0, len(p.actionSnapshots))
+	for key := range p.actionSnapshots {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	out := make([]DetachedActionSnapshot, 0, len(keys))
+	out := make([]ActionSnapshot, 0, len(keys))
 	for _, key := range keys {
-		item := p.detachedActions[key]
+		item := p.actionSnapshots[key]
 		item.Output = cloneMap(item.Output)
 		out = append(out, item)
 	}

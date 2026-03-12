@@ -106,21 +106,21 @@ func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid tas
 	//	zap.Uint64("agent_id", uint64(aid)),
 	//)
 
-	switch spec.Lifecycle {
-	case action.LifecycleInstant:
+	switch spec.ExecutionMode {
+	case action.ExecutionInline:
 		h, ok := e.instantHandlers[act.Kind]
 		if !ok {
 			return fmt.Errorf("no instant handler for action %q", act.Kind)
 		}
 		return h.Handle(ctx, inv)
-	case action.LifecycleDetached:
+	case action.ExecutionGraceAsync, action.ExecutionAsync:
 		h, ok := e.detachedHandlers[act.Kind]
 		if !ok {
 			return fmt.Errorf("no detached handler for action %q", act.Kind)
 		}
 		return h.Start(ctx, inv)
 	default:
-		return fmt.Errorf("unsupported action lifecycle %q", spec.Lifecycle)
+		return fmt.Errorf("unsupported action execution mode %q", spec.ExecutionMode)
 	}
 }
 

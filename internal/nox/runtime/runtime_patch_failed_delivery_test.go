@@ -2,11 +2,11 @@ package runtime_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/agent"
 )
 
 func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing.T) {
@@ -42,8 +42,8 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
-			for _, line := range snap.ActionErrors {
-				if strings.Contains(line, "A1:") {
+			for _, item := range snap.ActionEvents {
+				if item.ActionID == 1 && item.EventKind == agent.ActionEventKindError {
 					return
 				}
 			}
@@ -52,7 +52,7 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	}
 
 	if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
-		t.Fatalf("expected patch failure delivered to agent ActionErrors, got %#v", snap.ActionErrors)
+		t.Fatalf("expected patch failure delivered to agent action events, got %#v", snap.ActionEvents)
 	}
 	t.Fatalf("agent %d not found", aid)
 }

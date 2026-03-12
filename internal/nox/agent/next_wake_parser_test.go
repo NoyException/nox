@@ -8,7 +8,7 @@ import (
 )
 
 func TestExtractNextWake(t *testing.T) {
-	in := "<next_wake>1500ms</next_wake>\n<close>none</close>"
+	in := "<next_wake>1500ms</next_wake>\n<detach>none</detach>"
 	d, rest, err := llmreply.ExtractNextWake(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
@@ -22,7 +22,7 @@ func TestExtractNextWake(t *testing.T) {
 }
 
 func TestExtractNextWake_Invalid(t *testing.T) {
-	in := "<next_wake>nope</next_wake>\n<close>none</close>"
+	in := "<next_wake>nope</next_wake>\n<detach>none</detach>"
 	_, _, err := llmreply.ExtractNextWake(in)
 	if err == nil {
 		t.Fatalf("expected error")

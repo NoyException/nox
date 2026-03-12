@@ -144,7 +144,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<working_memory>\nwait for supervisor guidance; once it arrives, continue from the chosen task split without re-planning from scratch.\n</working_memory>\n" +
 			"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nspeech: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
-			"<close>none</close>\n" +
+			"<detach>none</detach>\n" +
 			"```task\n" +
 			"method: add_child\n" +
 			"summary: 实现配置加载\n" +
@@ -158,7 +158,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<working_memory>\nstart the terminal validation now; after it runs, inspect its output on the next turn.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
-			"<close>none</close>\n" +
+			"<detach>none</detach>\n" +
 			"```terminal\n" +
 			"terminal_type: powershell.exe\n" +
 			"content: |\n" +
@@ -167,7 +167,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
-			"<close>none</close>\n" +
+			"<detach>none</detach>\n" +
 			"```terminal\n" +
 			"pid: 1234\n" +
 			"content: |\n" +
@@ -1017,7 +1017,7 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	return s, nil
 }
 
-const defaultRootTaskSummary = "满足用户需求。若无需求，等待用户提出"
+const defaultRootTaskSummary = "满足用户需求"
 
 func DefaultRootTaskSummary() string {
 	return defaultRootTaskSummary

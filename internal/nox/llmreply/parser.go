@@ -19,8 +19,8 @@ const (
 	nextWakeStart = "<next_wake>"
 	nextWakeEnd   = "</next_wake>"
 
-	closeStart = "<close>"
-	closeEnd   = "</close>"
+	detachStart = "<detach>"
+	detachEnd   = "</detach>"
 )
 
 type LLMReply struct {
@@ -28,7 +28,7 @@ type LLMReply struct {
 	WorkingMemorySet bool            `json:"working_memory_set,omitempty"`
 	Status           Status          `json:"status,omitempty"`
 	NextWake         time.Duration   `json:"next_wake,omitempty"`
-	CloseIDs         []string        `json:"close_ids,omitempty"`
+	DetachIDs        []string        `json:"detach_ids,omitempty"`
 	Actions          []action.Action `json:"actions,omitempty"`
 
 	ParseErrors []string `json:"parse_errors,omitempty"`
@@ -61,11 +61,11 @@ func ParseLLMReply(text string) *LLMReply {
 		out.NextWake = nextWake
 	}
 
-	closeIDs, rest, err := ExtractClose(rest)
+	detachIDs, rest, err := ExtractDetach(rest)
 	if err != nil {
-		errs = append(errs, fmt.Sprintf("close: %v", err))
+		errs = append(errs, fmt.Sprintf("detach: %v", err))
 	}
-	out.CloseIDs = closeIDs
+	out.DetachIDs = detachIDs
 
 	actions, err := action.ParseActions(rest)
 	if err != nil && !(status.State != StateWorking && strings.Contains(err.Error(), "no fenced action blocks found")) {
@@ -86,18 +86,18 @@ func SplitFirstEnvelopeAndTail(text string) (accepted string, tail string) {
 	if strings.TrimSpace(text) == "" {
 		return "", ""
 	}
-	closeStartIndex := strings.Index(text, closeStart)
-	closeEndIndex := strings.Index(text, closeEnd)
-	if closeStartIndex < 0 || closeEndIndex < 0 || closeEndIndex < closeStartIndex {
+	detachStartIndex := strings.Index(text, detachStart)
+	detachEndIndex := strings.Index(text, detachEnd)
+	if detachStartIndex < 0 || detachEndIndex < 0 || detachEndIndex < detachStartIndex {
 		return text, ""
 	}
-	closeEndIndex += len(closeEnd)
-	rest := text[closeEndIndex:]
+	detachEndIndex += len(detachEnd)
+	rest := text[detachEndIndex:]
 	tailIndex := findNextEnvelopeStart(rest)
 	if tailIndex < 0 {
 		return text, ""
 	}
-	split := closeEndIndex + tailIndex
+	split := detachEndIndex + tailIndex
 	return strings.TrimSpace(text[:split]), strings.TrimSpace(text[split:])
 }
 
@@ -106,7 +106,7 @@ func findNextEnvelopeStart(text string) int {
 		workingMemoryStart,
 		statusStart,
 		nextWakeStart,
-		closeStart,
+		detachStart,
 	}
 	best := -1
 	for _, marker := range markers {
@@ -226,39 +226,39 @@ func ExtractNextWake(text string) (nextWake time.Duration, rest string, err erro
 	return d, rest, nil
 }
 
-// ExtractClose extracts the required <close>...</close> part from an LLM reply.
+// ExtractDetach extracts the required <detach>...</detach> part from an LLM reply.
 // Expected body format:
 // none
 // or
 // A1, A3
-func ExtractClose(text string) (closeIDs []string, rest string, err error) {
+func ExtractDetach(text string) (detachIDs []string, rest string, err error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	start := strings.Index(text, closeStart)
-	end := strings.Index(text, closeEnd)
+	start := strings.Index(text, detachStart)
+	end := strings.Index(text, detachEnd)
 	if start < 0 || end < 0 || end < start {
-		return nil, text, fmt.Errorf("missing <close>...</close>")
+		return nil, text, fmt.Errorf("missing <detach>...</detach>")
 	}
-	start += len(closeStart)
+	start += len(detachStart)
 	body := strings.TrimSpace(text[start:end])
 	if body == "" {
-		return nil, text, fmt.Errorf("empty close")
+		return nil, text, fmt.Errorf("empty detach")
 	}
-	parsed, err := parseClose(body)
+	parsed, err := parseDetach(body)
 	if err != nil {
 		return nil, text, err
 	}
-	rest = strings.TrimSpace(text[:start-len(closeStart)] + text[end+len(closeEnd):])
+	rest = strings.TrimSpace(text[:start-len(detachStart)] + text[end+len(detachEnd):])
 	return parsed, rest, nil
 }
 
-func parseClose(body string) ([]string, error) {
+func parseDetach(body string) ([]string, error) {
 	lines := strings.Split(body, "\n")
 	if len(lines) != 1 {
-		return nil, fmt.Errorf("close must contain exactly one line")
+		return nil, fmt.Errorf("detach must contain exactly one line")
 	}
 	line := strings.TrimSpace(lines[0])
 	if line == "" {
-		return nil, fmt.Errorf("close value is required")
+		return nil, fmt.Errorf("detach value is required")
 	}
 	if strings.EqualFold(line, "none") {
 		return nil, nil
@@ -272,7 +272,7 @@ func parseClose(body string) ([]string, error) {
 		}
 		normalized, ok := NormalizeActionLogRef(token)
 		if !ok {
-			return nil, fmt.Errorf("invalid close id %q", token)
+			return nil, fmt.Errorf("invalid detach id %q", token)
 		}
 		if _, exists := seen[normalized]; exists {
 			continue
@@ -281,7 +281,7 @@ func parseClose(body string) ([]string, error) {
 		out = append(out, normalized)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("close must be 'none' or contain at least one id")
+		return nil, fmt.Errorf("detach must be 'none' or contain at least one id")
 	}
 	sort.Strings(out)
 	return out, nil

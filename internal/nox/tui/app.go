@@ -23,7 +23,7 @@ type actionSource interface {
 	log.Source
 }
 
-type detachedActionUpdater interface {
+type actionSnapshotUpdater interface {
 	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
 }
 
@@ -76,13 +76,13 @@ type App struct {
 	rightColumn     *tview.Flex
 	approvalsHeight int
 
-	tasks         *tview.Table
-	actions       *tview.TextView
-	detached      *tview.List
-	input         *tview.InputField
-	approvals     *tview.TextView
-	detachedItems []DetachedActionSnapshot
-	taskRows      []task.TaskID
+	tasks               *tview.Table
+	actions             *tview.TextView
+	detached            *tview.List
+	input               *tview.InputField
+	approvals           *tview.TextView
+	actionSnapshotItems []ActionSnapshot
+	taskRows            []task.TaskID
 
 	cmdlogView       *tview.List
 	cmdlog           *CmdLog
@@ -122,12 +122,12 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.actions.SetScrollable(true)
 
 	a.detached = tview.NewList().ShowSecondaryText(true)
-	a.detached.SetBorder(true).SetTitle("Detached Actions")
+	a.detached.SetBorder(true).SetTitle("Action Snapshots")
 	a.detached.SetSelectedTextColor(tcell.ColorDefault)
 	a.detached.SetSelectedBackgroundColor(tcell.ColorDefault)
 	a.detached.SetSelectedFocusOnly(true)
 	a.detached.SetSelectedFunc(func(index int, _, _ string, _ rune) {
-		a.openDetachedPreview(index)
+		a.openActionSnapshotPreview(index)
 	})
 
 	a.input = tview.NewInputField().SetLabel("> ")
@@ -205,7 +205,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		// Preview pages own their local key handling. Do not let global focus
 		// switching swallow their Tab/Ctrl bindings.
-		if a.pages != nil && (a.pages.HasPage("cmdlog-preview") || a.pages.HasPage("detached-preview")) {
+		if a.pages != nil && (a.pages.HasPage("cmdlog-preview") || a.pages.HasPage("action-snapshot-preview")) {
 			switch ev.Key() {
 			case tcell.KeyTAB, tcell.KeyCtrlD, tcell.KeyCtrlL:
 				return ev
@@ -410,7 +410,7 @@ func (a *App) refreshRight() {
 	}
 	a.actions.ScrollToEnd()
 
-	a.renderDetachedActions(selected)
+	a.renderActionSnapshots(selected)
 
 	a.renderPendingApprovals(selected)
 
@@ -422,37 +422,37 @@ func (a *App) refreshRight() {
 	}
 }
 
-func (a *App) renderDetachedActions(selected task.TaskID) {
+func (a *App) renderActionSnapshots(selected task.TaskID) {
 	if a.detached == nil {
 		return
 	}
 	prevKey := ""
-	if idx := a.detached.GetCurrentItem(); idx >= 0 && idx < len(a.detachedItems) {
-		prevKey = detachedSnapshotStableKey(a.detachedItems[idx])
+	if idx := a.detached.GetCurrentItem(); idx >= 0 && idx < len(a.actionSnapshotItems) {
+		prevKey = actionSnapshotStableKey(a.actionSnapshotItems[idx])
 	}
-	a.detachedItems = a.detachedItems[:0]
+	a.actionSnapshotItems = a.actionSnapshotItems[:0]
 	a.detached.Clear()
-	for _, item := range a.proj.SnapshotDetachedActions() {
+	for _, item := range a.proj.SnapshotActionSnapshots() {
 		if selected != 0 && item.TaskID != selected {
 			continue
 		}
-		a.detachedItems = append(a.detachedItems, item)
-		main := formatDetachedListMain(item)
-		secondary := formatDetachedListSecondary(item)
+		a.actionSnapshotItems = append(a.actionSnapshotItems, item)
+		main := formatActionSnapshotListMain(item)
+		secondary := formatActionSnapshotListSecondary(item)
 		a.detached.AddItem(main, secondary, 0, nil)
 	}
-	title := fmt.Sprintf("Detached Actions (%d)", len(a.detachedItems))
+	title := fmt.Sprintf("Action Snapshots (%d)", len(a.actionSnapshotItems))
 	if selected != 0 {
-		title = fmt.Sprintf("Detached Actions for task %d (%d)", selected, len(a.detachedItems))
+		title = fmt.Sprintf("Action Snapshots for task %d (%d)", selected, len(a.actionSnapshotItems))
 	}
-	if len(a.detachedItems) == 0 {
-		title = "Detached Actions"
-		a.detached.AddItem("(empty)", "No detached action snapshots yet", 0, nil)
+	if len(a.actionSnapshotItems) == 0 {
+		title = "Action Snapshots"
+		a.detached.AddItem("(empty)", "No running action snapshots yet", 0, nil)
 	}
 	a.detached.SetTitle(title)
 	if prevKey != "" {
-		for i, item := range a.detachedItems {
-			if detachedSnapshotStableKey(item) == prevKey {
+		for i, item := range a.actionSnapshotItems {
+			if actionSnapshotStableKey(item) == prevKey {
 				a.detached.SetCurrentItem(i)
 				return
 			}
@@ -478,13 +478,13 @@ func (a *App) focusNextPane() {
 	}
 }
 
-func (a *App) openDetachedPreview(index int) {
-	if a.pages == nil || index < 0 || index >= len(a.detachedItems) {
+func (a *App) openActionSnapshotPreview(index int) {
+	if a.pages == nil || index < 0 || index >= len(a.actionSnapshotItems) {
 		return
 	}
-	item := a.detachedItems[index]
+	item := a.actionSnapshotItems[index]
 	if item.ActionID != 0 {
-		if updater, ok := a.ctrl.(detachedActionUpdater); ok {
+		if updater, ok := a.ctrl.(actionSnapshotUpdater); ok {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			state, rendered, err := updater.UpdateDetachedAction(ctx, item.ActionID, nil)
 			cancel()
@@ -498,23 +498,23 @@ func (a *App) openDetachedPreview(index int) {
 				}
 				item.Display = strings.TrimSpace(rendered.Display)
 				item.Output = cloneMap(rendered.Output)
-				a.detachedItems[index] = item
+				a.actionSnapshotItems[index] = item
 				if a.detached != nil && index < a.detached.GetItemCount() {
-					a.detached.SetItemText(index, formatDetachedListMain(item), formatDetachedListSecondary(item))
+					a.detached.SetItemText(index, formatActionSnapshotListMain(item), formatActionSnapshotListSecondary(item))
 				}
 			}
 		}
 	}
 	view := tview.NewTextView().SetDynamicColors(true)
-	view.SetBorder(true).SetTitle("Detached Action Render")
+	view.SetBorder(true).SetTitle("Action Snapshot Render")
 	view.SetScrollable(true)
 	view.SetWrap(true)
 	view.SetWordWrap(true)
-	view.SetText(formatDetachedPreview(item) + "\n\n[gray]Enter/Esc to close[-]")
+	view.SetText(formatActionSnapshotPreview(item) + "\n\n[gray]Enter/Esc to close[-]")
 	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		switch ev.Key() {
 		case tcell.KeyEnter, tcell.KeyEsc:
-			a.pages.RemovePage("detached-preview")
+			a.pages.RemovePage("action-snapshot-preview")
 			a.ui.SetFocus(a.detached)
 			return nil
 		default:
@@ -522,7 +522,7 @@ func (a *App) openDetachedPreview(index int) {
 		}
 	})
 	modal := centeredPrimitive(view, 100, 0)
-	a.pages.AddPage("detached-preview", modal, true, true)
+	a.pages.AddPage("action-snapshot-preview", modal, true, true)
 	a.ui.SetFocus(view)
 }
 
@@ -769,7 +769,7 @@ func tuiHelpLines() []string {
 		"Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
 		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
 		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled).",
-		"Keys: Tab=input/detached/log, Ctrl+D=detached, Ctrl+L=log, Enter on detached/log=preview",
+		"Keys: Tab=input/snapshots/log, Ctrl+D=snapshots, Ctrl+L=log, Enter on snapshots/log=preview",
 		"Keys: Up/Down/PgUp/PgDn browse log, End=follow tail",
 	}
 }
@@ -856,7 +856,7 @@ func stripTUIViewTags(s string) string {
 	return b.String()
 }
 
-func detachedSnapshotStableKey(item DetachedActionSnapshot) string {
+func actionSnapshotStableKey(item ActionSnapshot) string {
 	if item.ActionID != 0 {
 		return fmt.Sprintf("A%d", item.ActionID)
 	}
@@ -866,8 +866,8 @@ func detachedSnapshotStableKey(item DetachedActionSnapshot) string {
 	return ""
 }
 
-func formatDetachedListMain(item DetachedActionSnapshot) string {
-	label := detachedSnapshotStableKey(item)
+func formatActionSnapshotListMain(item ActionSnapshot) string {
+	label := actionSnapshotStableKey(item)
 	if label == "" {
 		label = item.Name
 	}
@@ -878,7 +878,7 @@ func formatDetachedListMain(item DetachedActionSnapshot) string {
 	return fmt.Sprintf("%s [%s]", label, status)
 }
 
-func formatDetachedListSecondary(item DetachedActionSnapshot) string {
+func formatActionSnapshotListSecondary(item ActionSnapshot) string {
 	parts := make([]string, 0, 3)
 	if item.TaskID != 0 {
 		parts = append(parts, fmt.Sprintf("task %d", item.TaskID))
@@ -892,8 +892,8 @@ func formatDetachedListSecondary(item DetachedActionSnapshot) string {
 	return strings.Join(parts, " | ")
 }
 
-func formatDetachedPreview(item DetachedActionSnapshot) string {
-	rendered := formatDetachedRenderOutput(item.Display)
+func formatActionSnapshotPreview(item ActionSnapshot) string {
+	rendered := formatActionSnapshotRenderOutput(item.Display)
 	if strings.TrimSpace(rendered) == "" {
 		return "(empty render)"
 	}
@@ -916,6 +916,6 @@ func centeredPrimitive(p tview.Primitive, width, height int) tview.Primitive {
 		AddItem(nil, 0, 1, false)
 }
 
-func formatDetachedRenderOutput(display string) string {
+func formatActionSnapshotRenderOutput(display string) string {
 	return strings.TrimSpace(display)
 }

@@ -66,7 +66,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	if len(calls) == 0 || strings.TrimSpace(calls[0].req.RequestID) == "" {
 		t.Fatalf("expected recorded llm request id, got %#v", calls)
 	}
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: "<working_memory>\nuncertainty resolved; continue the planned patch now and verify the outcome next turn.\n</working_memory>\n<status>\nstate: working\nsummary: resumed after llm response\nspeech: the response removed the temporary uncertainty, so execution can continue immediately with the next planned step\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: llm response received\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: "<working_memory>\nuncertainty resolved; continue the planned patch now and verify the outcome next turn.\n</working_memory>\n<status>\nstate: working\nsummary: resumed after llm response\nspeech: the response removed the temporary uncertainty, so execution can continue immediately with the next planned step\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```task\nmethod: patch\ntask_id: 1\nnote: llm response received\n```"})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if !a.llmInFlight && !a.blocked {
@@ -98,7 +98,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "agent:1:task:1:req:999",
-		Text:      "<working_memory>\nwrong response\n</working_memory>\n<status>\nstate: working\nsummary: wrong\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: wrong\n```",
+		Text:      "<working_memory>\nwrong response\n</working_memory>\n<status>\nstate: working\nsummary: wrong\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```task\nmethod: patch\ntask_id: 1\nnote: wrong\n```",
 	})}
 	time.Sleep(100 * time.Millisecond)
 	if !a.llmInFlight {
@@ -107,7 +107,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
-		Text:      "<working_memory>\ncorrect response\n</working_memory>\n<status>\nstate: working\nsummary: correct\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: correct\n```",
+		Text:      "<working_memory>\ncorrect response\n</working_memory>\n<status>\nstate: working\nsummary: correct\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```task\nmethod: patch\ntask_id: 1\nnote: correct\n```",
 	})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -135,7 +135,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: first.req.RequestID, Text: "<working_memory>\nawait the parent choice; once it arrives, continue from the selected branch.\n</working_memory>\n<status>\nstate: request_decision\nsummary: need parent choice\nspeech: the next step depends on a parent decision between multiple valid paths, so the agent should block after the response\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```task\nmethod: patch\ntask_id: 1\nnote: need parent choice\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: first.req.RequestID, Text: "<working_memory>\nawait the parent choice; once it arrives, continue from the selected branch.\n</working_memory>\n<status>\nstate: request_decision\nsummary: need parent choice\nspeech: the next step depends on a parent decision between multiple valid paths, so the agent should block after the response\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```task\nmethod: patch\ntask_id: 1\nnote: need parent choice\n```"})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.statusBlocked && a.blocked {

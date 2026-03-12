@@ -29,7 +29,7 @@ func main() {
 		continueLog = flag.String("continue-log", "", "if set with -replay, continue running and append new events here")
 
 		graphPath   = flag.String("graph", "", "path to a task graph file (.json array or .jsonl). If set, tasks are created from this file")
-		rootSummary = flag.String("root-summary", "满足用户需求。若无需求，等待用户提出", "summary for the auto-created root task when starting with an empty graph")
+		rootSummary = flag.String("root-summary", "满足用户需求", "summary for the auto-created root task when starting with an empty graph")
 
 		ticks     = flag.Int("ticks", 10, "number of ticks to run")
 		tickSleep = flag.Duration("tick-sleep", 100*time.Millisecond, "sleep between ticks")

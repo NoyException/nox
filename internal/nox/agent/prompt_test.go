@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
@@ -21,18 +24,33 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 		PreviousTurnActionIDs: []uint64{1},
 		CurrentTurn:           2,
 		ActionUpdatedTurns:    map[uint64]uint64{1: 2, 2: 2},
-		DetachedActions: map[string]DetachedActionSnapshot{
-			"file:go.mod": {
-				ActionID:  1,
-				Kind:      string(action.KindFilesystem),
-				Name:      "filesystem",
-				Status:    "completed",
-				RenderKey: "file:go.mod",
-				Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
-				Display:   "path: go.mod\ncontent:\n```\n1|module github.com/nox\n```",
+		ActionEvents: []ActionEventEntry{
+			{
+				ActionID:   2,
+				Kind:       string(action.KindSay),
+				Name:       "say",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "say delivered to task 3",
+				Turn:       2,
+				Seq:        1,
 			},
 		},
-		ActionResults: []string{"A2: say delivered to task 3"},
+		NextActionEventSeq: 1,
+		ActionSnapshots: map[string]ActionSnapshot{
+			"terminal:7": {
+				ActionID:      1,
+				Kind:          string(action.KindTerminal),
+				Name:          "terminal",
+				Status:        "running",
+				RenderKey:     "terminal:7",
+				Summary:       "terminal pid=7 running",
+				Display:       "[sent] > go test ./...\n[received] < (no output yet)\n[status] still running",
+				Visibility:    string(action.VisibilityAttached),
+				ExecutionMode: string(action.ExecutionGraceAsync),
+			},
+		},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{
 				{
@@ -45,7 +63,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 					Kind:           llmreply.ReasoningMemEntryKindAgent,
 					Turn:           2,
 					UnixTime:       1710000001,
-					AssistantReply: "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\nstate: working\nsummary: inspect current state first\nspeech: I will inspect the current state first.\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>\n```filesystem\nmethod: read_range\npath: go.mod\nstart_line: 1\nline_count: 20\n```",
+					AssistantReply: "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\nstate: working\nsummary: inspect current state first\nspeech: I will inspect the current state first.\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```filesystem\nmethod: read_range\npath: go.mod\nstart_line: 1\nline_count: 20\n```",
 					LLMReply:       &llmreply.LLMReply{Status: llmreply.Status{Speech: "I will inspect the current state first."}},
 				},
 				{
@@ -101,17 +119,14 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if req.Messages[3].Role != "assistant" || !strings.Contains(req.Messages[3].Content, "<working_memory>") || !strings.Contains(req.Messages[3].Content, "I will inspect the current state first.") {
 		t.Fatalf("message 3=%#v", req.Messages[3])
 	}
-	if req.Messages[4].Role != "developer" || !strings.Contains(req.Messages[4].Content, "### Detached Action Calls") || !strings.Contains(req.Messages[4].Content, "A1 [just updated]") {
+	if req.Messages[4].Role != "developer" || strings.Contains(req.Messages[4].Content, "unfinished snapshot") || !strings.Contains(req.Messages[4].Content, "completed result: say; status=`completed`; say delivered to task 3") {
 		t.Fatalf("message 4=%#v", req.Messages[4])
 	}
-	if strings.Contains(req.Messages[4].Content, "## Action Updates") {
-		t.Fatalf("history should not include an Action Updates wrapper, got:\n%s", req.Messages[4].Content)
+	if strings.Contains(req.Messages[4].Content, "Tracked Action Calls") || strings.Contains(req.Messages[4].Content, "Instant Action Results") || strings.Contains(req.Messages[4].Content, "Instant Action Errors") {
+		t.Fatalf("history should not use old action section titles, got:\n%s", req.Messages[4].Content)
 	}
-	if strings.Contains(req.Messages[4].Content, "1|module github.com/nox") {
-		t.Fatalf("history detached action updates should not include full display, got:\n%s", req.Messages[4].Content)
-	}
-	if !strings.Contains(req.Messages[4].Content, "filesystem.read_range \"go.mod\" lines 1-2") || !strings.Contains(req.Messages[4].Content, "### Instant Action Results") || !strings.Contains(req.Messages[4].Content, "A2 [just updated]: say delivered to task 3") {
-		t.Fatalf("history should use detached-call and instant-result semantics, got:\n%s", req.Messages[4].Content)
+	if strings.Contains(req.Messages[4].Content, "terminal pid=7 running") || strings.Contains(req.Messages[4].Content, "[status] still running") || !strings.Contains(req.Messages[4].Content, "say delivered to task 3") {
+		t.Fatalf("history should render only completed result/error events, got:\n%s", req.Messages[4].Content)
 	}
 	if req.Messages[5].Role != "user" || req.Messages[5].Content != "please continue" {
 		t.Fatalf("message 5=%#v", req.Messages[5])
@@ -119,14 +134,20 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if req.Messages[6].Role != "developer" || !strings.Contains(req.Messages[6].Content, "## Current Active State") {
 		t.Fatalf("message 6=%#v", req.Messages[6])
 	}
+	if !strings.Contains(req.Messages[6].Content, "Continue the same active task from the previous assistant reply") {
+		t.Fatalf("current active state should explicitly continue the in-flight task, got:\n%s", req.Messages[6].Content)
+	}
+	if !strings.Contains(req.Messages[6].Content, "Any action shown here as a snapshot is still in progress") {
+		t.Fatalf("current active state should explain snapshot semantics, got:\n%s", req.Messages[6].Content)
+	}
 	if strings.Contains(req.Messages[6].Content, "### Current Agent Status") {
 		t.Fatalf("current active state should not repeat agent status, got:\n%s", req.Messages[6].Content)
 	}
 	if strings.Contains(req.Messages[6].Content, "### Current Action Results") || strings.Contains(req.Messages[6].Content, "### Current Action Errors") {
 		t.Fatalf("current active state should not repeat instant action logs, got:\n%s", req.Messages[6].Content)
 	}
-	if !strings.Contains(req.Messages[6].Content, "### Current Detached Actions") || !strings.Contains(req.Messages[6].Content, "A1: filesystem; status=`completed`") || !strings.Contains(req.Messages[6].Content, "1|module github.com/nox") {
-		t.Fatalf("current active state should include compact detached header plus display, got:\n%s", req.Messages[6].Content)
+	if !strings.Contains(req.Messages[6].Content, "### Current Action Snapshots") || !strings.Contains(req.Messages[6].Content, "A1 [just updated] unfinished snapshot: terminal; status=`running`") || !strings.Contains(req.Messages[6].Content, "[status] still running") {
+		t.Fatalf("current active state should include running snapshot header plus display, got:\n%s", req.Messages[6].Content)
 	}
 	if req.Messages[7].Role != "developer" {
 		t.Fatalf("message 7 role=%q", req.Messages[7].Role)
@@ -178,7 +199,34 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		PreviousTurnActionIDs: []uint64{1},
 		CurrentTurn:           3,
 		ActionUpdatedTurns:    map[uint64]uint64{1: 3, 7: 1},
-		DetachedActions: map[string]DetachedActionSnapshot{
+		ActionEvents: []ActionEventEntry{
+			{
+				ActionID:   1,
+				Kind:       string(action.KindFilesystem),
+				Name:       "filesystem",
+				Visibility: string(action.VisibilityAttached),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "filesystem.read_range \"go.mod\" lines 1-2",
+				Display:    "path: go.mod\ncontent:\n```\n1|module github.com/nox\n2|go 1.25\n```",
+				Turn:       3,
+				Seq:        2,
+			},
+			{
+				ActionID:   7,
+				Kind:       string(action.KindApplyPatch),
+				Name:       "apply_patch",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindError,
+				Status:     "errored",
+				Summary:    "apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nDetails:\nfoo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new\n\nHow to fix:\n- Read the target file again before writing a new patch.",
+				Display:    "apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nDetails:\nfoo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new\n\nHow to fix:\n- Read the target file again before writing a new patch.",
+				Turn:       1,
+				Seq:        1,
+			},
+		},
+		NextActionEventSeq: 2,
+		ActionSnapshots: map[string]ActionSnapshot{
 			"file:go.mod": {
 				ActionID: 1,
 				Kind:     string(action.KindFilesystem),
@@ -187,8 +235,6 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 				Display:  "path: go.mod\ncontent:\n```\n1|module github.com/nox\n2|go 1.25\n```",
 			},
 		},
-		ActionResults: []string{"A1: result line"},
-		ActionErrors:  []string{"A7: apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nDetails:\nfoo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new\n\nHow to fix:\n- Read the target file again before writing a new patch."},
 		ReasoningMem: llmreply.ReasoningMem{
 			Entries: []llmreply.ReasoningMemEntry{
 				{
@@ -199,7 +245,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 				{
 					Kind:           llmreply.ReasoningMemEntryKindAgent,
 					UnixTime:       1710000002,
-					AssistantReply: "<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\nstate: idle\nsummary: queued\nspeech: waiting for parent reply\n</status>\n<next_wake>1s</next_wake>\n<close>none</close>",
+					AssistantReply: "<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\nstate: idle\nsummary: queued\nspeech: waiting for parent reply\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>",
 					LLMReply:       &llmreply.LLMReply{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "queued", Speech: "waiting for parent reply"}},
 				},
 			},
@@ -215,15 +261,12 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"### Child Status",
 		"- task 3: state=`working`; summary=queued",
 		"- task 9: state=`pending`; summary=running child",
-		"### Detached Action Snapshots",
-		"A1 [just updated]: status=`completed`",
+		"### Action Activity",
+		"A1 [just updated] completed result: filesystem; status=`completed`; filesystem.read_range \"go.mod\" lines 1-2",
 		"path: go.mod",
 		"1|module github.com/nox",
 		"```",
-		"### Action Results",
-		"- A1 [just updated]: result line",
-		"### Action Errors",
-		"- A7 [2 turn ago]:",
+		"error: apply_patch; status=`errored`; apply_patch failed",
 		"  apply_patch failed",
 		"  Problem:",
 		"  a patch hunk could not be located in the current file content",
@@ -266,6 +309,158 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	}
 	if !strings.Contains(actions, "at least 2s") || !strings.Contains(actions, "at least 4s") {
 		t.Fatalf("terminal docs should include next_wake guidance, got:\n%s", actions)
+	}
+}
+
+func TestRenderCurrentActionSnapshots_OmitsOlderTurnSuffixes(t *testing.T) {
+	rendered := renderCurrentActionSnapshotRefs(map[string]ActionSnapshot{
+		"terminal:7": {
+			ActionID:      7,
+			Kind:          string(action.KindTerminal),
+			Name:          "terminal",
+			Status:        "running",
+			RenderKey:     "terminal:7",
+			Display:       "[received] < waiting\n[status] still running",
+			Visibility:    string(action.VisibilityAttached),
+			ExecutionMode: string(action.ExecutionGraceAsync),
+			Output: map[string]any{
+				"last_input":      "go test ./...",
+				"last_input_turn": uint64(1),
+			},
+		},
+	}, 3, map[uint64]uint64{7: 1})
+	if strings.Contains(rendered, "turn ago") {
+		t.Fatalf("older snapshot suffix should be omitted, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_ReadRangeResultFiltersOnlyStaleLines(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "sample.txt")
+	if err := os.WriteFile(path, []byte("line1\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if err := os.WriteFile(path, []byte("line1\nchanged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lc := LocalContext{
+		CurrentTurn:        2,
+		ActionUpdatedTurns: map[uint64]uint64{1: 1},
+		ActionEvents: []ActionEventEntry{
+			{
+				ActionID:   1,
+				Kind:       string(action.KindFilesystem),
+				Name:       "filesystem",
+				Visibility: string(action.VisibilityAttached),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "filesystem.read_range sample.txt lines 1-2",
+				Display:    "method: read_range\npath: sample.txt\ntotal_lines: 2\ncontent:\n```\n1|line1\n2|line2\n```",
+				Output: map[string]any{
+					"method":        "read_range",
+					"path":          "sample.txt",
+					"resolved_path": path,
+					"total_lines":   2,
+					"lines": []map[string]any{
+						{"line": 1, "text": "line1"},
+						{"line": 2, "text": "line2"},
+					},
+				},
+				Turn: 1,
+				Seq:  1,
+			},
+		},
+	}
+
+	rendered := renderTurnActionUpdates(1, lc)
+	if strings.Contains(rendered, "(stale)") {
+		t.Fatalf("expected partial stale filtering instead of full stale marker, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "1|line1") || strings.Contains(rendered, "2|line2") {
+		t.Fatalf("expected only still-valid lines to remain, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_ReadRangeResultShowsStaleWhenNoLinesRemain(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "sample.txt")
+	if err := os.WriteFile(path, []byte("line1\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if err := os.WriteFile(path, []byte("changed1\nchanged2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lc := LocalContext{
+		CurrentTurn:        2,
+		ActionUpdatedTurns: map[uint64]uint64{1: 1},
+		ActionEvents: []ActionEventEntry{
+			{
+				ActionID:   1,
+				Kind:       string(action.KindFilesystem),
+				Name:       "filesystem",
+				Visibility: string(action.VisibilityAttached),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "filesystem.read_range sample.txt lines 1-2",
+				Display:    "method: read_range\npath: sample.txt\ntotal_lines: 2\ncontent:\n```\n1|line1\n2|line2\n```",
+				Output: map[string]any{
+					"method":        "read_range",
+					"path":          "sample.txt",
+					"resolved_path": path,
+					"total_lines":   2,
+					"lines": []map[string]any{
+						{"line": 1, "text": "line1"},
+						{"line": 2, "text": "line2"},
+					},
+				},
+				Turn: 1,
+				Seq:  1,
+			},
+		},
+	}
+
+	rendered := renderTurnActionUpdates(1, lc)
+	if !strings.Contains(rendered, "(stale)") {
+		t.Fatalf("expected stale marker when no valid lines remain, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "1|line1") || strings.Contains(rendered, "2|line2") {
+		t.Fatalf("fully stale read_range should not render old lines, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_EventLevelStaleOverridesDisplay(t *testing.T) {
+	lc := LocalContext{
+		ActionEvents: []ActionEventEntry{
+			{
+				ActionID:   1,
+				Kind:       string(action.KindTerminal),
+				Name:       "terminal",
+				Visibility: string(action.VisibilityAttached),
+				Stale:      true,
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "terminal pid=123 completed",
+				Display:    "[sent] > go test ./...\n[received] < ok\n[status] completed",
+				Output: map[string]any{
+					"pid":   123,
+					"stale": true,
+				},
+				Turn: 1,
+				Seq:  1,
+			},
+		},
+	}
+
+	rendered := renderTurnActionUpdates(1, lc)
+	if !strings.Contains(rendered, "(stale)") {
+		t.Fatalf("expected stale marker, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "[status] completed") || strings.Contains(rendered, "[received] < ok") {
+		t.Fatalf("stale event should not render old terminal details, got:\n%s", rendered)
 	}
 }
 

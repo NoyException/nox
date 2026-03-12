@@ -15,7 +15,7 @@ func TestParseLLMReply_RejectsMultipleReplyEnvelopes(t *testing.T) {
 		"summary: first block\n" +
 		"</status>\n" +
 		"<next_wake>1s</next_wake>\n" +
-		"<close>none</close>\n" +
+		"<detach>none</detach>\n" +
 		"```task\n" +
 		"method: patch\n" +
 		"task_id: 1\n" +
@@ -29,7 +29,7 @@ func TestParseLLMReply_RejectsMultipleReplyEnvelopes(t *testing.T) {
 		"summary: second block\n" +
 		"</status>\n" +
 		"<next_wake>1s</next_wake>\n" +
-		"<close>none</close>\n" +
+		"<detach>none</detach>\n" +
 		"```task\n" +
 		"method: patch\n" +
 		"task_id: 1\n" +
