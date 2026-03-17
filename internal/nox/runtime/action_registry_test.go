@@ -58,7 +58,7 @@ func TestHandleAction_DetachedToolLifecycleUsesManager(t *testing.T) {
 	}
 
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewFilesystemAction(action.FilesystemPayload{
-		Method:    "read_range",
+		Method:    "pin",
 		Path:      "a.txt",
 		StartLine: 1,
 		LineCount: 2,
@@ -102,7 +102,7 @@ recordReady:
 	}
 }
 
-func TestHandleAction_FilesystemReadRangeAcrossActionsUsesUnionForSameFile(t *testing.T) {
+func TestHandleAction_FilesystemPinAcrossActionsUsesUnionForSameFile(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("line1\nline2\nline3\nline4\nline5\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -123,7 +123,7 @@ func TestHandleAction_FilesystemReadRangeAcrossActionsUsesUnionForSameFile(t *te
 	}
 
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewFilesystemAction(action.FilesystemPayload{
-		Method:    "read_range",
+		Method:    "pin",
 		Path:      "a.txt",
 		StartLine: 1,
 		LineCount: 2,
@@ -139,7 +139,7 @@ func TestHandleAction_FilesystemReadRangeAcrossActionsUsesUnionForSameFile(t *te
 		time.Sleep(10 * time.Millisecond)
 	}
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewFilesystemAction(action.FilesystemPayload{
-		Method:    "read_range",
+		Method:    "pin",
 		Path:      "a.txt",
 		StartLine: 4,
 		LineCount: 2,

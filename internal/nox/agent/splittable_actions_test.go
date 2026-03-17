@@ -15,14 +15,47 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	as := NewActionSetDefault(nil)
 	rendered := RenderAvailableActions(as)
 	lower := strings.ToLower(rendered)
-	if !strings.Contains(rendered, "```task") || !strings.Contains(rendered, "### task") {
+	if !strings.Contains(rendered, "### task") || !strings.Contains(rendered, "task.add_child(") {
 		t.Fatalf("expected task docs in actions, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Method: add_child") || !strings.Contains(rendered, "Method: patch") || !strings.Contains(rendered, "Method: delete") {
-		t.Fatalf("expected task method blocks in actions, got:\n%s", rendered)
+	if !strings.Contains(rendered, "task.add_child(summary: str") || !strings.Contains(rendered, "task.patch(task_id: int") || !strings.Contains(rendered, "task.delete(task_id: int)") {
+		t.Fatalf("expected typed task command signatures in actions, got:\n%s", rendered)
 	}
-	if !strings.Contains(lower, "task_id (int, required): target task id") || !strings.Contains(lower, "dep_refs (comma-separated strings, optional)") || !strings.Contains(lower, "splittable (bool, optional)") {
-		t.Fatalf("expected unified task docs in actions, got:\n%s", rendered)
+	if !strings.Contains(lower, "splittable: bool | none") || !strings.Contains(lower, "deps: list[int] | none") || !strings.Contains(lower, "scope: dict | none") {
+		t.Fatalf("expected typed task argument docs in actions, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "`priority` accepts `P0`, `P1`, `P2`, `P3`") {
+		t.Fatalf("expected task field notes for priority levels, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Do not create a child task for small, linear work") {
+		t.Fatalf("expected task section to explain when not to create child tasks, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Use `durable` for long-lived memory that must survive later prompt compression") {
+		t.Fatalf("expected durable section to explain long-term memory purpose, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "code.transcode(path: str, encoding: str) -> None") || !strings.Contains(rendered, "`utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`") {
+		t.Fatalf("expected code.transcode docs with supported encodings, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "durable.validate_assumption(assumption_id: str) -> None") || !strings.Contains(rendered, "durable.resolve_thread(thread_id: str, resolution: str) -> None") {
+		t.Fatalf("expected durable variants to be expanded explicitly, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Use `load()` only for whitelisted official modules: `math`, `json`, and `regex`") {
+		t.Fatalf("expected explicit load whitelist, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "fs.unpin") {
+		t.Fatalf("did not expect deprecated fs.unpin docs, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Use this when you want file content to stay visible") || !strings.Contains(rendered, "Cancel it later with its shown `A{id}` in `<cancel>`") {
+		t.Fatalf("expected fs.pin cancel guidance, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "## How Results Return") || !strings.Contains(rendered, "Calls that return values give you those values immediately inside the current script.") || !strings.Contains(rendered, "To see what happened after a `None` command, look at the next turn's Work Log and Current Active State.") {
+		t.Fatalf("expected explicit result-return guidance, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") || !strings.Contains(rendered, "load(\"regex\", \"regex\")") {
+		t.Fatalf("expected allowed official library docs, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Other official libraries and direct external access are disabled.") {
+		t.Fatalf("expected official library restriction guidance, got:\n%s", rendered)
 	}
 }
 

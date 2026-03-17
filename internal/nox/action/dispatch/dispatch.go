@@ -44,6 +44,10 @@ func NewDefault(rt *runtime.Runtime, requiresNetwork func(string) bool) *Default
 
 var _ protocol.Engine = (*DefaultEngine)(nil)
 
+func (e *DefaultEngine) ExecuteScript(ctx context.Context, aid agent.AgentID, tid task.TaskID, source string) error {
+	return e.Dispatch(ctx, aid, tid, action.NewScriptAction(source), nil)
+}
+
 func (e *DefaultEngine) Registry() *action.Registry {
 	return e.registry
 }
@@ -97,6 +101,10 @@ func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid tas
 		Action:   act,
 		Spec:     spec,
 		Resume:   resumeInfo,
+	}
+
+	if act.Kind == action.KindScript {
+		return e.executeScript(ctx, inv)
 	}
 
 	//zap.L().Info("handling action",

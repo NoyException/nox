@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nox/internal/nox/action"
@@ -95,7 +96,8 @@ type Agent struct {
 	hasPublishedStatus    bool
 
 	// Local-only state.
-	local LocalContext
+	local   LocalContext
+	localMu sync.RWMutex
 
 	pendingApprovalActionIDs             map[uint64]struct{}
 	pendingDescendantBlockers            map[task.TaskID]struct{}
@@ -175,9 +177,15 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 func (a *Agent) ID() AgentID                 { return a.id }
 func (a *Agent) TaskID() task.TaskID         { return a.taskID }
 func (a *Agent) Mailbox() chan<- event.Event { return a.mb }
-func (a *Agent) Status() llmreply.Status     { return a.local.SelfStatus }
+func (a *Agent) Status() llmreply.Status {
+	a.localMu.RLock()
+	defer a.localMu.RUnlock()
+	return a.local.SelfStatus
+}
 
 func (a *Agent) LocalContextSnapshot() LocalContext {
+	a.localMu.RLock()
+	defer a.localMu.RUnlock()
 	return cloneLocalContext(a.local)
 }
 
@@ -253,6 +261,7 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
 	a.refreshActionSet()
 	a.refreshActionSnapshots(ctx)
+	refreshPinnedFileSnapshots(&a.local)
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
 	devPolicy := BuildDeveloperPolicyPrompt(a.actionSet)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
@@ -340,6 +349,9 @@ func (a *Agent) refreshActionSnapshots(ctx context.Context) {
 		if snap.ActionID == 0 {
 			continue
 		}
+		if isPinnedActionSnapshot(snap) {
+			continue
+		}
 		state, rendered, err := updater.UpdateDetachedAction(ctx, snap.ActionID, nil)
 		if err != nil {
 			continue
@@ -424,6 +436,7 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	out.ActionSnapshots = cloneActionSnapshots(in.ActionSnapshots)
 	out.ActionPolicies = cloneActionPolicyMap(in.ActionPolicies)
 	out.TurnBundles = cloneTurnBundles(in.TurnBundles)
+	out.ActionStartedTurns = cloneUint64Map(in.ActionStartedTurns)
 	out.ActionUpdatedTurns = cloneUint64Map(in.ActionUpdatedTurns)
 	out.DurableState = cloneDurableState(in.DurableState)
 	out.LLMParseErrors = append([]string(nil), in.LLMParseErrors...)
@@ -441,10 +454,10 @@ func markActionUpdatedTurn(lc *LocalContext, actionID uint64) {
 }
 
 func pruneActionUpdatedTurns(lc *LocalContext) {
-	if lc == nil || len(lc.ActionUpdatedTurns) == 0 {
+	if lc == nil || (len(lc.ActionUpdatedTurns) == 0 && len(lc.ActionStartedTurns) == 0) {
 		return
 	}
-	keep := make(map[uint64]struct{}, len(lc.ActionUpdatedTurns))
+	keep := make(map[uint64]struct{}, len(lc.ActionUpdatedTurns)+len(lc.ActionStartedTurns))
 	for _, snap := range lc.ActionSnapshots {
 		if snap.ActionID != 0 {
 			keep[snap.ActionID] = struct{}{}
@@ -462,6 +475,11 @@ func pruneActionUpdatedTurns(lc *LocalContext) {
 			delete(lc.ActionUpdatedTurns, actionID)
 		}
 	}
+	for actionID := range lc.ActionStartedTurns {
+		if _, ok := keep[actionID]; !ok {
+			delete(lc.ActionStartedTurns, actionID)
+		}
+	}
 	for actionID := range lc.ActionPolicies {
 		if _, ok := keep[actionID]; !ok {
 			delete(lc.ActionPolicies, actionID)
@@ -469,6 +487,9 @@ func pruneActionUpdatedTurns(lc *LocalContext) {
 	}
 	if len(lc.ActionUpdatedTurns) == 0 {
 		lc.ActionUpdatedTurns = nil
+	}
+	if len(lc.ActionStartedTurns) == 0 {
+		lc.ActionStartedTurns = nil
 	}
 	if len(lc.ActionPolicies) == 0 {
 		lc.ActionPolicies = nil
@@ -591,6 +612,20 @@ func setActionSnapshotTurnMetadata(currentTurn uint64, prev ActionSnapshot, next
 	}
 }
 
+func setActionSnapshotStartTurn(lc *LocalContext, prev ActionSnapshot, next *ActionSnapshot) {
+	if lc == nil || next == nil || next.ActionID == 0 {
+		return
+	}
+	switch {
+	case prev.StartTurn != 0:
+		next.StartTurn = prev.StartTurn
+	case lc.ActionStartedTurns != nil && lc.ActionStartedTurns[next.ActionID] != 0:
+		next.StartTurn = lc.ActionStartedTurns[next.ActionID]
+	case lc.CurrentTurn != 0:
+		next.StartTurn = lc.CurrentTurn
+	}
+}
+
 func formatActionProgressSummary(p event.ActionProgressPayload) string {
 	summary := strings.TrimSpace(p.Summary)
 	name := strings.TrimSpace(p.Name)
@@ -681,14 +716,19 @@ func (a *Agent) cancelTrackedActions(actionIDs map[uint64]struct{}) {
 	if a == nil || len(actionIDs) == 0 {
 		return
 	}
-	controller, ok := a.overviewProvider.(actionSnapshotController)
-	if !ok {
-		return
-	}
+	pinned := pinnedSnapshotRefsByActionID(a.local.ActionSnapshots)
+	controller, _ := a.overviewProvider.(actionSnapshotController)
 	for actionID := range actionIDs {
+		if key, ok := pinned[actionID]; ok {
+			removePinnedSnapshotsByKey(&a.local, map[string]struct{}{key: struct{}{}})
+			delete(a.local.ActionStartedTurns, actionID)
+			delete(a.pendingActionIDs, actionID)
+			continue
+		}
+		if controller == nil {
+			continue
+		}
 		_ = controller.CancelDetachedAction(context.Background(), actionID, nil)
-		removeActionSnapshotsByActionID(&a.local, actionID)
-		delete(a.pendingActionIDs, actionID)
 	}
 }
 
@@ -700,6 +740,21 @@ func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
 		if snap.ActionID == actionID {
 			delete(lc.ActionSnapshots, key)
 		}
+	}
+	if len(lc.ActionSnapshots) == 0 {
+		lc.ActionSnapshots = nil
+	}
+}
+
+func removeNonPinnedActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
+	if lc == nil || actionID == 0 || len(lc.ActionSnapshots) == 0 {
+		return
+	}
+	for key, snap := range lc.ActionSnapshots {
+		if snap.ActionID != actionID || isPinnedActionSnapshot(snap) {
+			continue
+		}
+		delete(lc.ActionSnapshots, key)
 	}
 	if len(lc.ActionSnapshots) == 0 {
 		lc.ActionSnapshots = nil
@@ -892,260 +947,225 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			return
 
 		case <-wakeC:
-			if a.blocked {
-				a.pendingPreempt = true
-				continue
-			}
-			if a.taskID == 0 {
-				a.pendingPreempt = true
-				setWakeMin(250 * time.Millisecond)
-				continue
-			}
-			a.pendingPreempt = false
-			setLLMInFlight(true)
-			if a.llmRequester == nil {
-				setLLMInFlight(false)
-				continue
-			}
-			req := a.buildLLMRequest(ctx)
-			req.RequestID = a.nextLLMRequestID()
-			a.activeLLMRequestID = req.RequestID
-			_ = a.llmRequester.RequestLLM(ctx, a.id, a.taskID, req)
+			func() {
+				a.localMu.Lock()
+				defer a.localMu.Unlock()
+				if a.blocked {
+					a.pendingPreempt = true
+					return
+				}
+				if a.taskID == 0 {
+					a.pendingPreempt = true
+					setWakeMin(250 * time.Millisecond)
+					return
+				}
+				a.pendingPreempt = false
+				setLLMInFlight(true)
+				if a.llmRequester == nil {
+					setLLMInFlight(false)
+					return
+				}
+				req := a.buildLLMRequest(ctx)
+				req.RequestID = a.nextLLMRequestID()
+				a.activeLLMRequestID = req.RequestID
+				_ = a.llmRequester.RequestLLM(ctx, a.id, a.taskID, req)
+			}()
 			continue
 
 		case e := <-a.mb:
-			preempt := false
-			switch e.Type {
-			case event.TypeAgentDiagnosticRequested:
-				var p event.AgentDiagnosticRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					requestID := p.RequestID
-					a.logDiagnosticSnapshot(requestID)
-				}
-				continue
-			case event.TypeAgentCompressionRequested:
-				var p event.AgentCompressionRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.compressHistoryForPrompt(ctx, p.TargetTokens)
-				} else {
-					a.compressHistoryForPrompt(ctx, 0)
-				}
-				continue
-			case event.TypeActionStart:
-				var p event.ActionStartPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if policy, ok := actionPolicySnapshotFromStart(p); ok {
-						if a.local.ActionPolicies == nil {
-							a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
-						}
-						a.local.ActionPolicies[p.ActionID] = policy
+			shouldContinue := false
+			func() {
+				a.localMu.Lock()
+				defer a.localMu.Unlock()
+				preempt := false
+				switch e.Type {
+				case event.TypeAgentDiagnosticRequested:
+					var p event.AgentDiagnosticRequestedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						requestID := p.RequestID
+						a.logDiagnosticSnapshot(requestID)
 					}
-					if shouldBlockOnActionStart(p) {
-						if a.pendingActionIDs == nil {
-							a.pendingActionIDs = map[uint64]struct{}{}
-						}
-						a.pendingActionIDs[p.ActionID] = struct{}{}
-						refreshBlocked()
+					shouldContinue = true
+					return
+				case event.TypeAgentCompressionRequested:
+					var p event.AgentCompressionRequestedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						a.compressHistoryForPrompt(ctx, p.TargetTokens)
+					} else {
+						a.compressHistoryForPrompt(ctx, 0)
 					}
-				}
-			case event.TypeSayRequested:
-				var p event.SayRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					msg := strings.TrimSpace(p.Message)
-					appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
-					if a.statusBlocked {
-						a.local.SelfStatus.State = llmreply.StateWorking
-						if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Summary) == "" {
-							a.local.SelfStatus.Summary = "resuming after user input"
+					shouldContinue = true
+					return
+				case event.TypeActionStart:
+					var p event.ActionStartPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						if p.ActionID != 0 {
+							if a.local.ActionStartedTurns == nil {
+								a.local.ActionStartedTurns = map[uint64]uint64{}
+							}
+							if a.local.ActionStartedTurns[p.ActionID] == 0 {
+								a.local.ActionStartedTurns[p.ActionID] = a.local.CurrentTurn
+							}
+						}
+						if policy, ok := actionPolicySnapshotFromStart(p); ok {
+							if a.local.ActionPolicies == nil {
+								a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
+							}
+							a.local.ActionPolicies[p.ActionID] = policy
+						}
+						if shouldBlockOnActionStart(p) {
+							if a.pendingActionIDs == nil {
+								a.pendingActionIDs = map[uint64]struct{}{}
+							}
+							a.pendingActionIDs[p.ActionID] = struct{}{}
+							refreshBlocked()
 						}
 					}
-					setStatusBlocked(false)
-					a.publishStatus(a.blocked)
-					preempt = true
-				}
+				case event.TypeSayRequested:
+					var p event.SayRequestedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						msg := strings.TrimSpace(p.Message)
+						appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
+						if a.statusBlocked {
+							a.local.SelfStatus.State = llmreply.StateWorking
+							if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Summary) == "" {
+								a.local.SelfStatus.Summary = "resuming after user input"
+							}
+						}
+						setStatusBlocked(false)
+						a.publishStatus(a.blocked)
+						preempt = true
+					}
 
-			case event.TypeUserApprovalRequested:
-				var p event.UserApprovalRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					addApprovalBlock(p.ActionID)
-				}
-			case event.TypePermissionRequested:
-				var p event.PermissionRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					addApprovalBlock(p.ActionID)
-				}
-			case event.TypeUserApprovalGranted:
-				var p event.UserApprovalGrantedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					removeApprovalBlock(p.ActionID)
-				}
-			case event.TypeUserApprovalRejected:
-				var p event.UserApprovalRejectedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					removeApprovalBlock(p.ActionID)
-				}
-			case event.TypePermissionGranted:
-				var p event.PermissionGrantedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					removeApprovalBlock(p.ActionID)
-				}
-			case event.TypePermissionRejected:
-				var p event.PermissionRejectedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					removeApprovalBlock(p.ActionID)
-				}
-			case event.TypeTaskApprovalBlocked:
-				var p event.TaskApprovalBlockedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					addDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
-				}
-			case event.TypeTaskApprovalUnblocked:
-				var p event.TaskApprovalUnblockedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					removeDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
-				}
+				case event.TypeUserApprovalRequested:
+					var p event.UserApprovalRequestedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						addApprovalBlock(p.ActionID)
+					}
+				case event.TypePermissionRequested:
+					var p event.PermissionRequestedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						addApprovalBlock(p.ActionID)
+					}
+				case event.TypeUserApprovalGranted:
+					var p event.UserApprovalGrantedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						removeApprovalBlock(p.ActionID)
+					}
+				case event.TypeUserApprovalRejected:
+					var p event.UserApprovalRejectedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						removeApprovalBlock(p.ActionID)
+					}
+				case event.TypePermissionGranted:
+					var p event.PermissionGrantedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						removeApprovalBlock(p.ActionID)
+					}
+				case event.TypePermissionRejected:
+					var p event.PermissionRejectedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						removeApprovalBlock(p.ActionID)
+					}
+				case event.TypeTaskApprovalBlocked:
+					var p event.TaskApprovalBlockedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						addDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
+					}
+				case event.TypeTaskApprovalUnblocked:
+					var p event.TaskApprovalUnblockedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						removeDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
+					}
 
-			case event.TypeActionProgress:
-				var p event.ActionProgressPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if p.ActionID != 0 {
+				case event.TypeActionProgress:
+					var p event.ActionProgressPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						if p.ActionID != 0 {
+							delete(a.pendingActionIDs, p.ActionID)
+							refreshBlocked()
+						}
+						markSupersededActionEventsByProgress(&a.local, p)
+						markActionUpdatedTurn(&a.local, p.ActionID)
+						if policy, ok := actionPolicySnapshotFromProgress(p); ok {
+							if a.local.ActionPolicies == nil {
+								a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
+							}
+							a.local.ActionPolicies[p.ActionID] = policy
+						}
+						if key, snap, ok := actionSnapshotFromProgress(p); ok {
+							if a.local.ActionSnapshots == nil {
+								a.local.ActionSnapshots = map[string]ActionSnapshot{}
+							}
+							setActionSnapshotTurnMetadata(a.local.CurrentTurn, a.local.ActionSnapshots[key], &snap)
+							setActionSnapshotStartTurn(&a.local, a.local.ActionSnapshots[key], &snap)
+							a.local.ActionSnapshots[key] = snap
+						} else if a.local.ActionSnapshots != nil {
+							removeActionSnapshotsByActionID(&a.local, p.ActionID)
+						}
+						if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
+							preempt = true
+						} else if applyPinnedSnapshotProgress(&a.local, p) {
+							preempt = true
+						} else if item, ok := actionEventFromProgress(p); ok {
+							upsertActionEvent(&a.local, item)
+						}
+					}
+
+				case event.TypePinnedSnapshotPatched:
+					var p event.PinnedSnapshotPatchedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						if applyPinnedSnapshotPatch(&a.local, p) {
+							preempt = true
+						}
+					}
+
+				case event.TypeActionEnd:
+					var p event.ActionEndPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
+						delete(a.local.ActionStartedTurns, p.ActionID)
 						delete(a.pendingActionIDs, p.ActionID)
+						removeNonPinnedActionSnapshotsByActionID(&a.local, p.ActionID)
 						refreshBlocked()
 					}
-					markSupersededActionEventsByProgress(&a.local, p)
-					markActionUpdatedTurn(&a.local, p.ActionID)
-					if policy, ok := actionPolicySnapshotFromProgress(p); ok {
-						if a.local.ActionPolicies == nil {
-							a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
+
+				case event.TypeActionTimeout:
+					var p event.ActionTimeoutPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						if p.ActionID != 0 {
+							delete(a.local.ActionStartedTurns, p.ActionID)
+							delete(a.pendingActionIDs, p.ActionID)
+							refreshBlocked()
 						}
-						a.local.ActionPolicies[p.ActionID] = policy
-					}
-					if key, snap, ok := actionSnapshotFromProgress(p); ok {
-						if a.local.ActionSnapshots == nil {
-							a.local.ActionSnapshots = map[string]ActionSnapshot{}
+						markActionUpdatedTurn(&a.local, p.ActionID)
+						if item, ok := actionEventFromTimeout(p, a.local.ActionPolicies[p.ActionID]); ok {
+							upsertActionEvent(&a.local, item)
+							preempt = true
 						}
-						setActionSnapshotTurnMetadata(a.local.CurrentTurn, a.local.ActionSnapshots[key], &snap)
-						a.local.ActionSnapshots[key] = snap
-					} else if a.local.ActionSnapshots != nil {
 						removeActionSnapshotsByActionID(&a.local, p.ActionID)
 					}
-					if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
-						preempt = true
-					} else if item, ok := actionEventFromProgress(p); ok {
-						upsertActionEvent(&a.local, item)
-					}
-				}
 
-			case event.TypeActionEnd:
-				var p event.ActionEndPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
-					delete(a.pendingActionIDs, p.ActionID)
-					removeActionSnapshotsByActionID(&a.local, p.ActionID)
-					refreshBlocked()
-				}
-
-			case event.TypeActionTimeout:
-				var p event.ActionTimeoutPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if p.ActionID != 0 {
-						delete(a.pendingActionIDs, p.ActionID)
-						refreshBlocked()
+				case event.TypeLLMResultReady:
+					var p event.LLMResultReadyPayload
+					if err := json.Unmarshal(e.Payload, &p); err != nil {
+						zap.L().Error("Failed to parse LLMResultReady payload", zap.Error(err), zap.ByteString("payload", e.Payload))
+						shouldContinue = true
+						return
 					}
-					markActionUpdatedTurn(&a.local, p.ActionID)
-					if item, ok := actionEventFromTimeout(p, a.local.ActionPolicies[p.ActionID]); ok {
-						upsertActionEvent(&a.local, item)
-						preempt = true
-					}
-					removeActionSnapshotsByActionID(&a.local, p.ActionID)
-				}
-
-			case event.TypeLLMResultReady:
-				var p event.LLMResultReadyPayload
-				if err := json.Unmarshal(e.Payload, &p); err != nil {
-					zap.L().Error("Failed to parse LLMResultReady payload", zap.Error(err), zap.ByteString("payload", e.Payload))
-					continue
-				}
-				requestID := strings.TrimSpace(p.RequestID)
-				if requestID != "" {
-					if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
-						continue
-					}
-					if strings.TrimSpace(a.activeLLMRequestID) == "" {
-						if requestID == strings.TrimSpace(a.lastSettledRequestID) {
-							continue
-						}
-						if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
-							continue
-						}
-					}
-				}
-				setLLMInFlight(false)
-				if requestID != "" {
-					a.lastSettledRequestID = requestID
-					if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
-						a.lastSettledRequestSeq = seq
-					}
-					if requestID == strings.TrimSpace(a.activeLLMRequestID) {
-						a.activeLLMRequestID = ""
-					}
-				}
-				a.local.CurrentTurn++
-				acceptedReply, _ := llmreply.SplitFirstEnvelopeAndTail(p.Text)
-				reply := llmreply.ParseLLMReply(p.Text)
-				a.local.SelfStatus = reply.Status
-				if len(reply.ParseErrors) == 0 {
-					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReply, reply.Status.Speech)
-				}
-				scheduleWake(reply.NextWake)
-				if len(reply.CancelIDs) > 0 {
-					running := runningAttachedSnapshotActionIDs(a.local)
-					cancellable := make(map[uint64]struct{}, len(reply.CancelIDs))
-					for _, ref := range reply.CancelIDs {
-						actionID, ok := parseTrackedActionID(ref)
-						if !ok {
-							continue
-						}
-						if _, ok := running[actionID]; ok {
-							cancellable[actionID] = struct{}{}
-						}
-					}
-					a.cancelTrackedActions(cancellable)
-					pruneActionUpdatedTurns(&a.local)
-				}
-				a.local.LLMParseErrors = reply.ParseErrors
-				if len(reply.ParseErrors) > 0 {
-					setWakeMin(250 * time.Millisecond)
-					t := 250 * time.Duration(math.Pow(2, float64(len(reply.ParseErrors)-1))) * time.Millisecond
-					setWakeMin(t)
-					continue
-				}
-
-				statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
-				setStatusBlocked(statusBlocks)
-				a.publishStatus(a.blocked)
-				a.publishSpeech(reply.Status.Speech)
-				if !a.blocked {
-					schedulePendingPreempt()
-				}
-				a.refreshActionSet() // In case the new reply enables/disables actions via status or tools.
-				for _, act := range reply.Actions {
-					emit(act)
-				}
-
-			case event.TypeLLMFailed:
-				var p event.LLMFailedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					requestID := strings.TrimSpace(p.RequestID)
 					if requestID != "" {
 						if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
-							continue
+							shouldContinue = true
+							return
 						}
 						if strings.TrimSpace(a.activeLLMRequestID) == "" {
 							if requestID == strings.TrimSpace(a.lastSettledRequestID) {
-								continue
+								shouldContinue = true
+								return
 							}
 							if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
-								continue
+								shouldContinue = true
+								return
 							}
 						}
 					}
@@ -1159,28 +1179,106 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							a.activeLLMRequestID = ""
 						}
 					}
-					reason := strings.TrimSpace(p.Reason)
-					if reason == "" {
-						reason = "LLM request failed; waiting for SAY to resume"
+					a.local.CurrentTurn++
+					acceptedReply, _ := llmreply.SplitFirstEnvelopeAndTail(p.Text)
+					reply := llmreply.ParseLLMReply(p.Text)
+					a.local.SelfStatus = reply.Status
+					if len(reply.ParseErrors) == 0 {
+						storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReply, reply.Status.Speech)
 					}
-					if p.Retryable || strings.Contains(strings.ToLower(reason), "deadline exceeded") || strings.Contains(strings.ToLower(reason), "timeout") {
-						reason = "LLM request timed out; waiting for SAY to resume"
+					scheduleWake(reply.NextWake)
+					if len(reply.CancelIDs) > 0 {
+						running := runningAttachedSnapshotActionIDs(a.local)
+						cancellable := make(map[uint64]struct{}, len(reply.CancelIDs))
+						for _, ref := range reply.CancelIDs {
+							actionID, ok := parseTrackedActionID(ref)
+							if !ok {
+								continue
+							}
+							if _, ok := running[actionID]; ok {
+								cancellable[actionID] = struct{}{}
+							}
+						}
+						a.cancelTrackedActions(cancellable)
+						pruneActionUpdatedTurns(&a.local)
 					}
-					a.local.SelfStatus = llmreply.Status{
-						State:   llmreply.StateIdle,
-						Summary: reason,
+					a.local.LLMParseErrors = reply.ParseErrors
+					if len(reply.ParseErrors) > 0 {
+						setWakeMin(250 * time.Millisecond)
+						t := 250 * time.Duration(math.Pow(2, float64(len(reply.ParseErrors)-1))) * time.Millisecond
+						setWakeMin(t)
+						shouldContinue = true
+						return
 					}
-					setStatusBlocked(true)
-					a.publishStatus(a.blocked)
-					preempt = false
-				}
-			}
 
-			if preempt {
-				a.pendingPreempt = true
-				setWakeMin(250 * time.Millisecond)
+					statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
+					setStatusBlocked(statusBlocks)
+					a.publishStatus(a.blocked)
+					a.publishSpeech(reply.Status.Speech)
+					if !a.blocked {
+						schedulePendingPreempt()
+					}
+					a.refreshActionSet() // In case the new reply enables/disables actions via status or tools.
+					if strings.TrimSpace(reply.Script) != "" {
+						emit(action.NewScriptAction(reply.Script))
+					}
+
+				case event.TypeLLMFailed:
+					var p event.LLMFailedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						requestID := strings.TrimSpace(p.RequestID)
+						if requestID != "" {
+							if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
+								shouldContinue = true
+								return
+							}
+							if strings.TrimSpace(a.activeLLMRequestID) == "" {
+								if requestID == strings.TrimSpace(a.lastSettledRequestID) {
+									shouldContinue = true
+									return
+								}
+								if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
+									shouldContinue = true
+									return
+								}
+							}
+						}
+						setLLMInFlight(false)
+						if requestID != "" {
+							a.lastSettledRequestID = requestID
+							if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+								a.lastSettledRequestSeq = seq
+							}
+							if requestID == strings.TrimSpace(a.activeLLMRequestID) {
+								a.activeLLMRequestID = ""
+							}
+						}
+						reason := strings.TrimSpace(p.Reason)
+						if reason == "" {
+							reason = "LLM request failed; waiting for SAY to resume"
+						}
+						if p.Retryable || strings.Contains(strings.ToLower(reason), "deadline exceeded") || strings.Contains(strings.ToLower(reason), "timeout") {
+							reason = "LLM request timed out; waiting for SAY to resume"
+						}
+						a.local.SelfStatus = llmreply.Status{
+							State:   llmreply.StateIdle,
+							Summary: reason,
+						}
+						setStatusBlocked(true)
+						a.publishStatus(a.blocked)
+						preempt = false
+					}
+				}
+
+				if preempt {
+					a.pendingPreempt = true
+					setWakeMin(250 * time.Millisecond)
+				}
+				schedulePendingPreempt()
+			}()
+			if shouldContinue {
+				continue
 			}
-			schedulePendingPreempt()
 		}
 	}
 }

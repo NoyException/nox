@@ -19,13 +19,20 @@ import (
 const filesystemRootInputKey = "__project_root"
 const filesystemSeedRenderOutputInputKey = "__seed_render_output"
 const filesystemListMaxEntries = 30
-const filesystemReadRangeMaxLines = 500
+const filesystemPinMaxLines = 500
 const filesystemSearchMaxMatchedLines = 1000
 const filesystemSearchMaxMatchesPerFile = 50
 const filesystemSearchMaxDisplayChars = 240
 const filesystemSearchMaxFileSizeBytes int64 = 1 << 20
 
+const filesystemPinMethod = "pin"
+
 type Filesystem struct{}
+
+func isFilesystemPinMethod(method string) bool {
+	method = strings.TrimSpace(strings.ToLower(method))
+	return method == filesystemPinMethod
+}
 
 var errFilesystemSearchTruncated = errors.New("filesystem search truncated")
 
@@ -93,9 +100,9 @@ func (Filesystem) Spec() Spec {
 				InputSchema: `{"method":"list","path":".","recurse":true,"filename_regex":".*\\.go$"}`,
 			},
 			{
-				Name:        "read_range",
-				Description: "Read a bounded file range into a detached file artifact.",
-				InputSchema: `{"method":"read_range","path":"go.mod","start_line":1,"line_count":20}`,
+				Name:        filesystemPinMethod,
+				Description: "Read and persist a pinned file-line snapshot.",
+				InputSchema: `{"method":"pin","path":"go.mod","start_line":1,"line_count":20}`,
 			},
 			{
 				Name:        "search",
@@ -110,9 +117,9 @@ func (Filesystem) Spec() Spec {
 				InputSchema: `{"method":"list","path":".","recurse":true,"filename_regex":".*\\.go$"}`,
 			},
 			{
-				Name:        "read_range",
-				Description: "Read a bounded file range into a detached file artifact.",
-				InputSchema: `{"method":"read_range","path":"go.mod","start_line":1,"line_count":20}`,
+				Name:        filesystemPinMethod,
+				Description: "Read and persist a pinned file-line snapshot.",
+				InputSchema: `{"method":"pin","path":"go.mod","start_line":1,"line_count":20}`,
 			},
 			{
 				Name:        "search",
@@ -143,8 +150,8 @@ func FilesystemRenderKeyForInput(projectRoot string, input map[string]any) (stri
 	if method == "" || len(requestedPaths) == 0 {
 		return "", fmt.Errorf("filesystem method/path are required")
 	}
-	if method == "read_range" && len(requestedPaths) != 1 {
-		return "", fmt.Errorf("filesystem.read_range requires exactly one path")
+	if isFilesystemPinMethod(method) && len(requestedPaths) != 1 {
+		return "", fmt.Errorf("filesystem.pin requires exactly one path")
 	}
 	resolvedPaths, _, err := resolveFilesystemPaths(projectRoot, requestedPaths)
 	if err != nil {
@@ -178,9 +185,9 @@ func (Filesystem) Update(_ context.Context, state State, req ControlRequest) (St
 		state.Summary = state.Error
 		return state, nil
 	}
-	if method == "read_range" && len(requestedPaths) != 1 {
+	if isFilesystemPinMethod(method) && len(requestedPaths) != 1 {
 		state.Status = StatusErrored
-		state.Error = "filesystem.read_range requires exactly one path"
+		state.Error = "filesystem.pin requires exactly one path"
 		state.Summary = state.Error
 		return state, nil
 	}
@@ -212,8 +219,8 @@ func (Filesystem) Update(_ context.Context, state State, req ControlRequest) (St
 	switch method {
 	case "list":
 		next, err = updateFilesystemListSnapshot(resolvedPath, input, base)
-	case "read_range":
-		next, err = updateFilesystemReadSnapshot(resolvedPath, input, base, state.Snapshot)
+	case filesystemPinMethod:
+		next, err = updateFilesystemPinSnapshot(resolvedPath, input, base, state.Snapshot)
 	case "search":
 		next, err = updateFilesystemSearchSnapshot(resolvedPath, input, base)
 	default:
@@ -246,7 +253,7 @@ func (Filesystem) Render(state State) (action.Rendered, error) {
 	display := filesystemRenderDisplay(state.Snapshot)
 	output["display"] = display
 	method, _ := state.Snapshot["method"].(string)
-	if stale, _ := state.Snapshot["stale"].(bool); stale && strings.TrimSpace(method) != "read_range" {
+	if stale, _ := state.Snapshot["stale"].(bool); stale && !isFilesystemPinMethod(method) {
 		summary = fmt.Sprintf("%v is stale", state.Snapshot["resolved_path"])
 	}
 	return action.Rendered{
@@ -279,7 +286,7 @@ func filesystemRenderMeta(snapshot map[string]any) map[string]any {
 		meta["recurse"] = snapshot["recurse"]
 		meta["filename_regex"] = snapshot["filename_regex"]
 		meta["excludes"] = stringSliceFromAny(snapshot["excludes"])
-	case "read_range":
+	case filesystemPinMethod:
 		meta["resource_type"] = "file"
 		meta["file_type"] = "file"
 		meta["start_line"] = snapshot["start_line"]
@@ -310,13 +317,13 @@ func filesystemRenderMeta(snapshot map[string]any) map[string]any {
 func filesystemRenderContent(snapshot map[string]any) string {
 	method, _ := snapshot["method"].(string)
 	path, _ := snapshot["path"].(string)
-	if stale, _ := snapshot["stale"].(bool); stale && strings.TrimSpace(method) != "read_range" {
+	if stale, _ := snapshot["stale"].(bool); stale && !isFilesystemPinMethod(method) {
 		return fmt.Sprintf("(stale placeholder for %s)", strings.TrimSpace(path))
 	}
 	switch method {
 	case "list":
 		return filesystemListContent(stringSliceFromAny(snapshot["entries"]))
-	case "read_range":
+	case filesystemPinMethod:
 		return filesystemReadContent(lineSliceFromAny(snapshot["lines"]))
 	case "search":
 		return filesystemSearchContent(
@@ -457,17 +464,17 @@ func mergeFilesystemRenderedOutput(current, incoming map[string]any) map[string]
 	if !ok {
 		return CloneMap(incoming)
 	}
-	if strings.TrimSpace(incomingOutput.Method) != "read_range" {
+	if !isFilesystemPinMethod(incomingOutput.Method) {
 		return CloneMap(incoming)
 	}
-	if strings.TrimSpace(currentOutput.Method) != "read_range" {
+	if !isFilesystemPinMethod(currentOutput.Method) {
 		return CloneMap(incoming)
 	}
 	if !sameFilesystemReadTarget(currentOutput, incomingOutput) {
 		return CloneMap(incoming)
 	}
 
-	merged, _ := mergeFilesystemReadOutputs(currentOutput, incomingOutput)
+	merged, _ := mergeFilesystemPinOutputs(currentOutput, incomingOutput)
 	snapshot := encodeFilesystemRenderedOutput(merged)
 	snapshot["content"] = filesystemRenderContent(snapshot)
 	snapshot["display"] = filesystemRenderDisplay(snapshot)
@@ -475,19 +482,19 @@ func mergeFilesystemRenderedOutput(current, incoming map[string]any) map[string]
 	return snapshot
 }
 
-func FilesystemReadRangeMergeOutputs(current, incoming map[string]any) (map[string]any, bool) {
+func FilesystemPinMergeOutputs(current, incoming map[string]any) (map[string]any, bool) {
 	currentOutput, ok := decodeFilesystemRenderedOutput(current)
-	if !ok || strings.TrimSpace(currentOutput.Method) != "read_range" {
+	if !ok || !isFilesystemPinMethod(currentOutput.Method) {
 		return nil, false
 	}
 	incomingOutput, ok := decodeFilesystemRenderedOutput(incoming)
-	if !ok || strings.TrimSpace(incomingOutput.Method) != "read_range" {
+	if !ok || !isFilesystemPinMethod(incomingOutput.Method) {
 		return nil, false
 	}
 	if !sameFilesystemReadTarget(currentOutput, incomingOutput) {
 		return nil, false
 	}
-	merged, ok := mergeFilesystemReadOutputs(currentOutput, incomingOutput)
+	merged, ok := mergeFilesystemPinOutputs(currentOutput, incomingOutput)
 	if !ok {
 		return nil, false
 	}
@@ -501,9 +508,9 @@ func FilesystemReadRangeMergeOutputs(current, incoming map[string]any) (map[stri
 	return snapshot, true
 }
 
-func FilesystemReadRangeMarkOutputStale(output map[string]any) (map[string]any, bool) {
+func FilesystemPinMarkOutputStale(output map[string]any) (map[string]any, bool) {
 	renderedOutput, ok := decodeFilesystemRenderedOutput(output)
-	if !ok || strings.TrimSpace(renderedOutput.Method) != "read_range" {
+	if !ok || !isFilesystemPinMethod(renderedOutput.Method) {
 		return nil, false
 	}
 	renderedOutput.Stale = true
@@ -583,8 +590,8 @@ func sameFilesystemReadTarget(current, incoming filesystemRenderedOutput) bool {
 	return strings.TrimSpace(current.Path) == strings.TrimSpace(incoming.Path)
 }
 
-func mergeFilesystemReadOutputs(current, incoming filesystemRenderedOutput) (filesystemRenderedOutput, bool) {
-	if strings.TrimSpace(current.Method) != "read_range" || strings.TrimSpace(incoming.Method) != "read_range" {
+func mergeFilesystemPinOutputs(current, incoming filesystemRenderedOutput) (filesystemRenderedOutput, bool) {
+	if !isFilesystemPinMethod(current.Method) || !isFilesystemPinMethod(incoming.Method) {
 		return incoming, false
 	}
 	if !sameFilesystemReadTarget(current, incoming) {
@@ -592,6 +599,7 @@ func mergeFilesystemReadOutputs(current, incoming filesystemRenderedOutput) (fil
 	}
 
 	merged := incoming
+	merged.Method = filesystemPinMethod
 	merged.Lines = mergeFilesystemRenderedLines(current.Lines, incoming.Lines)
 	merged.StartLine = minInt(current.StartLine, incoming.StartLine)
 	merged.EndLine = maxInt(current.EndLine, incoming.EndLine)
@@ -759,7 +767,7 @@ func filesystemRenderDisplay(snapshot map[string]any) string {
 		b.WriteString("content:\n```\n")
 		b.WriteString(strings.TrimRight(filesystemListContent(stringSliceFromAny(snapshot["entries"])), "\n"))
 		b.WriteString("\n```")
-	case "read_range":
+	case filesystemPinMethod:
 		b.WriteString(filesystemRenderPathHeader(snapshot))
 		b.WriteString("\n")
 		if totalLines, ok := numberToInt(snapshot["total_lines"]); ok && totalLines > 0 {
@@ -798,15 +806,15 @@ func filesystemRenderDisplay(snapshot map[string]any) string {
 	return b.String()
 }
 
-// FilesystemReadRangePromptDisplay renders a read_range result for prompts after
+// FilesystemPinPromptDisplay renders a pin result for prompts after
 // filtering out lines that no longer match the current file content. If all
 // stored lines are stale, it returns "(stale)".
-func FilesystemReadRangePromptDisplay(output map[string]any) (string, bool) {
+func FilesystemPinPromptDisplay(output map[string]any) (string, bool) {
 	renderedOutput, ok := decodeFilesystemRenderedOutput(output)
-	if !ok || strings.TrimSpace(renderedOutput.Method) != "read_range" {
+	if !ok || !isFilesystemPinMethod(renderedOutput.Method) {
 		return "", false
 	}
-	filtered, err := filesystemPromptFilteredReadRange(renderedOutput)
+	filtered, err := filesystemPromptFilteredPin(renderedOutput)
 	if err != nil {
 		return "(stale)", true
 	}
@@ -845,7 +853,7 @@ func filesystemPruneEmptyMeta(in map[string]any) map[string]any {
 	return out
 }
 
-func filesystemPromptFilteredReadRange(out filesystemRenderedOutput) (filesystemRenderedOutput, error) {
+func filesystemPromptFilteredPin(out filesystemRenderedOutput) (filesystemRenderedOutput, error) {
 	resolvedPath := strings.TrimSpace(out.ResolvedPath)
 	if resolvedPath == "" {
 		return out, fmt.Errorf("missing resolved path")
@@ -896,6 +904,127 @@ func filesystemPromptFilteredReadRange(out filesystemRenderedOutput) (filesystem
 		out.Meta["mtime_unix_milli"] = info.ModTime().UnixMilli()
 	}
 	return out, nil
+}
+
+func FilesystemPinSnapshotUpsert(current map[string]any, path, resolvedPath string, startLine, lineCount int) (map[string]any, bool, error) {
+	if startLine <= 0 || lineCount <= 0 {
+		return nil, false, fmt.Errorf("filesystem.pin requires positive start_line and line_count")
+	}
+	currentOutput, _ := decodeFilesystemRenderedOutput(current)
+	if !isFilesystemPinMethod(currentOutput.Method) {
+		currentOutput = filesystemRenderedOutput{}
+	}
+	fileLines, info, err := filesystemPinReadFileLines(resolvedPath)
+	if err != nil {
+		return nil, false, err
+	}
+	lineMap := filesystemPinValidatedLineMap(currentOutput, fileLines, false)
+	endLine := startLine + lineCount - 1
+	for lineNo := startLine; lineNo <= endLine; lineNo++ {
+		if lineNo <= 0 || lineNo > len(fileLines) {
+			continue
+		}
+		lineMap[lineNo] = filesystemRenderedLine{
+			Line: lineNo,
+			Text: fileLines[lineNo-1],
+			Hash: "",
+		}
+	}
+	return filesystemPinSnapshotOutput(path, resolvedPath, fileLines, info, lineMap)
+}
+
+func FilesystemPinSnapshotRefresh(current map[string]any) (map[string]any, bool, error) {
+	currentOutput, ok := decodeFilesystemRenderedOutput(current)
+	if !ok || !isFilesystemPinMethod(currentOutput.Method) {
+		return nil, false, nil
+	}
+	fileLines, info, err := filesystemPinReadFileLines(strings.TrimSpace(currentOutput.ResolvedPath))
+	if err != nil {
+		return nil, false, err
+	}
+	lineMap := filesystemPinValidatedLineMap(currentOutput, fileLines, true)
+	return filesystemPinSnapshotOutput(currentOutput.Path, currentOutput.ResolvedPath, fileLines, info, lineMap)
+}
+
+func filesystemPinReadFileLines(resolvedPath string) ([]string, os.FileInfo, error) {
+	info, err := os.Stat(resolvedPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := os.ReadFile(resolvedPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	decoded, err := decodeTextFile(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	fileLines, _ := splitPatchLines(decoded.Text)
+	return fileLines, info, nil
+}
+
+func filesystemPinValidatedLineMap(current filesystemRenderedOutput, fileLines []string, fillEmptyHashes bool) map[int]filesystemRenderedLine {
+	lineMap := make(map[int]filesystemRenderedLine, len(current.Lines))
+	for _, line := range current.Lines {
+		if line.Line <= 0 || line.Line > len(fileLines) {
+			continue
+		}
+		currentText := fileLines[line.Line-1]
+		if line.Hash != "" {
+			if filesystemLineHash(currentText) != line.Hash {
+				continue
+			}
+			line.Text = currentText
+			lineMap[line.Line] = line
+			continue
+		}
+		line.Text = currentText
+		if fillEmptyHashes {
+			line.Hash = filesystemLineHash(currentText)
+		}
+		lineMap[line.Line] = line
+	}
+	return lineMap
+}
+
+func filesystemPinSnapshotOutput(path, resolvedPath string, fileLines []string, info os.FileInfo, lineMap map[int]filesystemRenderedLine) (map[string]any, bool, error) {
+	if len(lineMap) == 0 {
+		return nil, false, nil
+	}
+	lineNos := make([]int, 0, len(lineMap))
+	for lineNo := range lineMap {
+		lineNos = append(lineNos, lineNo)
+	}
+	sort.Ints(lineNos)
+	lines := make([]filesystemRenderedLine, 0, len(lineNos))
+	for _, lineNo := range lineNos {
+		lines = append(lines, lineMap[lineNo])
+	}
+	meta := map[string]any{}
+	if info != nil {
+		meta["size"] = info.Size()
+		meta["mtime_unix_milli"] = info.ModTime().UnixMilli()
+	}
+	output := filesystemRenderedOutput{
+		Method:         filesystemPinMethod,
+		Path:           strings.TrimSpace(path),
+		ResolvedPath:   strings.TrimSpace(resolvedPath),
+		StartLine:      lineNos[0],
+		EndLine:        lineNos[len(lineNos)-1],
+		LineCount:      len(lines),
+		TotalLines:     len(fileLines),
+		RequestedCount: len(lines),
+		Lines:          lines,
+		Meta:           meta,
+	}
+	snapshot := encodeFilesystemRenderedOutput(output)
+	if snapshot == nil {
+		return nil, false, fmt.Errorf("failed to encode filesystem pin snapshot")
+	}
+	snapshot["content"] = filesystemRenderContent(snapshot)
+	snapshot["display"] = filesystemRenderDisplay(snapshot)
+	snapshot["meta"] = filesystemRenderMeta(snapshot)
+	return snapshot, true, nil
 }
 
 func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]any) (map[string]any, error) {
@@ -1001,14 +1130,14 @@ func filesystemListEntryPath(path, root, projectRoot string, forceProjectRelativ
 	return filepath.ToSlash(filepath.Base(path))
 }
 
-func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[string]any) (map[string]any, error) {
+func updateFilesystemPinSnapshot(resolvedPath string, input, base, prev map[string]any) (map[string]any, error) {
 	start, ok := numberToInt(input["start_line"])
 	if !ok || start <= 0 {
-		return nil, fmt.Errorf("filesystem.read_range.start_line must be a positive integer starting from 1")
+		return nil, fmt.Errorf("filesystem.pin.start_line must be a positive integer starting from 1")
 	}
 	lineCount, ok := numberToInt(input["line_count"])
 	if !ok || lineCount <= 0 {
-		return nil, fmt.Errorf("filesystem.read_range.line_count must be a positive integer")
+		return nil, fmt.Errorf("filesystem.pin.line_count must be a positive integer")
 	}
 
 	info, err := os.Stat(resolvedPath)
@@ -1025,17 +1154,17 @@ func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[str
 	requestedEnd := start + lineCount - 1
 	end := requestedEnd
 	truncated := false
-	if lineCount > filesystemReadRangeMaxLines {
-		lineCount = filesystemReadRangeMaxLines
-		end = start + filesystemReadRangeMaxLines - 1
+	if lineCount > filesystemPinMaxLines {
+		lineCount = filesystemPinMaxLines
+		end = start + filesystemPinMaxLines - 1
 		truncated = true
 	}
 
 	maxLineNeeded := end
 	var validatedPrev filesystemRenderedOutput
 	hasValidatedPrev := false
-	if hasPrevOutput && strings.TrimSpace(prevOutput.Method) == "read_range" && sameFilesystemReadTarget(prevOutput, filesystemRenderedOutput{
-		Method:       "read_range",
+	if hasPrevOutput && isFilesystemPinMethod(prevOutput.Method) && sameFilesystemReadTarget(prevOutput, filesystemRenderedOutput{
+		Method:       filesystemPinMethod,
 		Path:         stringValue(base["path"]),
 		ResolvedPath: resolvedPath,
 	}) {
@@ -1066,8 +1195,8 @@ func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[str
 	}
 	totalLines := len(fileLines)
 
-	if hasPrevOutput && strings.TrimSpace(prevOutput.Method) == "read_range" && sameFilesystemReadTarget(prevOutput, filesystemRenderedOutput{
-		Method:       "read_range",
+	if hasPrevOutput && isFilesystemPinMethod(prevOutput.Method) && sameFilesystemReadTarget(prevOutput, filesystemRenderedOutput{
+		Method:       filesystemPinMethod,
 		Path:         stringValue(base["path"]),
 		ResolvedPath: resolvedPath,
 	}) {
@@ -1096,7 +1225,7 @@ func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[str
 	}
 
 	nextOutput := filesystemRenderedOutput{
-		Method:         stringValue(base["method"]),
+		Method:         filesystemPinMethod,
 		Path:           stringValue(base["path"]),
 		ResolvedPath:   resolvedPath,
 		ProjectRoot:    stringValue(base["project_root"]),
@@ -1111,7 +1240,7 @@ func updateFilesystemReadSnapshot(resolvedPath string, input, base, prev map[str
 		Meta:           CloneMap(meta),
 	}
 	if hasValidatedPrev {
-		if merged, ok := mergeFilesystemReadOutputs(validatedPrev, nextOutput); ok {
+		if merged, ok := mergeFilesystemPinOutputs(validatedPrev, nextOutput); ok {
 			nextOutput = merged
 		}
 	}
@@ -1403,7 +1532,7 @@ func filesystemRenderKey(method string, resolvedPaths []string) string {
 	}
 	if len(cleaned) == 1 {
 		switch method {
-		case "read_range":
+		case filesystemPinMethod:
 			return "file:" + cleaned[0]
 		case "list":
 			return "dir:" + cleaned[0]
@@ -1420,13 +1549,13 @@ func summarizeFilesystemSnapshot(snapshot map[string]any) string {
 	switch method {
 	case "list":
 		return summarizeFilesystemList(pathLabel, stringSliceFromAny(snapshot["entries"]))
-	case "read_range":
+	case filesystemPinMethod:
 		lines := lineSliceFromAny(snapshot["lines"])
 		truncated, _ := snapshot["truncated"].(bool)
 		start, _ := numberToInt(snapshot["start_line"])
 		requestedCount, _ := numberToInt(snapshot["requested_count"])
 		end, _ := numberToInt(snapshot["end_line"])
-		return summarizeFilesystemReadRange(pathLabel, lines, truncated, start, requestedCount, end)
+		return summarizeFilesystemPin(pathLabel, lines, truncated, start, requestedCount, end)
 	case "search":
 		matches := searchMatchSliceFromAny(snapshot["matches"])
 		totalMatches, _ := numberToInt(snapshot["total_matches"])
@@ -1466,7 +1595,7 @@ func summarizeFilesystemList(path string, entries []string) string {
 	return summary
 }
 
-func summarizeFilesystemReadRange(path string, lines []map[string]any, truncated bool, requestedStart, requestedCount, actualEnd int) string {
+func summarizeFilesystemPin(path string, lines []map[string]any, truncated bool, requestedStart, requestedCount, actualEnd int) string {
 	actualStart := requestedStart
 	actualRangeEnd := actualEnd
 	if len(lines) > 0 {
@@ -1481,7 +1610,7 @@ func summarizeFilesystemReadRange(path string, lines []map[string]any, truncated
 		actualRangeEnd = actualStart
 	}
 
-	summary := fmt.Sprintf("filesystem.read_range %s lines %d-%d", strings.TrimSpace(path), actualStart, actualRangeEnd)
+	summary := fmt.Sprintf("filesystem.pin %s lines %d-%d", strings.TrimSpace(path), actualStart, actualRangeEnd)
 	if truncated {
 		requestedEnd := requestedStart + requestedCount - 1
 		summary += fmt.Sprintf(" (truncated from requested %d-%d)", requestedStart, requestedEnd)

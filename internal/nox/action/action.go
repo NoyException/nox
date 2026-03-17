@@ -35,6 +35,7 @@ const (
 )
 
 const (
+	KindScript     ActionKind = "script"
 	KindTask       ActionKind = "task"
 	KindSay        ActionKind = "say"
 	KindStop       ActionKind = "stop"
@@ -108,6 +109,10 @@ type TaskPayload struct {
 	Splittable *bool    `json:"splittable,omitempty"`
 }
 
+type ScriptPayload struct {
+	Source string `json:"source"`
+}
+
 type SayPayload struct {
 	TargetTaskID uint64 `json:"target_task_id,omitempty"`
 	Message      string `json:"message"`
@@ -178,6 +183,7 @@ type Action struct {
 	Kind    ActionKind `json:"kind"`
 	BatchID string     `json:"-"`
 
+	Script     *ScriptPayload     `json:"script,omitempty"`
 	Task       *TaskPayload       `json:"task,omitempty"`
 	Say        *SayPayload        `json:"say,omitempty"`
 	Stop       *StopPayload       `json:"stop,omitempty"`
@@ -192,6 +198,7 @@ func (a Action) Audit() any {
 	out := struct {
 		Kind       ActionKind         `json:"kind"`
 		RawText    string             `json:"raw_text,omitempty"`
+		Script     *ScriptPayload     `json:"script,omitempty"`
 		Task       *TaskPayload       `json:"task,omitempty"`
 		Say        *SayPayload        `json:"say,omitempty"`
 		Stop       *StopPayload       `json:"stop,omitempty"`
@@ -203,6 +210,7 @@ func (a Action) Audit() any {
 	}{
 		Kind:       a.Kind,
 		RawText:    a.RawText,
+		Script:     a.Script,
 		Task:       a.Task,
 		Say:        a.Say,
 		Stop:       a.Stop,
@@ -213,6 +221,10 @@ func (a Action) Audit() any {
 		Terminal:   a.Terminal,
 	}
 	return out
+}
+
+func NewScriptAction(source string) Action {
+	return Action{Kind: KindScript, Script: &ScriptPayload{Source: source}}
 }
 
 func NewSayAction(targetTaskID uint64, message string) Action {

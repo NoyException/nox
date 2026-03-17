@@ -468,14 +468,17 @@ func EmitDetachedProgress(ctx context.Context, sink EventSink, rec DetachedActio
 		summary = FirstNonEmpty(strings.TrimSpace(rec.State.Error), strings.TrimSpace(rec.State.Summary), strings.TrimSpace(rendered.Summary))
 	}
 	payload := event.ActionProgressPayload{
-		Kind:      string(rec.Kind),
-		ActionID:  rec.ActionID,
-		Name:      rec.Name,
-		Status:    string(rec.State.Status),
-		Summary:   summary,
-		RenderKey: rendered.RenderKey,
-		Display:   rendered.Display,
-		Output:    rendered.Output,
+		Kind:          string(rec.Kind),
+		ActionID:      rec.ActionID,
+		Name:          rec.Name,
+		Status:        string(rec.State.Status),
+		Summary:       summary,
+		RenderKey:     rendered.RenderKey,
+		Display:       rendered.Display,
+		Output:        rendered.Output,
+		ExecutionMode: string(rec.Spec.ExecutionMode),
+		Visibility:    string(rec.Spec.Visibility),
+		ClosePolicy:   string(rec.Spec.ClosePolicy),
 	}
 	_, _ = sink.Emit(ctx, event.TypeActionProgress, "runtime", &rec.TaskID, &rec.AgentID, payload)
 	sink.DeliverAgent(rec.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})

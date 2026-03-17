@@ -153,7 +153,7 @@ Recommended rule:
 
 Examples:
 
-- a newer `filesystem.read_range` on the same file supersedes an older one
+- a newer `filesystem.pin` result on the same file supersedes an older one
 - reusing the same terminal `pid` supersedes the older terminal result for that session
 
 Prompt rule:
@@ -257,7 +257,7 @@ Compression should drop:
 - old user raw text
 - old assistant raw reply / transcript
 - obsolete snapshot displays
-- stale read_range / terminal details
+- stale pin / terminal details
 - redundant intermediate tool chatter
 
 ## Compressed Bundle Output
@@ -428,7 +428,7 @@ This includes:
 
 - action results and errors
 - stale / superseded markers
-- read_range line retention and stale filtering
+- pin line retention and stale filtering
 - terminal same-pid supersede rules
 - task graph mutations
 - current-vs-obsolete action facts

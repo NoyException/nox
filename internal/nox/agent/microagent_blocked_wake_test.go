@@ -60,7 +60,7 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	nextLLM(800 * time.Millisecond)
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwaiting for approval; if it arrives, continue from the pending task patch immediately.\n</working_memory>\n<status>\nstate: request_decision\nsummary: waiting for approval to continue processing safely\nspeech: the next step could proceed soon but still depends on external approval, so the wake should stay paused while blocked\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\n```task\nmethod: patch\ntask_id: 1\nnote: waiting for approval\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwaiting for approval; if it arrives, continue from the pending task patch immediately.\n</working_memory>\n<status>\nstate: request_decision\nsummary: waiting for approval to continue processing safely\nspeech: the next step could proceed soon but still depends on external approval, so the wake should stay paused while blocked\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"})}
 	waitForBlocked(true, 500*time.Millisecond)
 	time.Sleep(300 * time.Millisecond)
 	if a.blockedWakeFor < 900*time.Millisecond || a.blockedWakeFor > 1100*time.Millisecond {
@@ -93,26 +93,23 @@ func TestAgent_ZeroNextWakeDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *te
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	actionID := uint64(0)
 	go a.Run(ctx, func(act action.Action) {
-		actionID++
-		switch act.Kind {
-		case action.KindTask:
-			a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-				Kind:     string(act.Kind),
-				ActionID: actionID,
-				Name:     "task",
-				Status:   "completed",
-				Summary:  "task patch applied",
-			})}
-		case action.KindApplyPatch:
-			a.Mailbox() <- event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
-				ActionID: actionID,
-				Tool:     "apply_patch",
-				Reason:   "write access denied by scope",
-				Target:   "user",
-			})}
+		if act.Kind != action.KindScript {
+			return
 		}
+		a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			Kind:     string(action.KindTask),
+			ActionID: 1,
+			Name:     "task",
+			Status:   "completed",
+			Summary:  "task patch applied",
+		})}
+		a.Mailbox() <- event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
+			ActionID: 2,
+			Tool:     "code.replace",
+			Reason:   "write access denied by scope",
+			Target:   "user",
+		})}
 	})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
@@ -122,7 +119,7 @@ func TestAgent_ZeroNextWakeDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *te
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\nstate: working\nsummary: mixed actions\nspeech: regular task update can complete now, while apply_patch must wait for permission\n</status>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\n```task\nmethod: patch\ntask_id: 1\nnote: update note\n```\n```apply_patch\ncontent: |\n|*** Begin Patch\n|*** Update File: foo.txt\n|@@\n|-old\n|+new\n|*** End Patch\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\nstate: working\nsummary: mixed actions\nspeech: regular task update can complete now, while the file edit must wait for permission\n</status>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"update note\")\ncode.replace(path=\"foo.txt\", old=\"old\", new=\"new\")\n"})}
 
 	time.Sleep(150 * time.Millisecond)
 	if got := len(requester.Calls()); got != 1 {
@@ -137,7 +134,7 @@ func TestAgent_ZeroNextWakeDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *te
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !a.approvalBlocked || !a.blocked {
-		t.Fatalf("expected approval blocking after apply_patch permission request, got blocked=%v approvalBlocked=%v", a.blocked, a.approvalBlocked)
+		t.Fatalf("expected approval blocking after script permission request, got blocked=%v approvalBlocked=%v", a.blocked, a.approvalBlocked)
 	}
 	if !hasActionEventSummary(a.local.FlattenActionEvents(), ActionEventKindResult, "task patch applied") {
 		t.Fatalf("expected normal action result event to land before next llm, got %#v", a.local.FlattenActionEvents())

@@ -123,7 +123,7 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
 				"<working_memory>\nfirst\n</working_memory>\n" +
 				"<status>\nstate: working\nsummary: ok\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
-				"```task\nmethod: patch\ntask_id: 1\nnote: first\n```\n" +
+				"task.patch(task_id=1, note=\"first\")\n" +
 				"<working_memory>\nsecond\n</working_memory>\n" +
 				"<status>\nstate: working\nsummary: bad\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n",
@@ -135,7 +135,7 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
 	if got, want := len(entries), 1; got != want {
 		t.Fatalf("len=%d want=%d", got, want)
 	}
-	if !strings.Contains(entries[0].Reply, "note: first") {
+	if !strings.Contains(entries[0].Reply, "task.patch(task_id=1, note=\"first\")") {
 		t.Fatalf("reply=%q", entries[0].Reply)
 	}
 	if !strings.Contains(entries[0].Reply, "[red]Ignored tail") || !strings.Contains(entries[0].Reply, "summary: bad") {

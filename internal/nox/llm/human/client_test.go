@@ -54,6 +54,9 @@ func TestCompleteSubmit(t *testing.T) {
 	if fr.req.Prompt == "" {
 		t.Fatalf("prompt should not be empty")
 	}
+	if got, want := fr.req.AnswerTemplate, normalizeDialogNewlines(defaultAnswerTemplate); got != want {
+		t.Fatalf("answer template = %q, want %q", got, want)
+	}
 }
 
 func TestCompleteSimulatedTimeout(t *testing.T) {

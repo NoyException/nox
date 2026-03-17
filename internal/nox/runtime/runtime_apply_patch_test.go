@@ -62,13 +62,9 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	deadline := time.Now().Add(750 * time.Millisecond)
 	var snap agent.LocalContext
 	var ok bool
-	var sawReadRange bool
 	for time.Now().Before(deadline) {
 		snap, ok = rt.AgentLocalContextSnapshot(aid)
-		if ok && containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "filesystem.read_range foo.txt lines 1-2") {
-			sawReadRange = true
-		}
-		if ok && containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "apply_patch success") && sawReadRange {
+		if ok && containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "apply_patch success") && hasPinnedSnapshot(snap.ActionSnapshots, "foo.txt") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -84,8 +80,11 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 			t.Fatalf("apply_patch should not be stored in action snapshots, got %#v", snap.ActionSnapshots)
 		}
 	}
-	if !sawReadRange {
-		t.Fatalf("expected follow-up filesystem.read_range result event, got events=%#v snapshots=%#v", snap.FlattenActionEvents(), snap.ActionSnapshots)
+	if !hasPinnedSnapshot(snap.ActionSnapshots, "foo.txt") {
+		t.Fatalf("expected follow-up pin to persist only as snapshot, got events=%#v snapshots=%#v", snap.FlattenActionEvents(), snap.ActionSnapshots)
+	}
+	if containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "filesystem.pin foo.txt lines 1-2") {
+		t.Fatalf("pin should not create a result event, got events=%#v", snap.FlattenActionEvents())
 	}
 
 	data, err := os.ReadFile(filepath.Join(root, "foo.txt"))
@@ -122,6 +121,15 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := rt.PatchTask(ctx, tid, task.Patch{
+		Scope: &task.Scope{
+			Paths:   []string{"."},
+			Perms:   task.ScopeRO,
+			Network: task.NetworkDeny,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	aid, err := rt.SpawnAgent(ctx, tid)
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +150,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	var ok bool
 	for time.Now().Before(deadline) {
 		snap, ok = rt.AgentLocalContextSnapshot(aid)
-		if ok && !containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindError, "permission denied") {
+		if ok && !containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "permission denied") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -150,7 +158,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	if !ok {
 		t.Fatalf("expected agent local context for %d", aid)
 	}
-	if containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindError, "permission denied") {
+	if containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "permission denied") {
 		t.Fatalf("expected apply_patch permission shortage to request approval instead of immediate failure, got events=%v", snap.FlattenActionEvents())
 	}
 
@@ -220,6 +228,15 @@ func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(
 
 	childID, err := rt.CreateChildTask(ctx, parentID, "child", nil, false)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.PatchTask(ctx, childID, task.Patch{
+		Scope: &task.Scope{
+			Paths:   []string{"."},
+			Perms:   task.ScopeRO,
+			Network: task.NetworkDeny,
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	childAID, err := rt.SpawnAgent(ctx, childID)
@@ -327,6 +344,21 @@ func TestRuntime_ApproveAll_ApprovesMixedApplyPatchAndTerminalRequests(t *testin
 func containsActionEventSubstring(items []agent.ActionEventEntry, kind agent.ActionEventKind, needle string) bool {
 	for _, item := range items {
 		if item.EventKind == kind && strings.Contains(item.Summary, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPinnedSnapshot(items map[string]agent.ActionSnapshot, path string) bool {
+	for key, item := range items {
+		if !strings.HasPrefix(key, "pinned:") {
+			continue
+		}
+		if item.Kind != string(action.KindFilesystem) || item.Name != "pin" {
+			continue
+		}
+		if got, _ := item.Output["path"].(string); strings.TrimSpace(got) == path {
 			return true
 		}
 	}

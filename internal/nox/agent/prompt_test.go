@@ -30,7 +30,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 			},
 			{
 				Turn:            2,
-				AssistantReply:  "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\nstate: working\nsummary: inspect current state first\nspeech: I will inspect the current state first.\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\n```filesystem\nmethod: read_range\npath: go.mod\nstart_line: 1\nline_count: 20\n```",
+				AssistantReply:  "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\nstate: working\nsummary: inspect current state first\nspeech: I will inspect the current state first.\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nfs.read_text(path=\"go.mod\")\n",
 				AssistantSpeech: "I will inspect the current state first.",
 				ActionEvents: []ActionEventEntry{
 					{
@@ -55,6 +55,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 		ActionSnapshots: map[string]ActionSnapshot{
 			"terminal:7": {
 				ActionID:      1,
+				StartTurn:     1,
 				Kind:          string(action.KindTerminal),
 				Name:          "terminal",
 				Status:        "running",
@@ -92,7 +93,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[0].Content, "Environment:") || strings.Contains(req.Messages[0].Content, "## Task Tree") {
 		t.Fatalf("system prompt should only contain identity and environment, got:\n%s", req.Messages[0].Content)
 	}
-	if !strings.Contains(req.Messages[0].Content, "Durable state is explicit long-lived semantic state") {
+	if !strings.Contains(req.Messages[0].Content, "Durable state is the long-lived project memory") {
 		t.Fatalf("system prompt should briefly explain durable state, got:\n%s", req.Messages[0].Content)
 	}
 	if strings.Contains(req.Messages[0].Content, "Prompt structure policy") {
@@ -101,8 +102,8 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if req.Messages[1].Role != "developer" {
 		t.Fatalf("message 1 role=%q", req.Messages[1].Role)
 	}
-	if !strings.Contains(req.Messages[1].Content, "## Decision Policy") || !strings.Contains(req.Messages[1].Content, "## Available Actions") {
-		t.Fatalf("first developer message should contain policy and available actions, got:\n%s", req.Messages[1].Content)
+	if !strings.Contains(req.Messages[1].Content, "# Decision Policy") || !strings.Contains(req.Messages[1].Content, "# Starlark Runtime") {
+		t.Fatalf("first developer message should contain policy and starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if strings.Contains(req.Messages[1].Content, "## Task Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
 		t.Fatalf("policy message should exclude stable context and return format, got:\n%s", req.Messages[1].Content)
@@ -110,7 +111,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if req.Messages[2].Role != "developer" {
 		t.Fatalf("message 2=%#v", req.Messages[2])
 	}
-	if !strings.Contains(req.Messages[2].Content, "## Task Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Available Actions") {
+	if !strings.Contains(req.Messages[2].Content, "## Task Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
 		t.Fatalf("second developer message should contain only stable task context, got:\n%s", req.Messages[2].Content)
 	}
 	if req.Messages[3].Role != "developer" || req.Messages[3].Content != "Assistant transcript: older reply transcript" {
@@ -119,14 +120,14 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if req.Messages[4].Role != "assistant" || !strings.Contains(req.Messages[4].Content, "<working_memory>") || !strings.Contains(req.Messages[4].Content, "I will inspect the current state first.") {
 		t.Fatalf("message 4=%#v", req.Messages[4])
 	}
-	if req.Messages[5].Role != "developer" || strings.Contains(req.Messages[5].Content, "unfinished snapshot") || !strings.Contains(req.Messages[5].Content, "completed result: say; status=`completed`; say delivered to task 3") {
+	if req.Messages[5].Role != "developer" || strings.Contains(req.Messages[5].Content, "unfinished snapshot") || !strings.Contains(req.Messages[5].Content, "> result: say; status=`completed`; say delivered to task 3") {
 		t.Fatalf("message 5=%#v", req.Messages[5])
 	}
 	if strings.Contains(req.Messages[5].Content, "Tracked Action Calls") || strings.Contains(req.Messages[5].Content, "Instant Action Results") || strings.Contains(req.Messages[5].Content, "Instant Action Errors") {
 		t.Fatalf("history should not use old action section titles, got:\n%s", req.Messages[5].Content)
 	}
 	if strings.Contains(req.Messages[5].Content, "terminal pid=7 running") || strings.Contains(req.Messages[5].Content, "[status] still running") || !strings.Contains(req.Messages[5].Content, "say delivered to task 3") {
-		t.Fatalf("history should render only completed result/error events, got:\n%s", req.Messages[5].Content)
+		t.Fatalf("history should render only result events, got:\n%s", req.Messages[5].Content)
 	}
 	if req.Messages[6].Role != "user" || req.Messages[6].Content != "please continue" {
 		t.Fatalf("message 6=%#v", req.Messages[6])
@@ -137,7 +138,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[7].Content, "Continue the same active task from the previous assistant reply") {
 		t.Fatalf("current active state should explicitly continue the in-flight task, got:\n%s", req.Messages[7].Content)
 	}
-	if !strings.Contains(req.Messages[7].Content, "Any action shown here as a snapshot is still in progress") {
+	if !strings.Contains(req.Messages[7].Content, "Any running work shown here as a snapshot is still in progress") {
 		t.Fatalf("current active state should explain snapshot semantics, got:\n%s", req.Messages[7].Content)
 	}
 	if strings.Contains(req.Messages[7].Content, "### Current Agent Status") {
@@ -146,7 +147,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if strings.Contains(req.Messages[7].Content, "### Current Action Results") || strings.Contains(req.Messages[7].Content, "### Current Action Errors") {
 		t.Fatalf("current active state should not repeat instant action logs, got:\n%s", req.Messages[7].Content)
 	}
-	if !strings.Contains(req.Messages[7].Content, "### Current Action Snapshots") || !strings.Contains(req.Messages[7].Content, "A1 [just updated] unfinished snapshot: terminal; status=`running`") || !strings.Contains(req.Messages[7].Content, "[status] still running") {
+	if !strings.Contains(req.Messages[7].Content, "### Running Work Snapshots") || !strings.Contains(req.Messages[7].Content, "> A1 [just updated] unfinished snapshot: terminal; status=`running`; started=`1 turn ago`") || !strings.Contains(req.Messages[7].Content, "[status] still running") {
 		t.Fatalf("current active state should include running snapshot header plus display, got:\n%s", req.Messages[7].Content)
 	}
 	if req.Messages[8].Role != "developer" {
@@ -155,11 +156,17 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[8].Content, "## Return Format") {
 		t.Fatalf("final developer message should contain return format, got:\n%s", req.Messages[8].Content)
 	}
-	if strings.Contains(req.Messages[8].Content, "## Available Actions") || strings.Contains(req.Messages[8].Content, "## Decision Policy") {
-		t.Fatalf("final developer message should exclude policy and available actions, got:\n%s", req.Messages[8].Content)
+	if !strings.Contains(req.Messages[8].Content, "Zero or one raw script tail after </cancel>.") || !strings.Contains(req.Messages[8].Content, "If no script step is needed, end the reply immediately after </cancel>.") {
+		t.Fatalf("final developer message should describe only script block output format, got:\n%s", req.Messages[8].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "```filesystem") || !strings.Contains(req.Messages[1].Content, "```apply_patch") || !strings.Contains(req.Messages[1].Content, "### filesystem") {
-		t.Fatalf("policy message should contain action examples, got:\n%s", req.Messages[1].Content)
+	if strings.Contains(req.Messages[8].Content, "Calls that return values give you those values immediately in the script.") || strings.Contains(req.Messages[8].Content, "Use `fs.glob`, `fs.read_text`, and `fs.exists`") {
+		t.Fatalf("final developer message should not repeat starlark runtime guidance, got:\n%s", req.Messages[8].Content)
+	}
+	if strings.Contains(req.Messages[8].Content, "# Starlark Runtime") || strings.Contains(req.Messages[8].Content, "# Decision Policy") {
+		t.Fatalf("final developer message should exclude policy and runtime guidance, got:\n%s", req.Messages[8].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "files = fs.glob(\"src/**/*.go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.replace(path: str, old: str, new: str) -> None") {
+		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
 }
 
@@ -208,7 +215,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 						Kind:       string(action.KindApplyPatch),
 						Name:       "apply_patch",
 						Visibility: string(action.VisibilityEphemeral),
-						EventKind:  ActionEventKindError,
+						EventKind:  ActionEventKindResult,
 						Status:     "errored",
 						Summary:    "apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nDetails:\nfoo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new\n\nHow to fix:\n- Read the target file again before writing a new patch.",
 						Display:    "apply_patch failed\n\nProblem:\na patch hunk could not be located in the current file content\n\nDetails:\nfoo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new\n\nHow to fix:\n- Read the target file again before writing a new patch.",
@@ -229,7 +236,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 						Visibility: string(action.VisibilityAttached),
 						EventKind:  ActionEventKindResult,
 						Status:     "completed",
-						Summary:    "filesystem.read_range \"go.mod\" lines 1-2",
+						Summary:    "filesystem.pin \"go.mod\" lines 1-2",
 						Display:    "path: go.mod\ncontent:\n```\n1|module github.com/nox\n2|go 1.25\n```",
 						Turn:       3,
 						Seq:        2,
@@ -243,7 +250,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 				ActionID: 1,
 				Kind:     string(action.KindFilesystem),
 				Status:   "completed",
-				Summary:  "filesystem.read_range \"go.mod\" lines 1-2",
+				Summary:  "filesystem.pin \"go.mod\" lines 1-2",
 				Display:  "path: go.mod\ncontent:\n```\n1|module github.com/nox\n2|go 1.25\n```",
 			},
 		},
@@ -258,18 +265,18 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		"### Child Status",
 		"- task 3: state=`working`; summary=queued",
 		"- task 9: state=`pending`; summary=running child",
-		"### Action Activity",
-		"A1 [just updated] completed result: filesystem; status=`completed`; filesystem.read_range \"go.mod\" lines 1-2",
+		"### Work Log",
+		"> result: filesystem; status=`completed`; filesystem.pin \"go.mod\" lines 1-2",
 		"path: go.mod",
 		"1|module github.com/nox",
 		"```",
-		"error: apply_patch; status=`errored`; apply_patch failed",
-		"  apply_patch failed",
-		"  Problem:",
-		"  a patch hunk could not be located in the current file content",
-		"  Details:",
-		"  foo.txt: failed to locate hunk 1",
-		"  How to fix:",
+		"> result: apply_patch; status=`errored`; apply_patch failed",
+		"apply_patch failed",
+		"Problem:",
+		"a patch hunk could not be located in the current file content",
+		"Details:",
+		"foo.txt: failed to locate hunk 1",
+		"How to fix:",
 		"### Parse Errors of Your Last Output",
 	}
 	for _, w := range want {
@@ -295,30 +302,43 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	as := NewActionSetDefault(tReg)
 
 	actions := RenderAvailableActions(as)
-	if !strings.Contains(actions, "## Action Block Rules") || !strings.Contains(actions, "Actions are issued in the order you output them.") || !strings.Contains(actions, "prefer outputting multiple actions in the same reply") {
-		t.Fatalf("global action rules should describe ordering and parallel progress, got:\n%s", actions)
+	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Running Work Semantics") || !strings.Contains(actions, "## How Results Return") {
+		t.Fatalf("runtime docs should expose the current top-level sections, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "bool: true or false") || !strings.Contains(actions, "int: decimal integer") {
-		t.Fatalf("global action rules should describe field types, got:\n%s", actions)
+	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "start_line: int") {
+		t.Fatalf("library docs should describe parameter types, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "```terminal") || !strings.Contains(actions, "terminal_type: powershell.exe") || !strings.Contains(actions, "content: |") {
-		t.Fatalf("terminal example should use terminal action fields, got:\n%s", actions)
+	if !strings.Contains(actions, "returns workspace-relative paths matching the glob pattern") {
+		t.Fatalf("library docs should describe method meaning, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "```apply_patch") || !strings.Contains(actions, "*** Begin Patch") {
-		t.Fatalf("apply_patch example should use literal block syntax, got:\n%s", actions)
+	if !strings.Contains(actions, "code.apply_patch(content: str) -> None") {
+		t.Fatalf("code library docs should expose apply_patch, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "pid: 1234") || !strings.Contains(actions, "content: |") {
-		t.Fatalf("terminal existing-pid example should use pid + content, got:\n%s", actions)
+	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> None") || !strings.Contains(actions, "Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
+		t.Fatalf("code library docs should expose transcode plus supported encodings, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "Method: run") || !strings.Contains(actions, "Provide exactly one of pid or terminal_type.") || !strings.Contains(actions, "at least 2s") || !strings.Contains(actions, "at least 4s") {
-		t.Fatalf("terminal docs should use method blocks and include next_wake guidance, got:\n%s", actions)
+	if !strings.Contains(actions, "## How Results Return") || !strings.Contains(actions, "Calls that return values give you those values immediately inside the current script.") {
+		t.Fatalf("starlark runtime docs should explain how results return and pin guidance, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "files = fs.glob(\"src/**/*.go\")") || !strings.Contains(actions, "print(file + \":\" + str(line_no), line)") {
+		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "term.run(content: str, pid: int | None = None, terminal_type: str | None = None) -> None") {
+		t.Fatalf("terminal docs should use typed script signature, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "control.say(message: str, target_task_id: int) -> None") {
+		t.Fatalf("control docs should use typed script signature, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "control.stop(target_task_id: int, reason: str = \"\") -> None") || !strings.Contains(actions, "control.kill(target_task_id: int, reason: str = \"\") -> None") {
+		t.Fatalf("control stop/kill docs should require target_task_id, got:\n%s", actions)
 	}
 }
 
-func TestRenderCurrentActionSnapshots_OmitsOlderTurnSuffixes(t *testing.T) {
+func TestRenderCurrentActionSnapshots_ShowStartTurnAgeWithoutOlderUpdateSuffix(t *testing.T) {
 	rendered := renderCurrentActionSnapshotRefs(map[string]ActionSnapshot{
 		"terminal:7": {
 			ActionID:      7,
+			StartTurn:     1,
 			Kind:          string(action.KindTerminal),
 			Name:          "terminal",
 			Status:        "running",
@@ -332,8 +352,11 @@ func TestRenderCurrentActionSnapshots_OmitsOlderTurnSuffixes(t *testing.T) {
 			},
 		},
 	}, 3, map[uint64]uint64{7: 1})
-	if strings.Contains(rendered, "turn ago") {
-		t.Fatalf("older snapshot suffix should be omitted, got:\n%s", rendered)
+	if strings.Contains(rendered, "[just updated]") {
+		t.Fatalf("older update suffix should be omitted, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "started=`2 turns ago`") {
+		t.Fatalf("expected started-turn age in snapshot header, got:\n%s", rendered)
 	}
 }
 
@@ -345,12 +368,15 @@ func TestBuildDeveloperCurrentStatePrompt_ShowsEmptyDurableStateHint(t *testing.
 	if !strings.Contains(rendered, "### Current Durable State") {
 		t.Fatalf("expected current durable state section, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "no durable state yet") || !strings.Contains(rendered, "durable actions") {
+	if !strings.Contains(rendered, "no durable state yet") || !strings.Contains(rendered, "durable commands") {
 		t.Fatalf("expected empty durable state guidance, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "### Running Work Snapshots") || !strings.Contains(rendered, "(empty)") {
+		t.Fatalf("expected empty running snapshot section, got:\n%s", rendered)
 	}
 }
 
-func TestRenderTurnActionUpdates_ReadRangeResultFiltersOnlyStaleLines(t *testing.T) {
+func TestRenderTurnActionUpdates_PinResultFiltersOnlyStaleLines(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "sample.txt")
 	if err := os.WriteFile(path, []byte("line1\nline2\n"), 0o644); err != nil {
@@ -373,10 +399,10 @@ func TestRenderTurnActionUpdates_ReadRangeResultFiltersOnlyStaleLines(t *testing
 				Visibility: string(action.VisibilityAttached),
 				EventKind:  ActionEventKindResult,
 				Status:     "completed",
-				Summary:    "filesystem.read_range sample.txt lines 1-2",
-				Display:    "method: read_range\npath: sample.txt\ntotal_lines: 2\ncontent:\n```\n1|line1\n2|line2\n```",
+				Summary:    "filesystem.pin sample.txt lines 1-2",
+				Display:    "method: pin\npath: sample.txt\ntotal_lines: 2\ncontent:\n```\n1|line1\n2|line2\n```",
 				Output: map[string]any{
-					"method":        "read_range",
+					"method":        "pin",
 					"path":          "sample.txt",
 					"resolved_path": path,
 					"total_lines":   2,
@@ -400,7 +426,7 @@ func TestRenderTurnActionUpdates_ReadRangeResultFiltersOnlyStaleLines(t *testing
 	}
 }
 
-func TestRenderTurnActionUpdates_ReadRangeResultShowsStaleWhenNoLinesRemain(t *testing.T) {
+func TestRenderTurnActionUpdates_PinResultShowsStaleWhenNoLinesRemain(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "sample.txt")
 	if err := os.WriteFile(path, []byte("line1\nline2\n"), 0o644); err != nil {
@@ -423,10 +449,10 @@ func TestRenderTurnActionUpdates_ReadRangeResultShowsStaleWhenNoLinesRemain(t *t
 				Visibility: string(action.VisibilityAttached),
 				EventKind:  ActionEventKindResult,
 				Status:     "completed",
-				Summary:    "filesystem.read_range sample.txt lines 1-2",
-				Display:    "method: read_range\npath: sample.txt\ntotal_lines: 2\ncontent:\n```\n1|line1\n2|line2\n```",
+				Summary:    "filesystem.pin sample.txt lines 1-2",
+				Display:    "method: pin\npath: sample.txt\ntotal_lines: 2\ncontent:\n```\n1|line1\n2|line2\n```",
 				Output: map[string]any{
-					"method":        "read_range",
+					"method":        "pin",
 					"path":          "sample.txt",
 					"resolved_path": path,
 					"total_lines":   2,
@@ -446,7 +472,7 @@ func TestRenderTurnActionUpdates_ReadRangeResultShowsStaleWhenNoLinesRemain(t *t
 		t.Fatalf("expected stale marker when no valid lines remain, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "1|line1") || strings.Contains(rendered, "2|line2") {
-		t.Fatalf("fully stale read_range should not render old lines, got:\n%s", rendered)
+		t.Fatalf("fully stale pin snapshot should not render old lines, got:\n%s", rendered)
 	}
 }
 

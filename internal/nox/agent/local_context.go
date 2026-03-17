@@ -7,6 +7,7 @@ import (
 
 type ActionSnapshot struct {
 	ActionID      uint64         `json:"action_id,omitempty"`
+	StartTurn     uint64         `json:"start_turn,omitempty"`
 	Kind          string         `json:"kind,omitempty"`
 	Name          string         `json:"name,omitempty"`
 	Status        string         `json:"status,omitempty"`
@@ -30,7 +31,6 @@ type ActionEventKind string
 const (
 	ActionEventKindSnapshot ActionEventKind = "snapshot"
 	ActionEventKindResult   ActionEventKind = "result"
-	ActionEventKindError    ActionEventKind = "error"
 )
 
 type ActionEventEntry struct {
@@ -100,6 +100,7 @@ type LocalContext struct {
 	TurnBundles        []TurnBundle                    `json:"turn_bundles,omitempty"`
 	NextHistorySeq     uint64                          `json:"next_history_seq,omitempty"`
 	CurrentTurn        uint64                          `json:"current_turn,omitempty"`
+	ActionStartedTurns map[uint64]uint64               `json:"action_started_turns,omitempty"`
 	ActionUpdatedTurns map[uint64]uint64               `json:"action_updated_turns,omitempty"`
 	DurableState       DurableState                    `json:"durable_state,omitempty"`
 	SelfStatus         llmreply.Status                 `json:"self_status,omitempty"`

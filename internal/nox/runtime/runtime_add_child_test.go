@@ -121,21 +121,25 @@ func TestRuntime_HandleAction_AddChildCanDependOnEarlierAddChildInSameReply(t *t
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	acts, err := action.ParseActions("```task\n" +
-		"method: add_child\n" +
-		"ref: prep\n" +
-		"summary: prepare shared inputs\n" +
-		"```\n" +
-		"```task\n" +
-		"method: add_child\n" +
-		"summary: execute main work\n" +
-		"dep_refs: prep\n" +
-		"```\n")
-	if err != nil {
-		t.Fatalf("ParseActions: %v", err)
-	}
-	if len(acts) != 2 {
-		t.Fatalf("len(actions)=%d", len(acts))
+	acts := []action.Action{
+		{
+			Kind:    action.KindTask,
+			BatchID: "batch-test",
+			Task: &action.TaskPayload{
+				Method:  "add_child",
+				Ref:     "prep",
+				Summary: "prepare shared inputs",
+			},
+		},
+		{
+			Kind:    action.KindTask,
+			BatchID: "batch-test",
+			Task: &action.TaskPayload{
+				Method:  "add_child",
+				Summary: "execute main work",
+				DepRefs: []string{"prep"},
+			},
+		},
 	}
 	for _, act := range acts {
 		if err := rt.HandleAction(ctx, agent.AgentID(1), rootID, act); err != nil {

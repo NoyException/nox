@@ -13,7 +13,6 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
-	"go.uber.org/zap"
 )
 
 type patchActionHandler struct{ rt *runtime.Runtime }
@@ -152,38 +151,43 @@ func (h sayActionHandler) Handle(ctx context.Context, inv protocol.Invocation) e
 	if msg == "" {
 		return nil
 	}
-	var childTIDs []task.TaskID
-	if t, ok := h.rt.TaskByID(inv.TaskID); ok {
-		childTIDs = append(childTIDs, t.Children...)
-	}
-	if len(childTIDs) == 1 {
-		_ = h.rt.SayTask(ctx, childTIDs[0], msg)
-		inv.FinishResult(ctx, msg)
+	parent, ok := h.rt.TaskByID(inv.TaskID)
+	if !ok {
+		inv.EmitFailed(ctx, inv.ActionID, "say", fmt.Sprintf("unknown task %d", inv.TaskID))
 		return nil
 	}
-	if inv.Action.Say.TargetTaskID != 0 {
-		_ = h.rt.SayTask(ctx, task.TaskID(inv.Action.Say.TargetTaskID), msg)
-		inv.FinishResult(ctx, msg)
+	target := task.TaskID(inv.Action.Say.TargetTaskID)
+	if target == 0 {
+		inv.EmitFailed(ctx, inv.ActionID, "say", "target_task_id is required")
 		return nil
 	}
-	zap.L().Warn("Ambiguous SAYAction with no target and !=1 children; dropping message",
-		zap.Uint64("task_id", uint64(inv.TaskID)),
-		zap.Uint64("agent_id", uint64(inv.AgentID)),
-		zap.Int("num_children", len(childTIDs)),
-	)
-	inv.EmitFailed(ctx, inv.ActionID, "say", "ambiguous say target")
+	isChild := false
+	for _, child := range parent.Children {
+		if child == target {
+			isChild = true
+			break
+		}
+	}
+	if !isChild {
+		inv.EmitFailed(ctx, inv.ActionID, "say", fmt.Sprintf("task %d is not a direct child of task %d", target, inv.TaskID))
+		return nil
+	}
+	_ = h.rt.SayTask(ctx, target, msg)
+	inv.FinishResult(ctx, msg)
 	return nil
 }
 
 func (h stopActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
 	inv.EmitRequested(ctx, inv.ActionID, "")
-	target := inv.TaskID
 	reason := ""
-	if inv.Action.Stop != nil {
-		reason = strings.TrimSpace(inv.Action.Stop.Reason)
-		if inv.Action.Stop.TargetTaskID != 0 {
-			target = task.TaskID(inv.Action.Stop.TargetTaskID)
-		}
+	if inv.Action.Stop == nil {
+		return nil
+	}
+	reason = strings.TrimSpace(inv.Action.Stop.Reason)
+	target, ok := requireDirectChildTask(h.rt, inv.TaskID, task.TaskID(inv.Action.Stop.TargetTaskID))
+	if !ok {
+		inv.EmitFailed(ctx, inv.ActionID, "stop", directChildControlError(h.rt, inv.TaskID, task.TaskID(inv.Action.Stop.TargetTaskID), "target_task_id is required"))
+		return nil
 	}
 	if err := h.rt.StopTask(ctx, target, reason); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "stop", err.Error())
@@ -195,13 +199,15 @@ func (h stopActionHandler) Handle(ctx context.Context, inv protocol.Invocation) 
 
 func (h killActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
 	inv.EmitRequested(ctx, inv.ActionID, "")
-	target := inv.TaskID
 	reason := ""
-	if inv.Action.Kill != nil {
-		reason = strings.TrimSpace(inv.Action.Kill.Reason)
-		if inv.Action.Kill.TargetTaskID != 0 {
-			target = task.TaskID(inv.Action.Kill.TargetTaskID)
-		}
+	if inv.Action.Kill == nil {
+		return nil
+	}
+	reason = strings.TrimSpace(inv.Action.Kill.Reason)
+	target, ok := requireDirectChildTask(h.rt, inv.TaskID, task.TaskID(inv.Action.Kill.TargetTaskID))
+	if !ok {
+		inv.EmitFailed(ctx, inv.ActionID, "kill", directChildControlError(h.rt, inv.TaskID, task.TaskID(inv.Action.Kill.TargetTaskID), "target_task_id is required"))
+		return nil
 	}
 	if err := h.rt.KillTask(ctx, target, reason); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "kill", err.Error())
@@ -209,6 +215,32 @@ func (h killActionHandler) Handle(ctx context.Context, inv protocol.Invocation) 
 	}
 	inv.FinishResult(ctx, fmt.Sprintf("kill task %d", target))
 	return nil
+}
+
+func requireDirectChildTask(rt *runtime.Runtime, parentID, target task.TaskID) (task.TaskID, bool) {
+	if target == 0 {
+		return 0, false
+	}
+	parent, ok := rt.TaskByID(parentID)
+	if !ok {
+		return 0, false
+	}
+	for _, child := range parent.Children {
+		if child == target {
+			return target, true
+		}
+	}
+	return target, false
+}
+
+func directChildControlError(rt *runtime.Runtime, parentID, target task.TaskID, zeroMessage string) string {
+	if target == 0 {
+		return zeroMessage
+	}
+	if _, ok := rt.TaskByID(parentID); !ok {
+		return fmt.Sprintf("unknown task %d", parentID)
+	}
+	return fmt.Sprintf("task %d is not a direct child of task %d", target, parentID)
 }
 
 func (durableUpdateActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {

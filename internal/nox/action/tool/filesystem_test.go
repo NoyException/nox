@@ -98,7 +98,7 @@ func TestFilesystemListSupportsMultiplePathsAndExclude(t *testing.T) {
 	}
 }
 
-func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
+func TestFilesystemPinReturnsRequestedLines(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	if err := os.WriteFile(file, []byte("line1\nline2\nline3\nline4\n"), 0o600); err != nil {
@@ -109,7 +109,7 @@ func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 		ID:   "2",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "read_range",
+			"method":               "pin",
 			"path":                 "sample.txt",
 			"start_line":           float64(2),
 			"line_count":           float64(2),
@@ -132,16 +132,16 @@ func TestFilesystemReadRangeReturnsRequestedLines(t *testing.T) {
 	if lineNo, _ := numberToInt(lines[1]["line"]); lineNo != 3 || lines[1]["text"] != "line3" {
 		t.Fatalf("unexpected second line: %#v", lines[1])
 	}
-	wantSummary := "filesystem.read_range sample.txt lines 2-3"
+	wantSummary := "filesystem.pin sample.txt lines 2-3"
 	if res.Summary != wantSummary {
 		t.Fatalf("summary = %q, want %q", res.Summary, wantSummary)
 	}
-	if got, _ := res.Output["display"].(string); got != "method: read_range\npath: sample.txt\ntotal_lines: 4\ncontent:\n```\n2|line2\n3|line3\n```" {
+	if got, _ := res.Output["display"].(string); got != "method: pin\npath: sample.txt\ntotal_lines: 4\ncontent:\n```\n2|line2\n3|line3\n```" {
 		t.Fatalf("display = %q", got)
 	}
 }
 
-func TestFilesystemReadRangeTruncatesRequestsOver500Lines(t *testing.T) {
+func TestFilesystemPinTruncatesRequestsOver500Lines(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	var content strings.Builder
@@ -156,7 +156,7 @@ func TestFilesystemReadRangeTruncatesRequestsOver500Lines(t *testing.T) {
 		ID:   "truncate",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "read_range",
+			"method":               "pin",
 			"path":                 "sample.txt",
 			"start_line":           float64(1),
 			"line_count":           float64(505),
@@ -170,19 +170,19 @@ func TestFilesystemReadRangeTruncatesRequestsOver500Lines(t *testing.T) {
 		t.Fatalf("expected OK result, got error: %s", res.Error)
 	}
 	lines := lineSliceFromAny(res.Output["lines"])
-	if len(lines) != filesystemReadRangeMaxLines {
-		t.Fatalf("expected %d lines, got %d", filesystemReadRangeMaxLines, len(lines))
+	if len(lines) != filesystemPinMaxLines {
+		t.Fatalf("expected %d lines, got %d", filesystemPinMaxLines, len(lines))
 	}
-	if gotEnd, _ := numberToInt(res.Output["end_line"]); gotEnd != filesystemReadRangeMaxLines {
-		t.Fatalf("end_line = %v, want %d", res.Output["end_line"], filesystemReadRangeMaxLines)
+	if gotEnd, _ := numberToInt(res.Output["end_line"]); gotEnd != filesystemPinMaxLines {
+		t.Fatalf("end_line = %v, want %d", res.Output["end_line"], filesystemPinMaxLines)
 	}
 	if !strings.Contains(res.Summary, "truncated from requested 1-505") {
 		t.Fatalf("expected truncation notice in summary, got %q", res.Summary)
 	}
-	if res.Summary != "filesystem.read_range sample.txt lines 1-500 (truncated from requested 1-505)" {
+	if res.Summary != "filesystem.pin sample.txt lines 1-500 (truncated from requested 1-505)" {
 		t.Fatalf("unexpected summary: %q", res.Summary)
 	}
-	if got, _ := res.Output["display"].(string); !strings.Contains(got, "method: read_range\npath: sample.txt\ntotal_lines: 505\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemReadRangeMaxLines, filesystemReadRangeMaxLines)) {
+	if got, _ := res.Output["display"].(string); !strings.Contains(got, "method: pin\npath: sample.txt\ntotal_lines: 505\ncontent:\n```") || !strings.Contains(got, "\n1|line1") || !strings.Contains(got, fmt.Sprintf("\n%d|line%d", filesystemPinMaxLines, filesystemPinMaxLines)) {
 		t.Fatalf("display should contain path header and numbered content, got %q", got)
 	}
 }
@@ -206,7 +206,7 @@ func TestFilesystemRejectsEscapingProjectRoot(t *testing.T) {
 	}
 }
 
-func TestFilesystemReadRangeRenderMarksStale(t *testing.T) {
+func TestFilesystemPinRenderMarksStale(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	if err := os.WriteFile(file, []byte("line1\nline2\n"), 0o600); err != nil {
@@ -218,7 +218,7 @@ func TestFilesystemReadRangeRenderMarksStale(t *testing.T) {
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "read_range",
+			"method":               "pin",
 			"path":                 "sample.txt",
 			"start_line":           1,
 			"line_count":           2,
@@ -239,7 +239,7 @@ func TestFilesystemReadRangeRenderMarksStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if got, _ := rendered.Output["display"].(string); got != "method: read_range\npath: sample.txt\ntotal_lines: 3\ncontent:\n```\n1|inserted\n2|line1\n```" {
+	if got, _ := rendered.Output["display"].(string); got != "method: pin\npath: sample.txt\ntotal_lines: 3\ncontent:\n```\n1|inserted\n2|line1\n```" {
 		t.Fatalf("display = %q", got)
 	}
 	if stale, _ := rendered.Output["stale"].(bool); !stale {
@@ -247,7 +247,7 @@ func TestFilesystemReadRangeRenderMarksStale(t *testing.T) {
 	}
 }
 
-func TestFilesystemReadRangeUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
+func TestFilesystemPinUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	var content strings.Builder
@@ -263,7 +263,7 @@ func TestFilesystemReadRangeUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "read_range",
+			"method":               "pin",
 			"path":                 "sample.txt",
 			"start_line":           1,
 			"line_count":           20,
@@ -299,7 +299,7 @@ func TestFilesystemReadRangeUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
 	}
 }
 
-func TestFilesystemReadRangeUpdateRefreshesTotalLines(t *testing.T) {
+func TestFilesystemPinUpdateRefreshesTotalLines(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	if err := os.WriteFile(file, []byte("line1\nline2\n"), 0o600); err != nil {
@@ -311,7 +311,7 @@ func TestFilesystemReadRangeUpdateRefreshesTotalLines(t *testing.T) {
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "read_range",
+			"method":               "pin",
 			"path":                 "sample.txt",
 			"start_line":           1,
 			"line_count":           1,
@@ -346,9 +346,9 @@ func TestFilesystemReadRangeUpdateRefreshesTotalLines(t *testing.T) {
 	}
 }
 
-func TestMergeFilesystemRenderedOutput_ReadRangeUsesUnionAndGapMarker(t *testing.T) {
+func TestMergeFilesystemRenderedOutput_PinUsesUnionAndGapMarker(t *testing.T) {
 	current := map[string]any{
-		"method":          "read_range",
+		"method":          "pin",
 		"path":            "sample.txt",
 		"resolved_path":   "sample.txt",
 		"start_line":      1,
@@ -363,7 +363,7 @@ func TestMergeFilesystemRenderedOutput_ReadRangeUsesUnionAndGapMarker(t *testing
 		},
 	}
 	incoming := map[string]any{
-		"method":          "read_range",
+		"method":          "pin",
 		"path":            "sample.txt",
 		"resolved_path":   "sample.txt",
 		"start_line":      30,
@@ -395,7 +395,7 @@ func TestMergeFilesystemRenderedOutput_ReadRangeUsesUnionAndGapMarker(t *testing
 	}
 }
 
-func TestFilesystemReadRangeUpdateRefreshesLineHashesAndPrunesMismatchedLines(t *testing.T) {
+func TestFilesystemPinUpdateRefreshesLineHashesAndPrunesMismatchedLines(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	if err := os.WriteFile(file, []byte("line1\nline2\nline3\nline4\n"), 0o600); err != nil {
@@ -407,7 +407,7 @@ func TestFilesystemReadRangeUpdateRefreshesLineHashesAndPrunesMismatchedLines(t 
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "read_range",
+			"method":               "pin",
 			"path":                 "sample.txt",
 			"start_line":           1,
 			"line_count":           2,
@@ -951,7 +951,7 @@ func TestFilesystemSearchDoesNotSkipNonUTF8TextFiles(t *testing.T) {
 	}
 }
 
-func TestFilesystemReadRange_DecodesGBKToUTF8Display(t *testing.T) {
+func TestFilesystemPin_DecodesGBKToUTF8Display(t *testing.T) {
 	dir := t.TempDir()
 	data, err := encodeGBKForTest("你好\r\n第二行\r\n")
 	if err != nil {
@@ -965,7 +965,7 @@ func TestFilesystemReadRange_DecodesGBKToUTF8Display(t *testing.T) {
 		ID:   "read-gbk",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "read_range",
+			"method":               "pin",
 			"path":                 "legacy.txt",
 			"start_line":           1,
 			"line_count":           2,

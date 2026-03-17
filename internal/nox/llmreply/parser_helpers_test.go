@@ -1,0 +1,61 @@
+package llmreply
+
+import (
+	"strings"
+	"testing"
+)
+
+func replyEnvelope(workingMemory, state, summary, speech, nextWake, cancel, script string) string {
+	var b strings.Builder
+	b.WriteString("<working_memory>\n")
+	if strings.TrimSpace(workingMemory) == "" {
+		b.WriteString("none\n")
+	} else {
+		b.WriteString(workingMemory)
+		if !strings.HasSuffix(workingMemory, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("</working_memory>\n")
+	b.WriteString("<status>\n")
+	b.WriteString("state: ")
+	b.WriteString(state)
+	b.WriteString("\nsummary: ")
+	b.WriteString(summary)
+	if strings.TrimSpace(speech) != "" {
+		b.WriteString("\nspeech: ")
+		b.WriteString(speech)
+	}
+	b.WriteString("\n</status>\n")
+	b.WriteString("<next_wake>")
+	if strings.TrimSpace(nextWake) == "" {
+		b.WriteString("1s")
+	} else {
+		b.WriteString(nextWake)
+	}
+	b.WriteString("</next_wake>\n")
+	b.WriteString("<cancel>")
+	if strings.TrimSpace(cancel) == "" {
+		b.WriteString("none")
+	} else {
+		b.WriteString(cancel)
+	}
+	b.WriteString("</cancel>")
+	if strings.TrimSpace(script) != "" {
+		b.WriteString("\n")
+		b.WriteString(script)
+		if !strings.HasSuffix(script, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+func mustParseReply(t *testing.T, text string) *LLMReply {
+	t.Helper()
+	reply := ParseLLMReply(strings.TrimSpace(text))
+	if len(reply.ParseErrors) != 0 {
+		t.Fatalf("parse errors=%#v", reply.ParseErrors)
+	}
+	return reply
+}

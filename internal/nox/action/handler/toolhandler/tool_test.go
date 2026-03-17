@@ -3,6 +3,7 @@ package toolhandler
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -102,14 +103,14 @@ func TestGraceAsync_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 			Name:     "filesystem",
 			Status:   tool.StatusRunning,
 			Summary:  "starting filesystem",
-			Snapshot: map[string]any{"input": map[string]any{"method": "read_range"}},
+			Snapshot: map[string]any{"input": map[string]any{"method": "pin"}},
 		},
 	})
 
 	runGraceAsyncDetachedToolStart(context.Background(), context.Background(), inv, delayedEmptyRenderTool{startDelay: 120 * time.Millisecond}, detachedStartRequest{
 		ActionID: 1,
 		Name:     "filesystem",
-		Input:    map[string]any{"method": "read_range"},
+		Input:    map[string]any{"method": "pin"},
 	}, time.Second, 50*time.Millisecond)
 
 	mu.Lock()
@@ -130,5 +131,36 @@ func TestGraceAsync_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 	}
 	if progressCount == 0 {
 		t.Fatal("expected completed action_progress event")
+	}
+}
+
+func TestPatchPermissionRequestIncludesTargetPathsInReason(t *testing.T) {
+	scope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRO, Network: task.NetworkDeny}
+
+	requested, reason, needs := patchPermissionRequest("D:/repo", scope, []string{"foo.txt", "bar.txt"})
+	if !needs {
+		t.Fatal("expected permission request")
+	}
+	if requested.Perms != task.ScopeRW {
+		t.Fatalf("requested perms = %q, want rw", requested.Perms)
+	}
+	if reason != "write access denied by scope for foo.txt, bar.txt" {
+		t.Fatalf("reason = %q", reason)
+	}
+}
+
+func TestPatchPermissionRequestTreatsVCSPathsAsOutsideDefaultScope(t *testing.T) {
+	root := filepath.Clean(t.TempDir())
+	scope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRW, Network: task.NetworkDeny}
+
+	requested, reason, needs := patchPermissionRequest(root, scope, []string{".git/config"})
+	if !needs {
+		t.Fatal("expected permission request for VCS path")
+	}
+	if len(requested.Paths) != 2 || requested.Paths[1] != ".git/config" {
+		t.Fatalf("requested paths = %#v", requested.Paths)
+	}
+	if reason != "target path outside current scope: .git/config" {
+		t.Fatalf("reason = %q", reason)
 	}
 }

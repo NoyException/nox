@@ -216,11 +216,11 @@ func TestProjection_ActionProgressTracksDetachedSnapshotByRenderKey(t *testing.T
 		ActionID:      1,
 		Status:        "running",
 		RenderKey:     "file:go.mod",
-		Summary:       "filesystem.read_range \"go.mod\" lines 1-2",
+		Summary:       "filesystem.pin \"go.mod\" lines 1-2",
 		Visibility:    string(action.VisibilityAttached),
 		ExecutionMode: string(action.ExecutionGraceAsync),
 		Output: map[string]any{
-			"method": "read_range",
+			"method": "pin",
 			"path":   "go.mod",
 			"lines": []map[string]any{
 				{"line": 1, "text": "module github.com/nox"},
@@ -240,7 +240,7 @@ func TestProjection_ActionProgressTracksDetachedSnapshotByRenderKey(t *testing.T
 		Name:      "filesystem",
 		Status:    "completed",
 		RenderKey: "file:go.mod",
-		Summary:   "filesystem.read_range \"go.mod\" lines 1-2",
+		Summary:   "filesystem.pin \"go.mod\" lines 1-2",
 	})})
 	if !strings.Contains(line, "action_progress") || !strings.Contains(line, "key=file:go.mod") {
 		t.Fatalf("formatted line = %q", line)
@@ -259,7 +259,7 @@ func TestApp_RenderActionSnapshotsShowsSnapshotsForSelectedTask(t *testing.T) {
 		ActionID:      1,
 		Status:        "running",
 		RenderKey:     "file:go.mod",
-		Summary:       "filesystem.read_range \"go.mod\" lines 1-2",
+		Summary:       "filesystem.pin \"go.mod\" lines 1-2",
 		Visibility:    string(action.VisibilityAttached),
 		ExecutionMode: string(action.ExecutionGraceAsync),
 	})})

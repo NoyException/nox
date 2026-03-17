@@ -30,8 +30,8 @@ func TestNewWithConfig_RegistersFilesystemTool(t *testing.T) {
 	if spec.Methods[0].Name != "list" {
 		t.Fatalf("expected first method to be list, got %q", spec.Methods[0].Name)
 	}
-	if spec.Methods[1].Name != "read_range" {
-		t.Fatalf("expected second method to be read_range, got %q", spec.Methods[1].Name)
+	if spec.Methods[1].Name != "pin" {
+		t.Fatalf("expected second method to be pin, got %q", spec.Methods[1].Name)
 	}
 	if spec.Methods[2].Name != "search" {
 		t.Fatalf("expected third method to be search, got %q", spec.Methods[2].Name)
@@ -86,7 +86,7 @@ func TestNewWithConfig_AllowsOverridingHistoryCompressionBudgets(t *testing.T) {
 	}
 }
 
-func TestCreateTask_DefaultScopeUsesProjectRootReadonly(t *testing.T) {
+func TestCreateTask_DefaultScopeUsesProjectRootWritable(t *testing.T) {
 	dir := t.TempDir()
 	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
 	if err != nil {
@@ -105,8 +105,8 @@ func TestCreateTask_DefaultScopeUsesProjectRootReadonly(t *testing.T) {
 	if len(tsk.Scope.Paths) != 1 || tsk.Scope.Paths[0] != dir {
 		t.Fatalf("scope paths = %#v, want [%q]", tsk.Scope.Paths, dir)
 	}
-	if tsk.Scope.Perms != "ro" {
-		t.Fatalf("scope perms = %q, want ro", tsk.Scope.Perms)
+	if tsk.Scope.Perms != "rw" {
+		t.Fatalf("scope perms = %q, want rw", tsk.Scope.Perms)
 	}
 }
 

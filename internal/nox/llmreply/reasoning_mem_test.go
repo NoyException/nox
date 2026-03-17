@@ -1,15 +1,13 @@
-package agent
+package llmreply
 
 import (
 	"strings"
 	"testing"
-
-	"github.com/nox/internal/nox/llmreply"
 )
 
 func TestExtractWorkingMemory(t *testing.T) {
 	in := "<working_memory>\nkeep the verified facts\nnext: continue from the latest filesystem result\n</working_memory>\n<status>\nstate: idle\nsummary: hello\n</status>"
-	mem, rest, err := llmreply.ExtractWorkingMemory(in)
+	mem, rest, err := ExtractWorkingMemory(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -23,7 +21,7 @@ func TestExtractWorkingMemory(t *testing.T) {
 
 func TestExtractStatus(t *testing.T) {
 	in := "<status>\nstate: idle\nsummary: hello\nspeech: finished current step and waiting for more input\n</status>\n<cancel>none</cancel>"
-	s, rest, err := llmreply.ExtractStatus(in)
+	s, rest, err := ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -43,7 +41,7 @@ func TestExtractStatus(t *testing.T) {
 
 func TestExtractStatus_InvalidState(t *testing.T) {
 	in := "<status>\nstate: blocked\nsummary: hello\nspeech: need help\n</status>"
-	_, _, err := llmreply.ExtractStatus(in)
+	_, _, err := ExtractStatus(in)
 	if err == nil || !strings.Contains(err.Error(), "invalid status.state") {
 		t.Fatalf("expected invalid state error, got %v", err)
 	}
@@ -51,11 +49,11 @@ func TestExtractStatus_InvalidState(t *testing.T) {
 
 func TestExtractStatus_WorkingAllowsEmptyReasoning(t *testing.T) {
 	in := "<status>\nstate: working\nsummary: still executing the previous plan\nspeech:\n</status>"
-	s, _, err := llmreply.ExtractStatus(in)
+	s, _, err := ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if s.State != llmreply.StateWorking {
+	if s.State != StateWorking {
 		t.Fatalf("state=%q", s.State)
 	}
 	if s.Speech != "" {
@@ -65,11 +63,11 @@ func TestExtractStatus_WorkingAllowsEmptyReasoning(t *testing.T) {
 
 func TestExtractStatus_AllowsOmittedReasoning(t *testing.T) {
 	in := "<status>\nstate: idle\nsummary: waiting for input\n</status>"
-	s, _, err := llmreply.ExtractStatus(in)
+	s, _, err := ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if s.State != llmreply.StateIdle {
+	if s.State != StateIdle {
 		t.Fatalf("state=%q", s.State)
 	}
 	if s.Speech != "" {
@@ -78,24 +76,24 @@ func TestExtractStatus_AllowsOmittedReasoning(t *testing.T) {
 }
 
 func TestReasoningMem_SkipsEmptyWorkingReasoning(t *testing.T) {
-	var mem llmreply.ReasoningMem
-	mem.AppendLLMReply(&llmreply.LLMReply{
-		Status: llmreply.Status{
-			State:   llmreply.StateWorking,
+	var mem ReasoningMem
+	mem.AppendLLMReply(&LLMReply{
+		Status: Status{
+			State:   StateWorking,
 			Summary: "still executing the previous plan",
 			Speech:  "",
 		},
-	}, "<working_memory>\nkeep plan\n</working_memory>\n<status>\nstate: working\nsummary: still executing the previous plan\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>", 1710000000, 1)
+	}, replyEnvelope("keep plan", "working", "still executing the previous plan", "", "1s", "none", ""), 1710000000, 1)
 	if len(mem.Entries) != 1 {
 		t.Fatalf("entries=%#v, want one preserved assistant reply", mem.Entries)
 	}
 }
 
 func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
-	var mem llmreply.ReasoningMem
-	mem.AppendLLMReply(&llmreply.LLMReply{
-		Status: llmreply.Status{
-			State:   llmreply.StateFinished,
+	var mem ReasoningMem
+	mem.AppendLLMReply(&LLMReply{
+		Status: Status{
+			State:   StateFinished,
 			Summary: "mock response",
 		},
 		ParseErrors: []string{"status: some parse error"},
@@ -106,10 +104,10 @@ func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
 }
 
 func TestReasoningMem_SkipsRepliesWithOmittedReasoning(t *testing.T) {
-	var mem llmreply.ReasoningMem
-	mem.AppendLLMReply(&llmreply.LLMReply{
-		Status: llmreply.Status{
-			State:   llmreply.StateIdle,
+	var mem ReasoningMem
+	mem.AppendLLMReply(&LLMReply{
+		Status: Status{
+			State:   StateIdle,
 			Summary: "waiting for input",
 		},
 	}, "", 1710000002, 1)
@@ -118,21 +116,25 @@ func TestReasoningMem_SkipsRepliesWithOmittedReasoning(t *testing.T) {
 	}
 }
 
-func TestParseLLMReply_FinishedWithoutActionsDoesNotReportActionParseError(t *testing.T) {
-	reply := llmreply.ParseLLMReply("" +
-		"<working_memory>\nimplemented the requested change and the next turn can stay idle unless a new request arrives.\n</working_memory>\n" +
-		"<status>\nstate: finished\nsummary: mock response\nspeech: implemented the requested change and verified it.\n</status>\n" +
-		"<next_wake>1s</next_wake>\n" +
-		"<cancel>none</cancel>\n")
+func TestParseLLMReply_FinishedWithoutScriptDoesNotReportScriptParseError(t *testing.T) {
+	reply := mustParseReply(t, replyEnvelope(
+		"implemented the requested change and the next turn can stay idle unless a new request arrives.",
+		"finished",
+		"mock response",
+		"implemented the requested change and verified it.",
+		"1s",
+		"none",
+		"",
+	))
 	if !reply.WorkingMemorySet || !strings.Contains(reply.WorkingMemory, "implemented the requested change") {
 		t.Fatalf("working_memory=%q set=%v", reply.WorkingMemory, reply.WorkingMemorySet)
 	}
-	if len(reply.Actions) != 0 {
-		t.Fatalf("actions=%#v, want empty", reply.Actions)
+	if reply.Script != "" {
+		t.Fatalf("script=%q, want empty", reply.Script)
 	}
 	for _, err := range reply.ParseErrors {
-		if strings.Contains(err, "no fenced action blocks found") {
-			t.Fatalf("unexpected action parse error: %#v", reply.ParseErrors)
+		if strings.Contains(err, "no script tail found") {
+			t.Fatalf("unexpected script parse error: %#v", reply.ParseErrors)
 		}
 	}
 }

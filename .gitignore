@@ -1,4 +1,5 @@
 .idea/
 runs/
-.gocache/
+.gocache*/
 .gotmp/
+.tmp*/

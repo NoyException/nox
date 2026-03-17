@@ -6,35 +6,9 @@ import (
 )
 
 func TestParseLLMReply_RejectsMultipleReplyEnvelopes(t *testing.T) {
-	replyText := "" +
-		"<working_memory>\n" +
-		"first pass\n" +
-		"</working_memory>\n" +
-		"<status>\n" +
-		"state: working\n" +
-		"summary: first block\n" +
-		"</status>\n" +
-		"<next_wake>1s</next_wake>\n" +
-		"<cancel>none</cancel>\n" +
-		"```task\n" +
-		"method: patch\n" +
-		"task_id: 1\n" +
-		"note: first action\n" +
-		"```\n\n" +
-		"<working_memory>\n" +
-		"second pass\n" +
-		"</working_memory>\n" +
-		"<status>\n" +
-		"state: working\n" +
-		"summary: second block\n" +
-		"</status>\n" +
-		"<next_wake>1s</next_wake>\n" +
-		"<cancel>none</cancel>\n" +
-		"```task\n" +
-		"method: patch\n" +
-		"task_id: 1\n" +
-		"note: hallucinated follow-up\n" +
-		"```"
+	replyText := replyEnvelope("first pass", "working", "first block", "", "1s", "none", "print(\"first action\")") +
+		"\n\n" +
+		replyEnvelope("second pass", "working", "second block", "", "1s", "none", "print(\"hallucinated follow-up\")")
 	accepted, tail := SplitFirstEnvelopeAndTail(strings.TrimSpace(replyText))
 	if !strings.Contains(accepted, "first action") || strings.Contains(accepted, "hallucinated follow-up") {
 		t.Fatalf("accepted=%q", accepted)
@@ -43,11 +17,23 @@ func TestParseLLMReply_RejectsMultipleReplyEnvelopes(t *testing.T) {
 		t.Fatalf("tail=%q", tail)
 	}
 
-	reply := ParseLLMReply(strings.TrimSpace(replyText))
-	if len(reply.ParseErrors) != 0 {
-		t.Fatalf("parse errors=%#v", reply.ParseErrors)
+	reply := mustParseReply(t, replyText)
+	if !strings.Contains(reply.Script, "first action") || strings.Contains(reply.Script, "hallucinated follow-up") {
+		t.Fatalf("script=%q", reply.Script)
 	}
-	if len(reply.Actions) != 1 || reply.Actions[0].Task == nil || reply.Actions[0].Task.Notes[0] != "first action" {
-		t.Fatalf("actions=%#v", reply.Actions)
+}
+
+func TestParseLLMReply_ParsesStarlarkScriptBlock(t *testing.T) {
+	reply := mustParseReply(t, replyEnvelope(
+		"inspect file and patch if needed",
+		"working",
+		"inspecting current file state",
+		"",
+		"1s",
+		"none",
+		"text = fs.read_text(\"go.mod\")\nprint(text)",
+	))
+	if !strings.Contains(reply.Script, "fs.read_text(\"go.mod\")") {
+		t.Fatalf("script=%q", reply.Script)
 	}
 }

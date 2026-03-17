@@ -28,7 +28,7 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 
 	act := action.Action{
 		Kind:    action.KindTask,
-		RawText: "```task\nmethod: patch\ntask_id: 1\ndeps: nope\n```",
+		RawText: "task.patch(task_id=1, scope={\"paths\": \"not-an-array\"})",
 		Task: &action.TaskPayload{
 			Method: "patch",
 			TaskID: uint64(tid),
@@ -43,7 +43,7 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	for time.Now().Before(deadline) {
 		if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
 			for _, item := range snap.FlattenActionEvents() {
-				if item.ActionID == 1 && item.EventKind == agent.ActionEventKindError {
+				if item.ActionID == 1 && item.EventKind == agent.ActionEventKindResult && item.Status == "errored" {
 					return
 				}
 			}

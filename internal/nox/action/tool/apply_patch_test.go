@@ -61,14 +61,14 @@ func TestApplyPatch_UpdateAddDelete(t *testing.T) {
 	if got := SummarizeApplyPatch(report); !strings.Contains(got, "apply_patch success: 3 files") {
 		t.Fatalf("summary=%q", got)
 	}
-	if len(report.ReadRanges) != 2 {
-		t.Fatalf("read ranges=%#v", report.ReadRanges)
+	if len(report.Pins) != 2 {
+		t.Fatalf("pins=%#v", report.Pins)
 	}
-	if got := report.ReadRanges[0]; got.Path != "foo.txt" || got.StartLine != 1 || got.LineCount != 2 {
-		t.Fatalf("first read range=%#v", got)
+	if got := report.Pins[0]; got.Path != "foo.txt" || got.StartLine != 1 || got.LineCount != 2 {
+		t.Fatalf("first pin=%#v", got)
 	}
-	if got := report.ReadRanges[1]; got.Path != "dir/bar.txt" || got.StartLine != 1 || got.LineCount != 1 {
-		t.Fatalf("second read range=%#v", got)
+	if got := report.Pins[1]; got.Path != "dir/bar.txt" || got.StartLine != 1 || got.LineCount != 1 {
+		t.Fatalf("second pin=%#v", got)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "foo.txt"))
 	if err != nil {

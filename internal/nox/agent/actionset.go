@@ -111,6 +111,11 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 	}
 
 	switch act.Kind {
+	case action.KindScript:
+		if act.Script == nil || strings.TrimSpace(act.Script.Source) == "" {
+			return fmt.Errorf("script.source is empty")
+		}
+		return nil
 	case action.KindFilesystem:
 		if act.Filesystem == nil {
 			return fmt.Errorf("filesystem payload is nil")
@@ -125,9 +130,9 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 			return fmt.Errorf("filesystem.path is empty")
 		}
 		switch strings.TrimSpace(act.Filesystem.Method) {
-		case "read_range":
+		case "pin":
 			if act.Filesystem.StartLine <= 0 || act.Filesystem.LineCount <= 0 {
-				return fmt.Errorf("filesystem.read_range requires positive start_line and line_count")
+				return fmt.Errorf("filesystem.pin requires positive start_line and line_count")
 			}
 		case "search":
 			if len(act.Filesystem.Contents) == 0 {
@@ -197,15 +202,30 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 		if act.Say == nil || strings.TrimSpace(act.Say.Message) == "" {
 			return fmt.Errorf("say.message is empty")
 		}
+		if act.Say.TargetTaskID == 0 {
+			return fmt.Errorf("say.target_task_id is 0")
+		}
 		return nil
 	case action.KindStop:
 		if !s.Allows(action.KindStop, "stop") {
 			return fmt.Errorf("stop not allowed")
 		}
+		if act.Stop == nil {
+			return fmt.Errorf("stop payload is nil")
+		}
+		if act.Stop.TargetTaskID == 0 {
+			return fmt.Errorf("stop.target_task_id is 0")
+		}
 		return nil
 	case action.KindKill:
 		if !s.Allows(action.KindKill, "kill") {
 			return fmt.Errorf("kill not allowed")
+		}
+		if act.Kill == nil {
+			return fmt.Errorf("kill payload is nil")
+		}
+		if act.Kill.TargetTaskID == 0 {
+			return fmt.Errorf("kill.target_task_id is 0")
 		}
 		return nil
 	default:

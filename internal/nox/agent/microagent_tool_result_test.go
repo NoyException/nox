@@ -76,7 +76,7 @@ func TestAgent_ActionProgress_StoresDetachedSnapshotIntoLocalContext(t *testing.
 	t.Fatalf("expected action snapshot in local context, got %#v", a.local.ActionSnapshots)
 }
 
-func TestAgent_ActionProgress_AttachedCompletedStoredIntoLocalContextResults(t *testing.T) {
+func TestAgent_ActionProgress_FilesystemPinCompletedStaysAsPinnedSnapshot(t *testing.T) {
 	a := NewAgent(1, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -89,24 +89,34 @@ func TestAgent_ActionProgress_AttachedCompletedStoredIntoLocalContextResults(t *
 		ActionID:      1,
 		Status:        "completed",
 		RenderKey:     "file:go.mod",
-		Summary:       "filesystem.read_range \"go.mod\" lines 1-2",
+		Summary:       "filesystem.pin \"go.mod\" lines 1-2",
+		Display:       "path: go.mod\ncontent:\n```\n1|module github.com/nox\n2|go 1.25\n```",
 		Visibility:    string(action.VisibilityAttached),
 		ExecutionMode: string(action.ExecutionGraceAsync),
 		ClosePolicy:   string(action.ClosePolicyManual),
+		Output: map[string]any{
+			"method":        "pin",
+			"path":          "go.mod",
+			"resolved_path": "D:/Projects/Go/nox/go.mod",
+			"lines": []map[string]any{
+				{"line": 1, "text": "module github.com/nox"},
+				{"line": 2, "text": "go 1.25"},
+			},
+		},
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.ActionSnapshots) == 0 {
-			for _, item := range a.local.FlattenActionEvents() {
-				if item.ActionID == 1 && item.EventKind == ActionEventKindResult && strings.Contains(item.Summary, "filesystem.read_range") {
-					return
-				}
-			}
+		if snap, ok := a.local.ActionSnapshots["pinned:D:/Projects/Go/nox/go.mod"]; ok &&
+			snap.ActionID == 1 &&
+			snap.Status == string(tool.StatusRunning) &&
+			strings.Contains(snap.Summary, "pinned snapshot: go.mod") &&
+			len(a.local.FlattenActionEvents()) == 0 {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected attached completed action to move into action events, got snapshots=%#v events=%#v", a.local.ActionSnapshots, a.local.FlattenActionEvents())
+	t.Fatalf("expected filesystem pin completion to stay as pinned snapshot, got snapshots=%#v events=%#v", a.local.ActionSnapshots, a.local.FlattenActionEvents())
 }
 
 func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *testing.T) {
@@ -168,7 +178,7 @@ func TestAgent_ActionProgress_ErroredResultStoredIntoLocalContext(t *testing.T) 
 		default:
 		}
 		for _, item := range a.local.FlattenActionEvents() {
-			if item.ActionID == 1 && item.EventKind == ActionEventKindError && strings.Contains(item.Summary, "terminal session pid=999 not found") {
+			if item.ActionID == 1 && item.EventKind == ActionEventKindResult && item.Status == "errored" && strings.Contains(item.Summary, "terminal session pid=999 not found") {
 				return
 			}
 		}
@@ -202,7 +212,7 @@ func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
 		default:
 		}
 		for _, item := range a.local.FlattenActionEvents() {
-			if item.ActionID == 1 && item.EventKind == ActionEventKindError && strings.Contains(item.Summary, "terminal timed out") && strings.Contains(item.Summary, "positive integer") {
+			if item.ActionID == 1 && item.EventKind == ActionEventKindResult && item.Status == "timed_out" && strings.Contains(item.Summary, "terminal timed out") && strings.Contains(item.Summary, "positive integer") {
 				return
 			}
 		}
@@ -219,7 +229,7 @@ func TestAgent_ActionStartForTrackedGraceAsync_BlocksNextLLMUntilFirstProgress(t
 	defer cancel()
 
 	go a.Run(ctx, func(act action.Action) {
-		if act.Kind != action.KindTerminal {
+		if act.Kind != action.KindScript {
 			return
 		}
 		a.Mailbox() <- event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(event.ActionStartPayload{
@@ -249,11 +259,7 @@ func TestAgent_ActionStartForTrackedGraceAsync_BlocksNextLLMUntilFirstProgress(t
 			"<status>\nstate: working\nsummary: start terminal\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
 			"<cancel>none</cancel>\n" +
-			"```terminal\n" +
-			"terminal_type: powershell.exe\n" +
-			"content: |\n" +
-			"|echo ready\n" +
-			"```\n",
+			"term.run(content=\"echo ready\", terminal_type=\"powershell.exe\")\n",
 	})}
 
 	time.Sleep(300 * time.Millisecond)
@@ -294,8 +300,8 @@ func TestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *testing.T
 		ActionEvents: []ActionEventEntry{
 			{ActionID: 1, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Summary: "old result", Turn: 1, Seq: 1},
 			{ActionID: 2, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Summary: "keep result", Turn: 1, Seq: 2},
-			{ActionID: 3, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindError, Summary: "old error", Turn: 1, Seq: 3},
-			{ActionID: 4, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindError, Summary: "keep error", Turn: 1, Seq: 4},
+			{ActionID: 3, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Status: "errored", Summary: "old error", Turn: 1, Seq: 3},
+			{ActionID: 4, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Status: "errored", Summary: "keep error", Turn: 1, Seq: 4},
 		},
 	}}
 	a.local.NextHistorySeq = 4
@@ -334,10 +340,10 @@ func TestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *testing.T
 				if item.ActionID == 2 && item.EventKind == ActionEventKindResult {
 					kept2 = true
 				}
-				if item.ActionID == 3 && item.EventKind == ActionEventKindError {
+				if item.ActionID == 3 && item.EventKind == ActionEventKindResult && item.Status == "errored" {
 					kept3 = true
 				}
-				if item.ActionID == 4 && item.EventKind == ActionEventKindError {
+				if item.ActionID == 4 && item.EventKind == ActionEventKindResult && item.Status == "errored" {
 					kept4 = true
 				}
 			}
@@ -409,15 +415,83 @@ func TestAgent_LLMResultReady_StopCancelsRunningAttachedSnapshot(t *testing.T) {
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
+	injectedCancelResult := false
 	for time.Now().Before(deadline) {
-		if len(a.local.ActionSnapshots) == 0 && len(a.local.FlattenActionEvents()) == 0 {
-			if len(provider.cancelCalls) == 1 && provider.cancelCalls[0] == 7 {
-				return
+		if !injectedCancelResult && len(provider.cancelCalls) == 1 && provider.cancelCalls[0] == 7 {
+			injectedCancelResult = true
+			a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+				Kind:          string(action.KindTerminal),
+				Name:          "terminal",
+				ActionID:      7,
+				Status:        string(tool.StatusCancelled),
+				RenderKey:     "terminal:7",
+				Summary:       "terminal pid=7 cancelled",
+				Display:       "[sent] > dir\n[status] cancelled",
+				Visibility:    string(action.VisibilityAttached),
+				ExecutionMode: string(action.ExecutionGraceAsync),
+				ClosePolicy:   string(action.ClosePolicyManual),
+				Output: map[string]any{
+					"pid": 7,
+				},
+			})}
+			a.Mailbox() <- event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(event.ActionEndPayload{
+				Kind:     string(action.KindTerminal),
+				Name:     "terminal",
+				ActionID: 7,
+				Status:   "cancelled",
+			})}
+		}
+		if len(a.local.ActionSnapshots) == 0 {
+			for _, item := range a.local.FlattenActionEvents() {
+				if item.ActionID == 7 && item.EventKind == ActionEventKindResult && item.Status == "cancelled" {
+					if len(provider.cancelCalls) == 1 && provider.cancelCalls[0] == 7 {
+						return
+					}
+				}
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("expected stop to cancel and remove the running attached snapshot, got snapshots=%#v events=%#v cancelCalls=%#v", a.local.ActionSnapshots, a.local.FlattenActionEvents(), provider.cancelCalls)
+}
+
+func TestAgent_LLMResultReady_StopCancelsPinnedSnapshot(t *testing.T) {
+	a := NewAgent(1, 1)
+	a.local.ActionSnapshots = map[string]ActionSnapshot{
+		"pinned:D:/tmp/note.txt": {
+			ActionID:   21,
+			Kind:       string(action.KindFilesystem),
+			Name:       "pin",
+			Status:     string(tool.StatusRunning),
+			Summary:    "pinned snapshot: note.txt; lines=`1`",
+			Display:    "1|line1",
+			Visibility: string(action.VisibilityAttached),
+			RenderKey:  "pinned:D:/tmp/note.txt",
+			Output: map[string]any{
+				"method": "pin",
+				"path":   "note.txt",
+				"lines": []map[string]any{
+					{"line": 1, "text": "line1"},
+				},
+			},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		Text: "<working_memory>\nthe pinned snapshot is no longer needed.\n</working_memory>\n<status>\nstate: idle\nsummary: removed pinned snapshot\nspeech: the pinned file snapshot is no longer needed, so remove it now.\n</status>\n<next_wake>1s</next_wake>\n<cancel>A21</cancel>\n",
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(a.local.ActionSnapshots) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected cancel to remove pinned snapshot, got %#v", a.local.ActionSnapshots)
 }
 
 func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *testing.T) {
@@ -509,7 +583,7 @@ func TestAgent_BuildLLMRequest_RefreshesDetachedSnapshotsBeforePrompt(t *testing
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "### Current Action Snapshots") &&
+		if strings.Contains(msg.Content, "### Running Work Snapshots") &&
 			strings.Contains(msg.Content, "A7 unfinished snapshot: terminal; status=`running`; last_input=`just updated`") &&
 			strings.Contains(msg.Content, "[sent] > echo ready") &&
 			strings.Contains(msg.Content, "[received] < ready") &&
@@ -517,7 +591,7 @@ func TestAgent_BuildLLMRequest_RefreshesDetachedSnapshotsBeforePrompt(t *testing
 			!strings.Contains(msg.Content, "(no output yet)") {
 			found = true
 		}
-		if strings.Contains(msg.Content, "### Current Action Snapshots") && strings.Contains(msg.Content, "terminal pid=7 last output: ready") {
+		if strings.Contains(msg.Content, "### Running Work Snapshots") && strings.Contains(msg.Content, "terminal pid=7 last output: ready") {
 			t.Fatalf("current action snapshots first line should stay compact, got:\n%s", msg.Content)
 		}
 	}

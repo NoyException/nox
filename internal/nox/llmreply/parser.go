@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/nox/internal/nox/action"
 )
 
 const (
@@ -24,12 +22,12 @@ const (
 )
 
 type LLMReply struct {
-	WorkingMemory    string          `json:"working_memory,omitempty"`
-	WorkingMemorySet bool            `json:"working_memory_set,omitempty"`
-	Status           Status          `json:"status,omitempty"`
-	NextWake         time.Duration   `json:"next_wake,omitempty"`
-	CancelIDs        []string        `json:"cancel_ids,omitempty"`
-	Actions          []action.Action `json:"actions,omitempty"`
+	WorkingMemory    string        `json:"working_memory,omitempty"`
+	WorkingMemorySet bool          `json:"working_memory_set,omitempty"`
+	Status           Status        `json:"status,omitempty"`
+	NextWake         time.Duration `json:"next_wake,omitempty"`
+	CancelIDs        []string      `json:"cancel_ids,omitempty"`
+	Script           string        `json:"script,omitempty"`
 
 	ParseErrors []string `json:"parse_errors,omitempty"`
 }
@@ -67,11 +65,7 @@ func ParseLLMReply(text string) *LLMReply {
 	}
 	out.CancelIDs = cancelIDs
 
-	actions, err := action.ParseActions(rest)
-	if err != nil && !(status.State != StateWorking && strings.Contains(err.Error(), "no fenced action blocks found")) {
-		errs = append(errs, fmt.Sprintf("actions: %v", err))
-	}
-	out.Actions = actions
+	out.Script = ExtractStarlarkScript(rest)
 
 	out.ParseErrors = errs
 	return &out
@@ -283,15 +277,7 @@ func parseCancel(body string) ([]string, error) {
 	return out, nil
 }
 
-// ParseLLMReplyToActions parses an LLM reply that contains one or more markdown fenced
-// code blocks, where the fence language tag is the action kind (filesystem/terminal/task/say/stop/kill/apply_patch)
-// and the body uses the restricted action block syntax.
-//
-// Example:
-// ```filesystem
-// method: list
-// path: .
-// ```
-func ParseLLMReplyToActions(text string) ([]action.Action, error) {
-	return action.ParseActions(text)
+func ExtractStarlarkScript(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.TrimSpace(text)
 }

@@ -591,7 +591,7 @@ func (t Terminal) Render(state State) (action.Rendered, error) {
 	}
 	output["meta"] = pruneNilMap(meta)
 	output["content"] = content
-	display := terminalRenderDisplay(meta, content)
+	display := terminalRenderDisplay(state.Status, meta, content)
 	output["display"] = display
 	return action.Rendered{
 		ActionID:  state.ActionID,
@@ -634,7 +634,7 @@ func formatTerminalHistoryLine(line terminalHistoryLine) string {
 	}
 }
 
-func terminalRenderDisplay(meta map[string]any, content string) string {
+func terminalRenderDisplay(status Status, meta map[string]any, content string) string {
 	var b strings.Builder
 	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 	for _, line := range lines {
@@ -651,13 +651,22 @@ func terminalRenderDisplay(meta map[string]any, content string) string {
 	if b.Len() > 0 {
 		b.WriteByte('\n')
 	}
-	switch {
-	case running:
-		b.WriteString("[status] still running")
-	case exited:
-		b.WriteString("[status] completed")
+	switch status {
+	case StatusCancelled:
+		b.WriteString("[status] cancelled")
+	case StatusErrored:
+		b.WriteString("[status] errored")
+	case StatusTimedOut:
+		b.WriteString("[status] timed out")
 	default:
-		b.WriteString("[status] unknown")
+		switch {
+		case running:
+			b.WriteString("[status] still running")
+		case exited:
+			b.WriteString("[status] completed")
+		default:
+			b.WriteString("[status] unknown")
+		}
 	}
 	return b.String()
 }

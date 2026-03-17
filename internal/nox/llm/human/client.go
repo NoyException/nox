@@ -16,13 +16,24 @@ import (
 )
 
 const defaultDialogTitle = "nox human llm"
+const defaultAnswerTemplate = `<working_memory>
+test script
+</working_memory>
+<status>
+state: working
+summary: running smoke test
+</status>
+<next_wake>1s</next_wake>
+<cancel>none</cancel>
+`
 
 type dialogRequest struct {
-	Title     string `json:"title"`
-	RequestID string `json:"request_id"`
-	Provider  string `json:"provider"`
-	Model     string `json:"model"`
-	Prompt    string `json:"prompt"`
+	Title          string `json:"title"`
+	RequestID      string `json:"request_id"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	Prompt         string `json:"prompt"`
+	AnswerTemplate string `json:"answer_template"`
 }
 
 type dialogResult struct {
@@ -57,11 +68,12 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 		title = defaultDialogTitle
 	}
 	result, err := c.runner.Run(ctx, dialogRequest{
-		Title:     title,
-		RequestID: req.ID,
-		Provider:  string(c.Provider()),
-		Model:     req.Model,
-		Prompt:    normalizeDialogNewlines(renderPrompt(req)),
+		Title:          title,
+		RequestID:      req.ID,
+		Provider:       string(c.Provider()),
+		Model:          req.Model,
+		Prompt:         normalizeDialogNewlines(renderPrompt(req)),
+		AnswerTemplate: normalizeDialogNewlines(defaultAnswerTemplate),
 	})
 	if err != nil {
 		return llm.Response{}, err
@@ -247,6 +259,7 @@ $answerBox.Top = 492
 $answerBox.Width = 1060
 $answerBox.Height = 180
 $answerBox.Font = New-Object System.Drawing.Font('Consolas', 10)
+$answerBox.Text = if ($req.answer_template) { [string]$req.answer_template } else { '' }
 
 $submit = New-Object System.Windows.Forms.Button
 $submit.Left = 812

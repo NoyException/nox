@@ -26,7 +26,7 @@ func upsertActionEvent(lc *LocalContext, entry ActionEventEntry) {
 	}
 	lc.NextHistorySeq++
 	entry.Seq = lc.NextHistorySeq
-	entry = inheritPriorFilesystemReadRangeHistory(lc, entry)
+	entry = inheritPriorFilesystemPinHistory(lc, entry)
 	markSupersededActionEvents(lc, entry)
 
 	idx := ensureTurnBundleIndex(lc, entry.Turn)
@@ -112,16 +112,16 @@ func allActionEvents(lc LocalContext) []ActionEventEntry {
 	return out
 }
 
-func inheritPriorFilesystemReadRangeHistory(lc *LocalContext, entry ActionEventEntry) ActionEventEntry {
-	if lc == nil || !isFilesystemReadRangeResultEvent(entry) {
+func inheritPriorFilesystemPinHistory(lc *LocalContext, entry ActionEventEntry) ActionEventEntry {
+	if lc == nil || !isFilesystemPinResultEvent(entry) {
 		return entry
 	}
 	mergedOutput := cloneAnyMap(entry.Output)
 	for _, existing := range allActionEvents(*lc) {
-		if !isFilesystemReadRangeResultEvent(existing) {
+		if !isFilesystemPinResultEvent(existing) {
 			continue
 		}
-		if next, ok := tool.FilesystemReadRangeMergeOutputs(existing.Output, mergedOutput); ok {
+		if next, ok := tool.FilesystemPinMergeOutputs(existing.Output, mergedOutput); ok {
 			mergedOutput = next
 		}
 	}
@@ -138,7 +138,7 @@ func markSupersededActionEvents(lc *LocalContext, incoming ActionEventEntry) {
 	for bi := range lc.TurnBundles {
 		out := make([]ActionEventEntry, 0, len(lc.TurnBundles[bi].ActionEvents))
 		for _, existing := range lc.TurnBundles[bi].ActionEvents {
-			existing = markSupersededFilesystemReadRangeEventStale(existing, incoming)
+			existing = markSupersededFilesystemPinEventStale(existing, incoming)
 			existing = markSupersededTerminalResultEventStale(existing, incoming)
 			out = append(out, existing)
 		}
@@ -146,12 +146,12 @@ func markSupersededActionEvents(lc *LocalContext, incoming ActionEventEntry) {
 	}
 }
 
-func markSupersededFilesystemReadRangeEventStale(existing, incoming ActionEventEntry) ActionEventEntry {
-	if !isFilesystemReadRangeResultEvent(existing) || !isFilesystemReadRangeResultEvent(incoming) {
+func markSupersededFilesystemPinEventStale(existing, incoming ActionEventEntry) ActionEventEntry {
+	if !isFilesystemPinResultEvent(existing) || !isFilesystemPinResultEvent(incoming) {
 		return existing
 	}
-	if staleOutput, ok := tool.FilesystemReadRangeMarkOutputStale(existing.Output); ok {
-		if _, same := tool.FilesystemReadRangeMergeOutputs(existing.Output, incoming.Output); same {
+	if staleOutput, ok := tool.FilesystemPinMarkOutputStale(existing.Output); ok {
+		if _, same := tool.FilesystemPinMergeOutputs(existing.Output, incoming.Output); same {
 			existing.Stale = true
 			existing.Output = staleOutput
 			existing.Display = "(stale)"
@@ -160,7 +160,7 @@ func markSupersededFilesystemReadRangeEventStale(existing, incoming ActionEventE
 	return existing
 }
 
-func isFilesystemReadRangeResultEvent(item ActionEventEntry) bool {
+func isFilesystemPinResultEvent(item ActionEventEntry) bool {
 	if item.EventKind != ActionEventKindResult {
 		return false
 	}
@@ -171,7 +171,8 @@ func isFilesystemReadRangeResultEvent(item ActionEventEntry) bool {
 		return false
 	}
 	method, _ := item.Output["method"].(string)
-	return strings.EqualFold(strings.TrimSpace(method), "read_range")
+	method = strings.TrimSpace(strings.ToLower(method))
+	return method == "pin"
 }
 
 func markSupersededTerminalResultEventStale(existing, incoming ActionEventEntry) ActionEventEntry {
@@ -217,6 +218,9 @@ func actionEventFromProgress(p event.ActionProgressPayload) (ActionEventEntry, b
 	if p.ActionID == 0 {
 		return ActionEventEntry{}, false
 	}
+	if isFilesystemPinProgress(p) {
+		return ActionEventEntry{}, false
+	}
 	status := strings.TrimSpace(p.Status)
 	entry := ActionEventEntry{
 		ActionID:   p.ActionID,
@@ -232,10 +236,8 @@ func actionEventFromProgress(p event.ActionProgressPayload) (ActionEventEntry, b
 	switch status {
 	case string(tool.StatusRunning):
 		return ActionEventEntry{}, false
-	case string(tool.StatusCompleted):
+	case string(tool.StatusCompleted), string(tool.StatusErrored), string(tool.StatusTimedOut), string(tool.StatusCancelled):
 		entry.EventKind = ActionEventKindResult
-	case string(tool.StatusErrored), string(tool.StatusTimedOut), string(tool.StatusCancelled):
-		entry.EventKind = ActionEventKindError
 	default:
 		return ActionEventEntry{}, false
 	}
@@ -251,7 +253,7 @@ func actionEventFromTimeout(p event.ActionTimeoutPayload, policy ActionPolicySna
 		Kind:       strings.TrimSpace(p.Kind),
 		Name:       strings.TrimSpace(p.Name),
 		Visibility: strings.TrimSpace(policy.Visibility),
-		EventKind:  ActionEventKindError,
+		EventKind:  ActionEventKindResult,
 		Status:     string(tool.StatusTimedOut),
 		Summary:    strings.TrimSpace(formatActionTimeoutSummary(p)),
 	}, true
@@ -260,6 +262,9 @@ func actionEventFromTimeout(p event.ActionTimeoutPayload, policy ActionPolicySna
 func actionEventFromSnapshotState(snap ActionSnapshot) (ActionEventEntry, bool) {
 	status := strings.TrimSpace(snap.Status)
 	if snap.ActionID == 0 || status == "" {
+		return ActionEventEntry{}, false
+	}
+	if isPinnedActionSnapshot(snap) {
 		return ActionEventEntry{}, false
 	}
 	entry := ActionEventEntry{
@@ -274,10 +279,8 @@ func actionEventFromSnapshotState(snap ActionSnapshot) (ActionEventEntry, bool) 
 		RenderKey:  strings.TrimSpace(snap.RenderKey),
 	}
 	switch tool.Status(status) {
-	case tool.StatusCompleted:
+	case tool.StatusCompleted, tool.StatusErrored, tool.StatusTimedOut, tool.StatusCancelled:
 		entry.EventKind = ActionEventKindResult
-	case tool.StatusErrored, tool.StatusTimedOut, tool.StatusCancelled:
-		entry.EventKind = ActionEventKindError
 	default:
 		return ActionEventEntry{}, false
 	}

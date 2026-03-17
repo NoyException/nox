@@ -7,7 +7,7 @@ import (
 	"github.com/nox/internal/nox/action"
 )
 
-func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLines(t *testing.T) {
+func TestUpsertActionEvent_FilesystemPinSupersedesOlderResultAndInheritsLines(t *testing.T) {
 	lc := &LocalContext{
 		CurrentTurn: 1,
 		TurnBundles: []TurnBundle{{
@@ -19,10 +19,10 @@ func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLi
 				Visibility: string(action.VisibilityAttached),
 				EventKind:  ActionEventKindResult,
 				Status:     "completed",
-				Summary:    "filesystem.read_range sample.txt lines 1-2",
+				Summary:    "filesystem.pin sample.txt lines 1-2",
 				Display:    "old display",
 				Output: map[string]any{
-					"method":        "read_range",
+					"method":        "pin",
 					"path":          "sample.txt",
 					"resolved_path": "D:/tmp/sample.txt",
 					"lines": []map[string]any{
@@ -44,10 +44,10 @@ func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLi
 		Visibility: string(action.VisibilityAttached),
 		EventKind:  ActionEventKindResult,
 		Status:     "completed",
-		Summary:    "filesystem.read_range sample.txt lines 10-11",
+		Summary:    "filesystem.pin sample.txt lines 10-11",
 		Display:    "new display",
 		Output: map[string]any{
-			"method":        "read_range",
+			"method":        "pin",
 			"path":          "sample.txt",
 			"resolved_path": "D:/tmp/sample.txt",
 			"lines": []map[string]any{
@@ -64,19 +64,19 @@ func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLi
 
 	oldEvent := events[0]
 	if !oldEvent.Stale {
-		t.Fatalf("old read_range event should be stale, got %#v", oldEvent)
+		t.Fatalf("old pin event should be stale, got %#v", oldEvent)
 	}
 	if oldLines, _ := oldEvent.Output["lines"].([]any); len(oldLines) != 0 {
-		t.Fatalf("old read_range should be marked stale with no lines, got %#v", oldEvent.Output)
+		t.Fatalf("old pin snapshot should be marked stale with no lines, got %#v", oldEvent.Output)
 	}
 	if stale, _ := oldEvent.Output["stale"].(bool); !stale {
-		t.Fatalf("old read_range should be stale, got %#v", oldEvent.Output)
+		t.Fatalf("old pin snapshot should be stale, got %#v", oldEvent.Output)
 	}
 
 	newEvent := events[1]
 	lines, _ := newEvent.Output["lines"].([]any)
 	if len(lines) != 4 {
-		t.Fatalf("new read_range should inherit previous lines, got %#v", newEvent.Output)
+		t.Fatalf("new pin snapshot should inherit previous lines, got %#v", newEvent.Output)
 	}
 	var have1, have2, have10, have11 bool
 	for _, raw := range lines {

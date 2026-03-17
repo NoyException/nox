@@ -41,7 +41,7 @@ const (
 
 type Scope struct {
 	// Paths are workspace-relative or absolute paths whose subtree is elevated to write access.
-	// The runtime always grants read-only access to the configured project root.
+	// New tasks default to project-root write access, while VCS directories still require explicit scope elevation.
 	Paths   []string     `json:"paths"`
 	Perms   ScopePerms   `json:"perms"`
 	Network ScopeNetwork `json:"network"`

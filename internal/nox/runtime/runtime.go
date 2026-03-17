@@ -150,35 +150,17 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<working_memory>\nwait for supervisor guidance; once it arrives, continue from the chosen task split without re-planning from scratch.\n</working_memory>\n" +
 			"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nspeech: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
-			"<cancel>none</cancel>\n" +
-			"```task\n" +
-			"method: add_child\n" +
-			"summary: 瀹炵幇閰嶇疆鍔犺浇\n" +
-			"acceptance: 鍙粠閰嶇疆鏂囦欢璇诲彇骞堕€氳繃鐜版湁娴嬭瘯\n" +
-			"splittable: false\n" +
-			"```\n" +
-			"```filesystem\n" +
-			"method: list\n" +
-			"path: !@#$\n" +
-			"```",
+			"<cancel>none</cancel>",
 		"<working_memory>\nstart the terminal validation now; after it runs, inspect its output on the next turn.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<cancel>none</cancel>\n" +
-			"```terminal\n" +
-			"terminal_type: powershell.exe\n" +
-			"content: |\n" +
-			"|dir\n" +
-			"```",
+			"term.run(content=\"dir\", terminal_type=\"powershell.exe\")\n",
 		"<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
 			"<cancel>none</cancel>\n" +
-			"```terminal\n" +
-			"pid: 1234\n" +
-			"content: |\n" +
-			"|dir\n" +
-			"```",
+			"term.run(content=\"dir\", pid=1234)\n",
 	}))
 	_ = llmReg.Register(human.New())
 
@@ -413,7 +395,7 @@ func (r *Runtime) CreateTaskWithIDDetailed(ctx context.Context, id task.TaskID, 
 	}
 	r.mu.Unlock()
 
-	defaultScope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRO, Network: task.NetworkDeny}
+	defaultScope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRW, Network: task.NetworkDeny}
 	if root := r.ProjectRoot(); root != "" {
 		defaultScope.Paths = []string{root}
 	}

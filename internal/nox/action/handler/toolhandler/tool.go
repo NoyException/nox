@@ -96,21 +96,21 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 		return nil
 	}
 	summary := tool.SummarizeApplyPatch(report)
-	if followUpErrors := dispatchApplyPatchReadRanges(ctx, inv, report); len(followUpErrors) > 0 {
-		summary += "\nfollow-up read_range dispatch failed:\n" + strings.Join(followUpErrors, "\n")
+	if followUpErrors := dispatchApplyPatchPins(ctx, inv, report); len(followUpErrors) > 0 {
+		summary += "\nfollow-up pin dispatch failed:\n" + strings.Join(followUpErrors, "\n")
 	}
 	inv.FinishResult(ctx, summary)
 	return nil
 }
 
-func dispatchApplyPatchReadRanges(ctx context.Context, inv protocol.Invocation, report tool.ApplyPatchReport) []string {
-	errs := make([]string, 0, len(report.ReadRanges))
-	for _, rng := range report.ReadRanges {
+func dispatchApplyPatchPins(ctx context.Context, inv protocol.Invocation, report tool.ApplyPatchReport) []string {
+	errs := make([]string, 0, len(report.Pins))
+	for _, rng := range report.Pins {
 		if strings.TrimSpace(rng.Path) == "" || rng.StartLine <= 0 || rng.LineCount <= 0 {
 			continue
 		}
 		err := inv.DispatchFollowUp(ctx, action.NewFilesystemAction(action.FilesystemPayload{
-			Method:    "read_range",
+			Method:    "pin",
 			Path:      rng.Path,
 			StartLine: rng.StartLine,
 			LineCount: rng.LineCount,
@@ -458,10 +458,10 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool
 		} else {
 			input["path"] = p.Path
 		}
-		if strings.EqualFold(strings.TrimSpace(p.Method), "read_range") || p.StartLine != 0 {
+		if strings.EqualFold(strings.TrimSpace(p.Method), "pin") || p.StartLine != 0 {
 			input["start_line"] = p.StartLine
 		}
-		if strings.EqualFold(strings.TrimSpace(p.Method), "read_range") || p.LineCount != 0 {
+		if strings.EqualFold(strings.TrimSpace(p.Method), "pin") || p.LineCount != 0 {
 			input["line_count"] = p.LineCount
 		}
 		if strings.TrimSpace(p.FilenameRegex) != "" {
@@ -546,14 +546,15 @@ func patchPermissionRequest(projectRoot string, scope task.Scope, targets []stri
 		Network: scope.Network,
 	}
 	reasons := make([]string, 0, 2)
+	targetSummary := summarizeTargets(targets)
 	if scope.Perms != task.ScopeRW {
 		requested.Perms = task.ScopeRW
-		reasons = append(reasons, "write access denied by scope")
+		reasons = append(reasons, fmt.Sprintf("write access denied by scope for %s", targetSummary))
 	}
 	missingPaths := missingScopePaths(projectRoot, scope.Paths, targets)
 	if len(missingPaths) > 0 {
 		requested.Paths = appendUniquePaths(requested.Paths, missingPaths...)
-		reasons = append(reasons, "target path outside current scope")
+		reasons = append(reasons, fmt.Sprintf("target path outside current scope: %s", summarizeTargets(missingPaths)))
 	}
 	if len(reasons) == 0 {
 		return task.Scope{}, "", false
@@ -577,6 +578,10 @@ func missingScopePaths(projectRoot string, scopePaths, targets []string) []strin
 	for _, target := range targets {
 		resolved, err := resolveScopePath(root, target)
 		if err != nil {
+			missing = append(missing, filepath.ToSlash(filepath.Clean(target)))
+			continue
+		}
+		if blockedVCSPath(target) && !scopeExplicitlyAllowsVCSPath(projectRoot, scopePaths, resolved) {
 			missing = append(missing, filepath.ToSlash(filepath.Clean(target)))
 			continue
 		}
@@ -636,6 +641,53 @@ func pathWithinAny(target string, allowed []string) bool {
 			continue
 		}
 		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
+}
+
+func summarizeTargets(targets []string) string {
+	cleaned := make([]string, 0, len(targets))
+	for _, target := range targets {
+		target = filepath.ToSlash(filepath.Clean(strings.TrimSpace(target)))
+		if target == "" || target == "." {
+			continue
+		}
+		cleaned = append(cleaned, target)
+	}
+	switch len(cleaned) {
+	case 0:
+		return "requested target"
+	case 1:
+		return cleaned[0]
+	case 2:
+		return cleaned[0] + ", " + cleaned[1]
+	default:
+		return fmt.Sprintf("%s and %d more", cleaned[0], len(cleaned)-1)
+	}
+}
+
+func blockedVCSPath(raw string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(raw)), "/") {
+		switch part {
+		case ".git", ".hg", ".svn", ".bzr":
+			return true
+		}
+	}
+	return false
+}
+
+func scopeExplicitlyAllowsVCSPath(projectRoot string, scopePaths []string, target string) bool {
+	for _, raw := range scopePaths {
+		resolved, err := resolveScopePath(projectRoot, raw)
+		if err != nil {
+			continue
+		}
+		if !pathWithinAny(target, []string{resolved}) {
+			continue
+		}
+		if blockedVCSPath(raw) || blockedVCSPath(resolved) {
 			return true
 		}
 	}

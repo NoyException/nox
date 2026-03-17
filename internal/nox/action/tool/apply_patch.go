@@ -37,15 +37,15 @@ type PatchLine struct {
 	Text string
 }
 
-type ApplyPatchReadRange struct {
+type ApplyPatchPin struct {
 	Path      string
 	StartLine int
 	LineCount int
 }
 
 type ApplyPatchReport struct {
-	Files      []string
-	ReadRanges []ApplyPatchReadRange
+	Files []string
+	Pins  []ApplyPatchPin
 }
 
 func ParseApplyPatchDocument(content string) (PatchDocument, error) {
@@ -214,7 +214,7 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 	}
 
 	touched := make([]string, 0, len(doc.Ops))
-	readRanges := make([]ApplyPatchReadRange, 0, len(doc.Ops))
+	pins := make([]ApplyPatchPin, 0, len(doc.Ops))
 	for _, op := range doc.Ops {
 		switch op.Kind {
 		case PatchOpAdd:
@@ -233,7 +233,7 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 			}
 			touched = append(touched, filepath.ToSlash(op.Path))
 			if len(op.Add) > 0 {
-				readRanges = append(readRanges, ApplyPatchReadRange{
+				pins = append(pins, ApplyPatchPin{
 					Path:      filepath.ToSlash(op.Path),
 					StartLine: 1,
 					LineCount: len(op.Add),
@@ -286,15 +286,15 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 			touched = append(touched, displayPath)
 			for _, rng := range ranges {
 				rng.Path = displayPath
-				readRanges = append(readRanges, rng)
+				pins = append(pins, rng)
 			}
 		default:
 			return ApplyPatchReport{}, fmt.Errorf("apply_patch: unsupported op kind %q", op.Kind)
 		}
 	}
 	return ApplyPatchReport{
-		Files:      touched,
-		ReadRanges: mergeApplyPatchReadRanges(readRanges),
+		Files: touched,
+		Pins:  mergeApplyPatchPins(pins),
 	}, nil
 }
 
@@ -317,7 +317,7 @@ func resolvePatchPath(rootAbs, raw string) (string, error) {
 	return target, nil
 }
 
-func applyPatchUpdateFile(path string, op PatchOp) ([]byte, []ApplyPatchReadRange, error) {
+func applyPatchUpdateFile(path string, op PatchOp) ([]byte, []ApplyPatchPin, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -361,10 +361,10 @@ func splitPatchLines(text string) ([]string, bool) {
 	return strings.Split(text, "\n"), hadFinalNewline
 }
 
-func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]string, []ApplyPatchReadRange, error) {
+func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]string, []ApplyPatchPin, error) {
 	cursor := 0
 	result := make([]string, 0, len(original))
-	ranges := make([]ApplyPatchReadRange, 0, len(hunks))
+	ranges := make([]ApplyPatchPin, 0, len(hunks))
 	for hunkIndex, hunk := range hunks {
 		start, err := locatePatchHunk(path, original, cursor, hunkIndex, hunk)
 		if err != nil {
@@ -400,7 +400,7 @@ func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]strin
 		if changed {
 			rangeEnd := len(result)
 			if rangeEnd >= rangeStart {
-				ranges = append(ranges, ApplyPatchReadRange{
+				ranges = append(ranges, ApplyPatchPin{
 					StartLine: rangeStart,
 					LineCount: rangeEnd - rangeStart + 1,
 				})
@@ -526,11 +526,11 @@ func formatPatchNearbyLines(lines []string, anchor int, failed int) string {
 	return b.String()
 }
 
-func mergeApplyPatchReadRanges(ranges []ApplyPatchReadRange) []ApplyPatchReadRange {
+func mergeApplyPatchPins(ranges []ApplyPatchPin) []ApplyPatchPin {
 	if len(ranges) == 0 {
 		return nil
 	}
-	merged := make([]ApplyPatchReadRange, 0, len(ranges))
+	merged := make([]ApplyPatchPin, 0, len(ranges))
 	for _, rng := range ranges {
 		if strings.TrimSpace(rng.Path) == "" || rng.StartLine <= 0 || rng.LineCount <= 0 {
 			continue

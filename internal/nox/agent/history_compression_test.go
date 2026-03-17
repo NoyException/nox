@@ -20,7 +20,7 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: one\nspeech: one speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "one speech",
 				ActionEvents: []ActionEventEntry{
-					{ActionID: 1, Kind: string(action.KindFilesystem), EventKind: ActionEventKindResult, Summary: "filesystem.read_range a.go lines 1-2"},
+					{ActionID: 1, Kind: string(action.KindFilesystem), EventKind: ActionEventKindResult, Summary: "filesystem.pin a.go lines 1-2"},
 				},
 			},
 			{

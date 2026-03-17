@@ -39,15 +39,16 @@ const (
 	TypeAgentDiagnosticRequested  = "agent_diagnostic_requested"
 	TypeAgentCompressionRequested = "agent_compression_requested"
 
-	TypeAgentSpawned   = "agent_spawned"
-	TypeAgentExit      = "agent_exit"
-	TypeActionStart    = "action_start"
-	TypeActionProgress = "action_progress"
-	TypeActionEnd      = "action_end"
-	TypeActionTimeout  = "action_timeout"
-	TypeActionPlanned  = "action_planned"
-	TypeStatusUpdated  = "status_updated"
-	TypeAgentSpoke     = "agent_spoke"
+	TypeAgentSpawned          = "agent_spawned"
+	TypeAgentExit             = "agent_exit"
+	TypeActionStart           = "action_start"
+	TypeActionProgress        = "action_progress"
+	TypeActionEnd             = "action_end"
+	TypeActionTimeout         = "action_timeout"
+	TypeActionPlanned         = "action_planned"
+	TypeStatusUpdated         = "status_updated"
+	TypeAgentSpoke            = "agent_spoke"
+	TypePinnedSnapshotPatched = "pinned_snapshot_patched"
 
 	// Control plane / consistency.
 	TypePatchRequested   = "patch_requested"
@@ -145,6 +146,15 @@ type ActionTimeoutPayload struct {
 	ActionID uint64 `json:"action_id,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Reason   string `json:"reason"`
+}
+
+type PinnedSnapshotPatchedPayload struct {
+	ActionID     uint64 `json:"action_id,omitempty"`
+	Operation    string `json:"operation"`
+	Path         string `json:"path"`
+	ResolvedPath string `json:"resolved_path"`
+	StartLine    int    `json:"start_line"`
+	LineCount    int    `json:"line_count"`
 }
 
 type StatusUpdatedPayload struct {

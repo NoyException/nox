@@ -10,6 +10,7 @@ import (
 )
 
 type Engine interface {
+	ExecuteScript(ctx context.Context, aid agent.AgentID, tid task.TaskID, source string) error
 	Dispatch(ctx context.Context, aid agent.AgentID, tid task.TaskID, act action.Action, resume *action.ActionRequest) error
 	Cancel(ctx context.Context, actionID uint64, input map[string]any) error
 	Close(ctx context.Context, actionID uint64, input map[string]any) error

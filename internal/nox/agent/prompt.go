@@ -16,9 +16,9 @@ import (
 // It should only describe identity and execution environment.
 func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *ActionSet, _ *tool.Registry) string {
 	var b strings.Builder
-	b.WriteString("You are a MicroAgent running inside the nox runtime kernel.\n")
-	b.WriteString("Your job is to decide the next actions to make progress on the assigned task.\n\n")
-	b.WriteString("Durable state is explicit long-lived semantic state. Keep it updated through durable actions instead of storing it in working_memory.\n\n")
+	b.WriteString("You are a MicroAgent responsible for one task.\n")
+	b.WriteString("Your job is to decide the next script step that makes progress on that task.\n\n")
+	b.WriteString("Durable state is the long-lived project memory. Keep it updated through durable commands instead of storing important facts in working_memory.\n\n")
 	b.WriteString("Environment:\n")
 	b.WriteString("- OS: ")
 	b.WriteString(runtime.GOOS)
@@ -65,7 +65,7 @@ func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, 
 	b.WriteString("## Current Active State\n")
 	b.WriteString("This is the authoritative current state. Prefer it over older history if they differ.\n\n")
 	b.WriteString("Continue the same active task from the previous assistant reply and the updated state below. Do not wait for a new user message unless the task is actually finished or blocked on missing external input, approval, or supervisor decision.\n\n")
-	b.WriteString("Any action shown here as a snapshot is still in progress. Snapshots are only the latest known state of attached tracked work that outlived its inline grace window; they are not completed results. Use <cancel> only to cancel a running tracked action shown here.\n\n")
+	b.WriteString("Any running work shown here as a snapshot is still in progress. A snapshot is only the latest known visible state, not a completed result. Any cancellable current-state item shown with A{id}, including pinned file snapshots, may be removed through <cancel>.\n\n")
 	b.WriteString(strings.Join(sections, "\n\n"))
 	return b.String()
 }
@@ -74,14 +74,14 @@ func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, 
 // stay stable across turns for better prompt-cache locality.
 func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 	var b strings.Builder
-	b.WriteString("## Decision Policy\n")
-	b.WriteString("- Do not use working merely to justify periodic polling without a concrete awaited event, active action snapshot, child progress expectation, or retry condition.\n")
-	b.WriteString("- Unless you must wait for a currently running tracked action before the next step becomes possible, prefer issuing new actions that can still push progress now.\n")
-	b.WriteString("- Prefer filesystem for inspection and apply_patch for file edits; use terminal only when shell execution is actually necessary for validation, build, test, or interacting with command-line tools.\n")
-	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
-	b.WriteString("- Avoid repeating the same action if it already produced the needed information and no new condition justifies repeating it.\n\n")
+	b.WriteString("# Decision Policy\n")
+	b.WriteString("- Do not use working merely to justify periodic polling without a concrete awaited event, a visible running snapshot, child progress expectation, or retry condition.\n")
+	b.WriteString("- Unless you must wait for currently running work before the next step becomes possible, prefer writing a script step that can still push progress now.\n")
+	b.WriteString("- Prefer `fs.*` observation calls for inspection and `code.*` commands for edits; use `term.run(...)` only when shell execution is actually necessary.\n")
+	b.WriteString("- If you want to fetch file content now for branching, use `fs.read_text(...)`. If you want file content to remain visible on later turns, use `fs.pin(...)`. Do not use `print(fs.read_text(...))` to inspect files. Use `fs.pin(...)` for persistent visibility and `print(...)` only for short notes.\n")
+	b.WriteString("- If progress can be made by a direct command now, prefer acting now over requesting decision.\n")
+	b.WriteString("- Avoid repeating the same command if it already produced the needed information and no new condition justifies repeating it.\n\n")
 
-	b.WriteString("## Available Actions\n")
 	b.WriteString(RenderAvailableActions(actionSet))
 	return b.String()
 }
@@ -99,9 +99,9 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("   Good working_memory usually contains only these things:\n")
 	b.WriteString("   - what matters right now\n")
 	b.WriteString("   - the concrete plan for this turn\n")
-	b.WriteString("   - what the next turn should do after current actions finish\n")
+	b.WriteString("   - what the next turn should do after current work finishes\n")
 	b.WriteString("   Keep it short, practical, and forward-looking. Prefer concise bullets or short sections over long prose.\n")
-	b.WriteString("   Do NOT store long-lived durable decisions, assumptions, or open threads here. Update those through durable actions instead.\n")
+	b.WriteString("   Do NOT store long-lived durable decisions, assumptions, or open threads here. Update those through durable commands instead.\n")
 	b.WriteString("   A good mental model is: working_memory = temporary execution checkpoint for the next turn, not permanent project memory.\n")
 	b.WriteString("   If you include a goal line here, make it the immediate execution goal for the current step, not the long-lived durable objective.\n")
 	b.WriteString("   Minimal pattern:\n")
@@ -119,8 +119,6 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("   - idle: there is currently no useful autonomous work to do and no active execution plan to maintain; wait until a new SAY or external event arrives.\n")
 	b.WriteString("   - finished: the task is currently complete in your judgment.\n")
 	b.WriteString("   - request_decision: further progress now requires a supervisor or user decision and cannot safely continue autonomously; this includes cases where instructions are ambiguous, required information is missing, or observed facts conflict with the user's statement or prior assumptions.\n")
-	b.WriteString("   **Summary requirements**:\n")
-	b.WriteString("   - Keep it short.\n")
 	b.WriteString("   **Speech requirements by state**:\n")
 	b.WriteString("   - working: speak ONLY when the user has just said something, when the execution plan changes, when a concrete step has just completed, or when you need to explain why you are waiting.\n")
 	b.WriteString("   - idle: a useful explanation of why you are idle.\n")
@@ -130,24 +128,17 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("   > Do NOT repeat previously reported information, even in different wording. Only speak when there is a new result, decision, or discovery worth reporting.\n")
 	b.WriteString("3) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
 	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 10s, 1m. Use 0 to wake ASAP.\n")
-	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
-	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>5s) wake intervals for child-progress checks or external waits.\n")
+	b.WriteString("   This value is your preferred next wake if the script takes too long to run.\n")
+	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>10s) wake intervals for child-progress checks or external waits.\n")
 	b.WriteString("4) A cancel block wrapped exactly as <cancel>...</cancel>.\n")
-	b.WriteString("   Cancel one or more tracked actions that are still running and currently shown in Current Active State.\n")
-	b.WriteString("   Use only action ids that are shown with A{id}; those are the running attached tracked actions.\n")
-	b.WriteString("   Cancelling requests cancellation of the tracked action. It does not delete its history.\n")
+	b.WriteString("   Cancel one or more cancellable current-state items that are still shown in Current Active State.\n")
+	b.WriteString("   Use only ids shown with A{id}; those are the cancellable items.\n")
 	b.WriteString("   If nothing should be cancelled, output none.\n")
-	b.WriteString("5) One or more action blocks as markdown fenced code blocks.\n")
-	b.WriteString("   The fence language tag MUST be the action kind (filesystem, terminal, task, durable, ...).\n")
-	b.WriteString("   Inside each action block, use the restricted field syntax only:\n")
-	b.WriteString("   - single-line field: key: value\n")
-	b.WriteString("   - multi-line field: key: | followed by lines that each start with |\n")
-	b.WriteString("     Example: content: | then |go test ./... on the next line.\n")
-	b.WriteString("   Actions of the same type can be reused and are encouraged.\n")
-	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
-	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
+	b.WriteString("5) Zero or one raw script tail after </cancel>.\n")
+	b.WriteString("   If you need a script step, write Starlark code directly after the closing </cancel> tag.\n")
+	b.WriteString("   If no script step is needed, end the reply immediately after </cancel>.\n")
 	b.WriteString("\n")
-	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <cancel>, and action code blocks.\n")
+	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <cancel>, and the optional raw script tail.\n")
 	b.WriteString("\n")
 	b.WriteString("### Exact example\n")
 	b.WriteString("<working_memory>\n")
@@ -162,15 +153,14 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("</status>\n")
 	b.WriteString("<next_wake>5s</next_wake>\n")
 	b.WriteString("<cancel>none</cancel>\n")
-	b.WriteString("```durable\n")
-	b.WriteString("method: accept_decision\n")
-	b.WriteString("text: verify nonce before issuing session token\n")
-	b.WriteString("basis: prevents replay using stale credentials\n")
-	b.WriteString("```\n")
-	b.WriteString("```durable\n")
-	b.WriteString("method: add_thread\n")
-	b.WriteString("text: extend LoginRequest with nonce\n")
-	b.WriteString("```\n")
+	b.WriteString("text = fs.read_text(\"app/handler/auth.go\")\n")
+	b.WriteString("if \"req.Nonce == \\\"\\\"\" not in text:\n")
+	b.WriteString("    code.replace(\n")
+	b.WriteString("        path=\"app/handler/auth.go\",\n")
+	b.WriteString("        old=\"token, err := issueSessionToken(user)\\n\",\n")
+	b.WriteString("        new=\"if req.Nonce == \\\"\\\" {\\n    return errMissingNonce\\n}\\n\\ntoken, err := issueSessionToken(user)\\n\",\n")
+	b.WriteString("    )\n")
+	b.WriteString("    fs.pin(path=\"app/handler/auth.go\", start_line=1, line_count=80)\n")
 	b.WriteString("\n")
 	b.WriteString("### Attention\n")
 	b.WriteString("Return exactly one complete reply envelope. Do NOT output a second round, a second plan, or a second <working_memory>/<status>/<next_wake>/<cancel> block set in the same response.\n")
@@ -330,14 +320,9 @@ func renderActionEventsSection(lc LocalContext) string {
 	}
 
 	var b strings.Builder
-	b.WriteString("### Action Activity")
+	b.WriteString("### Work Log")
 	for _, item := range items {
-		b.WriteString("\n- ")
-		b.WriteString(renderActionEventHeader(item, lc.CurrentTurn, lc.ActionUpdatedTurns, nil))
-		if details := renderActionEventDetails(item); details != "" {
-			b.WriteString("\n")
-			b.WriteString(details)
-		}
+		appendActionRenderBlock(&b, item, lc.CurrentTurn, lc.ActionUpdatedTurns, nil)
 	}
 	return b.String()
 }
@@ -360,16 +345,26 @@ func renderStringListSection(title string, items []string, currentTurn uint64, u
 
 func renderActionEventDetails(item ActionEventEntry) string {
 	if item.Stale {
-		return renderIndentedBlock("(stale)")
+		return "(stale)"
 	}
 	display := strings.TrimSpace(item.Display)
-	if filteredDisplay, ok := tool.FilesystemReadRangePromptDisplay(item.Output); ok {
+	if filteredDisplay, ok := tool.FilesystemPinPromptDisplay(item.Output); ok {
 		display = filteredDisplay
 	}
 	if display == "" {
 		return ""
 	}
-	return renderIndentedBlock(display)
+	return display
+}
+
+func appendActionRenderBlock(b *strings.Builder, item ActionEventEntry, currentTurn uint64, updatedTurns map[uint64]uint64, extra map[string]string) {
+	b.WriteString("\n> ")
+	b.WriteString(renderActionEventHeader(item, currentTurn, updatedTurns, extra))
+	if details := renderActionEventDetails(item); details != "" {
+		b.WriteString("\n")
+		b.WriteString(details)
+	}
+	b.WriteString("\n")
 }
 
 func renderIndentedBlock(text string) string {
@@ -401,19 +396,17 @@ func renderLocalContextItem(item string, currentTurn uint64, updatedTurns map[ui
 
 func renderActionEventHeader(item ActionEventEntry, currentTurn uint64, updatedTurns map[uint64]uint64, extra map[string]string) string {
 	label := ""
-	if item.ActionID != 0 && strings.EqualFold(strings.TrimSpace(item.Visibility), string(action.VisibilityAttached)) {
+	if item.EventKind == ActionEventKindSnapshot && item.ActionID != 0 && strings.EqualFold(strings.TrimSpace(item.Visibility), string(action.VisibilityAttached)) {
 		label = fmt.Sprintf("A%d", item.ActionID)
 		label += actionTurnSuffix(item.ActionID, currentTurn, updatedTurns)
 	}
 
-	descriptor := "action update"
+	descriptor := "work update"
 	switch item.EventKind {
 	case ActionEventKindSnapshot:
 		descriptor = "unfinished snapshot"
 	case ActionEventKindResult:
-		descriptor = "completed result"
-	case ActionEventKindError:
-		descriptor = "error"
+		descriptor = "result"
 	}
 
 	parts := make([]string, 0, 4)
@@ -426,6 +419,9 @@ func renderActionEventHeader(item ActionEventEntry, currentTurn uint64, updatedT
 	if extra != nil {
 		if lastInput := strings.TrimSpace(extra["last_input"]); lastInput != "" {
 			parts = append(parts, "last_input=`"+lastInput+"`")
+		}
+		if started := strings.TrimSpace(extra["started"]); started != "" {
+			parts = append(parts, "started=`"+started+"`")
 		}
 	}
 	if omitSummary := strings.EqualFold(strings.TrimSpace(extraValue(extra, "omit_summary")), "true"); !omitSummary {
@@ -462,6 +458,21 @@ func compactActionEventSummary(summary string) string {
 		summary = summary[:idx]
 	}
 	return strings.TrimSpace(summary)
+}
+
+func snapshotStartedTurnText(startTurn, currentTurn uint64) string {
+	if startTurn == 0 || currentTurn < startTurn {
+		return ""
+	}
+	diff := currentTurn - startTurn
+	switch diff {
+	case 0:
+		return "this turn"
+	case 1:
+		return "1 turn ago"
+	default:
+		return fmt.Sprintf("%d turns ago", diff)
+	}
 }
 
 func actionTurnSuffix(actionID, currentTurn uint64, updatedTurns map[uint64]uint64) string {
@@ -523,7 +534,7 @@ func renderCurrentDurableState(state DurableState) string {
 	var b strings.Builder
 	b.WriteString("### Current Durable State")
 	if durableStateEmpty(state) {
-		b.WriteString("\n- (empty; no durable state yet. Add it with durable actions when needed.)")
+		b.WriteString("\n(empty; no durable state yet. Add it with durable commands when needed.)")
 		return b.String()
 	}
 	if objective := oneLine(state.Objective); objective != "" {
@@ -595,27 +606,19 @@ func renderCurrentDurableState(state DurableState) string {
 }
 
 func renderCurrentActionSnapshotRefs(actions map[string]ActionSnapshot, currentTurn uint64, updatedTurns map[uint64]uint64) string {
-	if len(actions) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(actions))
-	for key := range actions {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
 	var b strings.Builder
-	b.WriteString("### Current Action Snapshots")
-	for _, key := range keys {
-		snap := actions[key]
-		if !actionSnapshotVisibleInCurrent(snap) {
-			continue
-		}
+	b.WriteString("### Running Work Snapshots")
+	for _, snap := range visibleCurrentSnapshots(actions) {
 		extra := map[string]string{}
 		if lastInput := terminalLastInputTurnSuffix(snap, currentTurn); lastInput != "" {
 			extra["last_input"] = lastInput
 		}
-		extra["omit_summary"] = "true"
+		if started := snapshotStartedTurnText(snap.StartTurn, currentTurn); started != "" {
+			extra["started"] = started
+		}
+		if !isPinnedActionSnapshot(snap) {
+			extra["omit_summary"] = "true"
+		}
 		item := ActionEventEntry{
 			ActionID:   snap.ActionID,
 			Kind:       snap.Kind,
@@ -627,17 +630,79 @@ func renderCurrentActionSnapshotRefs(actions map[string]ActionSnapshot, currentT
 			Display:    snap.Display,
 			RenderKey:  snap.RenderKey,
 		}
-		b.WriteString("\n- ")
-		b.WriteString(renderActionEventHeader(item, currentTurn, updatedTurns, extra))
-		if details := renderActionEventDetails(item); details != "" {
-			b.WriteString("\n")
-			b.WriteString(details)
-		}
+		appendActionRenderBlock(&b, item, currentTurn, updatedTurns, extra)
 	}
-	if b.Len() == len("### Current Action Snapshots") {
-		return ""
+	if b.Len() == len("### Running Work Snapshots") {
+		b.WriteString("\n(empty)")
 	}
 	return b.String()
+}
+
+func visibleCurrentSnapshots(actions map[string]ActionSnapshot) []ActionSnapshot {
+	if len(actions) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(actions))
+	for key := range actions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]ActionSnapshot, 0, len(keys))
+	for _, key := range keys {
+		snap := actions[key]
+		if !actionSnapshotVisibleInCurrent(snap) {
+			continue
+		}
+		out = append(out, snap)
+	}
+	return out
+}
+
+func pinnedLineRanges(output map[string]any) string {
+	if len(output) == 0 {
+		return ""
+	}
+	rawLines, ok := output["lines"].([]any)
+	if !ok || len(rawLines) == 0 {
+		return ""
+	}
+	lineNos := make([]int, 0, len(rawLines))
+	for _, raw := range rawLines {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		lineNo, _ := uint64FromAny(item["line"])
+		if lineNo == 0 {
+			continue
+		}
+		lineNos = append(lineNos, int(lineNo))
+	}
+	if len(lineNos) == 0 {
+		return ""
+	}
+	sort.Ints(lineNos)
+	ranges := make([]string, 0, len(lineNos))
+	start := lineNos[0]
+	prev := start
+	for _, lineNo := range lineNos[1:] {
+		if lineNo == prev || lineNo == prev+1 {
+			prev = lineNo
+			continue
+		}
+		ranges = append(ranges, formatPinnedLineRange(start, prev))
+		start = lineNo
+		prev = lineNo
+	}
+	ranges = append(ranges, formatPinnedLineRange(start, prev))
+	return strings.Join(ranges, ",")
+}
+
+func formatPinnedLineRange(start, end int) string {
+	if start >= end {
+		return fmt.Sprintf("%d", start)
+	}
+	return fmt.Sprintf("%d-%d", start, end)
 }
 
 func actionSnapshotVisibleInCurrent(snap ActionSnapshot) bool {
@@ -787,12 +852,7 @@ func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
 				b.WriteString(details)
 			}
 		case item.actionEvent != nil:
-			b.WriteString("\n- ")
-			b.WriteString(renderActionEventHeader(*item.actionEvent, lc.CurrentTurn, lc.ActionUpdatedTurns, nil))
-			if details := renderActionEventDetails(*item.actionEvent); details != "" {
-				b.WriteString("\n")
-				b.WriteString(details)
-			}
+			appendActionRenderBlock(&b, *item.actionEvent, lc.CurrentTurn, lc.ActionUpdatedTurns, nil)
 		}
 	}
 	if b.Len() == 0 {
