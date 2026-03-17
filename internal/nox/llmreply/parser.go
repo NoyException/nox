@@ -19,8 +19,8 @@ const (
 	nextWakeStart = "<next_wake>"
 	nextWakeEnd   = "</next_wake>"
 
-	detachStart = "<detach>"
-	detachEnd   = "</detach>"
+	cancelStart = "<cancel>"
+	cancelEnd   = "</cancel>"
 )
 
 type LLMReply struct {
@@ -28,7 +28,7 @@ type LLMReply struct {
 	WorkingMemorySet bool            `json:"working_memory_set,omitempty"`
 	Status           Status          `json:"status,omitempty"`
 	NextWake         time.Duration   `json:"next_wake,omitempty"`
-	DetachIDs        []string        `json:"detach_ids,omitempty"`
+	CancelIDs        []string        `json:"cancel_ids,omitempty"`
 	Actions          []action.Action `json:"actions,omitempty"`
 
 	ParseErrors []string `json:"parse_errors,omitempty"`
@@ -61,21 +61,17 @@ func ParseLLMReply(text string) *LLMReply {
 		out.NextWake = nextWake
 	}
 
-	detachIDs, rest, err := ExtractDetach(rest)
+	cancelIDs, rest, err := ExtractCancel(rest)
 	if err != nil {
-		errs = append(errs, fmt.Sprintf("detach: %v", err))
+		errs = append(errs, fmt.Sprintf("cancel: %v", err))
 	}
-	out.DetachIDs = detachIDs
+	out.CancelIDs = cancelIDs
 
 	actions, err := action.ParseActions(rest)
 	if err != nil && !(status.State != StateWorking && strings.Contains(err.Error(), "no fenced action blocks found")) {
 		errs = append(errs, fmt.Sprintf("actions: %v", err))
 	}
 	out.Actions = actions
-
-	if status.State == StateWorking && len(out.Actions) == 0 {
-		errs = append(errs, fmt.Sprintf("actions: at least one action is required when status is working"))
-	}
 
 	out.ParseErrors = errs
 	return &out
@@ -86,18 +82,18 @@ func SplitFirstEnvelopeAndTail(text string) (accepted string, tail string) {
 	if strings.TrimSpace(text) == "" {
 		return "", ""
 	}
-	detachStartIndex := strings.Index(text, detachStart)
-	detachEndIndex := strings.Index(text, detachEnd)
-	if detachStartIndex < 0 || detachEndIndex < 0 || detachEndIndex < detachStartIndex {
+	cancelStartIndex := strings.Index(text, cancelStart)
+	cancelEndIndex := strings.Index(text, cancelEnd)
+	if cancelStartIndex < 0 || cancelEndIndex < 0 || cancelEndIndex < cancelStartIndex {
 		return text, ""
 	}
-	detachEndIndex += len(detachEnd)
-	rest := text[detachEndIndex:]
+	cancelEndIndex += len(cancelEnd)
+	rest := text[cancelEndIndex:]
 	tailIndex := findNextEnvelopeStart(rest)
 	if tailIndex < 0 {
 		return text, ""
 	}
-	split := detachEndIndex + tailIndex
+	split := cancelEndIndex + tailIndex
 	return strings.TrimSpace(text[:split]), strings.TrimSpace(text[split:])
 }
 
@@ -106,7 +102,7 @@ func findNextEnvelopeStart(text string) int {
 		workingMemoryStart,
 		statusStart,
 		nextWakeStart,
-		detachStart,
+		cancelStart,
 	}
 	best := -1
 	for _, marker := range markers {
@@ -226,39 +222,39 @@ func ExtractNextWake(text string) (nextWake time.Duration, rest string, err erro
 	return d, rest, nil
 }
 
-// ExtractDetach extracts the required <detach>...</detach> part from an LLM reply.
+// ExtractCancel extracts the required <cancel>...</cancel> part from an LLM reply.
 // Expected body format:
 // none
 // or
 // A1, A3
-func ExtractDetach(text string) (detachIDs []string, rest string, err error) {
+func ExtractCancel(text string) (cancelIDs []string, rest string, err error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	start := strings.Index(text, detachStart)
-	end := strings.Index(text, detachEnd)
+	start := strings.Index(text, cancelStart)
+	end := strings.Index(text, cancelEnd)
 	if start < 0 || end < 0 || end < start {
-		return nil, text, fmt.Errorf("missing <detach>...</detach>")
+		return nil, text, fmt.Errorf("missing <cancel>...</cancel>")
 	}
-	start += len(detachStart)
+	start += len(cancelStart)
 	body := strings.TrimSpace(text[start:end])
 	if body == "" {
-		return nil, text, fmt.Errorf("empty detach")
+		return nil, text, fmt.Errorf("empty cancel")
 	}
-	parsed, err := parseDetach(body)
+	parsed, err := parseCancel(body)
 	if err != nil {
 		return nil, text, err
 	}
-	rest = strings.TrimSpace(text[:start-len(detachStart)] + text[end+len(detachEnd):])
+	rest = strings.TrimSpace(text[:start-len(cancelStart)] + text[end+len(cancelEnd):])
 	return parsed, rest, nil
 }
 
-func parseDetach(body string) ([]string, error) {
+func parseCancel(body string) ([]string, error) {
 	lines := strings.Split(body, "\n")
 	if len(lines) != 1 {
-		return nil, fmt.Errorf("detach must contain exactly one line")
+		return nil, fmt.Errorf("cancel must contain exactly one line")
 	}
 	line := strings.TrimSpace(lines[0])
 	if line == "" {
-		return nil, fmt.Errorf("detach value is required")
+		return nil, fmt.Errorf("cancel value is required")
 	}
 	if strings.EqualFold(line, "none") {
 		return nil, nil
@@ -272,7 +268,7 @@ func parseDetach(body string) ([]string, error) {
 		}
 		normalized, ok := NormalizeActionLogRef(token)
 		if !ok {
-			return nil, fmt.Errorf("invalid detach id %q", token)
+			return nil, fmt.Errorf("invalid cancel id %q", token)
 		}
 		if _, exists := seen[normalized]; exists {
 			continue
@@ -281,7 +277,7 @@ func parseDetach(body string) ([]string, error) {
 		out = append(out, normalized)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("detach must be 'none' or contain at least one id")
+		return nil, fmt.Errorf("cancel must be 'none' or contain at least one id")
 	}
 	sort.Strings(out)
 	return out, nil

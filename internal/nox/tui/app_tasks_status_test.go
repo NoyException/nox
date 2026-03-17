@@ -28,6 +28,9 @@ func (noopController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64,
 	return nil
 }
 func (noopController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
+func (noopController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
+	return nil
+}
 
 type updatingController struct {
 	noopController
@@ -89,6 +92,17 @@ func TestApp_HandleCommand_CheckDoesNotAppendSuccessLog(t *testing.T) {
 	entries := app.cmdlog.Snapshot()
 	if len(entries) != before {
 		t.Fatalf("CHECK should not append a success log; before=%d after=%d", before, len(entries))
+	}
+}
+
+func TestApp_HandleCommand_CompressDoesNotAppendSuccessLog(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	before := len(app.cmdlog.Snapshot())
+	app.handleCommand("COMPRESS 1")
+
+	entries := app.cmdlog.Snapshot()
+	if len(entries) != before {
+		t.Fatalf("COMPRESS should not append a success log; before=%d after=%d", before, len(entries))
 	}
 }
 
@@ -282,12 +296,12 @@ func TestApp_OpenDetachedPreview_RefreshesDetachedActionBeforeRender(t *testing.
 			Name:      "terminal",
 			RenderKey: "terminal:123",
 			Status:    tool.StatusRunning,
-			Summary:   "terminal pid=123 last output: ready",
+			Summary:   "terminal pid=123 running",
 		},
 		rendered: action.Rendered{
 			ActionID:  1,
 			RenderKey: "terminal:123",
-			Summary:   "terminal pid=123 last output: ready",
+			Summary:   "terminal pid=123 running",
 			Display:   "[sent] > echo ready\n[received] < ready\n[status] still running",
 		},
 	}

@@ -192,6 +192,28 @@ func TestParseActionBlock_TaskAddChildRefFieldSyntax(t *testing.T) {
 	}
 }
 
+func TestParseActionBlock_DurableFieldSyntax(t *testing.T) {
+	act, err := ParseActionBlock("durable", ""+
+		"method: accept_decision\n"+
+		"text: keep only durable deltas in compressed history\n"+
+		"basis: avoids redundant durable snapshots\n")
+	if err != nil {
+		t.Fatalf("ParseActionBlock: %v", err)
+	}
+	if act.Kind != KindDurable || act.Durable == nil {
+		t.Fatalf("unexpected action: %#v", act)
+	}
+	if act.Durable.Method != DurableMethodAcceptDecision {
+		t.Fatalf("method=%q", act.Durable.Method)
+	}
+	if act.Durable.Text != "keep only durable deltas in compressed history" {
+		t.Fatalf("text=%q", act.Durable.Text)
+	}
+	if act.Durable.Basis != "avoids redundant durable snapshots" {
+		t.Fatalf("basis=%q", act.Durable.Basis)
+	}
+}
+
 func TestParseActionBlock_RejectsLegacyJSONSyntax(t *testing.T) {
 	_, err := ParseActionBlock("filesystem", `{"method":"list","path":"."}`)
 	if err == nil {

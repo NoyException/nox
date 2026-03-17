@@ -35,15 +35,17 @@ func newRuntimeForTest(logPath string) (*Runtime, error) {
 
 func newRuntimeWithConfigForTest(cfg Config) (*Runtime, error) {
 	return bootstrap.NewRuntime(bootstrap.RuntimeConfig{
-		LogPath:         cfg.LogPath,
-		ProjectRoot:     cfg.ProjectRoot,
-		LLMProvider:     cfg.LLMProvider,
-		LLMModel:        cfg.LLMModel,
-		LLMStream:       cfg.LLMStream,
-		OpenAIAPIKey:    cfg.OpenAIAPIKey,
-		OpenAIBaseURL:   cfg.OpenAIBaseURL,
-		DeepSeekAPIKey:  cfg.DeepSeekAPIKey,
-		DeepSeekBaseURL: cfg.DeepSeekBaseURL,
+		LogPath:                              cfg.LogPath,
+		ProjectRoot:                          cfg.ProjectRoot,
+		LLMProvider:                          cfg.LLMProvider,
+		LLMModel:                             cfg.LLMModel,
+		LLMStream:                            cfg.LLMStream,
+		HistoryCompressionTriggerTokenBudget: cfg.HistoryCompressionTriggerTokenBudget,
+		HistoryCompressionTargetTokenBudget:  cfg.HistoryCompressionTargetTokenBudget,
+		OpenAIAPIKey:                         cfg.OpenAIAPIKey,
+		OpenAIBaseURL:                        cfg.OpenAIBaseURL,
+		DeepSeekAPIKey:                       cfg.DeepSeekAPIKey,
+		DeepSeekBaseURL:                      cfg.DeepSeekBaseURL,
 	})
 }
 

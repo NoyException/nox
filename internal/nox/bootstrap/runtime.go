@@ -87,6 +87,9 @@ type RuntimeConfig struct {
 	LLMModel    string
 	LLMStream   bool
 
+	HistoryCompressionTriggerTokenBudget int
+	HistoryCompressionTargetTokenBudget  int
+
 	OpenAIAPIKey  string
 	OpenAIBaseURL string
 
@@ -96,15 +99,17 @@ type RuntimeConfig struct {
 
 func NewRuntime(cfg RuntimeConfig) (*runtime.Runtime, error) {
 	rt, err := runtime.NewWithConfig(runtime.Config{
-		LogPath:         cfg.LogPath,
-		ProjectRoot:     cfg.ProjectRoot,
-		LLMProvider:     cfg.LLMProvider,
-		LLMModel:        cfg.LLMModel,
-		LLMStream:       cfg.LLMStream,
-		OpenAIAPIKey:    cfg.OpenAIAPIKey,
-		OpenAIBaseURL:   cfg.OpenAIBaseURL,
-		DeepSeekAPIKey:  cfg.DeepSeekAPIKey,
-		DeepSeekBaseURL: cfg.DeepSeekBaseURL,
+		LogPath:                              cfg.LogPath,
+		ProjectRoot:                          cfg.ProjectRoot,
+		LLMProvider:                          cfg.LLMProvider,
+		LLMModel:                             cfg.LLMModel,
+		LLMStream:                            cfg.LLMStream,
+		HistoryCompressionTriggerTokenBudget: cfg.HistoryCompressionTriggerTokenBudget,
+		HistoryCompressionTargetTokenBudget:  cfg.HistoryCompressionTargetTokenBudget,
+		OpenAIAPIKey:                         cfg.OpenAIAPIKey,
+		OpenAIBaseURL:                        cfg.OpenAIBaseURL,
+		DeepSeekAPIKey:                       cfg.DeepSeekAPIKey,
+		DeepSeekBaseURL:                      cfg.DeepSeekBaseURL,
 	})
 	if err != nil {
 		return nil, err

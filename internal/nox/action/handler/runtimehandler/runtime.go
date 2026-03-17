@@ -20,6 +20,7 @@ type patchActionHandler struct{ rt *runtime.Runtime }
 type sayActionHandler struct{ rt *runtime.Runtime }
 type stopActionHandler struct{ rt *runtime.Runtime }
 type killActionHandler struct{ rt *runtime.Runtime }
+type durableUpdateActionHandler struct{}
 
 var addChildLocalRefs = struct {
 	mu     sync.Mutex
@@ -32,10 +33,11 @@ var addChildLocalRefs = struct {
 
 func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protocol.InstantHandler {
 	return map[action.ActionKind]protocol.InstantHandler{
-		action.KindTask: patchActionHandler{rt: rt},
-		action.KindSay:  sayActionHandler{rt: rt},
-		action.KindStop: stopActionHandler{rt: rt},
-		action.KindKill: killActionHandler{rt: rt},
+		action.KindTask:    patchActionHandler{rt: rt},
+		action.KindSay:     sayActionHandler{rt: rt},
+		action.KindStop:    stopActionHandler{rt: rt},
+		action.KindKill:    killActionHandler{rt: rt},
+		action.KindDurable: durableUpdateActionHandler{},
 	}
 }
 
@@ -207,6 +209,126 @@ func (h killActionHandler) Handle(ctx context.Context, inv protocol.Invocation) 
 	}
 	inv.FinishResult(ctx, fmt.Sprintf("kill task %d", target))
 	return nil
+}
+
+func (durableUpdateActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
+	if inv.Action.Durable == nil {
+		return nil
+	}
+	inv.EmitRequested(ctx, inv.ActionID, "")
+	payload, err := normalizeDurablePayload(inv.ActionID, *inv.Action.Durable)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "durable", err.Error())
+		return nil
+	}
+	output, err := durableOutputMap(payload)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "durable", err.Error())
+		return nil
+	}
+	inv.EmitResult(ctx, inv.ActionID, "durable", summarizeDurable(payload), output)
+	inv.EmitEnd(ctx, inv.ActionID, string(inv.Action.Kind), "ok", true)
+	return nil
+}
+
+func normalizeDurablePayload(actionID uint64, payload action.DurablePayload) (action.DurablePayload, error) {
+	payload.Method = action.DurableMethod(strings.TrimSpace(string(payload.Method)))
+	payload.Objective = strings.TrimSpace(payload.Objective)
+	payload.AssumptionID = strings.TrimSpace(payload.AssumptionID)
+	payload.DecisionID = strings.TrimSpace(payload.DecisionID)
+	payload.ThreadID = strings.TrimSpace(payload.ThreadID)
+	payload.Text = strings.TrimSpace(payload.Text)
+	payload.Basis = strings.TrimSpace(payload.Basis)
+	payload.Reason = strings.TrimSpace(payload.Reason)
+	payload.Resolution = strings.TrimSpace(payload.Resolution)
+	switch payload.Method {
+	case action.DurableMethodSetObjective:
+		if payload.Objective == "" {
+			return action.DurablePayload{}, fmt.Errorf("set_objective requires objective")
+		}
+	case action.DurableMethodAddAssumption:
+		if payload.Text == "" {
+			return action.DurablePayload{}, fmt.Errorf("add_assumption requires text")
+		}
+		payload.AssumptionID = fmt.Sprintf("ASM-%d", actionID)
+	case action.DurableMethodValidateAssumption:
+		if payload.AssumptionID == "" {
+			return action.DurablePayload{}, fmt.Errorf("validate_assumption requires assumption_id")
+		}
+	case action.DurableMethodInvalidateAssumption:
+		if payload.AssumptionID == "" || payload.Reason == "" {
+			return action.DurablePayload{}, fmt.Errorf("invalidate_assumption requires assumption_id and reason")
+		}
+	case action.DurableMethodAcceptDecision:
+		if payload.Text == "" || payload.Basis == "" {
+			return action.DurablePayload{}, fmt.Errorf("accept_decision requires text and basis")
+		}
+		payload.DecisionID = fmt.Sprintf("DEC-%d", actionID)
+	case action.DurableMethodRejectDecision:
+		if payload.Text == "" || payload.Reason == "" {
+			return action.DurablePayload{}, fmt.Errorf("reject_decision requires text and reason")
+		}
+		payload.DecisionID = fmt.Sprintf("DEC-%d", actionID)
+	case action.DurableMethodRetractDecision:
+		if payload.DecisionID == "" || payload.Reason == "" {
+			return action.DurablePayload{}, fmt.Errorf("retract_decision requires decision_id and reason")
+		}
+	case action.DurableMethodAddThread:
+		if payload.Text == "" {
+			return action.DurablePayload{}, fmt.Errorf("add_thread requires text")
+		}
+		payload.ThreadID = fmt.Sprintf("THR-%d", actionID)
+	case action.DurableMethodResolveThread:
+		if payload.ThreadID == "" || payload.Resolution == "" {
+			return action.DurablePayload{}, fmt.Errorf("resolve_thread requires thread_id and resolution")
+		}
+	case action.DurableMethodDropThread:
+		if payload.ThreadID == "" || payload.Reason == "" {
+			return action.DurablePayload{}, fmt.Errorf("drop_thread requires thread_id and reason")
+		}
+	default:
+		return action.DurablePayload{}, fmt.Errorf("unsupported durable method %q", payload.Method)
+	}
+	return payload, nil
+}
+
+func durableOutputMap(payload action.DurablePayload) (map[string]any, error) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func summarizeDurable(payload action.DurablePayload) string {
+	switch payload.Method {
+	case action.DurableMethodSetObjective:
+		return "durable: objective updated"
+	case action.DurableMethodAddAssumption:
+		return fmt.Sprintf("durable: added assumption %s", payload.AssumptionID)
+	case action.DurableMethodValidateAssumption:
+		return fmt.Sprintf("durable: validated assumption %s", payload.AssumptionID)
+	case action.DurableMethodInvalidateAssumption:
+		return fmt.Sprintf("durable: invalidated assumption %s", payload.AssumptionID)
+	case action.DurableMethodAcceptDecision:
+		return fmt.Sprintf("durable: accepted decision %s", payload.DecisionID)
+	case action.DurableMethodRejectDecision:
+		return fmt.Sprintf("durable: rejected decision %s", payload.DecisionID)
+	case action.DurableMethodRetractDecision:
+		return fmt.Sprintf("durable: retracted decision %s", payload.DecisionID)
+	case action.DurableMethodAddThread:
+		return fmt.Sprintf("durable: added thread %s", payload.ThreadID)
+	case action.DurableMethodResolveThread:
+		return fmt.Sprintf("durable: resolved thread %s", payload.ThreadID)
+	case action.DurableMethodDropThread:
+		return fmt.Sprintf("durable: dropped thread %s", payload.ThreadID)
+	default:
+		return "durable"
+	}
 }
 
 func resolveTaskDepRefs(aid agent.AgentID, batchID string, refs []string) ([]task.TaskID, error) {

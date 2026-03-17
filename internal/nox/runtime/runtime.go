@@ -52,6 +52,9 @@ type Runtime struct {
 	llmDefaultProv  llm.Provider
 	llmDefaultModel string
 
+	historyCompressionTriggerTokenBudget int
+	historyCompressionTargetTokenBudget  int
+
 	replayNoLLM bool
 	llmReplay   map[string]event.LLMRespondedPayload
 
@@ -106,6 +109,9 @@ type Config struct {
 	LLMModel    string
 	LLMStream   bool
 
+	HistoryCompressionTriggerTokenBudget int
+	HistoryCompressionTargetTokenBudget  int
+
 	OpenAIAPIKey  string
 	OpenAIBaseURL string
 
@@ -144,11 +150,11 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<working_memory>\nwait for supervisor guidance; once it arrives, continue from the chosen task split without re-planning from scratch.\n</working_memory>\n" +
 			"<status>\nstate: request_decision\nsummary: mock response waiting for supervisor guidance\nspeech: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
-			"<detach>none</detach>\n" +
+			"<cancel>none</cancel>\n" +
 			"```task\n" +
 			"method: add_child\n" +
-			"summary: 实现配置加载\n" +
-			"acceptance: 可从配置文件读取并通过现有测试\n" +
+			"summary: 瀹炵幇閰嶇疆鍔犺浇\n" +
+			"acceptance: 鍙粠閰嶇疆鏂囦欢璇诲彇骞堕€氳繃鐜版湁娴嬭瘯\n" +
 			"splittable: false\n" +
 			"```\n" +
 			"```filesystem\n" +
@@ -158,7 +164,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<working_memory>\nstart the terminal validation now; after it runs, inspect its output on the next turn.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider completed the previous turn and is immediately starting the next actionable tool step\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
-			"<detach>none</detach>\n" +
+			"<cancel>none</cancel>\n" +
 			"```terminal\n" +
 			"terminal_type: powershell.exe\n" +
 			"content: |\n" +
@@ -167,7 +173,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		"<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: mock response 2\nspeech: mock provider keeps progressing with the terminal session and schedules a quick follow-up wake\n</status>\n" +
 			"<next_wake>50ms</next_wake>\n" +
-			"<detach>none</detach>\n" +
+			"<cancel>none</cancel>\n" +
 			"```terminal\n" +
 			"pid: 1234\n" +
 			"content: |\n" +
@@ -196,6 +202,17 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 	if strings.TrimSpace(cfg.LLMModel) != "" {
 		defModel = strings.TrimSpace(cfg.LLMModel)
 	}
+	compressionTriggerBudget := cfg.HistoryCompressionTriggerTokenBudget
+	if compressionTriggerBudget <= 0 {
+		compressionTriggerBudget = agent.DefaultHistoryCompressionTriggerTokenBudget()
+	}
+	compressionTargetBudget := cfg.HistoryCompressionTargetTokenBudget
+	if compressionTargetBudget <= 0 {
+		compressionTargetBudget = agent.DefaultHistoryCompressionTargetTokenBudget()
+	}
+	if compressionTargetBudget > compressionTriggerBudget {
+		compressionTargetBudget = compressionTriggerBudget
+	}
 
 	workspaceRoot, err := workspace.New(cfg.ProjectRoot)
 	if err != nil {
@@ -204,23 +221,25 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 
 	memStore := store.NewMemStore()
 	rt := &Runtime{
-		store:           memStore,
-		bus:             NewEventBus(),
-		scheduler:       NewScheduler(8),
-		state:           state.New(w, memStore),
-		tools:           reg,
-		terminals:       &toolTerminalBundle{manager: terminalManager},
-		workspace:       workspaceRoot,
-		agents:          map[agent.AgentID]context.CancelFunc{},
-		agentObjs:       map[agent.AgentID]agent.MicroAgent{},
-		agentStatuses:   map[task.TaskID]llmreply.Status{},
-		nextTID:         1,
-		nextAID:         1,
-		llms:            llmReg,
-		llmDefaultProv:  defProv,
-		llmDefaultModel: defModel,
-		replayNoLLM:     false,
-		llmReplay:       map[string]event.LLMRespondedPayload{},
+		store:                                memStore,
+		bus:                                  NewEventBus(),
+		scheduler:                            NewScheduler(8),
+		state:                                state.New(w, memStore),
+		tools:                                reg,
+		terminals:                            &toolTerminalBundle{manager: terminalManager},
+		workspace:                            workspaceRoot,
+		agents:                               map[agent.AgentID]context.CancelFunc{},
+		agentObjs:                            map[agent.AgentID]agent.MicroAgent{},
+		agentStatuses:                        map[task.TaskID]llmreply.Status{},
+		nextTID:                              1,
+		nextAID:                              1,
+		llms:                                 llmReg,
+		llmDefaultProv:                       defProv,
+		llmDefaultModel:                      defModel,
+		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
+		historyCompressionTargetTokenBudget:  compressionTargetBudget,
+		replayNoLLM:                          false,
+		llmReplay:                            map[string]event.LLMRespondedPayload{},
 	}
 	rt.actions = cfg.ActionEngine
 	return rt, nil
@@ -597,7 +616,16 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 
 	// Unified agent: cheap loop + conditional expensive (LLM) loop.
 	// Prompt/messages are assembled by the agent.
-	a := agent.NewAgentWithTools(aid, tid, r, r.tools)
+	a := agent.NewAgentWithTools(
+		aid,
+		tid,
+		r,
+		r.tools,
+		agent.CompressionConfig{
+			HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
+			HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
+		},
+	)
 	r.bus.Register(aid, a.Mailbox())
 
 	// Store the instance in runtime (not in EventBus).
@@ -1017,7 +1045,7 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	return s, nil
 }
 
-const defaultRootTaskSummary = "满足用户需求"
+const defaultRootTaskSummary = "satisfy user requests; if none, wait for the user"
 
 func DefaultRootTaskSummary() string {
 	return defaultRootTaskSummary
@@ -1161,6 +1189,25 @@ func (r *Runtime) CheckTask(_ context.Context, tid task.TaskID) error {
 	}
 	requestID := fmt.Sprintf("check-%d-%d-%d", tid, aid, time.Now().UnixNano())
 	r.bus.Deliver(aid, event.Event{Type: event.TypeAgentDiagnosticRequested, Payload: event.MustMarshalPayload(event.AgentDiagnosticRequestedPayload{RequestID: requestID})})
+	return nil
+}
+
+func (r *Runtime) CompressTask(_ context.Context, tid task.TaskID, targetTokens int) error {
+	if tid == 0 {
+		return fmt.Errorf("task id is 0")
+	}
+	if _, ok := r.store.Graph.Get(tid); !ok {
+		return fmt.Errorf("task %d not found", tid)
+	}
+	aid, ok := r.store.AgentForTask(tid)
+	if !ok || aid == 0 {
+		return nil
+	}
+	requestID := fmt.Sprintf("compress-%d-%d-%d", tid, aid, time.Now().UnixNano())
+	r.bus.Deliver(aid, event.Event{
+		Type:    event.TypeAgentCompressionRequested,
+		Payload: event.MustMarshalPayload(event.AgentCompressionRequestedPayload{RequestID: requestID, TargetTokens: targetTokens}),
+	})
 	return nil
 }
 

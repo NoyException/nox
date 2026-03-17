@@ -517,10 +517,10 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	for time.Now().Before(deadline) {
 		snap, ok := rt.AgentLocalContextSnapshot(aid)
 		if ok {
-			foundResult := runtimeHasActionEventSummary(snap.ActionEvents, agent.ActionEventKindResult, "escapes project root")
-			foundError := runtimeHasActionEventSummary(snap.ActionEvents, agent.ActionEventKindError, "escapes project root")
+			foundResult := runtimeHasActionEventSummary(snap.FlattenActionEvents(), agent.ActionEventKindResult, "escapes project root")
+			foundError := runtimeHasActionEventSummary(snap.FlattenActionEvents(), agent.ActionEventKindError, "escapes project root")
 			if foundResult {
-				t.Fatalf("expected detached failure payload to stay in error action events, got events=%#v", snap.ActionEvents)
+				t.Fatalf("expected detached failure payload to stay in error action events, got events=%#v", snap.FlattenActionEvents())
 			}
 			if foundError {
 				return
@@ -530,7 +530,7 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	}
 
 	if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
-		t.Fatalf("expected detached failure in action events, got events=%#v", snap.ActionEvents)
+		t.Fatalf("expected detached failure in action events, got events=%#v", snap.FlattenActionEvents())
 	}
 	t.Fatalf("agent %d not found", aid)
 }

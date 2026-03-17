@@ -15,10 +15,13 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	as := NewActionSetDefault(nil)
 	rendered := RenderAvailableActions(as)
 	lower := strings.ToLower(rendered)
-	if !strings.Contains(rendered, "```task") || !strings.Contains(lower, "method(string, required): one of add_child, patch, delete.") {
+	if !strings.Contains(rendered, "```task") || !strings.Contains(rendered, "### task") {
 		t.Fatalf("expected task docs in actions, got:\n%s", rendered)
 	}
-	if !strings.Contains(lower, "task_id(int, patch/delete only)") || !strings.Contains(lower, "dep_refs(comma-separated strings, add_child only)") || !strings.Contains(lower, "splittable(bool, optional)") {
+	if !strings.Contains(rendered, "Method: add_child") || !strings.Contains(rendered, "Method: patch") || !strings.Contains(rendered, "Method: delete") {
+		t.Fatalf("expected task method blocks in actions, got:\n%s", rendered)
+	}
+	if !strings.Contains(lower, "task_id (int, required): target task id") || !strings.Contains(lower, "dep_refs (comma-separated strings, optional)") || !strings.Contains(lower, "splittable (bool, optional)") {
 		t.Fatalf("expected unified task docs in actions, got:\n%s", rendered)
 	}
 }

@@ -67,21 +67,21 @@ Visibility is a prompt/state-assembly concern. It must not imply how the action 
 
 ## 3. Close Policy
 
-Close policy answers: may the agent explicitly detach the attached snapshot from Current Active State through `<detach>`?
+Close policy answers: may the agent explicitly cancel the attached running snapshot from Current Active State through `<cancel>`?
 
 Recommended values:
 
 - `not_closable`
-  - ignore `<detach>` for this action id
+  - ignore `<cancel>` for this action id
   - keep the snapshot pinned in current state until runtime drops it for its own reasons
 
 - `manual`
-  - agent may explicitly detach it through `<detach>`
-  - detaching only unpins current-state visibility; it does not delete history
+  - agent may explicitly cancel it through `<cancel>`
+  - cancelling requests teardown of the running tracked action; it does not delete history
 
 - `auto`
   - runtime/agent may drop it automatically when it becomes obsolete
-  - `<detach>` may also be accepted if that fits the action family
+  - `<cancel>` may also be accepted if that fits the action family
 
 Close policy is a retention-lifecycle concern. It must not imply execution mode or visibility.
 
@@ -162,8 +162,8 @@ That means:
 
 - history rendering answers what happened in that turn
 - current active state answers what remains attached now
-- `<detach>` should only unpin attached snapshots whose close policy allows it
-- detaching must never delete the corresponding history event
+- `<cancel>` should only target attached running snapshots whose action family supports cancellation
+- cancelling must never delete the corresponding history event
 
 Execution mode may affect event timing, but it should not decide by itself whether the action is rendered in current state.
 
@@ -179,7 +179,7 @@ Phase 1 migration should:
 
 1. add the three traits to action specs
 2. carry them through action progress payloads and local snapshots
-3. make `<detach>` honor explicit close policy for current-state pinning only
+3. make `<cancel>` honor tracked-action cancellation semantics
 4. make dispatcher route by execution mode instead of legacy lifecycle labels
 
 Phase 1 does not require implementing full `grace_async` behavior yet.

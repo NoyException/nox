@@ -17,10 +17,11 @@ The goal is to reduce format drift, reduce history pollution, and make action fa
 Each LLM request should use this message order:
 
 1. `system`
-2. `developer` stable context
-3. turn history messages, ordered from older turns to newer turns
-4. `developer` current active state
-5. `developer` return format
+2. `developer` decision policy and available actions
+3. `developer` stable context
+4. turn history messages, ordered from older turns to newer turns
+5. `developer` current active state
+6. `developer` return format
 
 ## 1. System
 
@@ -34,7 +35,20 @@ The `system` message should contain only:
 
 It must not contain task-local volatile history or prompt-layout narration.
 
-## 2. Developer Stable Context
+## 2. Developer Policy And Available Actions
+
+Place the reusable action-writing policy immediately after `system`.
+
+Recommended contents:
+
+- decision policy
+- action block rules
+- tracked action semantics
+- available action descriptions and minimal examples
+
+This section should stay as stable as possible across turns so upstream prompt caching has a better chance to hit.
+
+## 3. Developer Stable Context
 
 The stable context message should contain structural information that is still useful even if it is not the freshest fact in the prompt.
 
@@ -47,7 +61,7 @@ Recommended contents:
 
 It should not dump action results, detached snapshots, or parse errors.
 
-## 3. Turn History
+## 4. Turn History
 
 Turn history must be rendered as separate message blocks instead of one merged local-context blob.
 
@@ -59,7 +73,7 @@ Within each turn, message order must be:
 2. turn transcript
 3. action events for that turn, ordered by when they happened
 
-### 3.1 Turn Transcript
+### 4.1 Turn Transcript
 
 For the most recent accepted assistant turn:
 
@@ -72,12 +86,12 @@ For all older assistant turns:
 - use a `developer` message
 - render only compressed transcript
 - keep only `status.speech`
-- do not keep old `<working_memory>`, `<status>`, `<next_wake>`, or `<detach>` blocks
+- do not keep old `<working_memory>`, `<status>`, `<next_wake>`, or `<cancel>` blocks
 - prefer a compact single-line form such as `Assistant transcript: ...`
 
 This makes the latest reply the only direct format example.
 
-### 3.2 Action Events
+### 4.2 Action Events
 
 Immediately after each turn transcript, render action events for that same turn.
 
@@ -105,7 +119,7 @@ For results and errors:
 
 History answers: what happened in that turn, in the order it happened?
 
-## 4. Developer Current Active State
+## 5. Developer Current Active State
 
 After all turn history, add one short `developer` message for the authoritative current state.
 
@@ -120,7 +134,7 @@ Recommended contents:
 - current active action snapshots
 - current parse errors from the last output, if any
 
-### 4.1 Current Active Snapshots
+### 5.1 Current Active Snapshots
 
 Do not render only bare `Action ID`s.
 
@@ -155,11 +169,11 @@ This block answers: what is still active now, and what does it currently show?
 
 Only attached actions should display `A{id}`. If an action event or result is not attached, render it without an action id prefix.
 
-`<detach>` only removes an attached snapshot from this current-state block. It does not delete the corresponding history entry.
+`<cancel>` only targets a currently running attached snapshot from this current-state block. It requests cancellation of that tracked action and does not delete the corresponding history entry.
 
 This block is the final authoritative state summary. If older turn history conflicts with it, prefer this block.
 
-## 5. Developer Return Format
+## 6. Developer Return Format
 
 Keep the return-format message last.
 

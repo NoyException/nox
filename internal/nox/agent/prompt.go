@@ -18,6 +18,7 @@ func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *Actio
 	var b strings.Builder
 	b.WriteString("You are a MicroAgent running inside the nox runtime kernel.\n")
 	b.WriteString("Your job is to decide the next actions to make progress on the assigned task.\n\n")
+	b.WriteString("Durable state is explicit long-lived semantic state. Keep it updated through durable actions instead of storing it in working_memory.\n\n")
 	b.WriteString("Environment:\n")
 	b.WriteString("- OS: ")
 	b.WriteString(runtime.GOOS)
@@ -41,6 +42,9 @@ func BuildDeveloperContextPrompt(overview *task.Overview, tid task.TaskID, lc Lo
 func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, lc LocalContext) string {
 	var sections []string
 
+	if block := renderCurrentDurableState(lc.DurableState); block != "" {
+		sections = append(sections, block)
+	}
 	if block := renderFocusTaskSummary(overview, tid); block != "" {
 		sections = append(sections, block)
 	}
@@ -61,31 +65,49 @@ func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, 
 	b.WriteString("## Current Active State\n")
 	b.WriteString("This is the authoritative current state. Prefer it over older history if they differ.\n\n")
 	b.WriteString("Continue the same active task from the previous assistant reply and the updated state below. Do not wait for a new user message unless the task is actually finished or blocked on missing external input, approval, or supervisor decision.\n\n")
-	b.WriteString("Any action shown here as a snapshot is still in progress. Snapshots are only the latest known state of attached tracked work that outlived its inline grace window; they are not completed results. Use <detach> only to stop pinning a snapshot here; detaching does not delete its history.\n\n")
+	b.WriteString("Any action shown here as a snapshot is still in progress. Snapshots are only the latest known state of attached tracked work that outlived its inline grace window; they are not completed results. Use <cancel> only to cancel a running tracked action shown here.\n\n")
 	b.WriteString(strings.Join(sections, "\n\n"))
 	return b.String()
 }
 
-// BuildDeveloperReplyPrompt constructs the final developer message.
-// It should describe available actions, then required reply format and examples.
-func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
+// BuildDeveloperPolicyPrompt constructs the early developer message that should
+// stay stable across turns for better prompt-cache locality.
+func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 	var b strings.Builder
 	b.WriteString("## Decision Policy\n")
 	b.WriteString("- Do not use working merely to justify periodic polling without a concrete awaited event, active action snapshot, child progress expectation, or retry condition.\n")
+	b.WriteString("- Unless you must wait for a currently running tracked action before the next step becomes possible, prefer issuing new actions that can still push progress now.\n")
 	b.WriteString("- Prefer filesystem for inspection and apply_patch for file edits; use terminal only when shell execution is actually necessary for validation, build, test, or interacting with command-line tools.\n")
 	b.WriteString("- If progress can be made by a direct action now, prefer acting now over requesting decision.\n")
 	b.WriteString("- Avoid repeating the same action if it already produced the needed information and no new condition justifies repeating it.\n\n")
 
 	b.WriteString("## Available Actions\n")
 	b.WriteString(RenderAvailableActions(actionSet))
-	b.WriteString("\n\n")
+	return b.String()
+}
 
+// BuildDeveloperReturnFormatPrompt constructs the final developer message.
+// It should describe the required reply format and examples.
+func BuildDeveloperReturnFormatPrompt() string {
+	var b strings.Builder
 	b.WriteString("## Return Format\n")
 	b.WriteString("You MUST output FIVE parts in this order:\n")
 	b.WriteString("1) A working memory block wrapped exactly as <working_memory>...</working_memory>.\n")
 	b.WriteString("   This is plain text, can be multi-line, and is not structure-parsed.\n")
-	b.WriteString("   It overwrites the previous working memory, so write it using both the previous memory and the new facts from this turn.\n")
-	b.WriteString("   It should capture key facts, important thinking, the plan, what you are doing in this turn, and what the next turn should do after this turn finishes.\n")
+	b.WriteString("   It is ephemeral scratchpad for the current turn only.\n")
+	b.WriteString("   Write it so the next turn can resume quickly without re-deriving your immediate context.\n")
+	b.WriteString("   Good working_memory usually contains only these things:\n")
+	b.WriteString("   - what matters right now\n")
+	b.WriteString("   - the concrete plan for this turn\n")
+	b.WriteString("   - what the next turn should do after current actions finish\n")
+	b.WriteString("   Keep it short, practical, and forward-looking. Prefer concise bullets or short sections over long prose.\n")
+	b.WriteString("   Do NOT store long-lived durable decisions, assumptions, or open threads here. Update those through durable actions instead.\n")
+	b.WriteString("   A good mental model is: working_memory = temporary execution checkpoint for the next turn, not permanent project memory.\n")
+	b.WriteString("   If you include a goal line here, make it the immediate execution goal for the current step, not the long-lived durable objective.\n")
+	b.WriteString("   Minimal pattern:\n")
+	b.WriteString("   Immediate goal: ...\n")
+	b.WriteString("   This turn: ...\n")
+	b.WriteString("   Next turn: ...\n")
 	b.WriteString("   If you want to clear it, write none.\n")
 	b.WriteString("2) A status block wrapped exactly as <status>...</status>.\n")
 	b.WriteString("   Inside that block, you MUST output these fields:\n")
@@ -110,13 +132,13 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 10s, 1m. Use 0 to wake ASAP.\n")
 	b.WriteString("   This value is your preferred next wake before any later blocking or preempt rules are applied by the agent loop.\n")
 	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>5s) wake intervals for child-progress checks or external waits.\n")
-	b.WriteString("4) A detach block wrapped exactly as <detach>...</detach>.\n")
-	b.WriteString("   Detach attached action snapshots from Current Active State once they no longer need to stay pinned there.\n")
-	b.WriteString("   Detaching does not delete history, results, or errors. It only stops pinning the snapshot in Current Active State.\n")
-	b.WriteString("   Use only action ids that are shown with A{id}; those are the attached actions.\n")
-	b.WriteString("   If nothing should be detached, output none.\n")
+	b.WriteString("4) A cancel block wrapped exactly as <cancel>...</cancel>.\n")
+	b.WriteString("   Cancel one or more tracked actions that are still running and currently shown in Current Active State.\n")
+	b.WriteString("   Use only action ids that are shown with A{id}; those are the running attached tracked actions.\n")
+	b.WriteString("   Cancelling requests cancellation of the tracked action. It does not delete its history.\n")
+	b.WriteString("   If nothing should be cancelled, output none.\n")
 	b.WriteString("5) One or more action blocks as markdown fenced code blocks.\n")
-	b.WriteString("   The fence language tag MUST be the action kind (filesystem, terminal, task, ...).\n")
+	b.WriteString("   The fence language tag MUST be the action kind (filesystem, terminal, task, durable, ...).\n")
 	b.WriteString("   Inside each action block, use the restricted field syntax only:\n")
 	b.WriteString("   - single-line field: key: value\n")
 	b.WriteString("   - multi-line field: key: | followed by lines that each start with |\n")
@@ -125,15 +147,13 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("   If you are idle, finished, or waiting for supervisor decision, you can omit actions.\n")
 	b.WriteString("   If there are any parsing issues with your output, none of the actions will be executed.\n")
 	b.WriteString("\n")
-	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <detach>, and action code blocks.\n")
+	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, <next_wake>, <cancel>, and action code blocks.\n")
 	b.WriteString("\n")
 	b.WriteString("### Exact example\n")
 	b.WriteString("<working_memory>\n")
-	b.WriteString("Goal: add nonce-based challenge to the login protocol.\n\n")
-	b.WriteString("Facts:\n- Login handled by AuthHandler.Login() in auth_handler.go.\n- LoginRequest currently has username and password fields.\n\n")
-	b.WriteString("Plan:\n1. Add GET /auth/nonce endpoint.\n2. Extend LoginRequest with nonce.\n3. Verify nonce before issuing session token.\n\n")
-	b.WriteString("This turn:\nAdd nonce verification logic in AuthHandler.Login().\n\n")
-	b.WriteString("Next turn:\nExtend LoginRequest struct and update client request format.\n")
+	b.WriteString("Immediate goal: add nonce verification logic in AuthHandler.Login().\n")
+	b.WriteString("This turn: add nonce verification logic in AuthHandler.Login().\n")
+	b.WriteString("Next turn: extend LoginRequest struct and update client request format.\n")
 	b.WriteString("</working_memory>\n")
 	b.WriteString("<status>\n")
 	b.WriteString("state: working\n")
@@ -141,15 +161,19 @@ func BuildDeveloperReplyPrompt(actionSet *ActionSet) string {
 	b.WriteString("speech: 已拿到完整链路，开工。我计划先修改登录处理逻辑以拒绝缺少或无效 nonce 的请求。\n")
 	b.WriteString("</status>\n")
 	b.WriteString("<next_wake>5s</next_wake>\n")
-	b.WriteString("<detach>none</detach>\n")
-	b.WriteString("```task\n")
-	b.WriteString("method: patch\n")
-	b.WriteString("task_id: 123\n")
-	b.WriteString("note: need supervisor decision on compatibility path\n")
+	b.WriteString("<cancel>none</cancel>\n")
+	b.WriteString("```durable\n")
+	b.WriteString("method: accept_decision\n")
+	b.WriteString("text: verify nonce before issuing session token\n")
+	b.WriteString("basis: prevents replay using stale credentials\n")
+	b.WriteString("```\n")
+	b.WriteString("```durable\n")
+	b.WriteString("method: add_thread\n")
+	b.WriteString("text: extend LoginRequest with nonce\n")
 	b.WriteString("```\n")
 	b.WriteString("\n")
 	b.WriteString("### Attention\n")
-	b.WriteString("Return exactly one complete reply envelope. Do NOT output a second round, a second plan, or a second <working_memory>/<status>/<next_wake>/<detach> block set in the same response.\n")
+	b.WriteString("Return exactly one complete reply envelope. Do NOT output a second round, a second plan, or a second <working_memory>/<status>/<next_wake>/<cancel> block set in the same response.\n")
 
 	return b.String()
 }
@@ -300,16 +324,10 @@ func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalCont
 }
 
 func renderActionEventsSection(lc LocalContext) string {
-	items := append([]ActionEventEntry(nil), lc.ActionEvents...)
+	items := allActionEvents(lc)
 	if len(items) == 0 {
 		return ""
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].Seq == items[j].Seq {
-			return items[i].ActionID < items[j].ActionID
-		}
-		return items[i].Seq < items[j].Seq
-	})
 
 	var b strings.Builder
 	b.WriteString("### Action Activity")
@@ -501,6 +519,81 @@ func renderFocusTaskSummary(overview *task.Overview, focus task.TaskID) string {
 	return b.String()
 }
 
+func renderCurrentDurableState(state DurableState) string {
+	var b strings.Builder
+	b.WriteString("### Current Durable State")
+	if durableStateEmpty(state) {
+		b.WriteString("\n- (empty; no durable state yet. Add it with durable actions when needed.)")
+		return b.String()
+	}
+	if objective := oneLine(state.Objective); objective != "" {
+		b.WriteString("\n\nObjective:")
+		b.WriteString("\n- ")
+		b.WriteString(objective)
+	}
+	if len(state.Assumptions) > 0 {
+		b.WriteString("\n\nAssumptions:")
+		for _, item := range state.Assumptions {
+			b.WriteString("\n- ")
+			b.WriteString(item.ID)
+			b.WriteString(" [")
+			b.WriteString(item.Status)
+			b.WriteString("]: ")
+			b.WriteString(oneLine(item.Text))
+			if note := oneLine(item.Note); note != "" {
+				b.WriteString("\n  note: ")
+				b.WriteString(note)
+			}
+		}
+	}
+	accepted := make([]DurableDecisionState, 0, len(state.Decisions))
+	rejected := make([]DurableDecisionState, 0, len(state.Decisions))
+	for _, item := range state.Decisions {
+		switch strings.TrimSpace(item.Status) {
+		case "accepted":
+			accepted = append(accepted, item)
+		case "rejected":
+			rejected = append(rejected, item)
+		}
+	}
+	if len(accepted) > 0 {
+		b.WriteString("\n\nAccepted Decisions:")
+		for _, item := range accepted {
+			b.WriteString("\n- ")
+			b.WriteString(item.ID)
+			b.WriteString(": ")
+			b.WriteString(oneLine(item.Text))
+			if basis := oneLine(item.Basis); basis != "" {
+				b.WriteString("\n  basis: ")
+				b.WriteString(basis)
+			}
+		}
+	}
+	if len(rejected) > 0 {
+		b.WriteString("\n\nRejected Decisions:")
+		for _, item := range rejected {
+			b.WriteString("\n- ")
+			b.WriteString(item.ID)
+			b.WriteString(": ")
+			b.WriteString(oneLine(item.Text))
+			if reason := oneLine(item.Reason); reason != "" {
+				b.WriteString("\n  reason: ")
+				b.WriteString(reason)
+			}
+		}
+	}
+	if len(state.OpenThreads) > 0 {
+		b.WriteString("\n\nOpen Threads:")
+		for _, item := range state.OpenThreads {
+			b.WriteString("\n- ")
+			b.WriteString(item.ID)
+			b.WriteString(": ")
+			b.WriteString(oneLine(item.Text))
+		}
+	}
+	return b.String()
+}
+
 func renderCurrentActionSnapshotRefs(actions map[string]ActionSnapshot, currentTurn uint64, updatedTurns map[uint64]uint64) string {
 	if len(actions) == 0 {
 		return ""
@@ -623,158 +716,140 @@ func renderCurrentParseErrors(items []string) string {
 }
 
 func BuildConversationHistoryMessages(_ *task.Overview, _ task.TaskID, lc LocalContext) []LLMMessage {
-	entries := normalizeReasoningMemEntries(lc.ReasoningMem.Entries)
-	latestAssistantTurn := latestAssistantReplyTurn(entries)
-	turns := collectHistoryTurns(entries, lc.ActionUpdatedTurns)
-	if len(turns) == 0 {
-		return nil
-	}
-
-	msgs := make([]LLMMessage, 0, len(turns)*3)
-	for _, turn := range turns {
-		for _, e := range entries {
-			if e.Turn != turn || e.Kind != llmreply.ReasoningMemEntryKindUser {
-				continue
-			}
-			if content := strings.TrimSpace(e.UserSay); content != "" {
-				msgs = append(msgs, LLMMessage{Role: "user", Content: content})
-			}
-		}
-
-		if transcript, role := renderTurnTranscript(turn, entries, latestAssistantTurn); transcript != "" {
-			msgs = append(msgs, LLMMessage{Role: role, Content: transcript})
-		}
-
-		if updates := renderTurnActionUpdates(turn, lc); updates != "" {
-			msgs = append(msgs, LLMMessage{Role: "developer", Content: updates})
-		}
-	}
-	return msgs
+	return buildHistoryMessagesFromBundles(lc)
 }
 
-func normalizeReasoningMemEntries(entries []llmreply.ReasoningMemEntry) []llmreply.ReasoningMemEntry {
-	if len(entries) == 0 {
-		return nil
-	}
-	out := make([]llmreply.ReasoningMemEntry, len(entries))
-	copy(out, entries)
-
-	var latestAssistantTurn uint64
-	for i := range out {
-		if out[i].Turn == 0 {
-			switch out[i].Kind {
-			case llmreply.ReasoningMemEntryKindAgent:
-				latestAssistantTurn++
-				out[i].Turn = latestAssistantTurn
-			case llmreply.ReasoningMemEntryKindUser:
-				out[i].Turn = latestAssistantTurn + 1
-			}
-			continue
-		}
-		if out[i].Kind == llmreply.ReasoningMemEntryKindAgent && out[i].Turn > latestAssistantTurn {
-			latestAssistantTurn = out[i].Turn
-		}
-	}
-	return out
-}
-
-func latestAssistantReplyTurn(entries []llmreply.ReasoningMemEntry) uint64 {
+func latestAssistantBundleTurn(bundles []TurnBundle) uint64 {
 	var latest uint64
-	for _, e := range entries {
-		if e.Kind != llmreply.ReasoningMemEntryKindAgent {
+	for _, bundle := range bundles {
+		if strings.TrimSpace(bundle.AssistantReply) == "" {
 			continue
 		}
-		if strings.TrimSpace(e.AssistantReply) == "" {
-			continue
-		}
-		if e.Turn > latest {
-			latest = e.Turn
+		if bundle.Turn > latest {
+			latest = bundle.Turn
 		}
 	}
 	return latest
 }
 
-func collectHistoryTurns(entries []llmreply.ReasoningMemEntry, updatedTurns map[uint64]uint64) []uint64 {
-	seen := map[uint64]struct{}{}
-	turns := make([]uint64, 0, len(entries)+len(updatedTurns))
-	for _, e := range entries {
-		if e.Turn == 0 {
-			continue
-		}
-		if _, ok := seen[e.Turn]; ok {
-			continue
-		}
-		seen[e.Turn] = struct{}{}
-		turns = append(turns, e.Turn)
+func sortedTurnBundles(bundles []TurnBundle) []TurnBundle {
+	if len(bundles) == 0 {
+		return nil
 	}
-	for _, turn := range updatedTurns {
-		if turn == 0 {
-			continue
-		}
-		if _, ok := seen[turn]; ok {
-			continue
-		}
-		seen[turn] = struct{}{}
-		turns = append(turns, turn)
-	}
-	sort.Slice(turns, func(i, j int) bool { return turns[i] < turns[j] })
-	return turns
+	out := make([]TurnBundle, len(bundles))
+	copy(out, bundles)
+	sort.Slice(out, func(i, j int) bool { return out[i].Turn < out[j].Turn })
+	return out
 }
 
-func renderTurnTranscript(turn uint64, entries []llmreply.ReasoningMemEntry, latestAssistantTurn uint64) (string, string) {
-	if turn == 0 {
+func renderTurnTranscript(bundle TurnBundle, latestAssistantTurn uint64) (string, string) {
+	if bundle.Turn == 0 {
 		return "", ""
 	}
-	if turn == latestAssistantTurn {
-		for _, e := range entries {
-			if e.Turn != turn || e.Kind != llmreply.ReasoningMemEntryKindAgent {
-				continue
-			}
-			if content := strings.TrimSpace(e.AssistantReply); content != "" {
-				return content, "assistant"
-			}
+	if bundle.Turn == latestAssistantTurn {
+		if content := strings.TrimSpace(bundle.AssistantReply); content != "" {
+			return content, "assistant"
 		}
 	}
-
-	lines := make([]string, 0, 1)
-	for _, e := range entries {
-		if e.Turn != turn || e.Kind != llmreply.ReasoningMemEntryKindAgent || e.LLMReply == nil {
-			continue
-		}
-		if speech := oneLine(e.LLMReply.Status.Speech); speech != "" {
-			lines = append(lines, speech)
-		}
-	}
-	if len(lines) == 0 {
+	speech := oneLine(bundle.AssistantSpeech)
+	if speech == "" {
 		return "", ""
 	}
-	if len(lines) == 1 {
-		return "Assistant transcript: " + lines[0], "developer"
-	}
-	return "Assistant transcript:\n- " + strings.Join(lines, "\n- "), "developer"
+	return "Assistant transcript: " + speech, "developer"
 }
 
-func renderTurnActionUpdates(turn uint64, lc LocalContext) string {
-	items := actionEventsByTurn(lc.ActionEvents, turn)
-	if len(items) == 0 {
-		return ""
+func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
+	type turnItem struct {
+		seq          uint64
+		actionEvent  *ActionEventEntry
+		durableDelta *DurableDeltaEntry
 	}
+	items := make([]turnItem, 0, len(bundle.ActionEvents)+len(bundle.DurableDeltas))
+	for i := range bundle.ActionEvents {
+		if bundle.ActionEvents[i].EventKind == ActionEventKindSnapshot {
+			continue
+		}
+		items = append(items, turnItem{seq: bundle.ActionEvents[i].Seq, actionEvent: &bundle.ActionEvents[i]})
+	}
+	for i := range bundle.DurableDeltas {
+		items = append(items, turnItem{seq: bundle.DurableDeltas[i].Seq, durableDelta: &bundle.DurableDeltas[i]})
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].seq < items[j].seq })
+
 	var b strings.Builder
 	for _, item := range items {
-		if item.EventKind == ActionEventKindSnapshot {
-			continue
-		}
-		b.WriteString("\n- ")
-		b.WriteString(renderActionEventHeader(item, lc.CurrentTurn, lc.ActionUpdatedTurns, nil))
-		if details := renderActionEventDetails(item); details != "" {
-			b.WriteString("\n")
-			b.WriteString(details)
+		switch {
+		case item.durableDelta != nil:
+			b.WriteString("\n- durable delta: ")
+			b.WriteString(oneLine(durableDeltaSummary(*item.durableDelta)))
+			if details := renderDurableDeltaDetails(*item.durableDelta); details != "" {
+				b.WriteString("\n")
+				b.WriteString(details)
+			}
+		case item.actionEvent != nil:
+			b.WriteString("\n- ")
+			b.WriteString(renderActionEventHeader(*item.actionEvent, lc.CurrentTurn, lc.ActionUpdatedTurns, nil))
+			if details := renderActionEventDetails(*item.actionEvent); details != "" {
+				b.WriteString("\n")
+				b.WriteString(details)
+			}
 		}
 	}
 	if b.Len() == 0 {
 		return ""
 	}
 	return b.String()
+}
+
+func renderDurableDeltasBlock(items []DurableDeltaEntry) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Durable deltas:")
+	for _, item := range items {
+		b.WriteString("\n- ")
+		b.WriteString(oneLine(durableDeltaSummary(item)))
+		if details := renderDurableDeltaDetails(item); details != "" {
+			b.WriteString("\n")
+			b.WriteString(details)
+		}
+	}
+	return b.String()
+}
+
+func renderDurableDeltaDetails(delta DurableDeltaEntry) string {
+	lines := []string{"method: " + string(delta.Update.Method)}
+	switch delta.Update.Method {
+	case action.DurableMethodSetObjective:
+		lines = append(lines, "objective: "+oneLine(delta.Update.Objective))
+	case action.DurableMethodAddAssumption:
+		lines = append(lines, "assumption_id: "+delta.Update.AssumptionID, "text: "+oneLine(delta.Update.Text))
+	case action.DurableMethodValidateAssumption:
+		lines = append(lines, "assumption_id: "+delta.Update.AssumptionID)
+	case action.DurableMethodInvalidateAssumption:
+		lines = append(lines, "assumption_id: "+delta.Update.AssumptionID, "reason: "+oneLine(delta.Update.Reason))
+	case action.DurableMethodAcceptDecision:
+		lines = append(lines, "decision_id: "+delta.Update.DecisionID, "text: "+oneLine(delta.Update.Text), "basis: "+oneLine(delta.Update.Basis))
+	case action.DurableMethodRejectDecision:
+		lines = append(lines, "decision_id: "+delta.Update.DecisionID, "text: "+oneLine(delta.Update.Text), "reason: "+oneLine(delta.Update.Reason))
+	case action.DurableMethodRetractDecision:
+		lines = append(lines, "decision_id: "+delta.Update.DecisionID, "reason: "+oneLine(delta.Update.Reason))
+	case action.DurableMethodAddThread:
+		lines = append(lines, "thread_id: "+delta.Update.ThreadID, "text: "+oneLine(delta.Update.Text))
+	case action.DurableMethodResolveThread:
+		lines = append(lines, "thread_id: "+delta.Update.ThreadID, "resolution: "+oneLine(delta.Update.Resolution))
+	case action.DurableMethodDropThread:
+		lines = append(lines, "thread_id: "+delta.Update.ThreadID, "reason: "+oneLine(delta.Update.Reason))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return renderIndentedBlock(strings.Join(lines, "\n"))
+}
+
+func renderTurnActionUpdates(bundle TurnBundle, lc LocalContext) string {
+	return renderTurnHistoryUpdates(bundle, lc)
 }
 
 func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) string {

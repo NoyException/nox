@@ -36,7 +36,8 @@ const (
 	TypeTaskApprovalBlocked   = "task_blocked"
 	TypeTaskApprovalUnblocked = "task_unblocked"
 
-	TypeAgentDiagnosticRequested = "agent_diagnostic_requested"
+	TypeAgentDiagnosticRequested  = "agent_diagnostic_requested"
+	TypeAgentCompressionRequested = "agent_compression_requested"
 
 	TypeAgentSpawned   = "agent_spawned"
 	TypeAgentExit      = "agent_exit"
@@ -297,6 +298,11 @@ type LLMResultReadyPayload struct {
 
 type AgentDiagnosticRequestedPayload struct {
 	RequestID string `json:"request_id"`
+}
+
+type AgentCompressionRequestedPayload struct {
+	RequestID    string `json:"request_id"`
+	TargetTokens int    `json:"target_tokens,omitempty"`
 }
 
 type AgentDiagnosticSnapshotPayload struct {

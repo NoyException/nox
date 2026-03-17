@@ -16,4 +16,5 @@ type Controller interface {
 	ApproveUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error
 	RejectUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error
 	CheckTask(ctx context.Context, tid task.TaskID) error
+	CompressTask(ctx context.Context, tid task.TaskID, targetTokens int) error
 }

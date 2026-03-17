@@ -65,10 +65,10 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	var sawReadRange bool
 	for time.Now().Before(deadline) {
 		snap, ok = rt.AgentLocalContextSnapshot(aid)
-		if ok && containsActionEventSubstring(snap.ActionEvents, agent.ActionEventKindResult, "filesystem.read_range foo.txt lines 1-2") {
+		if ok && containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "filesystem.read_range foo.txt lines 1-2") {
 			sawReadRange = true
 		}
-		if ok && containsActionEventSubstring(snap.ActionEvents, agent.ActionEventKindResult, "apply_patch success") && sawReadRange {
+		if ok && containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "apply_patch success") && sawReadRange {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -76,8 +76,8 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected agent local context for %d", aid)
 	}
-	if !containsActionEventSubstring(snap.ActionEvents, agent.ActionEventKindResult, "apply_patch success") {
-		t.Fatalf("expected apply_patch success result event, got %#v", snap.ActionEvents)
+	if !containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "apply_patch success") {
+		t.Fatalf("expected apply_patch success result event, got %#v", snap.FlattenActionEvents())
 	}
 	for _, detached := range snap.ActionSnapshots {
 		if detached.Kind == string(action.KindApplyPatch) {
@@ -85,7 +85,7 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 		}
 	}
 	if !sawReadRange {
-		t.Fatalf("expected follow-up filesystem.read_range result event, got events=%#v snapshots=%#v", snap.ActionEvents, snap.ActionSnapshots)
+		t.Fatalf("expected follow-up filesystem.read_range result event, got events=%#v snapshots=%#v", snap.FlattenActionEvents(), snap.ActionSnapshots)
 	}
 
 	data, err := os.ReadFile(filepath.Join(root, "foo.txt"))
@@ -142,7 +142,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	var ok bool
 	for time.Now().Before(deadline) {
 		snap, ok = rt.AgentLocalContextSnapshot(aid)
-		if ok && !containsActionEventSubstring(snap.ActionEvents, agent.ActionEventKindError, "permission denied") {
+		if ok && !containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindError, "permission denied") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -150,8 +150,8 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	if !ok {
 		t.Fatalf("expected agent local context for %d", aid)
 	}
-	if containsActionEventSubstring(snap.ActionEvents, agent.ActionEventKindError, "permission denied") {
-		t.Fatalf("expected apply_patch permission shortage to request approval instead of immediate failure, got events=%v", snap.ActionEvents)
+	if containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindError, "permission denied") {
+		t.Fatalf("expected apply_patch permission shortage to request approval instead of immediate failure, got events=%v", snap.FlattenActionEvents())
 	}
 
 	_ = rt.Close()

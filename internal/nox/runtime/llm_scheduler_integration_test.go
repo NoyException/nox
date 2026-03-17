@@ -34,7 +34,7 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt.DeliverAgentEvent(childAID, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwait for the parent input; when it arrives, continue from that decision immediately.\n</working_memory>\n<status>\nstate: request_decision\nsummary: needs parent input\nspeech: child now waits for a parent decision before continuing safely\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>"})})
+	rt.DeliverAgentEvent(childAID, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwait for the parent input; when it arrives, continue from that decision immediately.\n</working_memory>\n<status>\nstate: request_decision\nsummary: needs parent input\nspeech: child now waits for a parent decision before continuing safely\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"})})
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {

@@ -49,6 +49,11 @@ type actionSnapshotUpdater interface {
 	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
 }
 
+type actionSnapshotController interface {
+	actionSnapshotUpdater
+	CancelDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
+}
+
 type speechPublisher interface {
 	EmitAgentSpeech(tid task.TaskID, speech string) error
 }
@@ -92,9 +97,16 @@ type Agent struct {
 	// Local-only state.
 	local LocalContext
 
-	pendingApprovalActionIDs  map[uint64]struct{}
-	pendingDescendantBlockers map[task.TaskID]struct{}
-	pendingActionIDs          map[uint64]struct{}
+	pendingApprovalActionIDs             map[uint64]struct{}
+	pendingDescendantBlockers            map[task.TaskID]struct{}
+	pendingActionIDs                     map[uint64]struct{}
+	historyCompressionTriggerTokenBudget int
+	historyCompressionTargetTokenBudget  int
+}
+
+type CompressionConfig struct {
+	HistoryTriggerTokenBudget int
+	HistoryTargetTokenBudget  int
 }
 
 // NewAgent creates a unified agent.
@@ -112,6 +124,8 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 	var provider task.OverviewProvider
 	var tools *tool.Registry
 	var llmRequester LLMRequester
+	compressionTriggerBudget := DefaultHistoryCompressionTriggerTokenBudget()
+	compressionTargetBudget := DefaultHistoryCompressionTargetTokenBudget()
 	for _, arg := range args {
 		if v, ok := arg.(task.OverviewProvider); ok {
 			provider = v
@@ -122,6 +136,17 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		if v, ok := arg.(*tool.Registry); ok {
 			tools = v
 		}
+		if v, ok := arg.(CompressionConfig); ok {
+			if v.HistoryTriggerTokenBudget > 0 {
+				compressionTriggerBudget = v.HistoryTriggerTokenBudget
+			}
+			if v.HistoryTargetTokenBudget > 0 {
+				compressionTargetBudget = v.HistoryTargetTokenBudget
+			}
+		}
+	}
+	if compressionTargetBudget > compressionTriggerBudget {
+		compressionTargetBudget = compressionTriggerBudget
 	}
 	return &Agent{
 		id:               id,
@@ -136,12 +161,14 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		local: LocalContext{
 			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
 		},
-		lastPublishedStatus:       llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
-		lastPublishedBlocked:      true,
-		hasPublishedStatus:        true,
-		pendingApprovalActionIDs:  map[uint64]struct{}{},
-		pendingDescendantBlockers: map[task.TaskID]struct{}{},
-		pendingActionIDs:          map[uint64]struct{}{},
+		lastPublishedStatus:                  llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
+		lastPublishedBlocked:                 true,
+		hasPublishedStatus:                   true,
+		pendingApprovalActionIDs:             map[uint64]struct{}{},
+		pendingDescendantBlockers:            map[task.TaskID]struct{}{},
+		pendingActionIDs:                     map[uint64]struct{}{},
+		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
+		historyCompressionTargetTokenBudget:  compressionTargetBudget,
 	}
 }
 
@@ -198,19 +225,17 @@ func (a *Agent) publishSpeech(speech string) {
 }
 
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
-	a.refreshActionSet()
-	a.refreshActionSnapshots(ctx)
-	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
-	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
+	sys, devPolicy, devContext, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
 	history := BuildConversationHistoryMessages(a.overview(), a.taskID, a.local)
-	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
-	devReply := BuildDeveloperReplyPrompt(a.actionSet)
 	a.local.LLMParseErrors = nil
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]LLMMessage, 0, 4+len(history))
+	msgs := make([]LLMMessage, 0, 5+len(history))
 	if strings.TrimSpace(sys) != "" {
 		msgs = append(msgs, LLMMessage{Role: "system", Content: sys})
+	}
+	if strings.TrimSpace(devPolicy) != "" {
+		msgs = append(msgs, LLMMessage{Role: "developer", Content: devPolicy})
 	}
 	if strings.TrimSpace(devContext) != "" {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: devContext})
@@ -219,10 +244,58 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	if strings.TrimSpace(currentState) != "" {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: currentState})
 	}
-	if strings.TrimSpace(devReply) != "" {
-		msgs = append(msgs, LLMMessage{Role: "developer", Content: devReply})
+	if strings.TrimSpace(devReturn) != "" {
+		msgs = append(msgs, LLMMessage{Role: "developer", Content: devReturn})
 	}
 	return LLMRequest{Messages: msgs}
+}
+
+func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
+	a.refreshActionSet()
+	a.refreshActionSnapshots(ctx)
+	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
+	devPolicy := BuildDeveloperPolicyPrompt(a.actionSet)
+	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
+	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
+	devReturn := BuildDeveloperReturnFormatPrompt()
+	fixed := nonEmptyPromptMessages(
+		LLMMessage{Role: "system", Content: sys},
+		LLMMessage{Role: "developer", Content: devPolicy},
+		LLMMessage{Role: "developer", Content: devContext},
+		LLMMessage{Role: "developer", Content: currentState},
+		LLMMessage{Role: "developer", Content: devReturn},
+	)
+	if manualTarget > 0 {
+		compressTurnBundleHistoryToTarget(&a.local, manualTarget, fixed...)
+	} else {
+		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget(), fixed...)
+	}
+	return sys, devPolicy, devContext, currentState, devReturn
+}
+
+func (a *Agent) historyCompressionTriggerBudget() int {
+	if a == nil || a.historyCompressionTriggerTokenBudget <= 0 {
+		return DefaultHistoryCompressionTriggerTokenBudget()
+	}
+	return a.historyCompressionTriggerTokenBudget
+}
+
+func (a *Agent) historyCompressionTargetBudget() int {
+	if a == nil || a.historyCompressionTargetTokenBudget <= 0 {
+		return DefaultHistoryCompressionTargetTokenBudget()
+	}
+	return a.historyCompressionTargetTokenBudget
+}
+
+func nonEmptyPromptMessages(msgs ...LLMMessage) []LLMMessage {
+	out := make([]LLMMessage, 0, len(msgs))
+	for _, msg := range msgs {
+		if strings.TrimSpace(msg.Role) == "" || strings.TrimSpace(msg.Content) == "" {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
 }
 
 func (a *Agent) nextLLMRequestID() string {
@@ -296,7 +369,6 @@ func (a *Agent) refreshActionSnapshots(ctx context.Context) {
 			next[nextKey] = refreshed
 			continue
 		}
-		clearDetachedActionID(&a.local, refreshed.ActionID)
 		markActionUpdatedTurn(&a.local, refreshed.ActionID)
 		if item, ok := actionEventFromSnapshotState(refreshed); ok {
 			upsertActionEvent(&a.local, item)
@@ -351,20 +423,9 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	out := in
 	out.ActionSnapshots = cloneActionSnapshots(in.ActionSnapshots)
 	out.ActionPolicies = cloneActionPolicyMap(in.ActionPolicies)
-	out.ActionEvents = cloneActionEvents(in.ActionEvents)
-	out.DetachedActionIDs = cloneActionIDSet(in.DetachedActionIDs)
-	out.PreviousTurnActionIDs = append([]uint64(nil), in.PreviousTurnActionIDs...)
+	out.TurnBundles = cloneTurnBundles(in.TurnBundles)
 	out.ActionUpdatedTurns = cloneUint64Map(in.ActionUpdatedTurns)
-	if len(in.ReasoningMem.Entries) > 0 {
-		out.ReasoningMem.Entries = make([]llmreply.ReasoningMemEntry, len(in.ReasoningMem.Entries))
-		copy(out.ReasoningMem.Entries, in.ReasoningMem.Entries)
-		for i := range out.ReasoningMem.Entries {
-			if in.ReasoningMem.Entries[i].LLMReply != nil {
-				reply := *in.ReasoningMem.Entries[i].LLMReply
-				out.ReasoningMem.Entries[i].LLMReply = &reply
-			}
-		}
-	}
+	out.DurableState = cloneDurableState(in.DurableState)
 	out.LLMParseErrors = append([]string(nil), in.LLMParseErrors...)
 	return out
 }
@@ -389,13 +450,12 @@ func pruneActionUpdatedTurns(lc *LocalContext) {
 			keep[snap.ActionID] = struct{}{}
 		}
 	}
-	for _, item := range lc.ActionEvents {
-		if item.ActionID != 0 {
-			keep[item.ActionID] = struct{}{}
+	for _, bundle := range lc.TurnBundles {
+		for _, item := range bundle.ActionEvents {
+			if item.ActionID != 0 {
+				keep[item.ActionID] = struct{}{}
+			}
 		}
-	}
-	for actionID := range lc.DetachedActionIDs {
-		keep[actionID] = struct{}{}
 	}
 	for actionID := range lc.ActionUpdatedTurns {
 		if _, ok := keep[actionID]; !ok {
@@ -412,9 +472,6 @@ func pruneActionUpdatedTurns(lc *LocalContext) {
 	}
 	if len(lc.ActionPolicies) == 0 {
 		lc.ActionPolicies = nil
-	}
-	if len(lc.DetachedActionIDs) == 0 {
-		lc.DetachedActionIDs = nil
 	}
 }
 
@@ -583,7 +640,7 @@ func isLegacyTrackedActionKind(kind string) bool {
 	}
 }
 
-func parseDetachedActionID(ref string) (uint64, bool) {
+func parseTrackedActionID(ref string) (uint64, bool) {
 	ref = strings.TrimSpace(ref)
 	if len(ref) < 2 || (ref[0] != 'A' && ref[0] != 'a') {
 		return 0, false
@@ -598,52 +655,40 @@ func parseDetachedActionID(ref string) (uint64, bool) {
 	return 0, false
 }
 
-func isActionDetachedFromCurrent(lc LocalContext, actionID uint64) bool {
-	if actionID == 0 || len(lc.DetachedActionIDs) == 0 {
-		return false
+func runningAttachedSnapshotActionIDs(lc LocalContext) map[uint64]struct{} {
+	if len(lc.ActionSnapshots) == 0 {
+		return nil
 	}
-	_, ok := lc.DetachedActionIDs[actionID]
-	return ok
-}
-
-func rememberDetachedActionID(lc *LocalContext, actionID uint64) {
-	if lc == nil || actionID == 0 {
-		return
-	}
-	if lc.DetachedActionIDs == nil {
-		lc.DetachedActionIDs = map[uint64]struct{}{}
-	}
-	lc.DetachedActionIDs[actionID] = struct{}{}
-}
-
-func clearDetachedActionID(lc *LocalContext, actionID uint64) {
-	if lc == nil || actionID == 0 || len(lc.DetachedActionIDs) == 0 {
-		return
-	}
-	delete(lc.DetachedActionIDs, actionID)
-	if len(lc.DetachedActionIDs) == 0 {
-		lc.DetachedActionIDs = nil
-	}
-}
-
-func detachActionSnapshots(lc *LocalContext, detachable map[uint64]struct{}) {
-	if lc == nil || len(detachable) == 0 || len(lc.ActionSnapshots) == 0 {
-		return
-	}
-	for key, snap := range lc.ActionSnapshots {
+	out := map[uint64]struct{}{}
+	for _, snap := range lc.ActionSnapshots {
 		if snap.ActionID == 0 {
 			continue
 		}
 		if action.ActionVisibility(strings.TrimSpace(snap.Visibility)) != action.VisibilityAttached {
 			continue
 		}
-		if _, ok := detachable[snap.ActionID]; ok {
-			rememberDetachedActionID(lc, snap.ActionID)
-			delete(lc.ActionSnapshots, key)
+		if strings.EqualFold(strings.TrimSpace(snap.Status), string(tool.StatusRunning)) {
+			out[snap.ActionID] = struct{}{}
 		}
 	}
-	if len(lc.ActionSnapshots) == 0 {
-		lc.ActionSnapshots = nil
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (a *Agent) cancelTrackedActions(actionIDs map[uint64]struct{}) {
+	if a == nil || len(actionIDs) == 0 {
+		return
+	}
+	controller, ok := a.overviewProvider.(actionSnapshotController)
+	if !ok {
+		return
+	}
+	for actionID := range actionIDs {
+		_ = controller.CancelDetachedAction(context.Background(), actionID, nil)
+		removeActionSnapshotsByActionID(&a.local, actionID)
+		delete(a.pendingActionIDs, actionID)
 	}
 }
 
@@ -878,6 +923,14 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.logDiagnosticSnapshot(requestID)
 				}
 				continue
+			case event.TypeAgentCompressionRequested:
+				var p event.AgentCompressionRequestedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					a.compressHistoryForPrompt(ctx, p.TargetTokens)
+				} else {
+					a.compressHistoryForPrompt(ctx, 0)
+				}
+				continue
 			case event.TypeActionStart:
 				var p event.ActionStartPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
@@ -899,9 +952,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.SayRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					msg := strings.TrimSpace(p.Message)
-					if msg != "" {
-						a.local.ReasoningMem.AppendUserSay(msg, time.Now().UnixMilli(), a.reasoningTurnForIncomingUserSay())
-					}
+					appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
 					if a.statusBlocked {
 						a.local.SelfStatus.State = llmreply.StateWorking
 						if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Summary) == "" {
@@ -962,7 +1013,6 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						refreshBlocked()
 					}
 					markSupersededActionEventsByProgress(&a.local, p)
-					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
 					markActionUpdatedTurn(&a.local, p.ActionID)
 					if policy, ok := actionPolicySnapshotFromProgress(p); ok {
 						if a.local.ActionPolicies == nil {
@@ -970,7 +1020,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						}
 						a.local.ActionPolicies[p.ActionID] = policy
 					}
-					if key, snap, ok := actionSnapshotFromProgress(p); ok && !isActionDetachedFromCurrent(a.local, p.ActionID) {
+					if key, snap, ok := actionSnapshotFromProgress(p); ok {
 						if a.local.ActionSnapshots == nil {
 							a.local.ActionSnapshots = map[string]ActionSnapshot{}
 						}
@@ -979,10 +1029,9 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					} else if a.local.ActionSnapshots != nil {
 						removeActionSnapshotsByActionID(&a.local, p.ActionID)
 					}
-					if !strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning)) {
-						clearDetachedActionID(&a.local, p.ActionID)
-					}
-					if item, ok := actionEventFromProgress(p); ok {
+					if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
+						preempt = true
+					} else if item, ok := actionEventFromProgress(p); ok {
 						upsertActionEvent(&a.local, item)
 					}
 				}
@@ -991,7 +1040,6 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.ActionEndPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
 					delete(a.pendingActionIDs, p.ActionID)
-					clearDetachedActionID(&a.local, p.ActionID)
 					removeActionSnapshotsByActionID(&a.local, p.ActionID)
 					refreshBlocked()
 				}
@@ -1001,10 +1049,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					if p.ActionID != 0 {
 						delete(a.pendingActionIDs, p.ActionID)
-						clearDetachedActionID(&a.local, p.ActionID)
 						refreshBlocked()
 					}
-					a.local.PreviousTurnActionIDs = appendPreviousTurnActionID(a.local.PreviousTurnActionIDs, p.ActionID)
 					markActionUpdatedTurn(&a.local, p.ActionID)
 					if item, ok := actionEventFromTimeout(p, a.local.ActionPolicies[p.ActionID]); ok {
 						upsertActionEvent(&a.local, item)
@@ -1044,22 +1090,26 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 				}
 				a.local.CurrentTurn++
-				a.local.PreviousTurnActionIDs = nil
 				acceptedReply, _ := llmreply.SplitFirstEnvelopeAndTail(p.Text)
 				reply := llmreply.ParseLLMReply(p.Text)
 				a.local.SelfStatus = reply.Status
-				a.local.ReasoningMem.AppendLLMReply(reply, acceptedReply, a.lastLLMRequestUnix, a.local.CurrentTurn)
+				if len(reply.ParseErrors) == 0 {
+					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReply, reply.Status.Speech)
+				}
 				scheduleWake(reply.NextWake)
-				if len(reply.DetachIDs) > 0 {
-					detachable := make(map[uint64]struct{}, len(reply.DetachIDs))
-					for _, ref := range reply.DetachIDs {
-						actionID, ok := parseDetachedActionID(ref)
+				if len(reply.CancelIDs) > 0 {
+					running := runningAttachedSnapshotActionIDs(a.local)
+					cancellable := make(map[uint64]struct{}, len(reply.CancelIDs))
+					for _, ref := range reply.CancelIDs {
+						actionID, ok := parseTrackedActionID(ref)
 						if !ok {
 							continue
 						}
-						detachable[actionID] = struct{}{}
+						if _, ok := running[actionID]; ok {
+							cancellable[actionID] = struct{}{}
+						}
 					}
-					detachActionSnapshots(&a.local, detachable)
+					a.cancelTrackedActions(cancellable)
 					pruneActionUpdatedTurns(&a.local)
 				}
 				a.local.LLMParseErrors = reply.ParseErrors

@@ -38,8 +38,10 @@ func main() {
 
 		createDemoTask = flag.Bool("demo", false, "create demo tasks when not replaying (ignored when -graph is set)")
 
-		llmProvider = flag.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|openai|deepseek")
-		llmModel    = flag.String("llm-model", getenvDefault("NOX_LLM_MODEL", "gpt-4o-mini"), "llm model")
+		llmProvider                     = flag.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|openai|deepseek")
+		llmModel                        = flag.String("llm-model", getenvDefault("NOX_LLM_MODEL", "gpt-4o-mini"), "llm model")
+		historyCompressionTriggerTokens = flag.Int("history-compression-trigger-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", 20000), "estimated prompt token threshold that triggers old-history compression")
+		historyCompressionTargetTokens  = flag.Int("history-compression-target-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", 8000), "estimated prompt token target after old-history compression runs")
 
 		openaiKey  = flag.String("openai-key", os.Getenv("NOX_OPENAI_API_KEY"), "openai api key (or env NOX_OPENAI_API_KEY)")
 		openaiBase = flag.String("openai-base", getenvDefault("NOX_OPENAI_BASE_URL", ""), "openai base url (optional; expected to include any required version prefix)")
@@ -64,14 +66,16 @@ func main() {
 	if *replayPath != "" {
 		// Replay phase: write to DevNull.
 		rt, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
-			LogPath:         os.DevNull,
-			ProjectRoot:     projectRoot,
-			LLMProvider:     strings.TrimSpace(*llmProvider),
-			LLMModel:        strings.TrimSpace(*llmModel),
-			OpenAIAPIKey:    *openaiKey,
-			OpenAIBaseURL:   *openaiBase,
-			DeepSeekAPIKey:  *deepseekKey,
-			DeepSeekBaseURL: *deepseekBase,
+			LogPath:                              os.DevNull,
+			ProjectRoot:                          projectRoot,
+			LLMProvider:                          strings.TrimSpace(*llmProvider),
+			LLMModel:                             strings.TrimSpace(*llmModel),
+			HistoryCompressionTriggerTokenBudget: *historyCompressionTriggerTokens,
+			HistoryCompressionTargetTokenBudget:  *historyCompressionTargetTokens,
+			OpenAIAPIKey:                         *openaiKey,
+			OpenAIBaseURL:                        *openaiBase,
+			DeepSeekAPIKey:                       *deepseekKey,
+			DeepSeekBaseURL:                      *deepseekBase,
 		})
 		if err != nil {
 			panic(err)
@@ -111,14 +115,16 @@ func main() {
 
 		// Continue phase: new runtime writes to continue-log, then rehydrate state by replaying the same events.
 		rt2, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
-			LogPath:         *continueLog,
-			ProjectRoot:     projectRoot,
-			LLMProvider:     strings.TrimSpace(*llmProvider),
-			LLMModel:        strings.TrimSpace(*llmModel),
-			OpenAIAPIKey:    *openaiKey,
-			OpenAIBaseURL:   *openaiBase,
-			DeepSeekAPIKey:  *deepseekKey,
-			DeepSeekBaseURL: *deepseekBase,
+			LogPath:                              *continueLog,
+			ProjectRoot:                          projectRoot,
+			LLMProvider:                          strings.TrimSpace(*llmProvider),
+			LLMModel:                             strings.TrimSpace(*llmModel),
+			HistoryCompressionTriggerTokenBudget: *historyCompressionTriggerTokens,
+			HistoryCompressionTargetTokenBudget:  *historyCompressionTargetTokens,
+			OpenAIAPIKey:                         *openaiKey,
+			OpenAIBaseURL:                        *openaiBase,
+			DeepSeekAPIKey:                       *deepseekKey,
+			DeepSeekBaseURL:                      *deepseekBase,
 		})
 		if err != nil {
 			panic(err)
@@ -138,14 +144,16 @@ func main() {
 	}
 
 	rt, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
-		LogPath:         *logPath,
-		ProjectRoot:     projectRoot,
-		LLMProvider:     strings.TrimSpace(*llmProvider),
-		LLMModel:        strings.TrimSpace(*llmModel),
-		OpenAIAPIKey:    *openaiKey,
-		OpenAIBaseURL:   *openaiBase,
-		DeepSeekAPIKey:  *deepseekKey,
-		DeepSeekBaseURL: *deepseekBase,
+		LogPath:                              *logPath,
+		ProjectRoot:                          projectRoot,
+		LLMProvider:                          strings.TrimSpace(*llmProvider),
+		LLMModel:                             strings.TrimSpace(*llmModel),
+		HistoryCompressionTriggerTokenBudget: *historyCompressionTriggerTokens,
+		HistoryCompressionTargetTokenBudget:  *historyCompressionTargetTokens,
+		OpenAIAPIKey:                         *openaiKey,
+		OpenAIBaseURL:                        *openaiBase,
+		DeepSeekAPIKey:                       *deepseekKey,
+		DeepSeekBaseURL:                      *deepseekBase,
 	})
 	if err != nil {
 		panic(err)
@@ -204,6 +212,16 @@ func main() {
 func getenvDefault(k, def string) string {
 	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
 		return v
+	}
+	return def
+}
+
+func getenvDefaultInt(k string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		var parsed int
+		if _, err := fmt.Sscanf(v, "%d", &parsed); err == nil && parsed > 0 {
+			return parsed
+		}
 	}
 	return def
 }

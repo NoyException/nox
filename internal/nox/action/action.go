@@ -39,6 +39,7 @@ const (
 	KindSay        ActionKind = "say"
 	KindStop       ActionKind = "stop"
 	KindKill       ActionKind = "kill"
+	KindDurable    ActionKind = "durable"
 	KindApplyPatch ActionKind = "apply_patch"
 	KindFilesystem ActionKind = "filesystem"
 	KindTerminal   ActionKind = "terminal"
@@ -145,6 +146,33 @@ type ApplyPatchPayload struct {
 	Content string `json:"content"`
 }
 
+type DurableMethod string
+
+const (
+	DurableMethodSetObjective         DurableMethod = "set_objective"
+	DurableMethodAddAssumption        DurableMethod = "add_assumption"
+	DurableMethodValidateAssumption   DurableMethod = "validate_assumption"
+	DurableMethodInvalidateAssumption DurableMethod = "invalidate_assumption"
+	DurableMethodAcceptDecision       DurableMethod = "accept_decision"
+	DurableMethodRejectDecision       DurableMethod = "reject_decision"
+	DurableMethodRetractDecision      DurableMethod = "retract_decision"
+	DurableMethodAddThread            DurableMethod = "add_thread"
+	DurableMethodResolveThread        DurableMethod = "resolve_thread"
+	DurableMethodDropThread           DurableMethod = "drop_thread"
+)
+
+type DurablePayload struct {
+	Method       DurableMethod `json:"method,omitempty"`
+	Objective    string        `json:"objective,omitempty"`
+	AssumptionID string        `json:"assumption_id,omitempty"`
+	DecisionID   string        `json:"decision_id,omitempty"`
+	ThreadID     string        `json:"thread_id,omitempty"`
+	Text         string        `json:"text,omitempty"`
+	Basis        string        `json:"basis,omitempty"`
+	Reason       string        `json:"reason,omitempty"`
+	Resolution   string        `json:"resolution,omitempty"`
+}
+
 type Action struct {
 	RawText string     `json:"raw_text,omitempty"`
 	Kind    ActionKind `json:"kind"`
@@ -154,6 +182,7 @@ type Action struct {
 	Say        *SayPayload        `json:"say,omitempty"`
 	Stop       *StopPayload       `json:"stop,omitempty"`
 	Kill       *KillPayload       `json:"kill,omitempty"`
+	Durable    *DurablePayload    `json:"durable,omitempty"`
 	ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 	Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 	Terminal   *TerminalPayload   `json:"terminal,omitempty"`
@@ -167,6 +196,7 @@ func (a Action) Audit() any {
 		Say        *SayPayload        `json:"say,omitempty"`
 		Stop       *StopPayload       `json:"stop,omitempty"`
 		Kill       *KillPayload       `json:"kill,omitempty"`
+		Durable    *DurablePayload    `json:"durable,omitempty"`
 		ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 		Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 		Terminal   *TerminalPayload   `json:"terminal,omitempty"`
@@ -177,6 +207,7 @@ func (a Action) Audit() any {
 		Say:        a.Say,
 		Stop:       a.Stop,
 		Kill:       a.Kill,
+		Durable:    a.Durable,
 		ApplyPatch: a.ApplyPatch,
 		Filesystem: a.Filesystem,
 		Terminal:   a.Terminal,
@@ -194,6 +225,10 @@ func NewStopAction(targetTaskID uint64, reason string) Action {
 
 func NewKillAction(targetTaskID uint64, reason string) Action {
 	return Action{Kind: KindKill, Kill: &KillPayload{TargetTaskID: targetTaskID, Reason: reason}}
+}
+
+func NewDurableAction(payload DurablePayload) Action {
+	return Action{Kind: KindDurable, Durable: &payload}
 }
 
 func NewTaskAction(payload TaskPayload) Action {

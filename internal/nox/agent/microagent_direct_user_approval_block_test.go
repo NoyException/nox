@@ -36,7 +36,7 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 	}
 
 sendLLM:
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwait for user approval on the terminal step; after approval, run it and inspect the output.\n</working_memory>\n<status>\nstate: working\nsummary: need approval\nspeech: the next action is useful but requires direct user approval before it can be executed safely\n</status>\n<next_wake>5s</next_wake>\n<detach>none</detach>\n```terminal\npid: 1234\ncontent: |\n|dir\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwait for user approval on the terminal step; after approval, run it and inspect the output.\n</working_memory>\n<status>\nstate: working\nsummary: need approval\nspeech: the next action is useful but requires direct user approval before it can be executed safely\n</status>\n<next_wake>5s</next_wake>\n<cancel>none</cancel>\n```terminal\npid: 1234\ncontent: |\n|dir\n```"})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 1, Tool: "terminal", Reason: "needs approval"})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
@@ -89,7 +89,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 	defer cancel()
 
 	go a.Run(ctx, func(action.Action) {})
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nthere are two blockers: user approval and supervisor guidance; wait for both before resuming execution.\n</working_memory>\n<status>\nstate: request_decision\nsummary: need approval and guidance\nspeech: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```terminal\npid: 1234\ncontent: |\n|dir\n```"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nthere are two blockers: user approval and supervisor guidance; wait for both before resuming execution.\n</working_memory>\n<status>\nstate: request_decision\nsummary: need approval and guidance\nspeech: execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\n```terminal\npid: 1234\ncontent: |\n|dir\n```"})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 2, Tool: "terminal", Reason: "needs approval"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)

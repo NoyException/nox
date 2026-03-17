@@ -247,9 +247,6 @@ func (m *terminalManager) snapshot(pid int, actionMarker string) (map[string]any
 	if actionMarker != "" {
 		if _, done := s.markers[actionMarker]; done {
 			summary := fmt.Sprintf("terminal pid=%d completed", pid)
-			if strings.TrimSpace(s.lastLine) != "" {
-				summary = fmt.Sprintf("terminal pid=%d completed: %s", pid, s.lastLine)
-			}
 			recentLines := make([]string, 0, len(s.history))
 			for _, line := range s.history {
 				recentLines = append(recentLines, formatTerminalHistoryLine(line))
@@ -271,9 +268,6 @@ func (m *terminalManager) snapshot(pid int, actionMarker string) (map[string]any
 		}
 	}
 	summary := fmt.Sprintf("terminal pid=%d running", pid)
-	if strings.TrimSpace(s.lastLine) != "" {
-		summary = fmt.Sprintf("terminal pid=%d last output: %s", pid, s.lastLine)
-	}
 	recentLines := make([]string, 0, len(s.history))
 	for _, line := range s.history {
 		recentLines = append(recentLines, formatTerminalHistoryLine(line))

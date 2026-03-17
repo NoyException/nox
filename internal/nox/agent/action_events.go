@@ -15,26 +15,101 @@ func upsertActionEvent(lc *LocalContext, entry ActionEventEntry) {
 	}
 	entry.Kind = strings.TrimSpace(entry.Kind)
 	entry.Name = strings.TrimSpace(entry.Name)
+	entry.Visibility = strings.TrimSpace(entry.Visibility)
 	entry.Status = strings.TrimSpace(entry.Status)
 	entry.Summary = strings.TrimSpace(entry.Summary)
 	entry.Display = strings.TrimSpace(entry.Display)
 	entry.Output = cloneAnyMap(entry.Output)
 	entry.RenderKey = strings.TrimSpace(entry.RenderKey)
-	entry.Turn = lc.CurrentTurn
-	lc.NextActionEventSeq++
-	entry.Seq = lc.NextActionEventSeq
+	if entry.Turn == 0 {
+		entry.Turn = lc.CurrentTurn
+	}
+	lc.NextHistorySeq++
+	entry.Seq = lc.NextHistorySeq
 	entry = inheritPriorFilesystemReadRangeHistory(lc, entry)
+	markSupersededActionEvents(lc, entry)
 
-	out := make([]ActionEventEntry, 0, len(lc.ActionEvents)+1)
-	for _, existing := range lc.ActionEvents {
-		if existing.ActionID == entry.ActionID && existing.Turn == entry.Turn {
+	idx := ensureTurnBundleIndex(lc, entry.Turn)
+	bundle := &lc.TurnBundles[idx]
+	out := make([]ActionEventEntry, 0, len(bundle.ActionEvents)+1)
+	for _, existing := range bundle.ActionEvents {
+		if existing.ActionID == entry.ActionID {
 			continue
 		}
-		existing = markSupersededActionEventStale(existing, entry)
 		out = append(out, existing)
 	}
 	out = append(out, entry)
-	lc.ActionEvents = out
+	bundle.ActionEvents = out
+}
+
+func ensureTurnBundleIndex(lc *LocalContext, turn uint64) int {
+	if lc == nil {
+		return -1
+	}
+	for i := range lc.TurnBundles {
+		if lc.TurnBundles[i].Turn == turn {
+			return i
+		}
+	}
+	lc.TurnBundles = append(lc.TurnBundles, TurnBundle{Turn: turn})
+	sort.Slice(lc.TurnBundles, func(i, j int) bool { return lc.TurnBundles[i].Turn < lc.TurnBundles[j].Turn })
+	for i := range lc.TurnBundles {
+		if lc.TurnBundles[i].Turn == turn {
+			return i
+		}
+	}
+	return -1
+}
+
+func appendTurnUserMessage(lc *LocalContext, turn uint64, msg string) {
+	if lc == nil || turn == 0 {
+		return
+	}
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	idx := ensureTurnBundleIndex(lc, turn)
+	if idx < 0 {
+		return
+	}
+	lc.TurnBundles[idx].UserMessages = append(lc.TurnBundles[idx].UserMessages, msg)
+}
+
+func storeAssistantReplyInTurnBundle(lc *LocalContext, turn uint64, acceptedReply, speech string) {
+	if lc == nil || turn == 0 {
+		return
+	}
+	idx := ensureTurnBundleIndex(lc, turn)
+	if idx < 0 {
+		return
+	}
+	lc.TurnBundles[idx].AssistantReply = strings.TrimSpace(acceptedReply)
+	lc.TurnBundles[idx].AssistantSpeech = strings.TrimSpace(speech)
+}
+
+func allActionEvents(lc LocalContext) []ActionEventEntry {
+	total := 0
+	for _, bundle := range lc.TurnBundles {
+		total += len(bundle.ActionEvents)
+	}
+	if total == 0 {
+		return nil
+	}
+	out := make([]ActionEventEntry, 0, total)
+	for _, bundle := range lc.TurnBundles {
+		out = append(out, bundle.ActionEvents...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Turn == out[j].Turn {
+			if out[i].Seq == out[j].Seq {
+				return out[i].ActionID < out[j].ActionID
+			}
+			return out[i].Seq < out[j].Seq
+		}
+		return out[i].Turn < out[j].Turn
+	})
+	return out
 }
 
 func inheritPriorFilesystemReadRangeHistory(lc *LocalContext, entry ActionEventEntry) ActionEventEntry {
@@ -42,7 +117,7 @@ func inheritPriorFilesystemReadRangeHistory(lc *LocalContext, entry ActionEventE
 		return entry
 	}
 	mergedOutput := cloneAnyMap(entry.Output)
-	for _, existing := range lc.ActionEvents {
+	for _, existing := range allActionEvents(*lc) {
 		if !isFilesystemReadRangeResultEvent(existing) {
 			continue
 		}
@@ -56,10 +131,19 @@ func inheritPriorFilesystemReadRangeHistory(lc *LocalContext, entry ActionEventE
 	return entry
 }
 
-func markSupersededActionEventStale(existing, incoming ActionEventEntry) ActionEventEntry {
-	existing = markSupersededFilesystemReadRangeEventStale(existing, incoming)
-	existing = markSupersededTerminalResultEventStale(existing, incoming)
-	return existing
+func markSupersededActionEvents(lc *LocalContext, incoming ActionEventEntry) {
+	if lc == nil {
+		return
+	}
+	for bi := range lc.TurnBundles {
+		out := make([]ActionEventEntry, 0, len(lc.TurnBundles[bi].ActionEvents))
+		for _, existing := range lc.TurnBundles[bi].ActionEvents {
+			existing = markSupersededFilesystemReadRangeEventStale(existing, incoming)
+			existing = markSupersededTerminalResultEventStale(existing, incoming)
+			out = append(out, existing)
+		}
+		lc.TurnBundles[bi].ActionEvents = out
+	}
 }
 
 func markSupersededFilesystemReadRangeEventStale(existing, incoming ActionEventEntry) ActionEventEntry {
@@ -126,21 +210,7 @@ func sameTerminalResultTarget(existing, incoming ActionEventEntry) bool {
 }
 
 func terminalResultPID(item ActionEventEntry) (int, bool) {
-	if len(item.Output) == 0 {
-		return 0, false
-	}
-	switch n := item.Output["pid"].(type) {
-	case int:
-		return n, n > 0
-	case int64:
-		return int(n), n > 0
-	case uint64:
-		return int(n), n > 0
-	case float64:
-		return int(n), n > 0
-	default:
-		return 0, false
-	}
+	return terminalPIDFromOutput(item.Output)
 }
 
 func actionEventFromProgress(p event.ActionProgressPayload) (ActionEventEntry, bool) {
@@ -219,24 +289,24 @@ func actionEventFromSnapshotState(snap ActionSnapshot) (ActionEventEntry, bool) 
 	return entry, true
 }
 
-func actionEventsByTurn(items []ActionEventEntry, turn uint64) []ActionEventEntry {
-	if len(items) == 0 || turn == 0 {
+func actionEventsByTurn(lc LocalContext, turn uint64) []ActionEventEntry {
+	if turn == 0 {
 		return nil
 	}
-	out := make([]ActionEventEntry, 0, len(items))
-	for _, item := range items {
-		if item.Turn != turn {
+	for _, bundle := range lc.TurnBundles {
+		if bundle.Turn != turn {
 			continue
 		}
-		out = append(out, item)
+		out := cloneActionEvents(bundle.ActionEvents)
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Seq == out[j].Seq {
+				return out[i].ActionID < out[j].ActionID
+			}
+			return out[i].Seq < out[j].Seq
+		})
+		return out
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Seq == out[j].Seq {
-			return out[i].ActionID < out[j].ActionID
-		}
-		return out[i].Seq < out[j].Seq
-	})
-	return out
+	return nil
 }
 
 func markSupersededActionEventsByProgress(lc *LocalContext, p event.ActionProgressPayload) {
@@ -250,27 +320,25 @@ func markSupersededActionEventsByProgress(lc *LocalContext, p event.ActionProgre
 	if !ok {
 		return
 	}
-	out := make([]ActionEventEntry, 0, len(lc.ActionEvents))
-	for _, existing := range lc.ActionEvents {
-		if existing.ActionID == p.ActionID {
-			out = append(out, existing)
-			continue
-		}
-		if isTerminalResultEvent(existing) {
-			if existingPID, ok := terminalResultPID(existing); ok && existingPID == pid {
-				existing.Stale = true
-				existing.Display = "(stale)"
-				if existing.Output == nil {
-					existing.Output = map[string]any{}
-				} else {
-					existing.Output = cloneAnyMap(existing.Output)
+	for bi := range lc.TurnBundles {
+		out := make([]ActionEventEntry, 0, len(lc.TurnBundles[bi].ActionEvents))
+		for _, existing := range lc.TurnBundles[bi].ActionEvents {
+			if existing.ActionID != p.ActionID && isTerminalResultEvent(existing) {
+				if existingPID, ok := terminalResultPID(existing); ok && existingPID == pid {
+					existing.Stale = true
+					existing.Display = "(stale)"
+					if existing.Output == nil {
+						existing.Output = map[string]any{}
+					} else {
+						existing.Output = cloneAnyMap(existing.Output)
+					}
+					existing.Output["stale"] = true
 				}
-				existing.Output["stale"] = true
 			}
+			out = append(out, existing)
 		}
-		out = append(out, existing)
+		lc.TurnBundles[bi].ActionEvents = out
 	}
-	lc.ActionEvents = out
 }
 
 func terminalPIDFromOutput(output map[string]any) (int, bool) {

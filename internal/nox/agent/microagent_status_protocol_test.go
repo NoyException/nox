@@ -20,7 +20,7 @@ func TestAgent_BlocksOnIdleUntilSay(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-1",
-		Text:      "<working_memory>\ncurrent work is complete; if parent guidance arrives next turn, continue from that instruction.\n</working_memory>\n<status>\nstate: idle\nsummary: waiting for parent\nspeech: current work is complete and no further safe action exists before parent guidance arrives\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```task\nmethod: patch\ntask_id: 1\nnote: waiting for parent guidance\n```",
+		Text:      "<working_memory>\ncurrent work is complete; if parent guidance arrives next turn, continue from that instruction.\n</working_memory>\n<status>\nstate: idle\nsummary: waiting for parent\nspeech: current work is complete and no further safe action exists before parent guidance arrives\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\n```task\nmethod: patch\ntask_id: 1\nnote: waiting for parent guidance\n```",
 	})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
@@ -61,7 +61,7 @@ func TestAgent_BlocksOnRequestParentDecision(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-2",
-		Text:      "<working_memory>\nawait a strategy choice; once chosen, continue from that branch without re-evaluating the whole split.\n</working_memory>\n<status>\nstate: request_decision\nsummary: choose strategy\nspeech: there are two viable strategies with different risk and cost profiles, so parent input is needed before proceeding\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n```task\nmethod: patch\ntask_id: 1\n```",
+		Text:      "<working_memory>\nawait a strategy choice; once chosen, continue from that branch without re-evaluating the whole split.\n</working_memory>\n<status>\nstate: request_decision\nsummary: choose strategy\nspeech: there are two viable strategies with different risk and cost profiles, so parent input is needed before proceeding\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\n```task\nmethod: patch\ntask_id: 1\n```",
 	})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)

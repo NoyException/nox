@@ -10,8 +10,9 @@ import (
 func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLines(t *testing.T) {
 	lc := &LocalContext{
 		CurrentTurn: 1,
-		ActionEvents: []ActionEventEntry{
-			{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
 				ActionID:   1,
 				Kind:       string(action.KindFilesystem),
 				Name:       "filesystem",
@@ -29,11 +30,11 @@ func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLi
 						{"line": 2, "text": "line2"},
 					},
 				},
-				Turn: 0,
+				Turn: 1,
 				Seq:  1,
-			},
-		},
-		NextActionEventSeq: 1,
+			}},
+		}},
+		NextHistorySeq: 1,
 	}
 
 	upsertActionEvent(lc, ActionEventEntry{
@@ -56,11 +57,12 @@ func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLi
 		},
 	})
 
-	if len(lc.ActionEvents) != 2 {
-		t.Fatalf("action events = %#v", lc.ActionEvents)
+	events := lc.FlattenActionEvents()
+	if len(events) != 2 {
+		t.Fatalf("action events = %#v", events)
 	}
 
-	oldEvent := lc.ActionEvents[0]
+	oldEvent := events[0]
 	if !oldEvent.Stale {
 		t.Fatalf("old read_range event should be stale, got %#v", oldEvent)
 	}
@@ -71,7 +73,7 @@ func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLi
 		t.Fatalf("old read_range should be stale, got %#v", oldEvent.Output)
 	}
 
-	newEvent := lc.ActionEvents[1]
+	newEvent := events[1]
 	lines, _ := newEvent.Output["lines"].([]any)
 	if len(lines) != 4 {
 		t.Fatalf("new read_range should inherit previous lines, got %#v", newEvent.Output)
@@ -101,8 +103,9 @@ func TestUpsertActionEvent_FilesystemReadRangeSupersedesOlderResultAndInheritsLi
 func TestUpsertActionEvent_TerminalResultReusePIDMarksOlderResultStale(t *testing.T) {
 	lc := &LocalContext{
 		CurrentTurn: 2,
-		ActionEvents: []ActionEventEntry{
-			{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
 				ActionID:   7,
 				Kind:       string(action.KindTerminal),
 				Name:       "terminal",
@@ -116,9 +119,9 @@ func TestUpsertActionEvent_TerminalResultReusePIDMarksOlderResultStale(t *testin
 				},
 				Turn: 1,
 				Seq:  1,
-			},
-		},
-		NextActionEventSeq: 1,
+			}},
+		}},
+		NextHistorySeq: 1,
 	}
 
 	upsertActionEvent(lc, ActionEventEntry{
@@ -135,19 +138,20 @@ func TestUpsertActionEvent_TerminalResultReusePIDMarksOlderResultStale(t *testin
 		},
 	})
 
-	if len(lc.ActionEvents) != 2 {
-		t.Fatalf("action events = %#v", lc.ActionEvents)
+	events := lc.FlattenActionEvents()
+	if len(events) != 2 {
+		t.Fatalf("action events = %#v", events)
 	}
-	if !lc.ActionEvents[0].Stale {
-		t.Fatalf("old terminal result should be stale, got %#v", lc.ActionEvents[0])
+	if !events[0].Stale {
+		t.Fatalf("old terminal result should be stale, got %#v", events[0])
 	}
-	if strings.TrimSpace(lc.ActionEvents[0].Display) != "(stale)" {
-		t.Fatalf("old terminal result display should be stale, got %q", lc.ActionEvents[0].Display)
+	if strings.TrimSpace(events[0].Display) != "(stale)" {
+		t.Fatalf("old terminal result display should be stale, got %q", events[0].Display)
 	}
-	if stale, _ := lc.ActionEvents[0].Output["stale"].(bool); !stale {
-		t.Fatalf("old terminal result output should carry stale marker, got %#v", lc.ActionEvents[0].Output)
+	if stale, _ := events[0].Output["stale"].(bool); !stale {
+		t.Fatalf("old terminal result output should carry stale marker, got %#v", events[0].Output)
 	}
-	if lc.ActionEvents[1].Stale {
-		t.Fatalf("new terminal result should stay fresh, got %#v", lc.ActionEvents[1])
+	if events[1].Stale {
+		t.Fatalf("new terminal result should stay fresh, got %#v", events[1])
 	}
 }

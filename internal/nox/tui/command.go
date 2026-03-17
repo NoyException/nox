@@ -12,13 +12,14 @@ import (
 type CommandKind string
 
 const (
-	CmdSAY     CommandKind = "SAY"
-	CmdPATCH   CommandKind = "PATCH"
-	CmdSTOP    CommandKind = "STOP"
-	CmdKILL    CommandKind = "KILL"
-	CmdAPPROVE CommandKind = "APPROVE"
-	CmdREJECT  CommandKind = "REJECT"
-	CmdCHECK   CommandKind = "CHECK"
+	CmdSAY      CommandKind = "SAY"
+	CmdPATCH    CommandKind = "PATCH"
+	CmdSTOP     CommandKind = "STOP"
+	CmdKILL     CommandKind = "KILL"
+	CmdAPPROVE  CommandKind = "APPROVE"
+	CmdREJECT   CommandKind = "REJECT"
+	CmdCHECK    CommandKind = "CHECK"
+	CmdCOMPRESS CommandKind = "COMPRESS"
 
 	// Local-only commands (handled by the TUI itself).
 	CmdHELP CommandKind = "HELP"
@@ -26,12 +27,13 @@ const (
 )
 
 type Command struct {
-	Kind       CommandKind
-	TaskID     task.TaskID
-	Text       string
-	Patch      *task.Patch
-	ActionID   uint64
-	AllActions bool
+	Kind         CommandKind
+	TaskID       task.TaskID
+	Text         string
+	Patch        *task.Patch
+	ActionID     uint64
+	TargetTokens int
+	AllActions   bool
 }
 
 func ParseCommand(input string) (Command, error) {
@@ -81,6 +83,16 @@ func ParseCommand(input string) (Command, error) {
 		return cmd, nil
 	case CmdSTOP, CmdKILL, CmdCHECK:
 		cmd.Text = rest
+		return cmd, nil
+	case CmdCOMPRESS:
+		if rest == "" {
+			return cmd, nil
+		}
+		target, err := strconv.Atoi(rest)
+		if err != nil || target <= 0 {
+			return Command{}, fmt.Errorf("invalid compression target: %s", rest)
+		}
+		cmd.TargetTokens = target
 		return cmd, nil
 	case CmdAPPROVE:
 		cmd.ActionID, cmd.AllActions, cmd.Text, err = parseApprovalArgs(rest)

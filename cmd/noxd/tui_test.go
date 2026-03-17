@@ -43,3 +43,22 @@ func TestTUIFlags_ExplicitProviderOverridesEnv(t *testing.T) {
 		t.Fatalf("llm-provider = %q, want openai", got)
 	}
 }
+
+func TestTUIFlags_DefaultHistoryCompressionBudgetsFromEnv(t *testing.T) {
+	t.Setenv("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", "4321")
+	t.Setenv("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", "2100")
+
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
+	historyCompressionTriggerTokens := fs.Int("history-compression-trigger-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", 20000), "")
+	historyCompressionTargetTokens := fs.Int("history-compression-target-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", 8000), "")
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got := *historyCompressionTriggerTokens; got != 4321 {
+		t.Fatalf("history-compression-trigger-tokens default = %d, want 4321", got)
+	}
+	if got := *historyCompressionTargetTokens; got != 2100 {
+		t.Fatalf("history-compression-target-tokens default = %d, want 2100", got)
+	}
+}

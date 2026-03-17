@@ -1,6 +1,9 @@
 package agent
 
-import "github.com/nox/internal/nox/llmreply"
+import (
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/llmreply"
+)
 
 type ActionSnapshot struct {
 	ActionID      uint64         `json:"action_id,omitempty"`
@@ -46,17 +49,60 @@ type ActionEventEntry struct {
 	Seq        uint64          `json:"seq,omitempty"`
 }
 
+type TurnBundle struct {
+	Turn                  uint64              `json:"turn,omitempty"`
+	UserMessages          []string            `json:"user_messages,omitempty"`
+	AssistantReply        string              `json:"assistant_reply,omitempty"`
+	AssistantSpeech       string              `json:"assistant_speech,omitempty"`
+	ActionEvents          []ActionEventEntry  `json:"action_events,omitempty"`
+	DurableDeltas         []DurableDeltaEntry `json:"durable_deltas,omitempty"`
+	Compressed            bool                `json:"compressed,omitempty"`
+	CompressedSystemFacts []string            `json:"compressed_system_facts,omitempty"`
+}
+
+type DurableAssumptionState struct {
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+type DurableDecisionState struct {
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Basis  string `json:"basis,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type DurableOpenThreadState struct {
+	ID   string `json:"id,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+
+type DurableState struct {
+	Objective   string                   `json:"objective,omitempty"`
+	Assumptions []DurableAssumptionState `json:"assumptions,omitempty"`
+	Decisions   []DurableDecisionState   `json:"decisions,omitempty"`
+	OpenThreads []DurableOpenThreadState `json:"open_threads,omitempty"`
+}
+
+type DurableDeltaEntry struct {
+	Turn    uint64                `json:"turn,omitempty"`
+	Seq     uint64                `json:"seq,omitempty"`
+	Summary string                `json:"summary,omitempty"`
+	Update  action.DurablePayload `json:"update,omitempty"`
+}
+
 type LocalContext struct {
-	ActionSnapshots       map[string]ActionSnapshot       `json:"action_snapshots,omitempty"`
-	ActionPolicies        map[uint64]ActionPolicySnapshot `json:"action_policies,omitempty"`
-	ActionEvents          []ActionEventEntry              `json:"action_events,omitempty"`
-	NextActionEventSeq    uint64                          `json:"next_action_event_seq,omitempty"`
-	DetachedActionIDs     map[uint64]struct{}             `json:"detached_action_ids,omitempty"`
-	PreviousTurnActionIDs []uint64                        `json:"previous_turn_action_ids,omitempty"`
-	CurrentTurn           uint64                          `json:"current_turn,omitempty"`
-	ActionUpdatedTurns    map[uint64]uint64               `json:"action_updated_turns,omitempty"`
-	ReasoningMem          llmreply.ReasoningMem           `json:"reasoning_mem,omitempty"`
-	SelfStatus            llmreply.Status                 `json:"self_status,omitempty"`
+	ActionSnapshots    map[string]ActionSnapshot       `json:"action_snapshots,omitempty"`
+	ActionPolicies     map[uint64]ActionPolicySnapshot `json:"action_policies,omitempty"`
+	TurnBundles        []TurnBundle                    `json:"turn_bundles,omitempty"`
+	NextHistorySeq     uint64                          `json:"next_history_seq,omitempty"`
+	CurrentTurn        uint64                          `json:"current_turn,omitempty"`
+	ActionUpdatedTurns map[uint64]uint64               `json:"action_updated_turns,omitempty"`
+	DurableState       DurableState                    `json:"durable_state,omitempty"`
+	SelfStatus         llmreply.Status                 `json:"self_status,omitempty"`
 
 	// LLMParseErrors records recent parse/validation failures of LLM replies.
 	// It is included in the next system prompt so the model can self-correct its format.
@@ -98,6 +144,21 @@ func cloneActionPolicyMap(in map[uint64]ActionPolicySnapshot) map[uint64]ActionP
 	return out
 }
 
+func cloneTurnBundles(in []TurnBundle) []TurnBundle {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]TurnBundle, len(in))
+	copy(out, in)
+	for i := range out {
+		out[i].UserMessages = append([]string(nil), in[i].UserMessages...)
+		out[i].ActionEvents = cloneActionEvents(in[i].ActionEvents)
+		out[i].DurableDeltas = cloneDurableDeltas(in[i].DurableDeltas)
+		out[i].CompressedSystemFacts = append([]string(nil), in[i].CompressedSystemFacts...)
+	}
+	return out
+}
+
 func cloneActionEvents(in []ActionEventEntry) []ActionEventEntry {
 	if len(in) == 0 {
 		return nil
@@ -106,17 +167,6 @@ func cloneActionEvents(in []ActionEventEntry) []ActionEventEntry {
 	copy(out, in)
 	for i := range out {
 		out[i].Output = cloneAnyMap(in[i].Output)
-	}
-	return out
-}
-
-func cloneActionIDSet(in map[uint64]struct{}) map[uint64]struct{} {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[uint64]struct{}, len(in))
-	for k := range in {
-		out[k] = struct{}{}
 	}
 	return out
 }
@@ -130,4 +180,32 @@ func cloneUint64Map(in map[uint64]uint64) map[uint64]uint64 {
 		out[k] = v
 	}
 	return out
+}
+
+func cloneDurableDeltas(in []DurableDeltaEntry) []DurableDeltaEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]DurableDeltaEntry, len(in))
+	copy(out, in)
+	for i := range out {
+		out[i].Update = cloneDurableUpdatePayload(in[i].Update)
+	}
+	return out
+}
+
+func cloneDurableUpdatePayload(in action.DurablePayload) action.DurablePayload {
+	return in
+}
+
+func cloneDurableState(in DurableState) DurableState {
+	out := in
+	out.Assumptions = append([]DurableAssumptionState(nil), in.Assumptions...)
+	out.Decisions = append([]DurableDecisionState(nil), in.Decisions...)
+	out.OpenThreads = append([]DurableOpenThreadState(nil), in.OpenThreads...)
+	return out
+}
+
+func (lc LocalContext) FlattenActionEvents() []ActionEventEntry {
+	return allActionEvents(lc)
 }

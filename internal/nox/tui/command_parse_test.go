@@ -58,6 +58,38 @@ func TestParseCommand_Check(t *testing.T) {
 	}
 }
 
+func TestParseCommand_Compress(t *testing.T) {
+	cmd, err := ParseCommand("COMPRESS 42")
+	if err != nil {
+		t.Fatalf("ParseCommand(COMPRESS) error: %v", err)
+	}
+	if cmd.Kind != CmdCOMPRESS {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCOMPRESS)
+	}
+	if cmd.TaskID != 42 {
+		t.Fatalf("taskID=%d want 42", cmd.TaskID)
+	}
+	if cmd.TargetTokens != 0 {
+		t.Fatalf("targetTokens=%d want 0", cmd.TargetTokens)
+	}
+}
+
+func TestParseCommand_CompressWithTarget(t *testing.T) {
+	cmd, err := ParseCommand("COMPRESS 42 8192")
+	if err != nil {
+		t.Fatalf("ParseCommand(COMPRESS target) error: %v", err)
+	}
+	if cmd.Kind != CmdCOMPRESS {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCOMPRESS)
+	}
+	if cmd.TaskID != 42 {
+		t.Fatalf("taskID=%d want 42", cmd.TaskID)
+	}
+	if cmd.TargetTokens != 8192 {
+		t.Fatalf("targetTokens=%d want 8192", cmd.TargetTokens)
+	}
+}
+
 func TestParseCommand_SayAllowsEmptyMessage(t *testing.T) {
 	cmd, err := ParseCommand("SAY 42")
 	if err != nil {

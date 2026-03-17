@@ -122,11 +122,11 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
 			Text: "" +
 				"<working_memory>\nfirst\n</working_memory>\n" +
 				"<status>\nstate: working\nsummary: ok\n</status>\n" +
-				"<next_wake>1s</next_wake>\n<detach>none</detach>\n" +
+				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
 				"```task\nmethod: patch\ntask_id: 1\nnote: first\n```\n" +
 				"<working_memory>\nsecond\n</working_memory>\n" +
 				"<status>\nstate: working\nsummary: bad\n</status>\n" +
-				"<next_wake>1s</next_wake>\n<detach>none</detach>\n",
+				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n",
 		}),
 	}
 	proj.Apply(evt)

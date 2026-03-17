@@ -42,7 +42,7 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
-			for _, item := range snap.ActionEvents {
+			for _, item := range snap.FlattenActionEvents() {
 				if item.ActionID == 1 && item.EventKind == agent.ActionEventKindError {
 					return
 				}
@@ -52,7 +52,7 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	}
 
 	if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
-		t.Fatalf("expected patch failure delivered to agent action events, got %#v", snap.ActionEvents)
+		t.Fatalf("expected patch failure delivered to agent action events, got %#v", snap.FlattenActionEvents())
 	}
 	t.Fatalf("agent %d not found", aid)
 }

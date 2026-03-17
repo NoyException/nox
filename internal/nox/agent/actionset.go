@@ -34,6 +34,7 @@ func NewActionSetDefault(tools *tool.Registry) *ActionSet {
 	as := &ActionSet{allowed: map[string]ActionID{}}
 	// Minimal control actions always available.
 	as.Allow(ActionID{Kind: action.KindTask, Name: "task"})
+	as.Allow(ActionID{Kind: action.KindDurable, Name: "durable"})
 
 	// HACP actions: parent -> child / user -> agent.
 	as.Allow(ActionID{Kind: action.KindSay, Name: "say"})
@@ -176,6 +177,17 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 			}
 		default:
 			return fmt.Errorf("task.method is invalid")
+		}
+		return nil
+	case action.KindDurable:
+		if !s.Allows(action.KindDurable, "durable") {
+			return fmt.Errorf("durable not allowed")
+		}
+		if act.Durable == nil {
+			return fmt.Errorf("durable payload is nil")
+		}
+		if strings.TrimSpace(string(act.Durable.Method)) == "" {
+			return fmt.Errorf("durable.method is empty")
 		}
 		return nil
 	case action.KindSay:

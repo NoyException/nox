@@ -81,6 +81,20 @@ func (r *Runtime) DefaultLLMModel() string {
 	return r.llmDefaultModel
 }
 
+func (r *Runtime) HistoryCompressionTriggerTokenBudget() int {
+	if r == nil {
+		return 0
+	}
+	return r.historyCompressionTriggerTokenBudget
+}
+
+func (r *Runtime) HistoryCompressionTargetTokenBudget() int {
+	if r == nil {
+		return 0
+	}
+	return r.historyCompressionTargetTokenBudget
+}
+
 func (r *Runtime) LLMClient(provider llm.Provider) (llm.Client, bool) {
 	if r == nil || r.llms == nil {
 		return nil, false

@@ -1,0 +1,182 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/task"
+)
+
+func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T) {
+	large := strings.Repeat("very long history payload ", 80)
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{
+			{
+				Turn:            1,
+				UserMessages:    []string{"first user " + large},
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: one\nspeech: one speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "one speech",
+				ActionEvents: []ActionEventEntry{
+					{ActionID: 1, Kind: string(action.KindFilesystem), EventKind: ActionEventKindResult, Summary: "filesystem.read_range a.go lines 1-2"},
+				},
+			},
+			{
+				Turn:            2,
+				UserMessages:    []string{"second user"},
+				AssistantReply:  "<working_memory>\ntwo\n</working_memory>\n<status>\nstate: working\nsummary: two\nspeech: two speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "two speech",
+			},
+			{
+				Turn:            3,
+				UserMessages:    []string{"third user"},
+				AssistantReply:  "<working_memory>\nthree\n</working_memory>\n<status>\nstate: working\nsummary: three\nspeech: three speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "three speech",
+			},
+			{
+				Turn:            4,
+				UserMessages:    []string{"fourth user"},
+				AssistantReply:  "<working_memory>\nfour\n</working_memory>\n<status>\nstate: idle\nsummary: four\nspeech: four speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "four speech",
+			},
+		},
+	}
+
+	compressTurnBundleHistoryWithThresholds(&lc, 200, 120)
+
+	if !lc.TurnBundles[0].Compressed || len(lc.TurnBundles[0].CompressedSystemFacts) == 0 {
+		t.Fatalf("expected oldest bundle to be compressed, got %#v", lc.TurnBundles[0])
+	}
+	if strings.TrimSpace(lc.TurnBundles[0].AssistantReply) != "" || len(lc.TurnBundles[0].ActionEvents) != 0 {
+		t.Fatalf("compressed bundle should drop raw payloads, got %#v", lc.TurnBundles[0])
+	}
+	if lc.TurnBundles[3].Compressed {
+		t.Fatalf("latest assistant bundle should stay raw, got %#v", lc.TurnBundles[3])
+	}
+}
+
+func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsLatestAssistantRaw(t *testing.T) {
+	lc := LocalContext{
+		CurrentTurn: 4,
+		TurnBundles: []TurnBundle{
+			{
+				Turn:                  1,
+				Compressed:            true,
+				CompressedSystemFacts: []string{"old result"},
+			},
+			{
+				Turn:            3,
+				UserMessages:    []string{"recent user"},
+				AssistantReply:  "<working_memory>\nrecent\n</working_memory>\n<status>\nstate: working\nsummary: recent\nspeech: recent speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "recent speech",
+			},
+			{
+				Turn:         4,
+				UserMessages: []string{"current user"},
+			},
+		},
+	}
+
+	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}, 1, lc)
+	if len(msgs) == 0 {
+		t.Fatal("expected history messages")
+	}
+	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History (turn 1)") || !strings.Contains(msgs[0].Content, "System facts:") {
+		t.Fatalf("expected compressed developer message first, got %#v", msgs)
+	}
+	foundAssistant := false
+	for _, msg := range msgs {
+		if msg.Role == "assistant" && strings.Contains(msg.Content, "<working_memory>") && strings.Contains(msg.Content, "recent speech") {
+			foundAssistant = true
+		}
+	}
+	if !foundAssistant {
+		t.Fatalf("expected latest assistant reply to stay raw, got %#v", msgs)
+	}
+}
+
+func TestCompressTurnBundleHistory_AccountsForFixedPromptMessages(t *testing.T) {
+	largeFixed := strings.Repeat("fixed prompt section ", 120)
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{
+			{
+				Turn:            1,
+				UserMessages:    []string{"first user"},
+				AssistantReply:  "<working_memory>\none\n</working_memory>\n<status>\nstate: working\nsummary: one\nspeech: one speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "one speech",
+			},
+			{
+				Turn:            2,
+				UserMessages:    []string{"second user"},
+				AssistantReply:  "<working_memory>\ntwo\n</working_memory>\n<status>\nstate: working\nsummary: two\nspeech: two speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "two speech",
+			},
+		},
+	}
+
+	compressTurnBundleHistoryWithThresholds(&lc, 300, 180, LLMMessage{Role: "developer", Content: largeFixed})
+
+	if !lc.TurnBundles[0].Compressed {
+		t.Fatalf("expected fixed prompt budget pressure to compress oldest bundle, got %#v", lc.TurnBundles[0])
+	}
+	if lc.TurnBundles[1].Compressed {
+		t.Fatalf("latest assistant bundle should stay raw, got %#v", lc.TurnBundles[1])
+	}
+}
+
+func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) {
+	large := strings.Repeat("very long history payload ", 500)
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	a := NewAgentWithTools(
+		1,
+		1,
+		staticOverviewProvider{overview: &task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{}}},
+		CompressionConfig{HistoryTriggerTokenBudget: 2000, HistoryTargetTokenBudget: 800},
+	)
+	a.local = LocalContext{
+		CurrentTurn: 4,
+		TurnBundles: []TurnBundle{
+			{
+				Turn:            1,
+				UserMessages:    []string{"first user " + large},
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: one\nspeech: one speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "one speech",
+			},
+			{
+				Turn:            2,
+				UserMessages:    []string{"second user " + large},
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: two\nspeech: two speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "two speech",
+			},
+			{
+				Turn:            3,
+				UserMessages:    []string{"third user " + large},
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: three\nspeech: three speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "three speech",
+			},
+			{
+				Turn:            4,
+				UserMessages:    []string{"fourth user"},
+				AssistantReply:  "<working_memory>\nfour\n</working_memory>\n<status>\nstate: idle\nsummary: four\nspeech: four speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "four speech",
+			},
+		},
+	}
+
+	req := a.buildLLMRequest(context.Background())
+	foundCompressed := false
+	for _, msg := range req.Messages {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "## Compressed History (turn 1)") {
+			foundCompressed = true
+		}
+	}
+	if !foundCompressed {
+		t.Fatalf("expected prompt to include compressed history, got %#v", req.Messages)
+	}
+	if !a.local.TurnBundles[0].Compressed {
+		t.Fatalf("expected buildLLMRequest to persist compressed bundle, got %#v", a.local.TurnBundles[0])
+	}
+}

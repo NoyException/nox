@@ -116,18 +116,18 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: first.req.RequestID,
-		Text:      "<working_memory>\ncontinue from the previous start message.\n</working_memory>\n<status>\nstate: idle\nsummary: processed first request\nspeech: first request handled\n</status>\n<next_wake>0</next_wake>\n<detach>none</detach>\n",
+		Text:      "<working_memory>\ncontinue from the previous start message.\n</working_memory>\n<status>\nstate: idle\nsummary: processed first request\nspeech: first request handled\n</status>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\n",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.ReasoningMem.Entries) >= 3 {
+		if len(a.local.TurnBundles) >= 2 && strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(a.local.ReasoningMem.Entries) < 3 {
-		t.Fatalf("expected stored reasoning history after first reply, got %#v", a.local.ReasoningMem.Entries)
+	if len(a.local.TurnBundles) < 2 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+		t.Fatalf("expected stored turn bundle history after first reply, got %#v", a.local.TurnBundles)
 	}
 	req := a.buildLLMRequest(context.Background())
 

@@ -15,14 +15,20 @@ import (
 
 type detachedUpdateOverviewProvider struct {
 	staticOverviewProvider
-	state    tool.State
-	rendered action.Rendered
-	calls    int
+	state       tool.State
+	rendered    action.Rendered
+	calls       int
+	cancelCalls []uint64
 }
 
 func (p *detachedUpdateOverviewProvider) UpdateDetachedAction(_ context.Context, _ uint64, _ map[string]any) (tool.State, action.Rendered, error) {
 	p.calls++
 	return p.state, p.rendered, nil
+}
+
+func (p *detachedUpdateOverviewProvider) CancelDetachedAction(_ context.Context, actionID uint64, _ map[string]any) error {
+	p.cancelCalls = append(p.cancelCalls, actionID)
+	return nil
 }
 
 func TestAgent_ActionProgress_StoresDetachedSnapshotIntoLocalContext(t *testing.T) {
@@ -59,8 +65,8 @@ func TestAgent_ActionProgress_StoresDetachedSnapshotIntoLocalContext(t *testing.
 		}
 		snap, ok := a.local.ActionSnapshots["terminal:7"]
 		if ok && snap.ActionID == 1 && snap.Status == "running" {
-			if len(a.local.ActionEvents) != 0 {
-				t.Fatalf("running snapshot should not be stored in action history, got events=%#v", a.local.ActionEvents)
+			if len(a.local.FlattenActionEvents()) != 0 {
+				t.Fatalf("running snapshot should not be stored in action history, got events=%#v", a.local.FlattenActionEvents())
 			}
 			return
 		}
@@ -92,7 +98,7 @@ func TestAgent_ActionProgress_AttachedCompletedStoredIntoLocalContextResults(t *
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if len(a.local.ActionSnapshots) == 0 {
-			for _, item := range a.local.ActionEvents {
+			for _, item := range a.local.FlattenActionEvents() {
 				if item.ActionID == 1 && item.EventKind == ActionEventKindResult && strings.Contains(item.Summary, "filesystem.read_range") {
 					return
 				}
@@ -100,7 +106,7 @@ func TestAgent_ActionProgress_AttachedCompletedStoredIntoLocalContextResults(t *
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected attached completed action to move into action events, got snapshots=%#v events=%#v", a.local.ActionSnapshots, a.local.ActionEvents)
+	t.Fatalf("expected attached completed action to move into action events, got snapshots=%#v events=%#v", a.local.ActionSnapshots, a.local.FlattenActionEvents())
 }
 
 func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *testing.T) {
@@ -127,14 +133,14 @@ func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *test
 		case <-got:
 		default:
 		}
-		for _, item := range a.local.ActionEvents {
+		for _, item := range a.local.FlattenActionEvents() {
 			if item.ActionID == 1 && item.EventKind == ActionEventKindResult && strings.Contains(item.Summary, "say delivered to task 2") && a.local.ActionUpdatedTurns[1] == 0 {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected completed action event in local context, got %#v", a.local.ActionEvents)
+	t.Fatalf("expected completed action event in local context, got %#v", a.local.FlattenActionEvents())
 }
 
 func TestAgent_ActionProgress_ErroredResultStoredIntoLocalContext(t *testing.T) {
@@ -161,7 +167,7 @@ func TestAgent_ActionProgress_ErroredResultStoredIntoLocalContext(t *testing.T) 
 		case <-got:
 		default:
 		}
-		for _, item := range a.local.ActionEvents {
+		for _, item := range a.local.FlattenActionEvents() {
 			if item.ActionID == 1 && item.EventKind == ActionEventKindError && strings.Contains(item.Summary, "terminal session pid=999 not found") {
 				return
 			}
@@ -169,7 +175,7 @@ func TestAgent_ActionProgress_ErroredResultStoredIntoLocalContext(t *testing.T) 
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	t.Fatalf("expected errored action_progress event in local context, got %#v", a.local.ActionEvents)
+	t.Fatalf("expected errored action_progress event in local context, got %#v", a.local.FlattenActionEvents())
 }
 
 func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
@@ -195,7 +201,7 @@ func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
 		case <-got:
 		default:
 		}
-		for _, item := range a.local.ActionEvents {
+		for _, item := range a.local.FlattenActionEvents() {
 			if item.ActionID == 1 && item.EventKind == ActionEventKindError && strings.Contains(item.Summary, "terminal timed out") && strings.Contains(item.Summary, "positive integer") {
 				return
 			}
@@ -203,7 +209,7 @@ func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	t.Fatalf("expected action_timeout event in local context, got %#v", a.local.ActionEvents)
+	t.Fatalf("expected action_timeout event in local context, got %#v", a.local.FlattenActionEvents())
 }
 
 func TestAgent_ActionStartForTrackedGraceAsync_BlocksNextLLMUntilFirstProgress(t *testing.T) {
@@ -242,7 +248,7 @@ func TestAgent_ActionStartForTrackedGraceAsync_BlocksNextLLMUntilFirstProgress(t
 			"<working_memory>\nlaunch terminal and wait for its first visible state.\n</working_memory>\n" +
 			"<status>\nstate: working\nsummary: start terminal\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
-			"<detach>none</detach>\n" +
+			"<cancel>none</cancel>\n" +
 			"```terminal\n" +
 			"terminal_type: powershell.exe\n" +
 			"content: |\n" +
@@ -281,17 +287,19 @@ func TestAgent_ActionStartForTrackedGraceAsync_BlocksNextLLMUntilFirstProgress(t
 	}
 }
 
-func TestAgent_LLMResultReady_DetachingKeepsActionHistory(t *testing.T) {
+func TestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *testing.T) {
 	a := NewAgent(1, 1)
-	a.local.ActionEvents = []ActionEventEntry{
-		{ActionID: 1, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Summary: "old result", Turn: 0, Seq: 1},
-		{ActionID: 2, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Summary: "keep result", Turn: 0, Seq: 2},
-		{ActionID: 3, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindError, Summary: "old error", Turn: 0, Seq: 3},
-		{ActionID: 4, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindError, Summary: "keep error", Turn: 0, Seq: 4},
-	}
-	a.local.NextActionEventSeq = 4
+	a.local.TurnBundles = []TurnBundle{{
+		Turn: 1,
+		ActionEvents: []ActionEventEntry{
+			{ActionID: 1, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Summary: "old result", Turn: 1, Seq: 1},
+			{ActionID: 2, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindResult, Summary: "keep result", Turn: 1, Seq: 2},
+			{ActionID: 3, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindError, Summary: "old error", Turn: 1, Seq: 3},
+			{ActionID: 4, Visibility: string(action.VisibilityAttached), EventKind: ActionEventKindError, Summary: "keep error", Turn: 1, Seq: 4},
+		},
+	}}
+	a.local.NextHistorySeq = 4
 	a.local.ActionUpdatedTurns = map[uint64]uint64{1: 0, 2: 0, 3: 0, 4: 0}
-	a.local.ReasoningMem = llmreply.ReasoningMem{}
 	a.lastLLMRequestUnix = 1710000100
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -306,7 +314,7 @@ func TestAgent_LLMResultReady_DetachingKeepsActionHistory(t *testing.T) {
 			"<working_memory>\n关键整理已完成；下一轮如果没有新输入则保持空闲，不必重新处理旧日志。\n</working_memory>\n" +
 			"<status>\nstate: idle\nsummary: 已完成关键整理。\nspeech: 已完成关键整理并确认仅需保留最新日志供后续参考，因此清理旧日志并进入空闲等待下一步输入。\n</status>\n" +
 			"<next_wake>1s</next_wake>\n" +
-			"<detach>A1, A3</detach>\n",
+			"<cancel>A1, A3</cancel>\n",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
@@ -315,10 +323,11 @@ func TestAgent_LLMResultReady_DetachingKeepsActionHistory(t *testing.T) {
 		case <-got:
 		default:
 		}
-		if len(a.local.ActionEvents) == 4 && len(a.local.ReasoningMem.Entries) == 1 {
-			entry := a.local.ReasoningMem.Entries[0]
+		events := a.local.FlattenActionEvents()
+		if len(events) == 4 && len(a.local.TurnBundles) >= 1 {
+			bundle := a.local.TurnBundles[len(a.local.TurnBundles)-1]
 			var kept1, kept2, kept3, kept4 bool
-			for _, item := range a.local.ActionEvents {
+			for _, item := range events {
 				if item.ActionID == 1 && item.EventKind == ActionEventKindResult {
 					kept1 = true
 				}
@@ -333,9 +342,8 @@ func TestAgent_LLMResultReady_DetachingKeepsActionHistory(t *testing.T) {
 				}
 			}
 			if kept1 && kept2 && kept3 && kept4 &&
-				entry.UnixTime == 1710000100 &&
-				entry.LLMReply != nil &&
-				entry.LLMReply.Status.Speech != "" &&
+				strings.TrimSpace(bundle.AssistantReply) != "" &&
+				strings.TrimSpace(bundle.AssistantSpeech) != "" &&
 				a.local.CurrentTurn == 1 &&
 				len(a.local.ActionUpdatedTurns) == 4 &&
 				a.local.ActionUpdatedTurns[1] == 0 &&
@@ -348,7 +356,7 @@ func TestAgent_LLMResultReady_DetachingKeepsActionHistory(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	t.Fatalf("expected detach to keep action history intact, got events=%#v mem=%#v", a.local.ActionEvents, a.local.ReasoningMem)
+	t.Fatalf("expected stop on non-running ids to keep action history intact, got events=%#v bundles=%#v", a.local.FlattenActionEvents(), a.local.TurnBundles)
 }
 
 func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
@@ -360,42 +368,26 @@ func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\nstate: idle\nsummary: waiting after storing memory\nspeech: waiting after the new filesystem result was incorporated\n</status>\n<next_wake>1s</next_wake>\n<detach>none</detach>\n",
+		Text: "<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\nstate: idle\nsummary: waiting after storing memory\nspeech: waiting after the new filesystem result was incorporated\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\n",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.ReasoningMem.Entries) == 1 {
-			entry := a.local.ReasoningMem.Entries[0]
-			if entry.UnixTime == 1710000200 &&
-				strings.Contains(entry.AssistantReply, "new filesystem result next turn") &&
-				entry.LLMReply != nil &&
-				strings.Contains(entry.LLMReply.Status.Speech, "new filesystem result was incorporated") {
+		if len(a.local.TurnBundles) == 1 {
+			entry := a.local.TurnBundles[0]
+			if strings.Contains(entry.AssistantReply, "new filesystem result next turn") &&
+				strings.Contains(entry.AssistantSpeech, "new filesystem result was incorporated") {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected accepted assistant reply to be stored, got %#v", a.local.ReasoningMem.Entries)
+	t.Fatalf("expected accepted assistant reply to be stored, got %#v", a.local.TurnBundles)
 }
 
-func TestAgent_LLMResultReady_DetachRemovesAttachedSnapshotFromCurrentState(t *testing.T) {
+func TestAgent_LLMResultReady_StopCancelsRunningAttachedSnapshot(t *testing.T) {
 	provider := &detachedUpdateOverviewProvider{}
 	a := NewAgentWithTools(1, 1, provider)
-	a.local.ActionEvents = []ActionEventEntry{
-		{
-			ActionID:   7,
-			Kind:       string(action.KindTerminal),
-			Name:       "terminal",
-			Visibility: string(action.VisibilityAttached),
-			EventKind:  ActionEventKindSnapshot,
-			Status:     "running",
-			Summary:    "terminal still running",
-			Display:    "[sent] > dir\n[status] still running",
-			Turn:       0,
-			Seq:        1,
-		},
-	}
 	a.local.ActionSnapshots = map[string]ActionSnapshot{
 		"terminal:7": {
 			ActionID:      7,
@@ -413,24 +405,23 @@ func TestAgent_LLMResultReady_DetachRemovesAttachedSnapshotFromCurrentState(t *t
 
 	go a.Run(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<working_memory>\nthe running terminal no longer needs to stay pinned in current state.\n</working_memory>\n<status>\nstate: idle\nsummary: detached old action snapshot\nspeech: the running terminal can fall back into history now; keep the history, just stop pinning the snapshot in current state.\n</status>\n<next_wake>1s</next_wake>\n<detach>A7</detach>\n",
+		Text: "<working_memory>\nthe running terminal should be cancelled now.\n</working_memory>\n<status>\nstate: idle\nsummary: stopped running tracked action\nspeech: the running terminal is no longer needed, so cancel it now.\n</status>\n<next_wake>1s</next_wake>\n<cancel>A7</cancel>\n",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.ActionSnapshots) == 0 && len(a.local.ActionEvents) == 1 {
-			if _, detached := a.local.DetachedActionIDs[7]; detached {
+		if len(a.local.ActionSnapshots) == 0 && len(a.local.FlattenActionEvents()) == 0 {
+			if len(provider.cancelCalls) == 1 && provider.cancelCalls[0] == 7 {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected attached snapshot to be detached from current state only, got snapshots=%#v events=%#v detached=%#v", a.local.ActionSnapshots, a.local.ActionEvents, a.local.DetachedActionIDs)
+	t.Fatalf("expected stop to cancel and remove the running attached snapshot, got snapshots=%#v events=%#v cancelCalls=%#v", a.local.ActionSnapshots, a.local.FlattenActionEvents(), provider.cancelCalls)
 }
 
-func TestAgent_ActionProgress_DetachedSnapshotStaysOutOfCurrentUntilCompletion(t *testing.T) {
-	provider := &detachedUpdateOverviewProvider{}
-	a := NewAgentWithTools(1, 1, provider)
+func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *testing.T) {
+	a := NewAgent(1, 1)
 	a.local.ActionSnapshots = map[string]ActionSnapshot{
 		"terminal:7": {
 			ActionID:      7,
@@ -443,7 +434,6 @@ func TestAgent_ActionProgress_DetachedSnapshotStaysOutOfCurrentUntilCompletion(t
 			ExecutionMode: string(action.ExecutionAsync),
 		},
 	}
-	a.local.DetachedActionIDs = map[uint64]struct{}{7: {}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -462,14 +452,12 @@ func TestAgent_ActionProgress_DetachedSnapshotStaysOutOfCurrentUntilCompletion(t
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.ActionSnapshots) == 0 && len(a.local.ActionEvents) == 0 {
-			if _, ok := a.local.DetachedActionIDs[7]; ok {
-				return
-			}
+		if snap, ok := a.local.ActionSnapshots["terminal:7"]; ok && snap.Status == string(tool.StatusRunning) && len(a.local.FlattenActionEvents()) == 0 {
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected detached running update to stay out of both current state and history, got snapshots=%#v events=%#v detached=%#v", a.local.ActionSnapshots, a.local.ActionEvents, a.local.DetachedActionIDs)
+	t.Fatalf("expected running update to stay in current state and out of history, got snapshots=%#v events=%#v", a.local.ActionSnapshots, a.local.FlattenActionEvents())
 }
 
 func TestAgent_BuildLLMRequest_RefreshesDetachedSnapshotsBeforePrompt(t *testing.T) {
@@ -487,7 +475,7 @@ func TestAgent_BuildLLMRequest_RefreshesDetachedSnapshotsBeforePrompt(t *testing
 		rendered: action.Rendered{
 			ActionID:  7,
 			RenderKey: "terminal:7",
-			Summary:   "terminal pid=7 last output: ready",
+			Summary:   "terminal pid=7 running",
 			Display:   "[sent] > echo ready\n[received] < ready\n[status] still running",
 			Output: map[string]any{
 				"display":    "[sent] > echo ready\n[received] < ready\n[status] still running",
@@ -584,18 +572,19 @@ func TestAgent_BuildLLMRequest_CompletedTerminalSnapshotMovesIntoActionEvents(t 
 	if len(a.local.ActionSnapshots) != 0 {
 		t.Fatalf("expected completed terminal snapshot to be removed from current snapshots, got %#v", a.local.ActionSnapshots)
 	}
-	for _, item := range a.local.ActionEvents {
+	for _, item := range a.local.FlattenActionEvents() {
 		if item.ActionID == 7 && item.EventKind == ActionEventKindResult && strings.Contains(item.Display, "[status] completed") {
 			return
 		}
 	}
-	t.Fatalf("expected completed terminal to move into action events, got %#v", a.local.ActionEvents)
+	t.Fatalf("expected completed terminal to move into action events, got %#v", a.local.FlattenActionEvents())
 }
 
 func TestAgent_ActionProgress_TerminalReusePIDMarksOlderResultStale(t *testing.T) {
 	a := NewAgent(1, 1)
-	a.local.ActionEvents = []ActionEventEntry{
-		{
+	a.local.TurnBundles = []TurnBundle{{
+		Turn: 1,
+		ActionEvents: []ActionEventEntry{{
 			ActionID:   7,
 			Kind:       string(action.KindTerminal),
 			Name:       "terminal",
@@ -609,8 +598,8 @@ func TestAgent_ActionProgress_TerminalReusePIDMarksOlderResultStale(t *testing.T
 			},
 			Turn: 1,
 			Seq:  1,
-		},
-	}
+		}},
+	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -634,12 +623,13 @@ func TestAgent_ActionProgress_TerminalReusePIDMarksOlderResultStale(t *testing.T
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.ActionEvents) == 1 && a.local.ActionEvents[0].Stale {
-			if strings.TrimSpace(a.local.ActionEvents[0].Display) == "(stale)" {
+		events := a.local.FlattenActionEvents()
+		if len(events) == 1 && events[0].Stale {
+			if strings.TrimSpace(events[0].Display) == "(stale)" {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected reused terminal pid to stale older result, got %#v", a.local.ActionEvents)
+	t.Fatalf("expected reused terminal pid to stale older result, got %#v", a.local.FlattenActionEvents())
 }

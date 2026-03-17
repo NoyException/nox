@@ -212,9 +212,85 @@ func parseFieldActionBlock(kind ActionKind, text string) (Action, error) {
 			payload.TargetTaskID = target
 		}
 		return Action{Kind: KindKill, Kill: &payload}, nil
+
+	case KindDurable:
+		if err := rejectUnknownFields(fields, "method", "objective", "assumption_id", "decision_id", "thread_id", "text", "basis", "reason", "resolution"); err != nil {
+			return Action{}, fmt.Errorf("durable: %w", err)
+		}
+		method, ok, err := singleField(fields, "method")
+		if err != nil {
+			return Action{}, fmt.Errorf("durable: %w", err)
+		}
+		if !ok || strings.TrimSpace(method) == "" {
+			return Action{}, fmt.Errorf("durable: method is required")
+		}
+		payload := DurablePayload{Method: DurableMethod(strings.TrimSpace(method))}
+		payload.Objective, _ = optionalStringField(fields, "objective")
+		payload.AssumptionID, _ = optionalStringField(fields, "assumption_id")
+		payload.DecisionID, _ = optionalStringField(fields, "decision_id")
+		payload.ThreadID, _ = optionalStringField(fields, "thread_id")
+		payload.Text, _ = optionalStringField(fields, "text")
+		payload.Basis, _ = optionalStringField(fields, "basis")
+		payload.Reason, _ = optionalStringField(fields, "reason")
+		payload.Resolution, _ = optionalStringField(fields, "resolution")
+		if err := validateDurablePayload(payload); err != nil {
+			return Action{}, fmt.Errorf("durable: %w", err)
+		}
+		return Action{Kind: KindDurable, Durable: &payload}, nil
 	}
 
 	return Action{}, fmt.Errorf("unsupported action kind: %q", kind)
+}
+
+func validateDurablePayload(payload DurablePayload) error {
+	switch payload.Method {
+	case DurableMethodSetObjective:
+		if strings.TrimSpace(payload.Objective) == "" {
+			return fmt.Errorf("set_objective requires objective")
+		}
+	case DurableMethodAddAssumption:
+		if strings.TrimSpace(payload.Text) == "" {
+			return fmt.Errorf("add_assumption requires text")
+		}
+	case DurableMethodValidateAssumption:
+		if strings.TrimSpace(payload.AssumptionID) == "" {
+			return fmt.Errorf("validate_assumption requires assumption_id")
+		}
+	case DurableMethodInvalidateAssumption:
+		if strings.TrimSpace(payload.AssumptionID) == "" {
+			return fmt.Errorf("invalidate_assumption requires assumption_id")
+		}
+		if strings.TrimSpace(payload.Reason) == "" {
+			return fmt.Errorf("invalidate_assumption requires reason")
+		}
+	case DurableMethodAcceptDecision:
+		if strings.TrimSpace(payload.Text) == "" || strings.TrimSpace(payload.Basis) == "" {
+			return fmt.Errorf("accept_decision requires text and basis")
+		}
+	case DurableMethodRejectDecision:
+		if strings.TrimSpace(payload.Text) == "" || strings.TrimSpace(payload.Reason) == "" {
+			return fmt.Errorf("reject_decision requires text and reason")
+		}
+	case DurableMethodRetractDecision:
+		if strings.TrimSpace(payload.DecisionID) == "" || strings.TrimSpace(payload.Reason) == "" {
+			return fmt.Errorf("retract_decision requires decision_id and reason")
+		}
+	case DurableMethodAddThread:
+		if strings.TrimSpace(payload.Text) == "" {
+			return fmt.Errorf("add_thread requires text")
+		}
+	case DurableMethodResolveThread:
+		if strings.TrimSpace(payload.ThreadID) == "" || strings.TrimSpace(payload.Resolution) == "" {
+			return fmt.Errorf("resolve_thread requires thread_id and resolution")
+		}
+	case DurableMethodDropThread:
+		if strings.TrimSpace(payload.ThreadID) == "" || strings.TrimSpace(payload.Reason) == "" {
+			return fmt.Errorf("drop_thread requires thread_id and reason")
+		}
+	default:
+		return fmt.Errorf("unsupported durable method %q", payload.Method)
+	}
+	return nil
 }
 
 func optionalStringField(fields fieldMap, key string) (string, bool) {

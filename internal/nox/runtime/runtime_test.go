@@ -53,6 +53,39 @@ func TestNewWithConfig_DefaultsProjectRootToWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestNewWithConfig_DefaultsHistoryCompressionBudgets(t *testing.T) {
+	rt, err := newRuntimeWithConfigForTest(Config{})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if got := rt.HistoryCompressionTriggerTokenBudget(); got != 20000 {
+		t.Fatalf("history compression trigger token budget = %d, want 20000", got)
+	}
+	if got := rt.HistoryCompressionTargetTokenBudget(); got != 8000 {
+		t.Fatalf("history compression target token budget = %d, want 8000", got)
+	}
+}
+
+func TestNewWithConfig_AllowsOverridingHistoryCompressionBudgets(t *testing.T) {
+	rt, err := newRuntimeWithConfigForTest(Config{
+		HistoryCompressionTriggerTokenBudget: 12345,
+		HistoryCompressionTargetTokenBudget:  4321,
+	})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if got := rt.HistoryCompressionTriggerTokenBudget(); got != 12345 {
+		t.Fatalf("history compression trigger token budget = %d, want 12345", got)
+	}
+	if got := rt.HistoryCompressionTargetTokenBudget(); got != 4321 {
+		t.Fatalf("history compression target token budget = %d, want 4321", got)
+	}
+}
+
 func TestCreateTask_DefaultScopeUsesProjectRootReadonly(t *testing.T) {
 	dir := t.TempDir()
 	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})

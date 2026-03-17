@@ -47,6 +47,11 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 			entry.Text = summarizeApplyPatchAction(*act.ApplyPatch)
 			break
 		}
+	case action.KindDurable:
+		if act.Durable != nil {
+			entry.Text = summarizeDurableAction(*act.Durable)
+			break
+		}
 	case action.KindTask:
 		if act.Task != nil {
 			entry.Text = summarizeTaskAction(tid, *act.Task)
@@ -76,6 +81,33 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 		}
 	}
 	return entry
+}
+
+func summarizeDurableAction(req action.DurablePayload) string {
+	switch req.Method {
+	case action.DurableMethodSetObjective:
+		return "durable set_objective"
+	case action.DurableMethodAddAssumption:
+		return "durable add_assumption"
+	case action.DurableMethodValidateAssumption:
+		return "durable validate_assumption " + strings.TrimSpace(req.AssumptionID)
+	case action.DurableMethodInvalidateAssumption:
+		return "durable invalidate_assumption " + strings.TrimSpace(req.AssumptionID)
+	case action.DurableMethodAcceptDecision:
+		return "durable accept_decision"
+	case action.DurableMethodRejectDecision:
+		return "durable reject_decision"
+	case action.DurableMethodRetractDecision:
+		return "durable retract_decision " + strings.TrimSpace(req.DecisionID)
+	case action.DurableMethodAddThread:
+		return "durable add_thread"
+	case action.DurableMethodResolveThread:
+		return "durable resolve_thread " + strings.TrimSpace(req.ThreadID)
+	case action.DurableMethodDropThread:
+		return "durable drop_thread " + strings.TrimSpace(req.ThreadID)
+	default:
+		return "durable"
+	}
 }
 
 func summarizeFilesystemAction(req action.FilesystemPayload) string {

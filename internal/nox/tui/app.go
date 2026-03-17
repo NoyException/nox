@@ -749,6 +749,8 @@ func (a *App) handleCommand(line string) {
 		callErr = a.ctrl.RejectUserTool(ctx, cmd.TaskID, approvalActionID(cmd), cmd.Text)
 	case CmdCHECK:
 		callErr = a.ctrl.CheckTask(ctx, cmd.TaskID)
+	case CmdCOMPRESS:
+		callErr = a.ctrl.CompressTask(ctx, cmd.TaskID, cmd.TargetTokens)
 	default:
 		callErr = fmt.Errorf("unsupported command: %s", cmd.Kind)
 	}
@@ -765,10 +767,10 @@ func (a *App) SetRuntimeLogLevel(min LogLevel) {
 func tuiHelpLines() []string {
 	return []string{
 		"Commands: ? | help | exit",
-		"Commands (task): SAY <tid> <msg> | PATCH <tid> <json> | STOP <tid> [reason] | KILL <tid> [reason] | CHECK <tid>",
+		"Commands (task): SAY <tid> <msg> | PATCH <tid> <json> | STOP <tid> [reason] | KILL <tid> [reason] | CHECK <tid> | COMPRESS <tid> [target_tokens]",
 		"Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
 		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
-		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled).",
+		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled). COMPRESS asks that task's agent to compact old history once, optionally down to target_tokens.",
 		"Keys: Tab=input/snapshots/log, Ctrl+D=snapshots, Ctrl+L=log, Enter on snapshots/log=preview",
 		"Keys: Up/Down/PgUp/PgDn browse log, End=follow tail",
 	}
