@@ -1,6 +1,6 @@
 # Action Starlark V1
 
-This document proposes replacing per-action fenced blocks with one agent-authored Starlark script tail after `</cancel>`.
+This document proposes replacing per-action fenced blocks with one agent-authored Starlark script block after `</cancel>`.
 
 The goal is not just prettier syntax. The goal is to let the agent write small imperative programs that can:
 
@@ -27,7 +27,7 @@ The mental model should be:
 ```text
 LLM reply
 -> four required envelope sections ending at `</cancel>`
--> optional raw Starlark script tail after `</cancel>`
+-> optional `<script_...>...</script_...>` Starlark script block after `</cancel>`
 -> dispatch/starlark interpreter
 -> immediate host API calls
 -> execution layer creates internal effects as needed
@@ -74,11 +74,12 @@ Each agent turn still returns:
 
 1. `<working_memory>...</working_memory>`
 2. `<status>...</status>`
-3. `<next_wake>...</next_wake>`
-4. `<cancel>...</cancel>`
-5. an optional raw Starlark script tail after `</cancel>`
+3. an optional top-level `<speech>...</speech>` block immediately after `</status>`
+4. `<next_wake>...</next_wake>`
+5. `<cancel>...</cancel>`
+6. an optional `<script_...>...</script_...>` Starlark script block after `</cancel>`
 
-If the tail is non-empty, it is evaluated once per agent step.
+If the block is non-empty, it is evaluated once per agent step.
 
 During that evaluation, calls fall into two categories.
 

@@ -18,15 +18,17 @@ func replyEnvelope(workingMemory, state, summary, speech, nextWake, cancel, scri
 	}
 	b.WriteString("</working_memory>\n")
 	b.WriteString("<status>\n")
-	b.WriteString("state: ")
+	b.WriteString("<state>")
 	b.WriteString(state)
-	b.WriteString("\nsummary: ")
+	b.WriteString("</state>\n<summary>\n")
 	b.WriteString(summary)
-	if strings.TrimSpace(speech) != "" {
-		b.WriteString("\nspeech: ")
-		b.WriteString(speech)
-	}
+	b.WriteString("\n</summary>")
 	b.WriteString("\n</status>\n")
+	if strings.TrimSpace(speech) != "" {
+		b.WriteString("<speech>\n")
+		b.WriteString(speech)
+		b.WriteString("\n</speech>\n")
+	}
 	b.WriteString("<next_wake>")
 	if strings.TrimSpace(nextWake) == "" {
 		b.WriteString("1s")
@@ -43,10 +45,12 @@ func replyEnvelope(workingMemory, state, summary, speech, nextWake, cancel, scri
 	b.WriteString("</cancel>")
 	if strings.TrimSpace(script) != "" {
 		b.WriteString("\n")
+		b.WriteString("<script_test>\n")
 		b.WriteString(script)
 		if !strings.HasSuffix(script, "\n") {
 			b.WriteString("\n")
 		}
+		b.WriteString("</script_test>\n")
 	}
 	return b.String()
 }

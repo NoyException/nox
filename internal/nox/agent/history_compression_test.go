@@ -17,7 +17,7 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 			{
 				Turn:            1,
 				UserMessages:    []string{"first user " + large},
-				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: one\nspeech: one speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "one speech",
 				ActionEvents: []ActionEventEntry{
 					{ActionID: 1, Kind: string(action.KindFilesystem), EventKind: ActionEventKindResult, Summary: "filesystem.pin a.go lines 1-2"},
@@ -26,19 +26,19 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 			{
 				Turn:            2,
 				UserMessages:    []string{"second user"},
-				AssistantReply:  "<working_memory>\ntwo\n</working_memory>\n<status>\nstate: working\nsummary: two\nspeech: two speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "two speech",
 			},
 			{
 				Turn:            3,
 				UserMessages:    []string{"third user"},
-				AssistantReply:  "<working_memory>\nthree\n</working_memory>\n<status>\nstate: working\nsummary: three\nspeech: three speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\nthree\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "three speech",
 			},
 			{
 				Turn:            4,
 				UserMessages:    []string{"fourth user"},
-				AssistantReply:  "<working_memory>\nfour\n</working_memory>\n<status>\nstate: idle\nsummary: four\nspeech: four speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "four speech",
 			},
 		},
@@ -69,13 +69,13 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 			{
 				Turn:            3,
 				UserMessages:    []string{"recent user"},
-				AssistantReply:  "<working_memory>\nrecent\n</working_memory>\n<status>\nstate: working\nsummary: recent\nspeech: recent speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\nrecent\n</working_memory>\n<status>\n<state>working</state>\n<summary>recent</summary>\n</status>\n<speech>recent speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "recent speech",
 			},
 			{
 				Turn:            4,
 				UserMessages:    []string{"current user"},
-				AssistantReply:  "<working_memory>\ncurrent\n</working_memory>\n<status>\nstate: idle\nsummary: current\nspeech: current speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\ncurrent\n</working_memory>\n<status>\n<state>idle</state>\n<summary>current</summary>\n</status>\n<speech>current speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "current speech",
 			},
 		},
@@ -117,13 +117,13 @@ func TestCompressTurnBundleHistory_AccountsForFixedPromptMessages(t *testing.T) 
 			{
 				Turn:            1,
 				UserMessages:    []string{"first user"},
-				AssistantReply:  "<working_memory>\none\n</working_memory>\n<status>\nstate: working\nsummary: one\nspeech: one speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\none\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "one speech",
 			},
 			{
 				Turn:            2,
 				UserMessages:    []string{"second user"},
-				AssistantReply:  "<working_memory>\ntwo\n</working_memory>\n<status>\nstate: working\nsummary: two\nspeech: two speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "two speech",
 			},
 		},
@@ -155,25 +155,25 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 			{
 				Turn:            1,
 				UserMessages:    []string{"first user " + large},
-				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: one\nspeech: one speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "one speech",
 			},
 			{
 				Turn:            2,
 				UserMessages:    []string{"second user " + large},
-				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: two\nspeech: two speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "two speech",
 			},
 			{
 				Turn:            3,
 				UserMessages:    []string{"third user " + large},
-				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\nstate: working\nsummary: three\nspeech: three speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "three speech",
 			},
 			{
 				Turn:            4,
 				UserMessages:    []string{"fourth user"},
-				AssistantReply:  "<working_memory>\nfour\n</working_memory>\n<status>\nstate: idle\nsummary: four\nspeech: four speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "four speech",
 			},
 		},

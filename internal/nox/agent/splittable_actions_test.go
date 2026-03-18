@@ -54,8 +54,11 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "Use this when you want file content to stay visible") || !strings.Contains(rendered, "Cancel it later with its shown `A{id}` in `<cancel>`") {
 		t.Fatalf("expected fs.pin cancel guidance, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "## How Results Return") || !strings.Contains(rendered, "Calls that return values give you those values immediately inside the current script") || !strings.Contains(rendered, "To see what happened after a `None` command, look at the next turn's Work Log and Current Active State.") {
-		t.Fatalf("expected explicit result-return guidance, got:\n%s", rendered)
+	if !strings.Contains(rendered, "## Script Rules") || !strings.Contains(rendered, "Calls that return values execute immediately, return usable values inline, and are side-effect free.") || !strings.Contains(rendered, "Commands that return `None` do not block the script.") {
+		t.Fatalf("expected compact script rules guidance, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "`term.run(...)` is the last resort.") || !strings.Contains(rendered, "Within the step budget and library quotas, prefer executing as much independent useful work as you can in one script.") {
+		t.Fatalf("expected term and budget guidance in script rules, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") {
 		t.Fatalf("expected allowed official library docs, got:\n%s", rendered)

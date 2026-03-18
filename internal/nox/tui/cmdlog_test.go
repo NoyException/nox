@@ -121,11 +121,13 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
 			Model:     "m",
 			Text: "" +
 				"<working_memory>\nfirst\n</working_memory>\n" +
-				"<status>\nstate: working\nsummary: ok\n</status>\n" +
+				"<status>\n<state>working</state>\n<summary>ok</summary>\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
+				"<script_reply1>\n" +
 				"task.patch(task_id=1, note=\"first\")\n" +
+				"</script_reply1>\n" +
 				"<working_memory>\nsecond\n</working_memory>\n" +
-				"<status>\nstate: working\nsummary: bad\n</status>\n" +
+				"<status>\n<state>working</state>\n<summary>bad</summary>\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n",
 		}),
 	}
@@ -138,7 +140,7 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
 	if !strings.Contains(entries[0].Reply, "task.patch(task_id=1, note=\"first\")") {
 		t.Fatalf("reply=%q", entries[0].Reply)
 	}
-	if !strings.Contains(entries[0].Reply, "[red]Ignored tail") || !strings.Contains(entries[0].Reply, "summary: bad") {
+	if !strings.Contains(entries[0].Reply, "[red]Ignored tail") || !strings.Contains(entries[0].Reply, "<summary>bad</summary>") {
 		t.Fatalf("reply=%q", entries[0].Reply)
 	}
 }

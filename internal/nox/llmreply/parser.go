@@ -11,14 +11,22 @@ const (
 	workingMemoryStart = "<working_memory>"
 	workingMemoryEnd   = "</working_memory>"
 
-	statusStart = "<status>"
-	statusEnd   = "</status>"
+	statusStart  = "<status>"
+	statusEnd    = "</status>"
+	stateStart   = "<state>"
+	stateEnd     = "</state>"
+	summaryStart = "<summary>"
+	summaryEnd   = "</summary>"
+	speechStart  = "<speech>"
+	speechEnd    = "</speech>"
 
 	nextWakeStart = "<next_wake>"
 	nextWakeEnd   = "</next_wake>"
 
 	cancelStart = "<cancel>"
 	cancelEnd   = "</cancel>"
+
+	scriptTagPrefix = "script_"
 )
 
 type LLMReply struct {
@@ -50,6 +58,13 @@ func ParseLLMReply(text string) *LLMReply {
 		errs = append(errs, fmt.Sprintf("status: %v", err))
 	}
 	out.Status = status
+
+	speech, rest, err := ExtractSpeech(rest)
+	if err != nil {
+		errs = append(errs, fmt.Sprintf("speech: %v", err))
+	} else {
+		out.Status.Speech = speech
+	}
 
 	nextWake, rest, err := ExtractNextWake(rest)
 	if err != nil {
@@ -83,6 +98,14 @@ func SplitFirstEnvelopeAndTail(text string) (accepted string, tail string) {
 	}
 	cancelEndIndex += len(cancelEnd)
 	rest := text[cancelEndIndex:]
+	script := parseLeadingScriptBlock(rest)
+	switch {
+	case script.closed:
+		split := cancelEndIndex + script.end
+		return strings.TrimSpace(text[:split]), strings.TrimSpace(text[split:])
+	case script.foundOpen:
+		return text, ""
+	}
 	tailIndex := findNextEnvelopeStart(rest)
 	if tailIndex < 0 {
 		return text, ""
@@ -132,10 +155,9 @@ func ExtractWorkingMemory(text string) (workingMemory string, rest string, err e
 }
 
 // ExtractStatus extracts the required status part from an LLM reply.
-// Expected body format:
-// state: working|idle|finished|request_decision
-// summary: ...
-// speech: ... (optional)
+// Required body format:
+// <state>working|idle|finished|request_decision</state>
+// <summary>...</summary>
 // It returns the parsed payload and the remaining text with the status block removed.
 func ExtractStatus(text string) (Status, string, error) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -159,37 +181,61 @@ func ExtractStatus(text string) (Status, string, error) {
 
 func parseStatus(body string) (Status, error) {
 	var out Status
-	for _, ln := range strings.Split(body, "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln == "" {
-			continue
-		}
-		parts := strings.SplitN(ln, ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(parts[0]))
-		val := strings.TrimSpace(parts[1])
-		switch key {
-		case "state":
-			parsed, err := ParseStatusState(strings.ToLower(val))
-			if err != nil {
-				return Status{}, fmt.Errorf("invalid status.state %q", val)
-			}
-			out.State = parsed
-		case "summary":
-			out.Summary = val
-		case "speech":
-			out.Speech = val
-		}
+	stateValue, stateFound, err := extractStatusSubBlock(body, stateStart, stateEnd)
+	if err != nil {
+		return Status{}, err
 	}
-	if out.State == "" {
-		return Status{}, fmt.Errorf("status.state is required")
+	summaryValue, summaryFound, err := extractStatusSubBlock(body, summaryStart, summaryEnd)
+	if err != nil {
+		return Status{}, err
 	}
-	if strings.TrimSpace(out.Summary) == "" {
+	if !stateFound {
+		return Status{}, fmt.Errorf("missing <state>...</state>")
+	}
+	if !summaryFound {
+		return Status{}, fmt.Errorf("missing <summary>...</summary>")
+	}
+	parsed, err := ParseStatusState(strings.ToLower(strings.TrimSpace(stateValue)))
+	if err != nil {
+		return Status{}, fmt.Errorf("invalid status.state %q", strings.TrimSpace(stateValue))
+	}
+	out.State = parsed
+	out.Summary = strings.TrimSpace(summaryValue)
+	if out.Summary == "" {
 		return Status{}, fmt.Errorf("status.summary is required")
 	}
 	return out, nil
+}
+
+// ExtractSpeech extracts the optional top-level <speech>...</speech> part from an LLM reply.
+// It must appear after </status> and before <next_wake>, and may contain multi-line plain text or markdown.
+func ExtractSpeech(text string) (speech string, rest string, err error) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	start := strings.Index(text, speechStart)
+	end := strings.Index(text, speechEnd)
+	switch {
+	case start < 0 && end < 0:
+		return "", text, nil
+	case start < 0 || end < 0 || end < start:
+		return "", text, fmt.Errorf("malformed <speech>...</speech>")
+	}
+	start += len(speechStart)
+	speech = strings.TrimSpace(text[start:end])
+	rest = strings.TrimSpace(text[:start-len(speechStart)] + text[end+len(speechEnd):])
+	return speech, rest, nil
+}
+
+func extractStatusSubBlock(text, startTag, endTag string) (value string, found bool, err error) {
+	start := strings.Index(text, startTag)
+	end := strings.Index(text, endTag)
+	switch {
+	case start < 0 && end < 0:
+		return "", false, nil
+	case start < 0 || end < 0 || end < start:
+		return "", true, fmt.Errorf("malformed %s...%s", startTag, endTag)
+	}
+	start += len(startTag)
+	return text[start:end], true, nil
 }
 
 // ExtractNextWake extracts the required <next_wake>...</next_wake> part from an LLM reply.
@@ -279,5 +325,75 @@ func parseCancel(body string) ([]string, error) {
 
 func ExtractStarlarkScript(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if script := parseLeadingScriptBlock(text); script.closed {
+		return strings.TrimSpace(script.body)
+	}
 	return strings.TrimSpace(text)
+}
+
+type scriptBlockMatch struct {
+	body      string
+	end       int
+	foundOpen bool
+	closed    bool
+}
+
+func parseLeadingScriptBlock(text string) scriptBlockMatch {
+	start := leadingWhitespaceLen(text)
+	if !strings.HasPrefix(text[start:], "<"+scriptTagPrefix) {
+		return scriptBlockMatch{}
+	}
+
+	tagEnd := strings.IndexByte(text[start:], '>')
+	if tagEnd < 0 {
+		return scriptBlockMatch{foundOpen: true}
+	}
+	tagEnd += start
+	tagName := text[start+1 : tagEnd]
+	if !isValidScriptTagName(tagName) {
+		return scriptBlockMatch{}
+	}
+
+	closeTag := "</" + tagName + ">"
+	bodyStart := tagEnd + 1
+	closeIndex := strings.Index(text[bodyStart:], closeTag)
+	if closeIndex < 0 {
+		return scriptBlockMatch{foundOpen: true}
+	}
+	closeIndex += bodyStart
+	return scriptBlockMatch{
+		body:      text[bodyStart:closeIndex],
+		end:       closeIndex + len(closeTag),
+		foundOpen: true,
+		closed:    true,
+	}
+}
+
+func leadingWhitespaceLen(text string) int {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case ' ', '\t', '\n':
+			continue
+		default:
+			return i
+		}
+	}
+	return len(text)
+}
+
+func isValidScriptTagName(name string) bool {
+	if !strings.HasPrefix(name, scriptTagPrefix) || len(name) == len(scriptTagPrefix) {
+		return false
+	}
+	for i := len(scriptTagPrefix); i < len(name); i++ {
+		switch c := name[i]; {
+		case c >= 'a' && c <= 'z':
+		case c >= 'A' && c <= 'Z':
+		case c >= '0' && c <= '9':
+		case c == '_' || c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }

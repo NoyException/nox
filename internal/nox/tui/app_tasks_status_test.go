@@ -107,7 +107,7 @@ func TestApp_HandleCommand_CompressDoesNotAppendSuccessLog(t *testing.T) {
 }
 
 func TestParseTaskIDFromMain_ExtractsNestedTaskID(t *testing.T) {
-	if got := parseTaskIDFromMain("鈹斺攢鈹€ 42 [yellow](working)[-] child"); got != 42 {
+	if got := parseTaskIDFromMain("prefix 42 [yellow](working)[-] child"); got != 42 {
 		t.Fatalf("got %d want 42", got)
 	}
 }

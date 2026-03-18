@@ -982,17 +982,17 @@ func TestFilesystemPin_DecodesGBKToUTF8Display(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("lines = %#v", lines)
 	}
-	if got, _ := lines[0]["text"].(string); got != "你好" {
+	if got, _ := lines[0]["text"].(string); got != "\u4f60\u597d" {
 		t.Fatalf("line1=%q", got)
 	}
-	if got, _ := res.Output["display"].(string); !strings.Contains(got, "1|你好") || !strings.Contains(got, "2|第二行") {
+	if got, _ := res.Output["display"].(string); !strings.Contains(got, "1|\u4f60\u597d") || !strings.Contains(got, "2|\u7b2c\u4e8c\u884c") {
 		t.Fatalf("display=%q", got)
 	}
 }
 
 func TestFilesystemSearch_DecodesUTF16ToUTF8Display(t *testing.T) {
 	dir := t.TempDir()
-	content := encodeUTF16ForTest("第一行\r\nAction 在这里\r\n", true, true)
+	content := encodeUTF16ForTest("\u7b2c\u4e00\u884c\r\nAction \u5728\u8fd9\u91cc\r\n", true, true)
 	if err := os.WriteFile(filepath.Join(dir, "utf16.txt"), content, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1017,11 +1017,11 @@ func TestFilesystemSearch_DecodesUTF16ToUTF8Display(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("matches = %#v", got)
 	}
-	if got[0].Text != "Action 在这里" {
+	if got[0].Text != "Action \u5728\u8fd9\u91cc" {
 		t.Fatalf("match text = %q", got[0].Text)
 	}
 	display, _ := res.Output["display"].(string)
-	if !strings.Contains(display, "utf16.txt:2|Action 在这里") {
+	if !strings.Contains(display, "utf16.txt:2|Action \u5728\u8fd9\u91cc") {
 		t.Fatalf("display = %q", display)
 	}
 }

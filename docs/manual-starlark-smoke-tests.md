@@ -1,6 +1,6 @@
 # Manual Starlark Smoke Tests
 
-Use these as script tails after `</cancel>`.
+Use these inside a single `<script_...>...</script_...>` block after `</cancel>`.
 
 Minimal reply skeleton:
 
@@ -9,12 +9,14 @@ Minimal reply skeleton:
 test script
 </working_memory>
 <status>
-state: working
-summary: running smoke test
+<state>working</state>
+<summary>running smoke test</summary>
 </status>
 <next_wake>1s</next_wake>
 <cancel>none</cancel>
+<script_smoke1>
 PASTE SCRIPT HERE
+</script_smoke1>
 ```
 
 All examples below only touch `test/*`.
@@ -203,8 +205,8 @@ This is not a script. On the next turn, reply with:
 cancel terminal
 </working_memory>
 <status>
-state: working
-summary: cancelling terminal
+<state>working</state>
+<summary>cancelling terminal</summary>
 </status>
 <next_wake>1s</next_wake>
 <cancel>A{id}</cancel>

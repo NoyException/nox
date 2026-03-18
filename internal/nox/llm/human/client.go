@@ -20,8 +20,8 @@ const defaultAnswerTemplate = `<working_memory>
 test script
 </working_memory>
 <status>
-state: working
-summary: running smoke test
+<state>working</state>
+<summary>running smoke test</summary>
 </status>
 <next_wake>1s</next_wake>
 <cancel>none</cancel>

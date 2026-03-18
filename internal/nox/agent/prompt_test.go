@@ -26,12 +26,12 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 		TurnBundles: []TurnBundle{
 			{
 				Turn:            1,
-				AssistantReply:  "<working_memory>\nolder turn\n</working_memory>\n<status>\nstate: working\nsummary: older\nspeech: older reply transcript\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")\n",
+				AssistantReply:  "<working_memory>\nolder turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older reply transcript</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")\n",
 				AssistantSpeech: "older reply transcript",
 			},
 			{
 				Turn:            2,
-				AssistantReply:  "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\nstate: working\nsummary: inspect current state first\nspeech: I will inspect the current state first.\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nfs.read_text(path=\"go.mod\")\n",
+				AssistantReply:  "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>inspect current state first</summary>\n</status>\n<speech>I will inspect the current state first.</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nfs.read_text(path=\"go.mod\")\n",
 				AssistantSpeech: "I will inspect the current state first.",
 				ActionEvents: []ActionEventEntry{
 					{
@@ -112,7 +112,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "# Decision Policy") || !strings.Contains(req.Messages[1].Content, "# Starlark Runtime") {
 		t.Fatalf("first developer message should contain policy and starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Respect per-library quotas inside one script turn") || !strings.Contains(req.Messages[1].Content, "Quota: up to `1` `term.run(...)` call per script turn.") {
+	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "Quota: up to `1` `term.run(...)` call per script turn.") {
 		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if strings.Contains(req.Messages[1].Content, "## Task Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
@@ -172,7 +172,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[10].Content, "## Return Format") {
 		t.Fatalf("final developer message should contain return format, got:\n%s", req.Messages[10].Content)
 	}
-	if !strings.Contains(req.Messages[10].Content, "Zero or one raw script tail after </cancel>.") || !strings.Contains(req.Messages[10].Content, "If no script step is needed, end the reply immediately after </cancel>.") {
+	if !strings.Contains(req.Messages[10].Content, "Zero or one script block after </cancel>.") || !strings.Contains(req.Messages[10].Content, "There can be only one <script_...> block in the entire reply.") || !strings.Contains(req.Messages[10].Content, "If no script step is needed, end the reply immediately after </cancel>.") {
 		t.Fatalf("final developer message should describe only script block output format, got:\n%s", req.Messages[10].Content)
 	}
 	if strings.Contains(req.Messages[10].Content, "Calls that return values give you those values immediately in the script.") || strings.Contains(req.Messages[10].Content, "Quick pick: `fs.list(...)` for directory structure") {
@@ -251,7 +251,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 			},
 			{
 				Turn:            3,
-				AssistantReply:  "<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\nstate: idle\nsummary: queued\nspeech: waiting for parent reply\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  "<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\n<state>idle</state>\n<summary>queued</summary>\n</status>\n<speech>waiting for parent reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
 				AssistantSpeech: "waiting for parent reply",
 				ActionEvents: []ActionEventEntry{
 					{
@@ -327,7 +327,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	as := NewActionSetDefault(tReg)
 
 	actions := RenderAvailableActions(as)
-	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Running Work Semantics") || !strings.Contains(actions, "## How Results Return") {
+	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Running Work Semantics") || !strings.Contains(actions, "## Script Rules") {
 		t.Fatalf("runtime docs should expose the current top-level sections, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "start_line: int | None = None, end_line: int | None = None") {
@@ -345,11 +345,11 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> None") || !strings.Contains(actions, "Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
 		t.Fatalf("code library docs should expose transcode plus supported encodings, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "## How Results Return") || !strings.Contains(actions, "Calls that return values give you those values immediately inside the current script") {
-		t.Fatalf("starlark runtime docs should explain how results return and pin guidance, got:\n%s", actions)
+	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "Calls that return values execute immediately, return usable values inline, are side-effect free.") {
+		t.Fatalf("starlark runtime docs should explain value-return semantics, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "Queued `None` commands execute only after the whole script succeeds.") || !strings.Contains(actions, "their mutations are not visible inside the same script") || !strings.Contains(actions, "Respect per-library quotas inside one script turn.") {
-		t.Fatalf("starlark runtime docs should describe queued command semantics and per-library quotas, got:\n%s", actions)
+	if !strings.Contains(actions, "Commands that return `None` do not block the script.") || !strings.Contains(actions, "Use `load()` only for whitelisted official modules: `math` and `json`.") || !strings.Contains(actions, "Within the step budget and library quotas, prefer executing as much independent useful work as you can in one script.") {
+		t.Fatalf("starlark runtime docs should describe command semantics, load rules, and execution guidance, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "matches = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(actions, "print(item[\"path\"] + \":\" + str(item[\"line\"]), item[\"text\"])") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
@@ -359,6 +359,9 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	}
 	if !strings.Contains(actions, "Quota: up to `1` `term.run(...)` call per script turn.") {
 		t.Fatalf("terminal docs should mention the per-turn quota, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "Direct user approval is required before `term.run(...)` is allowed to execute.") {
+		t.Fatalf("terminal docs should mention approval requirement, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "control.say(message: str, target_task_id: int) -> None") {
 		t.Fatalf("control docs should use typed script signature, got:\n%s", actions)

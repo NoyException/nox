@@ -6,7 +6,7 @@ import (
 )
 
 func TestExtractWorkingMemory(t *testing.T) {
-	in := "<working_memory>\nkeep the verified facts\nnext: continue from the latest filesystem result\n</working_memory>\n<status>\nstate: idle\nsummary: hello\n</status>"
+	in := "<working_memory>\nkeep the verified facts\nnext: continue from the latest filesystem result\n</working_memory>\n<status>\n<state>idle</state>\n<summary>hello</summary>\n</status>"
 	mem, rest, err := ExtractWorkingMemory(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
@@ -20,18 +20,23 @@ func TestExtractWorkingMemory(t *testing.T) {
 }
 
 func TestExtractStatus(t *testing.T) {
-	in := "<status>\nstate: idle\nsummary: hello\nspeech: finished current step and waiting for more input\n</status>\n<cancel>none</cancel>"
+	in := "<status>\n<state>idle</state>\n<summary>\nhello\n</summary>\n</status>\n<speech>\nfinished current step\n\n- waiting for more input\n</speech>\n<cancel>none</cancel>"
 	s, rest, err := ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
+	speech, rest, err := ExtractSpeech(rest)
+	if err != nil {
+		t.Fatalf("unexpected speech err: %v", err)
+	}
+	s.Speech = speech
 	if s.State != "idle" {
 		t.Fatalf("state=%q", s.State)
 	}
 	if s.Summary != "hello" {
 		t.Fatalf("summary=%q", s.Summary)
 	}
-	if s.Speech != "finished current step and waiting for more input" {
+	if s.Speech != "finished current step\n\n- waiting for more input" {
 		t.Fatalf("speech=%q", s.Speech)
 	}
 	if rest == "" {
@@ -40,7 +45,7 @@ func TestExtractStatus(t *testing.T) {
 }
 
 func TestExtractStatus_InvalidState(t *testing.T) {
-	in := "<status>\nstate: blocked\nsummary: hello\nspeech: need help\n</status>"
+	in := "<status>\n<state>blocked</state>\n<summary>hello</summary>\n</status>\n<speech>need help</speech>"
 	_, _, err := ExtractStatus(in)
 	if err == nil || !strings.Contains(err.Error(), "invalid status.state") {
 		t.Fatalf("expected invalid state error, got %v", err)
@@ -48,11 +53,16 @@ func TestExtractStatus_InvalidState(t *testing.T) {
 }
 
 func TestExtractStatus_WorkingAllowsEmptyReasoning(t *testing.T) {
-	in := "<status>\nstate: working\nsummary: still executing the previous plan\nspeech:\n</status>"
-	s, _, err := ExtractStatus(in)
+	in := "<status>\n<state>working</state>\n<summary>still executing the previous plan</summary>\n</status>\n<speech>\n\n</speech>"
+	s, rest, err := ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
+	speech, _, err := ExtractSpeech(rest)
+	if err != nil {
+		t.Fatalf("unexpected speech err: %v", err)
+	}
+	s.Speech = speech
 	if s.State != StateWorking {
 		t.Fatalf("state=%q", s.State)
 	}
@@ -62,7 +72,7 @@ func TestExtractStatus_WorkingAllowsEmptyReasoning(t *testing.T) {
 }
 
 func TestExtractStatus_AllowsOmittedReasoning(t *testing.T) {
-	in := "<status>\nstate: idle\nsummary: waiting for input\n</status>"
+	in := "<status>\n<state>idle</state>\n<summary>waiting for input</summary>\n</status>"
 	s, _, err := ExtractStatus(in)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
@@ -72,6 +82,14 @@ func TestExtractStatus_AllowsOmittedReasoning(t *testing.T) {
 	}
 	if s.Speech != "" {
 		t.Fatalf("speech=%q, want empty", s.Speech)
+	}
+}
+
+func TestExtractStatus_RejectsLegacyLineFormat(t *testing.T) {
+	in := "<status>\nstate: idle\nsummary: waiting for input\n</status>"
+	_, _, err := ExtractStatus(in)
+	if err == nil || !strings.Contains(err.Error(), "missing <state>") {
+		t.Fatalf("expected block format error, got %v", err)
 	}
 }
 
