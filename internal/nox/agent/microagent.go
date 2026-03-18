@@ -266,7 +266,7 @@ func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) 
 	devPolicy := BuildDeveloperPolicyPrompt(a.actionSet)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
 	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
-	devReturn := BuildDeveloperReturnFormatPrompt()
+	devReturn := BuildDeveloperReturnFormatPrompt(a.local.CurrentTurn)
 	fixed := nonEmptyPromptMessages(
 		LLMMessage{Role: "system", Content: sys},
 		LLMMessage{Role: "developer", Content: devPolicy},

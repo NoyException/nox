@@ -94,7 +94,7 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 
 // BuildDeveloperReturnFormatPrompt constructs the final developer message.
 // It should describe the required reply format and examples.
-func BuildDeveloperReturnFormatPrompt() string {
+func BuildDeveloperReturnFormatPrompt(currentTurn uint64) string {
 	var b strings.Builder
 	b.WriteString("## Return Format\n")
 	b.WriteString("You MUST output these six ordered sections, where section 3 is optional:\n")
@@ -182,6 +182,11 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("### Attention\n")
 	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, optional <speech>, <next_wake>, <cancel>, and the optional <script_...> block.\n")
 	b.WriteString("Return exactly one complete reply envelope. Do NOT output a second round, a second plan, or a second <working_memory>/<status>/<speech>/<next_wake>/<cancel>/<script_...> block set in the same response.\n")
+	if currentTurn > 0 {
+		b.WriteString(fmt.Sprintf("Do NOT repeat the same output from the last turn (turn %d).\n", currentTurn))
+	} else {
+		b.WriteString("This is the first turn. You MUST include a <speech> block to report your initial understanding of the task and your plan for the first step.\n")
+	}
 
 	return b.String()
 }
