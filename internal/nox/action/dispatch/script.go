@@ -24,13 +24,23 @@ import (
 const (
 	starlarkRegexMaxPatternLen = 512
 	starlarkRegexMaxFindAll    = 1000
+	starlarkMaxExecutionSteps  = 10_000_000
+
+	starlarkQuotaFS      = 24
+	starlarkQuotaCode    = 8
+	starlarkQuotaTask    = 6
+	starlarkQuotaDurable = 8
+	starlarkQuotaTerm    = 1
+	starlarkQuotaControl = 4
 )
 
 type scriptExecutor struct {
-	engine *DefaultEngine
-	inv    protocol.Invocation
-	ctx    context.Context
-	prints []string
+	engine        *DefaultEngine
+	inv           protocol.Invocation
+	ctx           context.Context
+	prints        []string
+	libraryCounts map[string]int
+	pending       []func() error
 }
 
 func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocation) error {
@@ -41,7 +51,12 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 	}
 
 	inv.EmitStart(ctx, inv.ActionID, "starlark")
-	exec := &scriptExecutor{engine: e, inv: inv, ctx: ctx}
+	exec := &scriptExecutor{
+		engine:        e,
+		inv:           inv,
+		ctx:           ctx,
+		libraryCounts: make(map[string]int),
+	}
 	if err := exec.run(ctx, inv.Action.Script.Source); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "starlark", exec.failureText(err))
 		inv.EmitEnd(ctx, inv.ActionID, "starlark", "error", true)
@@ -89,10 +104,58 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 			thread.Cancel("starlark step budget exceeded")
 		},
 	}
-	thread.SetMaxExecutionSteps(250_000)
+	thread.SetMaxExecutionSteps(starlarkMaxExecutionSteps)
 	thread.SetLocal("ctx", ctx)
 	_, err := starlark.ExecFile(thread, "agent.star", wrapScriptAsFunction(source), s.predeclared())
-	return err
+	if err != nil {
+		return err
+	}
+	return s.commitPending()
+}
+
+func starlarkLibraryQuota(library string) int {
+	switch library {
+	case "fs":
+		return starlarkQuotaFS
+	case "code":
+		return starlarkQuotaCode
+	case "task":
+		return starlarkQuotaTask
+	case "durable":
+		return starlarkQuotaDurable
+	case "term":
+		return starlarkQuotaTerm
+	case "control":
+		return starlarkQuotaControl
+	default:
+		return 0
+	}
+}
+
+func (s *scriptExecutor) consumeLibraryQuota(library, fnName string) error {
+	limit := starlarkLibraryQuota(library)
+	if limit <= 0 {
+		return nil
+	}
+	next := s.libraryCounts[library] + 1
+	if next > limit {
+		return fmt.Errorf("%s: %s library quota exceeded (%d call(s) per turn)", fnName, library, limit)
+	}
+	s.libraryCounts[library] = next
+	return nil
+}
+
+func (s *scriptExecutor) enqueue(fn func() error) {
+	s.pending = append(s.pending, fn)
+}
+
+func (s *scriptExecutor) commitPending() error {
+	for _, fn := range s.pending {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func allowedStarlarkLoadModule(module string) (starlark.StringDict, error) {
@@ -412,6 +475,9 @@ func (s *scriptExecutor) builtinFSGlob(_ *starlark.Thread, _ *starlark.Builtin, 
 	if err := starlark.UnpackArgs("fs.glob", args, kwargs, "pattern", &pattern); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("fs", "fs.glob"); err != nil {
+		return nil, err
+	}
 	matches, err := s.glob(pattern)
 	if err != nil {
 		return nil, err
@@ -428,6 +494,9 @@ func (s *scriptExecutor) builtinFSReadText(_ *starlark.Thread, _ *starlark.Built
 	if err := starlark.UnpackArgs("fs.read_text", args, kwargs, "path", &filePath); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("fs", "fs.read_text"); err != nil {
+		return nil, err
+	}
 	text, err := s.readText(filePath)
 	if err != nil {
 		return nil, err
@@ -438,6 +507,9 @@ func (s *scriptExecutor) builtinFSReadText(_ *starlark.Thread, _ *starlark.Built
 func (s *scriptExecutor) builtinFSExists(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var filePath string
 	if err := starlark.UnpackArgs("fs.exists", args, kwargs, "path", &filePath); err != nil {
+		return nil, err
+	}
+	if err := s.consumeLibraryQuota("fs", "fs.exists"); err != nil {
 		return nil, err
 	}
 	abs, err := s.resolveReadPath(filePath)
@@ -455,6 +527,9 @@ func (s *scriptExecutor) builtinFSExists(_ *starlark.Thread, _ *starlark.Builtin
 }
 
 func (s *scriptExecutor) builtinFSPin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if err := s.consumeLibraryQuota("fs", "fs.pin"); err != nil {
+		return nil, err
+	}
 	return s.patchPinnedSnapshot("fs.pin", "pin", args, kwargs)
 }
 
@@ -479,8 +554,11 @@ func (s *scriptExecutor) patchPinnedSnapshot(fnName, operation string, args star
 		StartLine:    startLine,
 		LineCount:    lineCount,
 	}
-	_, _ = s.inv.Events.Emit(s.ctx, event.TypePinnedSnapshotPatched, "runtime", &s.inv.TaskID, &s.inv.AgentID, payload)
-	s.inv.Events.DeliverAgent(s.inv.AgentID, event.Event{Type: event.TypePinnedSnapshotPatched, Payload: event.MustMarshalPayload(payload)})
+	s.enqueue(func() error {
+		_, _ = s.inv.Events.Emit(s.ctx, event.TypePinnedSnapshotPatched, "runtime", &s.inv.TaskID, &s.inv.AgentID, payload)
+		s.inv.Events.DeliverAgent(s.inv.AgentID, event.Event{Type: event.TypePinnedSnapshotPatched, Payload: event.MustMarshalPayload(payload)})
+		return nil
+	})
 	return starlark.None, nil
 }
 
@@ -493,12 +571,18 @@ func (s *scriptExecutor) builtinCodeApplyPatch(_ *starlark.Thread, _ *starlark.B
 	if err := starlark.UnpackArgs("code.apply_patch", args, kwargs, "content", &content); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("code", "code.apply_patch"); err != nil {
+		return nil, err
+	}
 	return s.dispatchAction(action.NewApplyPatchAction(content))
 }
 
 func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var filePath, encodingName string
 	if err := starlark.UnpackArgs("code.transcode", args, kwargs, "path", &filePath, "encoding", &encodingName); err != nil {
+		return nil, err
+	}
+	if err := s.consumeLibraryQuota("code", "code.transcode"); err != nil {
 		return nil, err
 	}
 	targetEncoding, err := tool.ParseTextEncoding(encodingName)
@@ -525,10 +609,13 @@ func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Bu
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(abs, encoded, mode); err != nil {
-		return nil, err
-	}
-	s.logf("code: transcoded %s to %s", filepath.ToSlash(filePath), targetEncoding)
+	s.enqueue(func() error {
+		if err := os.WriteFile(abs, encoded, mode); err != nil {
+			return err
+		}
+		s.logf("code: transcoded %s to %s", filepath.ToSlash(filePath), targetEncoding)
+		return nil
+	})
 	return starlark.None, nil
 }
 
@@ -539,6 +626,9 @@ func (s *scriptExecutor) builtinCodeReplaceAll(_ *starlark.Thread, _ *starlark.B
 func (s *scriptExecutor) builtinCodeInsertBefore(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var filePath, anchor, text string
 	if err := starlark.UnpackArgs("code.insert_before", args, kwargs, "path", &filePath, "anchor", &anchor, "text", &text); err != nil {
+		return nil, err
+	}
+	if err := s.consumeLibraryQuota("code", "code.insert_before"); err != nil {
 		return nil, err
 	}
 	current, err := s.readText(filePath)
@@ -555,6 +645,9 @@ func (s *scriptExecutor) builtinCodeInsertBefore(_ *starlark.Thread, _ *starlark
 func (s *scriptExecutor) builtinCodeInsertAfter(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var filePath, anchor, text string
 	if err := starlark.UnpackArgs("code.insert_after", args, kwargs, "path", &filePath, "anchor", &anchor, "text", &text); err != nil {
+		return nil, err
+	}
+	if err := s.consumeLibraryQuota("code", "code.insert_after"); err != nil {
 		return nil, err
 	}
 	current, err := s.readText(filePath)
@@ -584,6 +677,9 @@ func (s *scriptExecutor) builtinTaskAddChild(_ *starlark.Thread, _ *starlark.Bui
 		"scope?", &scopeVal,
 		"splittable?", &splittableVal,
 	); err != nil {
+		return nil, err
+	}
+	if err := s.consumeLibraryQuota("task", "task.add_child"); err != nil {
 		return nil, err
 	}
 	deps, err := starlarkValueToTaskIDs(depsVal)
@@ -630,6 +726,9 @@ func (s *scriptExecutor) builtinTaskPatch(_ *starlark.Thread, _ *starlark.Builti
 	); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("task", "task.patch"); err != nil {
+		return nil, err
+	}
 	deps, err := starlarkValueToTaskIDs(depsVal)
 	if err != nil {
 		return nil, fmt.Errorf("task.patch: %w", err)
@@ -663,6 +762,9 @@ func (s *scriptExecutor) builtinTaskDelete(_ *starlark.Thread, _ *starlark.Built
 	if err := starlark.UnpackArgs("task.delete", args, kwargs, "task_id", &taskID); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("task", "task.delete"); err != nil {
+		return nil, err
+	}
 	return s.dispatchAction(action.NewTaskAction(action.TaskPayload{Method: "delete", TaskID: taskID}))
 }
 
@@ -674,6 +776,9 @@ func (s *scriptExecutor) durableBuiltin(method string, fields ...string) *starla
 			unpack = append(unpack, fields[i], &values[i])
 		}
 		if err := starlark.UnpackArgs("durable."+method, args, kwargs, unpack...); err != nil {
+			return nil, err
+		}
+		if err := s.consumeLibraryQuota("durable", "durable."+method); err != nil {
 			return nil, err
 		}
 		payload := action.DurablePayload{Method: action.DurableMethod(method)}
@@ -708,6 +813,9 @@ func (s *scriptExecutor) builtinTermRun(_ *starlark.Thread, _ *starlark.Builtin,
 	if err := starlark.UnpackArgs("term.run", args, kwargs, "content", &content, "pid?", &pid, "terminal_type?", &terminalType); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("term", "term.run"); err != nil {
+		return nil, err
+	}
 	return s.dispatchAction(action.NewTerminalAction(action.TerminalPayload{
 		Content:      content,
 		PID:          pid,
@@ -719,6 +827,9 @@ func (s *scriptExecutor) builtinControlSay(_ *starlark.Thread, _ *starlark.Built
 	var message string
 	var targetTaskID uint64
 	if err := starlark.UnpackArgs("control.say", args, kwargs, "message", &message, "target_task_id", &targetTaskID); err != nil {
+		return nil, err
+	}
+	if err := s.consumeLibraryQuota("control", "control.say"); err != nil {
 		return nil, err
 	}
 	if targetTaskID == 0 {
@@ -733,6 +844,9 @@ func (s *scriptExecutor) builtinControlStop(_ *starlark.Thread, _ *starlark.Buil
 	if err := starlark.UnpackArgs("control.stop", args, kwargs, "target_task_id", &targetTaskID, "reason?", &reason); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("control", "control.stop"); err != nil {
+		return nil, err
+	}
 	if targetTaskID == 0 {
 		return nil, fmt.Errorf("control.stop: target_task_id must be > 0")
 	}
@@ -745,6 +859,9 @@ func (s *scriptExecutor) builtinControlKill(_ *starlark.Thread, _ *starlark.Buil
 	if err := starlark.UnpackArgs("control.kill", args, kwargs, "target_task_id", &targetTaskID, "reason?", &reason); err != nil {
 		return nil, err
 	}
+	if err := s.consumeLibraryQuota("control", "control.kill"); err != nil {
+		return nil, err
+	}
 	if targetTaskID == 0 {
 		return nil, fmt.Errorf("control.kill: target_task_id must be > 0")
 	}
@@ -754,6 +871,9 @@ func (s *scriptExecutor) builtinControlKill(_ *starlark.Thread, _ *starlark.Buil
 func (s *scriptExecutor) runReplace(fnName string, count int, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var filePath, old, new string
 	if err := starlark.UnpackArgs(fnName, args, kwargs, "path", &filePath, "old", &old, "new", &new); err != nil {
+		return nil, err
+	}
+	if err := s.consumeLibraryQuota("code", fnName); err != nil {
 		return nil, err
 	}
 	current, err := s.readText(filePath)
@@ -768,9 +888,9 @@ func (s *scriptExecutor) runReplace(fnName string, count int, args starlark.Tupl
 }
 
 func (s *scriptExecutor) dispatchAction(act action.Action) (starlark.Value, error) {
-	if err := s.engine.Dispatch(s.ctx, s.inv.AgentID, s.inv.TaskID, act, nil); err != nil {
-		return nil, err
-	}
+	s.enqueue(func() error {
+		return s.engine.Dispatch(s.ctx, s.inv.AgentID, s.inv.TaskID, act, nil)
+	})
 	return starlark.None, nil
 }
 
@@ -800,10 +920,13 @@ func (s *scriptExecutor) writeFile(filePath, content string) (starlark.Value, er
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(abs, encoded, mode); err != nil {
-		return nil, err
-	}
-	s.logf("code: wrote %s", filepath.ToSlash(filePath))
+	s.enqueue(func() error {
+		if err := os.WriteFile(abs, encoded, mode); err != nil {
+			return err
+		}
+		s.logf("code: wrote %s", filepath.ToSlash(filePath))
+		return nil
+	})
 	return starlark.None, nil
 }
 

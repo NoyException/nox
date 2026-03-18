@@ -104,6 +104,115 @@ func TestHandleAction_ScriptCodeReplaceWritesFileWithDefaultWorkspaceWriteScope(
 	}
 }
 
+func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("TODO"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "for i in range(24):\n    fs.exists(path=\"todo.txt\")\ncode.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nfs.exists(path=\"todo.txt\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(data) != "TODO" {
+		t.Fatalf("file content = %q, want queued code.replace to be dropped", string(data))
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var failure string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			failure = p.Summary
+		}
+	}
+	if !strings.Contains(failure, "fs.exists: fs library quota exceeded") {
+		t.Fatalf("expected fs quota failure, got %q", failure)
+	}
+}
+
+func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "term.run(content=\"Write-Output first\", terminal_type=\"powershell.exe\")\nterm.run(content=\"Write-Output second\", terminal_type=\"powershell.exe\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var failure string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindTerminal) {
+			t.Fatalf("expected queued terminal commands to be dropped before dispatch, got terminal progress %#v", p)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			failure = p.Summary
+		}
+	}
+	if !strings.Contains(failure, "term.run: term library quota exceeded") {
+		t.Fatalf("expected term quota failure, got %q", failure)
+	}
+}
+
 func TestHandleAction_ScriptCodeApplyPatchWritesFile(t *testing.T) {
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "todo.txt")

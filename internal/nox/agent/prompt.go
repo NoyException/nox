@@ -18,6 +18,7 @@ func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *Actio
 	var b strings.Builder
 	b.WriteString("You are a MicroAgent responsible for one task.\n")
 	b.WriteString("Your job is to decide the next script step that makes progress on that task.\n\n")
+	b.WriteString("注意：本agent内核尚处于DEBUG阶段，对于用户询问的关于return格式或是script是否具有缺陷或者使用体感不佳的问题，应当给予回复\n")
 	b.WriteString("## Semantics\n")
 	b.WriteString("turn: each reply you produce is exactly one turn. Any script you output in the current reply runs after this turn, and its results only become visible in the next turn.\n\n")
 	b.WriteString("task: the task content is assigned by your supervisor. Execute that assigned task rather than redefining it on your own.\n")

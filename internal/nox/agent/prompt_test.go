@@ -112,6 +112,9 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "# Decision Policy") || !strings.Contains(req.Messages[1].Content, "# Starlark Runtime") {
 		t.Fatalf("first developer message should contain policy and starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
+	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Respect per-library quotas inside one script turn") || !strings.Contains(req.Messages[1].Content, "Quota: up to `1` `term.run(...)` call per script turn.") {
+		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", req.Messages[1].Content)
+	}
 	if strings.Contains(req.Messages[1].Content, "## Task Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
 		t.Fatalf("policy message should exclude stable context and return format, got:\n%s", req.Messages[1].Content)
 	}
@@ -330,14 +333,20 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> None") || !strings.Contains(actions, "Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
 		t.Fatalf("code library docs should expose transcode plus supported encodings, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "## How Results Return") || !strings.Contains(actions, "Calls that return values give you those values immediately inside the current script.") {
+	if !strings.Contains(actions, "## How Results Return") || !strings.Contains(actions, "Calls that return values give you those values immediately inside the current script") {
 		t.Fatalf("starlark runtime docs should explain how results return and pin guidance, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "Queued `None` commands execute only after the whole script succeeds.") || !strings.Contains(actions, "Respect per-library quotas inside one script turn.") {
+		t.Fatalf("starlark runtime docs should describe queued command semantics and per-library quotas, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "files = fs.glob(\"src/**/*.go\")") || !strings.Contains(actions, "print(file + \":\" + str(line_no), line)") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "term.run(content: str, pid: int | None = None, terminal_type: str | None = None) -> None") {
 		t.Fatalf("terminal docs should use typed script signature, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "Quota: up to `1` `term.run(...)` call per script turn.") {
+		t.Fatalf("terminal docs should mention the per-turn quota, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "control.say(message: str, target_task_id: int) -> None") {
 		t.Fatalf("control docs should use typed script signature, got:\n%s", actions)

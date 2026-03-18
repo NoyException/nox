@@ -48,7 +48,7 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "Use this when you want file content to stay visible") || !strings.Contains(rendered, "Cancel it later with its shown `A{id}` in `<cancel>`") {
 		t.Fatalf("expected fs.pin cancel guidance, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "## How Results Return") || !strings.Contains(rendered, "Calls that return values give you those values immediately inside the current script.") || !strings.Contains(rendered, "To see what happened after a `None` command, look at the next turn's Work Log and Current Active State.") {
+	if !strings.Contains(rendered, "## How Results Return") || !strings.Contains(rendered, "Calls that return values give you those values immediately inside the current script") || !strings.Contains(rendered, "To see what happened after a `None` command, look at the next turn's Work Log and Current Active State.") {
 		t.Fatalf("expected explicit result-return guidance, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") || !strings.Contains(rendered, "load(\"regex\", \"regex\")") {
