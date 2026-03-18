@@ -50,6 +50,7 @@ type ApplyPatchReport struct {
 
 func ParseApplyPatchDocument(content string) (PatchDocument, error) {
 	content = strings.ReplaceAll(content, "\r\n", "\n")
+	content = strings.TrimSpace(content)
 	lines := strings.Split(content, "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "*** Begin Patch" {
 		return PatchDocument{}, fmt.Errorf("apply_patch: missing *** Begin Patch")

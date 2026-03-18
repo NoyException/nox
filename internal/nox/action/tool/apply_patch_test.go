@@ -30,6 +30,24 @@ func TestParseApplyPatchDocument(t *testing.T) {
 	}
 }
 
+func TestParseApplyPatchDocument_AllowsOuterWhitespace(t *testing.T) {
+	doc, err := ParseApplyPatchDocument(`
+
+*** Begin Patch
+*** Add File: foo.txt
++hello
+*** End Patch
+
+    
+`)
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+	if len(doc.Ops) != 1 || doc.Ops[0].Kind != PatchOpAdd || doc.Ops[0].Path != "foo.txt" {
+		t.Fatalf("doc=%#v", doc)
+	}
+}
+
 func TestApplyPatch_UpdateAddDelete(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("old\nkeep\n"), 0o644); err != nil {

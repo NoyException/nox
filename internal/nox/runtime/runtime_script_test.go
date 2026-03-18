@@ -467,7 +467,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "code.apply_patch(content=\"\"\"*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\"\"\")\n\nfs.pin(path=\"test/a.txt\", start_line=1, line_count=20)\nfs.pin(path=\"test/b.txt\", start_line=1, line_count=20)"
+	script := "code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\n\nfs.pin(path=\"test/a.txt\", start_line=1, line_count=20)\nfs.pin(path=\"test/b.txt\", start_line=1, line_count=20)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
