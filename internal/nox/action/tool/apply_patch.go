@@ -171,11 +171,13 @@ func parsePatchHunk(lines []string, start int) (PatchHunk, int, error) {
 			continue
 		}
 		if line == "" {
-			return PatchHunk{}, 0, fmt.Errorf("apply_patch: invalid empty hunk line at patch line %d", i+1)
+			return PatchHunk{}, 0, fmt.Errorf("apply_patch: invalid empty hunk line at patch line %d\nnearby patch lines:\n%s",
+				i+1, formatPatchNearbyPatchLines(lines, start, i))
 		}
 		prefix := line[0]
 		if prefix != ' ' && prefix != '+' && prefix != '-' {
-			return PatchHunk{}, 0, fmt.Errorf("apply_patch: invalid hunk line at patch line %d: %q", i+1, line)
+			return PatchHunk{}, 0, fmt.Errorf("apply_patch: invalid hunk line at patch line %d\nnearby patch lines:\n%s",
+				i+1, formatPatchNearbyPatchLines(lines, start, i))
 		}
 		hunk.Lines = append(hunk.Lines, PatchLine{Kind: prefix, Text: line[1:]})
 		i++
@@ -485,8 +487,16 @@ func patchNearbyAnchor(start, current int) int {
 }
 
 func formatPatchNearbyLines(lines []string, anchor int, failed int) string {
+	return formatPatchLineWindow(lines, anchor, failed, "(file is empty)")
+}
+
+func formatPatchNearbyPatchLines(lines []string, start int, failed int) string {
+	return formatPatchLineWindow(lines, patchNearbyAnchor(start, failed), failed, "(patch is empty)")
+}
+
+func formatPatchLineWindow(lines []string, anchor int, failed int, emptyLabel string) string {
 	if len(lines) == 0 {
-		return "(file is empty)"
+		return emptyLabel
 	}
 	if anchor < 0 {
 		anchor = 0

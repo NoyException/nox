@@ -345,7 +345,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> None") || !strings.Contains(actions, "Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
 		t.Fatalf("code library docs should expose transcode plus supported encodings, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "Calls that return values execute immediately, return usable values inline, are side-effect free.") {
+	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "Calls that return values execute immediately, return usable values inline, and are side-effect free.") {
 		t.Fatalf("starlark runtime docs should explain value-return semantics, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "Commands that return `None` do not block the script.") || !strings.Contains(actions, "Use `load()` only for whitelisted official modules: `math` and `json`.") || !strings.Contains(actions, "Within the step budget and library quotas, prefer executing as much independent useful work as you can in one script.") {

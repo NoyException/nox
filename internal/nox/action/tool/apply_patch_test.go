@@ -181,14 +181,18 @@ func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
 func TestParseApplyPatchDocument_SyntaxFailureIncludesPatchLine(t *testing.T) {
 	_, err := ParseApplyPatchDocument(strings.TrimSpace(`
 *** Begin Patch
-*** Add File: foo.txt
+*** Update File: foo.txt
+@@
 hello
 *** End Patch
 `))
 	if err == nil {
 		t.Fatal("expected parse failure")
 	}
-	if !strings.Contains(err.Error(), "line 3") {
+	if !strings.Contains(err.Error(), "patch line 4") {
+		t.Fatalf("error=%q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "nearby patch lines:") || !strings.Contains(err.Error(), ">3|@@") || !strings.Contains(err.Error(), "!4|hello") {
 		t.Fatalf("error=%q", err.Error())
 	}
 }
@@ -204,11 +208,14 @@ func TestExplainApplyPatchFailure_LocateHunkIncludesActionableHints(t *testing.T
 }
 
 func TestExplainApplyPatchFailure_SyntaxIssueIncludesPatchGuidance(t *testing.T) {
-	msg := ExplainApplyPatchFailure(assertStaticError("apply_patch: unexpected line \"hello\""))
+	msg := ExplainApplyPatchFailure(assertStaticError("apply_patch: invalid hunk line at patch line 80\nnearby patch lines:\n 79|@@\n!80|hello\n 81|*** End Patch"))
 	if !strings.Contains(msg, "Problem:\nthe patch text is malformed") {
 		t.Fatalf("msg=%q", msg)
 	}
 	if !strings.Contains(msg, "*** Begin Patch") || !strings.Contains(msg, "each hunk must start with `@@`") {
+		t.Fatalf("msg=%q", msg)
+	}
+	if !strings.Contains(msg, "nearby patch lines:") || !strings.Contains(msg, "!80|hello") {
 		t.Fatalf("msg=%q", msg)
 	}
 }

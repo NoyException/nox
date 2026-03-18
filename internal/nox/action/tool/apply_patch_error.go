@@ -46,6 +46,7 @@ func ExplainApplyPatchFailure(err error) string {
 			"Keep the wrapper markers exactly: `*** Begin Patch` and `*** End Patch`.",
 			"For updates, each hunk must start with `@@`.",
 			"Inside a hunk, unchanged lines start with a space, deletions with `-`, and additions with `+`.",
+			"Escape backslashes within the triple-quoted block.",
 		}
 	case strings.Contains(detail, "absolute path"), strings.Contains(detail, "escapes project root"), strings.Contains(detail, "empty file path"):
 		problem = "the patch refers to an invalid file path"
