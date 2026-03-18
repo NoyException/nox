@@ -60,7 +60,7 @@ func TestAgent_BlockedPauseAndPreemptWakeUsesMinRemainingOr250ms(t *testing.T) {
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	nextLLM(800 * time.Millisecond)
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\nwaiting for approval; if it arrives, continue from the pending task patch immediately.\n</working_memory>\n<status>\n<state>request_decision</state>\n<summary>waiting for approval to continue processing safely</summary>\n</status>\n<speech>the next step could proceed soon but still depends on external approval, so the wake should stay paused while blocked</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nwaiting for approval; if it arrives, continue from the pending task patch immediately.\n</working_memory>\n<status>\n<state>request_decision</state>\n<summary>waiting for approval to continue processing safely</summary>\n</status>\n<speech>the next step could proceed soon but still depends on external approval, so the wake should stay paused while blocked</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")})}
 	waitForBlocked(true, 500*time.Millisecond)
 	time.Sleep(300 * time.Millisecond)
 	if a.blockedWakeFor < 900*time.Millisecond || a.blockedWakeFor > 1100*time.Millisecond {
@@ -119,7 +119,7 @@ func TestAgent_ZeroNextWakeDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *te
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: "<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular task update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"update note\")\ncode.replace(path=\"foo.txt\", old=\"old\", new=\"new\")\n"})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular task update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"update note\")\ncode.replace(path=\"foo.txt\", old=\"old\", new=\"new\")")})}
 
 	time.Sleep(150 * time.Millisecond)
 	if got := len(requester.Calls()); got != 1 {

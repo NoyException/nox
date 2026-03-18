@@ -8,6 +8,9 @@ import (
 )
 
 const (
+	replyStart = "<reply>"
+	replyEnd   = "</reply>"
+
 	workingMemoryStart = "<working_memory>"
 	workingMemoryEnd   = "</working_memory>"
 
@@ -44,6 +47,12 @@ func ParseLLMReply(text string) *LLMReply {
 	text, _ = SplitFirstEnvelopeAndTail(text)
 	var out LLMReply
 	var errs []string
+
+	if body, _, err := ExtractReply(text); err == nil {
+		text = body
+	} else {
+		errs = append(errs, fmt.Sprintf("reply: %v", err))
+	}
 
 	workingMemory, rest, err := ExtractWorkingMemory(text)
 	if err != nil {
@@ -91,51 +100,48 @@ func SplitFirstEnvelopeAndTail(text string) (accepted string, tail string) {
 	if strings.TrimSpace(text) == "" {
 		return "", ""
 	}
-	cancelStartIndex := strings.Index(text, cancelStart)
-	cancelEndIndex := strings.Index(text, cancelEnd)
-	if cancelStartIndex < 0 || cancelEndIndex < 0 || cancelEndIndex < cancelStartIndex {
-		return text, ""
+	if accepted, tail, ok := splitFirstReplyBlock(text); ok {
+		return accepted, tail
 	}
-	cancelEndIndex += len(cancelEnd)
-	rest := text[cancelEndIndex:]
-	script := parseLeadingScriptBlock(rest)
-	switch {
-	case script.closed:
-		split := cancelEndIndex + script.end
-		return strings.TrimSpace(text[:split]), strings.TrimSpace(text[split:])
-	case script.foundOpen:
-		return text, ""
-	}
-	tailIndex := findNextEnvelopeStart(rest)
-	if tailIndex < 0 {
-		return text, ""
-	}
-	split := cancelEndIndex + tailIndex
-	return strings.TrimSpace(text[:split]), strings.TrimSpace(text[split:])
+	return text, ""
 }
 
-func findNextEnvelopeStart(text string) int {
-	markers := []string{
-		workingMemoryStart,
-		statusStart,
-		nextWakeStart,
-		cancelStart,
+func splitFirstReplyBlock(text string) (accepted string, tail string, ok bool) {
+	start := strings.Index(text, replyStart)
+	if start < 0 {
+		return "", "", false
 	}
-	best := -1
-	for _, marker := range markers {
-		for _, idx := range []int{strings.Index(text, "\n"+marker), strings.Index(text, marker)} {
-			if idx < 0 {
-				continue
-			}
-			if strings.HasPrefix(text[idx:], "\n") {
-				idx++
-			}
-			if best < 0 || idx < best {
-				best = idx
-			}
-		}
+	end := strings.Index(text[start+len(replyStart):], replyEnd)
+	if end < 0 {
+		return text, "", true
 	}
-	return best
+	end += start + len(replyStart) + len(replyEnd)
+	before := strings.TrimSpace(text[:start])
+	accepted = strings.TrimSpace(text[start:end])
+	after := strings.TrimSpace(text[end:])
+	switch {
+	case before == "" && after == "":
+		return accepted, "", true
+	case before == "":
+		return accepted, after, true
+	case after == "":
+		return accepted, before, true
+	default:
+		return accepted, before + "\n\n" + after, true
+	}
+}
+
+func ExtractReply(text string) (body string, rest string, err error) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	start := strings.Index(text, replyStart)
+	end := strings.Index(text, replyEnd)
+	if start < 0 || end < 0 || end < start {
+		return "", text, fmt.Errorf("missing <reply>...</reply>")
+	}
+	start += len(replyStart)
+	body = strings.TrimSpace(text[start:end])
+	rest = strings.TrimSpace(text[:start-len(replyStart)] + text[end+len(replyEnd):])
+	return body, rest, nil
 }
 
 func ExtractWorkingMemory(text string) (workingMemory string, rest string, err error) {

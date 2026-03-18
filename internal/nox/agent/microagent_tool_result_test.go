@@ -254,12 +254,12 @@ func TestAgent_ActionStartForTrackedGraceAsync_BlocksNextLLMUntilFirstProgress(t
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "agent:1:task:1:req:1",
-		Text: "" +
+		Text: reply("" +
 			"<working_memory>\nlaunch terminal and wait for its first visible state.\n</working_memory>\n" +
 			"<status>\n<state>working</state>\n<summary>start terminal</summary>\n</status>\n" +
 			"<next_wake>0</next_wake>\n" +
 			"<cancel>none</cancel>\n" +
-			"term.run(content=\"echo ready\", terminal_type=\"powershell.exe\")\n",
+			"term.run(content=\"echo ready\", terminal_type=\"powershell.exe\")"),
 	})}
 
 	time.Sleep(300 * time.Millisecond)
@@ -316,11 +316,11 @@ func TestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *testing.T
 	})
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "" +
+		Text: reply("" +
 			"<working_memory>\n关键整理已完成；下一轮如果没有新输入则保持空闲，不必重新处理旧日志。\n</working_memory>\n" +
 			"<status>\n<state>idle</state>\n<summary>completed key cleanup</summary>\n</status>\n<speech>Completed key cleanup and confirmed only the latest logs need to remain for follow-up, so the old logs are removed and the agent is now waiting idle for the next input.</speech>\n" +
 			"<next_wake>1s</next_wake>\n" +
-			"<cancel>A1, A3</cancel>\n",
+			"<cancel>A1, A3</cancel>"),
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
@@ -374,7 +374,7 @@ func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 	go a.Run(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>waiting after storing memory</summary>\n</status>\n<speech>waiting after the new filesystem result was incorporated</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\n",
+		Text: reply("<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>waiting after storing memory</summary>\n</status>\n<speech>waiting after the new filesystem result was incorporated</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
@@ -411,7 +411,7 @@ func TestAgent_LLMResultReady_StopCancelsRunningAttachedSnapshot(t *testing.T) {
 
 	go a.Run(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<working_memory>\nthe running terminal should be cancelled now.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>stopped running tracked action</summary>\n</status>\n<speech>the running terminal is no longer needed, so cancel it now.</speech>\n<next_wake>1s</next_wake>\n<cancel>A7</cancel>\n",
+		Text: reply("<working_memory>\nthe running terminal should be cancelled now.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>stopped running tracked action</summary>\n</status>\n<speech>the running terminal is no longer needed, so cancel it now.</speech>\n<next_wake>1s</next_wake>\n<cancel>A7</cancel>"),
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
@@ -481,7 +481,7 @@ func TestAgent_LLMResultReady_StopCancelsPinnedSnapshot(t *testing.T) {
 
 	go a.Run(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<working_memory>\nthe pinned snapshot is no longer needed.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>removed pinned snapshot</summary>\n</status>\n<speech>the pinned file snapshot is no longer needed, so remove it now.</speech>\n<next_wake>1s</next_wake>\n<cancel>A21</cancel>\n",
+		Text: reply("<working_memory>\nthe pinned snapshot is no longer needed.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>removed pinned snapshot</summary>\n</status>\n<speech>the pinned file snapshot is no longer needed, so remove it now.</speech>\n<next_wake>1s</next_wake>\n<cancel>A21</cancel>"),
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)

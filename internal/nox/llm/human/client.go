@@ -16,7 +16,8 @@ import (
 )
 
 const defaultDialogTitle = "nox human llm"
-const defaultAnswerTemplate = `<working_memory>
+const defaultAnswerTemplate = `<reply>
+<working_memory>
 test script
 </working_memory>
 <status>
@@ -25,6 +26,7 @@ test script
 </status>
 <next_wake>1s</next_wake>
 <cancel>none</cancel>
+</reply>
 `
 
 type dialogRequest struct {

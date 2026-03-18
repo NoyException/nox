@@ -147,23 +147,23 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 
 	llmReg := llm.NewRegistry()
 	_ = llmReg.Register(llmmock.New([]string{
-		"<working_memory>\nwait for supervisor guidance; once it arrives, continue from the chosen task split without re-planning from scratch.\n</working_memory>\n" +
+		"<reply>\n<working_memory>\nwait for supervisor guidance; once it arrives, continue from the chosen task split without re-planning from scratch.\n</working_memory>\n" +
 			"<status>\n<state>request_decision</state>\n<summary>mock response waiting for supervisor guidance</summary>\n</status>\n" +
 			"<speech>mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first</speech>\n" +
 			"<next_wake>0</next_wake>\n" +
-			"<cancel>none</cancel>",
-		"<working_memory>\nstart the terminal validation now; after it runs, inspect its output on the next turn.\n</working_memory>\n" +
+			"<cancel>none</cancel>\n</reply>",
+		"<reply>\n<working_memory>\nstart the terminal validation now; after it runs, inspect its output on the next turn.\n</working_memory>\n" +
 			"<status>\n<state>working</state>\n<summary>mock response 2</summary>\n</status>\n" +
 			"<speech>mock provider completed the previous turn and is immediately starting the next actionable tool step</speech>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<cancel>none</cancel>\n" +
-			"term.run(content=\"dir\", terminal_type=\"powershell.exe\")\n",
-		"<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
+			"term.run(content=\"dir\", terminal_type=\"powershell.exe\")\n</reply>",
+		"<reply>\n<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
 			"<status>\n<state>working</state>\n<summary>mock response 2</summary>\n</status>\n" +
 			"<speech>mock provider keeps progressing with the terminal session and schedules a quick follow-up wake</speech>\n" +
 			"<next_wake>50ms</next_wake>\n" +
 			"<cancel>none</cancel>\n" +
-			"term.run(content=\"dir\", pid=1234)\n",
+			"term.run(content=\"dir\", pid=1234)\n</reply>",
 	}))
 	_ = llmReg.Register(human.New())
 

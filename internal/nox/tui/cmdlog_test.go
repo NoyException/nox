@@ -119,16 +119,19 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
 			RequestID: "r2",
 			Provider:  "mock",
 			Model:     "m",
-			Text: "" +
+			Text: "<reply>\n" +
 				"<working_memory>\nfirst\n</working_memory>\n" +
 				"<status>\n<state>working</state>\n<summary>ok</summary>\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
 				"<script_reply1>\n" +
 				"task.patch(task_id=1, note=\"first\")\n" +
 				"</script_reply1>\n" +
+				"</reply>\n" +
+				"<reply>\n" +
 				"<working_memory>\nsecond\n</working_memory>\n" +
 				"<status>\n<state>working</state>\n<summary>bad</summary>\n</status>\n" +
-				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n",
+				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
+				"</reply>\n",
 		}),
 	}
 	proj.Apply(evt)

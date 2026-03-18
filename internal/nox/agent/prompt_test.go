@@ -26,12 +26,12 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 		TurnBundles: []TurnBundle{
 			{
 				Turn:            1,
-				AssistantReply:  "<working_memory>\nolder turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older reply transcript</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")\n",
+				AssistantReply:  reply("<working_memory>\nolder turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older reply transcript</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")"),
 				AssistantSpeech: "older reply transcript",
 			},
 			{
 				Turn:            2,
-				AssistantReply:  "<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>inspect current state first</summary>\n</status>\n<speech>I will inspect the current state first.</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nfs.read_text(path=\"go.mod\")\n",
+				AssistantReply:  reply("<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>inspect current state first</summary>\n</status>\n<speech>I will inspect the current state first.</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nfs.read_text(path=\"go.mod\")"),
 				AssistantSpeech: "I will inspect the current state first.",
 				ActionEvents: []ActionEventEntry{
 					{
@@ -127,13 +127,13 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if req.Messages[3].Role != "assistant" || !strings.Contains(req.Messages[3].Content, "<working_memory>") || !strings.Contains(req.Messages[3].Content, "older reply transcript") {
 		t.Fatalf("message 3=%#v", req.Messages[3])
 	}
-	if req.Messages[4].Role != "developer" || !strings.Contains(req.Messages[4].Content, "## Results (turn 1)") || !strings.Contains(req.Messages[4].Content, "(empty)") {
+	if req.Messages[4].Role != "developer" || !strings.Contains(req.Messages[4].Content, "# Turn 1") || !strings.Contains(req.Messages[4].Content, "Supervisor did not speak in this turn and continued waiting for you to finish the task.") || !strings.Contains(req.Messages[4].Content, "## Results") || !strings.Contains(req.Messages[4].Content, "(empty)") {
 		t.Fatalf("message 4=%#v", req.Messages[4])
 	}
 	if req.Messages[5].Role != "assistant" || !strings.Contains(req.Messages[5].Content, "<working_memory>") || !strings.Contains(req.Messages[5].Content, "I will inspect the current state first.") {
 		t.Fatalf("message 5=%#v", req.Messages[5])
 	}
-	if req.Messages[6].Role != "developer" || strings.Contains(req.Messages[6].Content, "unfinished snapshot") || !strings.Contains(req.Messages[6].Content, "## Results (turn 2)") || !strings.Contains(req.Messages[6].Content, "> say: status=`completed`; say delivered to task 3") {
+	if req.Messages[6].Role != "developer" || strings.Contains(req.Messages[6].Content, "unfinished snapshot") || !strings.Contains(req.Messages[6].Content, "# Turn 2") || !strings.Contains(req.Messages[6].Content, "Supervisor did not speak in this turn and continued waiting for you to finish the task.") || !strings.Contains(req.Messages[6].Content, "## Results") || !strings.Contains(req.Messages[6].Content, "> say: status=`completed`; say delivered to task 3") {
 		t.Fatalf("message 6=%#v", req.Messages[6])
 	}
 	if strings.Contains(req.Messages[6].Content, "Tracked Action Calls") || strings.Contains(req.Messages[6].Content, "Instant Action Results") || strings.Contains(req.Messages[6].Content, "Instant Action Errors") {
@@ -145,7 +145,7 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if req.Messages[7].Role != "user" || req.Messages[7].Content != "please continue" {
 		t.Fatalf("message 7=%#v", req.Messages[7])
 	}
-	if req.Messages[8].Role != "developer" || !strings.Contains(req.Messages[8].Content, "## Results (turn 3)") || !strings.Contains(req.Messages[8].Content, "(empty)") {
+	if req.Messages[8].Role != "developer" || !strings.Contains(req.Messages[8].Content, "# Turn 3") || strings.Contains(req.Messages[8].Content, "Supervisor did not speak in this turn") || !strings.Contains(req.Messages[8].Content, "## Results") || !strings.Contains(req.Messages[8].Content, "(empty)") {
 		t.Fatalf("message 8=%#v", req.Messages[8])
 	}
 	if req.Messages[9].Role != "developer" || !strings.Contains(req.Messages[9].Content, "## Current Active State") {
@@ -172,8 +172,14 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[10].Content, "## Return Format") {
 		t.Fatalf("final developer message should contain return format, got:\n%s", req.Messages[10].Content)
 	}
+	if !strings.Contains(req.Messages[10].Content, "You MUST output exactly one top-level <reply>...</reply> block.") || !strings.Contains(req.Messages[10].Content, "Only one <reply> is allowed in the entire response.") {
+		t.Fatalf("final developer message should require a single top-level <reply> block, got:\n%s", req.Messages[10].Content)
+	}
 	if !strings.Contains(req.Messages[10].Content, "Zero or one script block after </cancel>.") || !strings.Contains(req.Messages[10].Content, "There can be only one <script_...> block in the entire reply.") || !strings.Contains(req.Messages[10].Content, "If no script step is needed, end the reply immediately after </cancel>.") {
 		t.Fatalf("final developer message should describe only script block output format, got:\n%s", req.Messages[10].Content)
+	}
+	if strings.Contains(req.Messages[10].Content, "envelope") {
+		t.Fatalf("final developer message should not mention envelope wording, got:\n%s", req.Messages[10].Content)
 	}
 	if strings.Contains(req.Messages[10].Content, "Calls that return values give you those values immediately in the script.") || strings.Contains(req.Messages[10].Content, "Quick pick: `fs.list(...)` for directory structure") {
 		t.Fatalf("final developer message should not repeat starlark runtime guidance, got:\n%s", req.Messages[10].Content)
@@ -251,7 +257,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 			},
 			{
 				Turn:            3,
-				AssistantReply:  "<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\n<state>idle</state>\n<summary>queued</summary>\n</status>\n<speech>waiting for parent reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantReply:  reply("<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\n<state>idle</state>\n<summary>queued</summary>\n</status>\n<speech>waiting for parent reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
 				AssistantSpeech: "waiting for parent reply",
 				ActionEvents: []ActionEventEntry{
 					{
@@ -458,7 +464,7 @@ func TestRenderTurnActionUpdates_PinResultFiltersOnlyStaleLines(t *testing.T) {
 	}
 
 	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
-	if !strings.Contains(rendered, "## Results (turn 1)") || !strings.Contains(rendered, "> filesystem: status=`completed`; filesystem.pin sample.txt lines 1-2") {
+	if !strings.Contains(rendered, "# Turn 1") || !strings.Contains(rendered, "Supervisor did not speak in this turn and continued waiting for you to finish the task.") || !strings.Contains(rendered, "## Results") || !strings.Contains(rendered, "> filesystem: status=`completed`; filesystem.pin sample.txt lines 1-2") {
 		t.Fatalf("expected turn results header plus filesystem prefix, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "(stale)") {
@@ -511,7 +517,7 @@ func TestRenderTurnActionUpdates_PinResultShowsStaleWhenNoLinesRemain(t *testing
 	}
 
 	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
-	if !strings.Contains(rendered, "## Results (turn 1)") || !strings.Contains(rendered, "> filesystem: status=`completed`; filesystem.pin sample.txt lines 1-2") {
+	if !strings.Contains(rendered, "# Turn 1") || !strings.Contains(rendered, "Supervisor did not speak in this turn and continued waiting for you to finish the task.") || !strings.Contains(rendered, "## Results") || !strings.Contains(rendered, "> filesystem: status=`completed`; filesystem.pin sample.txt lines 1-2") {
 		t.Fatalf("expected turn results header plus filesystem prefix, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "(stale)") {
@@ -547,7 +553,7 @@ func TestRenderTurnActionUpdates_EventLevelStaleOverridesDisplay(t *testing.T) {
 	}
 
 	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
-	if !strings.Contains(rendered, "## Results (turn 1)") || !strings.Contains(rendered, "> terminal: status=`completed`; terminal pid=123 completed") {
+	if !strings.Contains(rendered, "# Turn 1") || !strings.Contains(rendered, "Supervisor did not speak in this turn and continued waiting for you to finish the task.") || !strings.Contains(rendered, "## Results") || !strings.Contains(rendered, "> terminal: status=`completed`; terminal pid=123 completed") {
 		t.Fatalf("expected turn results header plus terminal prefix, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "(stale)") {
@@ -608,7 +614,7 @@ func TestRenderTurnHistoryUpdates_DurableDeltaShowsSemanticChanges(t *testing.T)
 	}
 
 	rendered := renderTurnHistoryUpdates(lc.TurnBundles[1], lc)
-	if !strings.Contains(rendered, "## Results (turn 2)") {
+	if !strings.Contains(rendered, "# Turn 2") || !strings.Contains(rendered, "Supervisor did not speak in this turn and continued waiting for you to finish the task.") || !strings.Contains(rendered, "## Results") {
 		t.Fatalf("expected results header, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "- durable: objective updated") || !strings.Contains(rendered, "objective: ship v1 -> ship v2") {

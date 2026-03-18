@@ -7,6 +7,7 @@ import (
 
 func replyEnvelope(workingMemory, state, summary, speech, nextWake, cancel, script string) string {
 	var b strings.Builder
+	b.WriteString("<reply>\n")
 	b.WriteString("<working_memory>\n")
 	if strings.TrimSpace(workingMemory) == "" {
 		b.WriteString("none\n")
@@ -52,6 +53,7 @@ func replyEnvelope(workingMemory, state, summary, speech, nextWake, cancel, scri
 		}
 		b.WriteString("</script_test>\n")
 	}
+	b.WriteString("</reply>")
 	return b.String()
 }
 

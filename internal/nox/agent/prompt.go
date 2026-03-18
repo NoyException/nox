@@ -88,6 +88,37 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 	b.WriteString("- If progress can be made by a direct command now, prefer acting now over requesting decision.\n")
 	b.WriteString("- Avoid repeating the same command if it already produced the needed information and no new condition justifies repeating it.\n\n")
 
+	b.WriteString("\n# Code Change Execution Policy\n")
+	b.WriteString(`When working with code, follow this reliability-first strategy:
+
+1. NEVER guess APIs or behaviors.
+   - If any function, struct, or logic is not fully confirmed, you MUST search and read the relevant code.
+   - Prefer batch searching multiple related files before making changes.
+
+2. Before modifying code, ensure sufficient context:
+   - Identify all relevant call sites, dependencies, and related modules.
+   - If the scope is unclear, expand the search instead of guessing.
+
+3. Make changes only after understanding the code:
+   - Avoid speculative edits.
+   - Keep changes minimal and localized unless a broader refactor is required.
+
+4. After any modification, you MUST validate it:
+   - Start with local or targeted tests if available.
+   - If no tests exist, create minimal checks or reasoning-based validation.
+
+5. If the change is non-trivial (affects multiple modules, logic flow, or interfaces):
+   - You SHOULD run or consider regression tests.
+   - Think about side effects and compatibility.
+
+6. Before marking your task as finished, ensure system-level correctness:
+   - Run full tests if feasible. If no test command is provided, use the terminal for testing.
+   - At least reason about integration correctness across components.
+
+7. At any point:
+   - If uncertainty increases → go back to searching code.
+   - If changes expand in scope → increase testing depth.
+`)
 	b.WriteString(RenderAvailableActions(actionSet))
 	return b.String()
 }
@@ -97,7 +128,8 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 func BuildDeveloperReturnFormatPrompt(currentTurn uint64) string {
 	var b strings.Builder
 	b.WriteString("## Return Format\n")
-	b.WriteString("You MUST output these six ordered sections, where section 3 is optional:\n")
+	b.WriteString("You MUST output exactly one top-level <reply>...</reply> block.\n")
+	b.WriteString("Inside that single <reply> block, output these six ordered sections, where section 3 is optional:\n")
 	b.WriteString("1) A working memory block wrapped exactly as <working_memory>...</working_memory>.\n")
 	b.WriteString("   This is plain text, can be multi-line, and is not structure-parsed.\n")
 	b.WriteString("   It is ephemeral scratchpad for the current turn only.\n")
@@ -137,7 +169,7 @@ func BuildDeveloperReturnFormatPrompt(currentTurn uint64) string {
 	b.WriteString("   > If there is no necessary new speech, omit the <speech> block entirely.\n")
 	b.WriteString("   > Do NOT repeat previously reported information, even in different wording. Only speak when there is a new result, decision, or discovery worth reporting.\n")
 	b.WriteString("4) A next wake hint wrapped exactly as <next_wake>...</next_wake>.\n")
-	b.WriteString("   Format: Go time.ParseDuration, examples: 250ms, 2s, 10s, 1m. Use 0 to wake ASAP.\n")
+	b.WriteString("   Format: Go time.ParseDuration, examples: 2s, 10s, 1m.\n")
 	b.WriteString("   This value is your preferred next wake if the script takes too long to run.\n")
 	b.WriteString("   Use short wake intervals only when you expect actionable new information soon or are retrying after a transient condition. Use longer (>10s) wake intervals for child-progress checks or external waits.\n")
 	b.WriteString("5) A cancel block wrapped exactly as <cancel>...</cancel>.\n")
@@ -152,6 +184,7 @@ func BuildDeveloperReturnFormatPrompt(currentTurn uint64) string {
 	b.WriteString("   If no script step is needed, end the reply immediately after </cancel>.\n")
 	b.WriteString("\n")
 	b.WriteString("### Exact example\n")
+	b.WriteString("<reply>\n")
 	b.WriteString("<working_memory>\n")
 	b.WriteString("Immediate goal: add nonce verification logic in AuthHandler.Login().\n")
 	b.WriteString("This turn: add nonce verification logic in AuthHandler.Login().\n")
@@ -178,12 +211,14 @@ func BuildDeveloperReturnFormatPrompt(currentTurn uint64) string {
 	b.WriteString("    )\n")
 	b.WriteString("    fs.pin(path=\"app/handler/auth.go\", start_line=1, line_count=80)\n")
 	b.WriteString("</script_k9x2m>\n")
+	b.WriteString("</reply>\n")
 	b.WriteString("\n")
 	b.WriteString("### Attention\n")
-	b.WriteString("Do NOT output any other prose outside <working_memory>, <status>, optional <speech>, <next_wake>, <cancel>, and the optional <script_...> block.\n")
-	b.WriteString("Return exactly one complete reply envelope. Do NOT output a second round, a second plan, or a second <working_memory>/<status>/<speech>/<next_wake>/<cancel>/<script_...> block set in the same response.\n")
+	b.WriteString("Do NOT output any other prose outside the single <reply> block.\n")
+	b.WriteString("Only one <reply> is allowed in the entire response. Do NOT output a second round, a second plan, or a second <reply> block.\n")
+	b.WriteString("You do NOT need to generate a second <reply> to receive the result. Nox will wake you up in a new turn when the result is ready.\n")
 	if currentTurn > 0 {
-		b.WriteString(fmt.Sprintf("Do NOT repeat the same output from the last turn (turn %d).\n", currentTurn))
+		b.WriteString(fmt.Sprintf("Do NOT repeat previous outputs (from turn %d or earlier).\n", currentTurn))
 	} else {
 		b.WriteString("This is the first turn. You MUST include a <speech> block to report your initial understanding of the task and your plan for the first step.\n")
 	}
@@ -863,7 +898,11 @@ func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
 	sort.SliceStable(items, func(i, j int) bool { return items[i].seq < items[j].seq })
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Results (turn %d)\n", bundle.Turn)
+	fmt.Fprintf(&b, "# Turn %d\n", bundle.Turn)
+	if len(bundle.UserMessages) == 0 {
+		b.WriteString("Supervisor did not speak in this turn and continued waiting for you to finish the task.\n")
+	}
+	b.WriteString("## Results\n")
 	if len(items) == 0 {
 		b.WriteString("(empty)")
 		return b.String()

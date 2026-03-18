@@ -5,6 +5,7 @@ Use these inside a single `<script_...>...</script_...>` block after `</cancel>`
 Minimal reply skeleton:
 
 ```text
+<reply>
 <working_memory>
 test script
 </working_memory>
@@ -17,6 +18,7 @@ test script
 <script_smoke1>
 PASTE SCRIPT HERE
 </script_smoke1>
+</reply>
 ```
 
 All examples below only touch `test/*`.
@@ -201,6 +203,7 @@ Expected:
 This is not a script. On the next turn, reply with:
 
 ```text
+<reply>
 <working_memory>
 cancel terminal
 </working_memory>
@@ -210,6 +213,7 @@ cancel terminal
 </status>
 <next_wake>1s</next_wake>
 <cancel>A{id}</cancel>
+</reply>
 ```
 
 Replace `A{id}` with the actual running terminal snapshot id.

@@ -26,7 +26,7 @@ The mental model should be:
 
 ```text
 LLM reply
--> four required envelope sections ending at `</cancel>`
+-> four required reply sections ending at `</cancel>`
 -> optional `<script_...>...</script_...>` Starlark script block after `</cancel>`
 -> dispatch/starlark interpreter
 -> immediate host API calls

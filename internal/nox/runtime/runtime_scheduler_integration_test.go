@@ -75,7 +75,7 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 	}
 
 	// Trigger the agent loop and then deliver a synthetic LLM result that marks the task finished.
-	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: "<working_memory>\ncurrent work is complete; next turn can remain idle unless a new request reopens the task.\n</working_memory>\n<status>\n<state>finished</state>\n<summary>current work completed successfully.</summary>\n</status>\n<speech>Implemented the task and freed the scheduler slot by marking the task finished. Main changed files: task-local changes only. Tests or validation run: scheduler integration validation. Further outlook: none.</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>"})})
+	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: reply("<working_memory>\ncurrent work is complete; next turn can remain idle unless a new request reopens the task.\n</working_memory>\n<status>\n<state>finished</state>\n<summary>current work completed successfully.</summary>\n</status>\n<speech>Implemented the task and freed the scheduler slot by marking the task finished. Main changed files: task-local changes only. Tests or validation run: scheduler integration validation. Further outlook: none.</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>")})})
 
 	deadlineFinish := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadlineFinish) {
