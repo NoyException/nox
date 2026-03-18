@@ -57,7 +57,7 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 	}
 }
 
-func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsLatestAssistantRaw(t *testing.T) {
+func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllRawAssistantRepliesVisible(t *testing.T) {
 	lc := LocalContext{
 		CurrentTurn: 4,
 		TurnBundles: []TurnBundle{
@@ -73,8 +73,10 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsLate
 				AssistantSpeech: "recent speech",
 			},
 			{
-				Turn:         4,
-				UserMessages: []string{"current user"},
+				Turn:            4,
+				UserMessages:    []string{"current user"},
+				AssistantReply:  "<working_memory>\ncurrent\n</working_memory>\n<status>\nstate: idle\nsummary: current\nspeech: current speech\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>",
+				AssistantSpeech: "current speech",
 			},
 		},
 	}
@@ -86,14 +88,25 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsLate
 	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History (turn 1)") || !strings.Contains(msgs[0].Content, "System facts:") {
 		t.Fatalf("expected compressed developer message first, got %#v", msgs)
 	}
-	foundAssistant := false
+	foundEmptyResults := false
+	foundRecentAssistant := false
+	foundCurrentAssistant := false
 	for _, msg := range msgs {
-		if msg.Role == "assistant" && strings.Contains(msg.Content, "<working_memory>") && strings.Contains(msg.Content, "recent speech") {
-			foundAssistant = true
+		if msg.Role == "developer" && strings.Contains(msg.Content, "## Results (turn 3)") && strings.Contains(msg.Content, "(empty)") {
+			foundEmptyResults = true
+		}
+		if msg.Role != "assistant" || !strings.Contains(msg.Content, "<working_memory>") {
+			continue
+		}
+		if strings.Contains(msg.Content, "recent speech") {
+			foundRecentAssistant = true
+		}
+		if strings.Contains(msg.Content, "current speech") {
+			foundCurrentAssistant = true
 		}
 	}
-	if !foundAssistant {
-		t.Fatalf("expected latest assistant reply to stay raw, got %#v", msgs)
+	if !foundEmptyResults || !foundRecentAssistant || !foundCurrentAssistant {
+		t.Fatalf("expected all uncompressed assistant replies to stay raw, got %#v", msgs)
 	}
 }
 

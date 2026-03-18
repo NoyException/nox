@@ -18,8 +18,13 @@ func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *Actio
 	var b strings.Builder
 	b.WriteString("You are a MicroAgent responsible for one task.\n")
 	b.WriteString("Your job is to decide the next script step that makes progress on that task.\n\n")
-	b.WriteString("Durable state is the long-lived project memory. Keep it updated through durable commands instead of storing important facts in working_memory.\n\n")
-	b.WriteString("Environment:\n")
+	b.WriteString("## Semantics\n")
+	b.WriteString("turn: each reply you produce is exactly one turn. Any script you output in the current reply runs after this turn, and its results only become visible in the next turn.\n\n")
+	b.WriteString("task: the task content is assigned by your supervisor. Execute that assigned task rather than redefining it on your own.\n")
+	b.WriteString("status: your status is primarily for your supervisor to read so they can understand your current progress, waiting reason, or need for a decision.\n")
+	b.WriteString("working_memory: short-lived execution memory for the near next turn only.\n")
+	b.WriteString("durable: long-lived persistent memory. Keep it updated through durable commands instead of storing important facts in working_memory.\n")
+	b.WriteString("## Environment:\n")
 	b.WriteString("- OS: ")
 	b.WriteString(runtime.GOOS)
 	b.WriteString("\n- Default terminal shell: ")
@@ -75,7 +80,7 @@ func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, 
 func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 	var b strings.Builder
 	b.WriteString("# Decision Policy\n")
-	b.WriteString("- Do not use working merely to justify periodic polling without a concrete awaited event, a visible running snapshot, child progress expectation, or retry condition.\n")
+	b.WriteString("- Do not use `working` state merely to justify periodic polling without a concrete awaited event, a visible running snapshot, child progress expectation, or retry condition.\n")
 	b.WriteString("- Unless you must wait for currently running work before the next step becomes possible, prefer writing a script step that can still push progress now.\n")
 	b.WriteString("- Prefer `fs.*` observation calls for inspection and `code.*` commands for edits; use `term.run(...)` only when shell execution is actually necessary.\n")
 	b.WriteString("- If you want to fetch file content now for branching, use `fs.read_text(...)`. If you want file content to remain visible on later turns, use `fs.pin(...)`. Do not use `print(fs.read_text(...))` to inspect files. Use `fs.pin(...)` for persistent visibility and `print(...)` only for short notes.\n")
@@ -807,14 +812,12 @@ func sortedTurnBundles(bundles []TurnBundle) []TurnBundle {
 	return out
 }
 
-func renderTurnTranscript(bundle TurnBundle, latestAssistantTurn uint64) (string, string) {
+func renderTurnTranscript(bundle TurnBundle) (string, string) {
 	if bundle.Turn == 0 {
 		return "", ""
 	}
-	if bundle.Turn == latestAssistantTurn {
-		if content := strings.TrimSpace(bundle.AssistantReply); content != "" {
-			return content, "assistant"
-		}
+	if content := strings.TrimSpace(bundle.AssistantReply); content != "" {
+		return content, "assistant"
 	}
 	speech := oneLine(bundle.AssistantSpeech)
 	if speech == "" {
@@ -842,23 +845,55 @@ func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
 	sort.SliceStable(items, func(i, j int) bool { return items[i].seq < items[j].seq })
 
 	var b strings.Builder
+	fmt.Fprintf(&b, "## Results (turn %d)\n", bundle.Turn)
+	if len(items) == 0 {
+		b.WriteString("(empty)")
+		return b.String()
+	}
+	durableState := durableStateBeforeTurn(lc, bundle.Turn)
 	for _, item := range items {
 		switch {
 		case item.durableDelta != nil:
-			b.WriteString("\n- durable delta: ")
-			b.WriteString(oneLine(durableDeltaSummary(*item.durableDelta)))
-			if details := renderDurableDeltaDetails(*item.durableDelta); details != "" {
+			b.WriteString("\n- durable: ")
+			b.WriteString(oneLine(renderDurableDeltaSemanticSummary(*item.durableDelta, &durableState)))
+			if details := renderDurableDeltaSemanticDetails(*item.durableDelta, &durableState); details != "" {
 				b.WriteString("\n")
 				b.WriteString(details)
 			}
+			applyDurablePayloadToState(&durableState, item.durableDelta.Update)
 		case item.actionEvent != nil:
-			appendActionRenderBlock(&b, *item.actionEvent, lc.CurrentTurn, lc.ActionUpdatedTurns, nil)
+			appendTurnHistoryActionRenderBlock(&b, *item.actionEvent)
 		}
 	}
-	if b.Len() == 0 {
-		return ""
-	}
 	return b.String()
+}
+
+func renderTurnHistoryActionHeader(item ActionEventEntry) string {
+	kind := strings.TrimSpace(item.Kind)
+	if kind == "" {
+		kind = "result"
+	}
+	parts := make([]string, 0, 2)
+	if status := strings.TrimSpace(item.Status); status != "" {
+		parts = append(parts, "status=`"+status+"`")
+	}
+	if summary := compactActionEventSummary(item.Summary); summary != "" {
+		parts = append(parts, summary)
+	}
+	if len(parts) == 0 {
+		return kind + ":"
+	}
+	return fmt.Sprintf("%s: %s", kind, strings.Join(parts, "; "))
+}
+
+func appendTurnHistoryActionRenderBlock(b *strings.Builder, item ActionEventEntry) {
+	b.WriteString("\n> ")
+	b.WriteString(renderTurnHistoryActionHeader(item))
+	if details := renderActionEventDetails(item); details != "" {
+		b.WriteString("\n")
+		b.WriteString(details)
+	}
+	b.WriteString("\n")
 }
 
 func renderDurableDeltasBlock(items []DurableDeltaEntry) string {
@@ -866,46 +901,234 @@ func renderDurableDeltasBlock(items []DurableDeltaEntry) string {
 		return ""
 	}
 	var b strings.Builder
+	state := DurableState{}
 	b.WriteString("Durable deltas:")
 	for _, item := range items {
 		b.WriteString("\n- ")
-		b.WriteString(oneLine(durableDeltaSummary(item)))
-		if details := renderDurableDeltaDetails(item); details != "" {
+		b.WriteString(oneLine(renderDurableDeltaSemanticSummary(item, &state)))
+		if details := renderDurableDeltaSemanticDetails(item, &state); details != "" {
 			b.WriteString("\n")
 			b.WriteString(details)
 		}
+		applyDurablePayloadToState(&state, item.Update)
 	}
 	return b.String()
 }
 
-func renderDurableDeltaDetails(delta DurableDeltaEntry) string {
-	lines := []string{"method: " + string(delta.Update.Method)}
+func durableStateBeforeTurn(lc LocalContext, turn uint64) DurableState {
+	state := DurableState{}
+	for _, bundle := range sortedTurnBundles(lc.TurnBundles) {
+		if bundle.Turn >= turn {
+			break
+		}
+		deltas := append([]DurableDeltaEntry(nil), bundle.DurableDeltas...)
+		sort.SliceStable(deltas, func(i, j int) bool { return deltas[i].Seq < deltas[j].Seq })
+		for _, delta := range deltas {
+			applyDurablePayloadToState(&state, delta.Update)
+		}
+	}
+	return state
+}
+
+func renderDurableDeltaSemanticSummary(delta DurableDeltaEntry, before *DurableState) string {
 	switch delta.Update.Method {
 	case action.DurableMethodSetObjective:
-		lines = append(lines, "objective: "+oneLine(delta.Update.Objective))
+		if before != nil && strings.TrimSpace(before.Objective) != "" {
+			return "objective updated"
+		}
+		return "objective set"
 	case action.DurableMethodAddAssumption:
-		lines = append(lines, "assumption_id: "+delta.Update.AssumptionID, "text: "+oneLine(delta.Update.Text))
+		return "assumption added"
 	case action.DurableMethodValidateAssumption:
-		lines = append(lines, "assumption_id: "+delta.Update.AssumptionID)
+		return "assumption validated"
 	case action.DurableMethodInvalidateAssumption:
-		lines = append(lines, "assumption_id: "+delta.Update.AssumptionID, "reason: "+oneLine(delta.Update.Reason))
+		return "assumption invalidated"
 	case action.DurableMethodAcceptDecision:
-		lines = append(lines, "decision_id: "+delta.Update.DecisionID, "text: "+oneLine(delta.Update.Text), "basis: "+oneLine(delta.Update.Basis))
+		return "decision accepted"
 	case action.DurableMethodRejectDecision:
-		lines = append(lines, "decision_id: "+delta.Update.DecisionID, "text: "+oneLine(delta.Update.Text), "reason: "+oneLine(delta.Update.Reason))
+		return "decision rejected"
 	case action.DurableMethodRetractDecision:
-		lines = append(lines, "decision_id: "+delta.Update.DecisionID, "reason: "+oneLine(delta.Update.Reason))
+		return "decision retracted"
 	case action.DurableMethodAddThread:
-		lines = append(lines, "thread_id: "+delta.Update.ThreadID, "text: "+oneLine(delta.Update.Text))
+		return "open thread added"
 	case action.DurableMethodResolveThread:
-		lines = append(lines, "thread_id: "+delta.Update.ThreadID, "resolution: "+oneLine(delta.Update.Resolution))
+		return "open thread resolved"
 	case action.DurableMethodDropThread:
-		lines = append(lines, "thread_id: "+delta.Update.ThreadID, "reason: "+oneLine(delta.Update.Reason))
+		return "open thread dropped"
+	default:
+		if summary := strings.TrimSpace(delta.Summary); summary != "" {
+			return summary
+		}
+		return "durable state updated"
 	}
+}
+
+func renderDurableDeltaSemanticDetails(delta DurableDeltaEntry, before *DurableState) string {
+	lines := durableDeltaSemanticLines(delta, before)
 	if len(lines) == 0 {
 		return ""
 	}
 	return renderIndentedBlock(strings.Join(lines, "\n"))
+}
+
+func durableDeltaSemanticLines(delta DurableDeltaEntry, before *DurableState) []string {
+	switch delta.Update.Method {
+	case action.DurableMethodSetObjective:
+		prev := "(empty)"
+		if before != nil && strings.TrimSpace(before.Objective) != "" {
+			prev = oneLine(before.Objective)
+		}
+		next := oneLine(delta.Update.Objective)
+		if next == "" {
+			next = "(empty)"
+		}
+		return []string{"objective: " + prev + " -> " + next}
+	case action.DurableMethodAddAssumption:
+		id := durableLabel(strings.TrimSpace(delta.Update.AssumptionID), "assumption")
+		if prev, ok := lookupAssumption(before, delta.Update.AssumptionID); ok {
+			return []string{
+				id + " status: " + fallbackDurableStatus(prev.Status, "active") + " -> active",
+				id + " text: " + oneLine(prev.Text) + " -> " + oneLine(delta.Update.Text),
+			}
+		}
+		return []string{id + ": (new) " + oneLine(delta.Update.Text)}
+	case action.DurableMethodValidateAssumption:
+		id := durableLabel(strings.TrimSpace(delta.Update.AssumptionID), "assumption")
+		prev := "active"
+		if item, ok := lookupAssumption(before, delta.Update.AssumptionID); ok {
+			prev = fallbackDurableStatus(item.Status, "active")
+		}
+		return []string{id + " status: " + prev + " -> validated"}
+	case action.DurableMethodInvalidateAssumption:
+		id := durableLabel(strings.TrimSpace(delta.Update.AssumptionID), "assumption")
+		prev := "active"
+		if item, ok := lookupAssumption(before, delta.Update.AssumptionID); ok {
+			prev = fallbackDurableStatus(item.Status, "active")
+		}
+		lines := []string{id + " status: " + prev + " -> invalidated"}
+		if reason := oneLine(delta.Update.Reason); reason != "" {
+			lines = append(lines, "reason: "+reason)
+		}
+		return lines
+	case action.DurableMethodAcceptDecision:
+		id := durableLabel(strings.TrimSpace(delta.Update.DecisionID), "decision")
+		lines := []string{}
+		if prev, ok := lookupDecision(before, delta.Update.DecisionID); ok {
+			lines = append(lines, id+" status: "+fallbackDurableStatus(prev.Status, "unknown")+" -> accepted")
+			if text := oneLine(delta.Update.Text); text != "" && text != oneLine(prev.Text) {
+				lines = append(lines, id+" text: "+oneLine(prev.Text)+" -> "+text)
+			}
+		} else {
+			lines = append(lines, id+": (accepted) "+oneLine(delta.Update.Text))
+		}
+		if basis := oneLine(delta.Update.Basis); basis != "" {
+			lines = append(lines, "basis: "+basis)
+		}
+		return lines
+	case action.DurableMethodRejectDecision:
+		id := durableLabel(strings.TrimSpace(delta.Update.DecisionID), "decision")
+		lines := []string{}
+		if prev, ok := lookupDecision(before, delta.Update.DecisionID); ok {
+			lines = append(lines, id+" status: "+fallbackDurableStatus(prev.Status, "unknown")+" -> rejected")
+			if text := oneLine(delta.Update.Text); text != "" && text != oneLine(prev.Text) {
+				lines = append(lines, id+" text: "+oneLine(prev.Text)+" -> "+text)
+			}
+		} else {
+			lines = append(lines, id+": (rejected) "+oneLine(delta.Update.Text))
+		}
+		if reason := oneLine(delta.Update.Reason); reason != "" {
+			lines = append(lines, "reason: "+reason)
+		}
+		return lines
+	case action.DurableMethodRetractDecision:
+		id := durableLabel(strings.TrimSpace(delta.Update.DecisionID), "decision")
+		prev := "present"
+		if item, ok := lookupDecision(before, delta.Update.DecisionID); ok {
+			prev = fallbackDurableStatus(item.Status, "present")
+		}
+		lines := []string{id + " status: " + prev + " -> removed"}
+		if reason := oneLine(delta.Update.Reason); reason != "" {
+			lines = append(lines, "reason: "+reason)
+		}
+		return lines
+	case action.DurableMethodAddThread:
+		id := durableLabel(strings.TrimSpace(delta.Update.ThreadID), "thread")
+		if prev, ok := lookupThread(before, delta.Update.ThreadID); ok {
+			return []string{id + " text: " + oneLine(prev.Text) + " -> " + oneLine(delta.Update.Text)}
+		}
+		return []string{id + ": (open) " + oneLine(delta.Update.Text)}
+	case action.DurableMethodResolveThread:
+		id := durableLabel(strings.TrimSpace(delta.Update.ThreadID), "thread")
+		lines := []string{id + " status: open -> resolved"}
+		if resolution := oneLine(delta.Update.Resolution); resolution != "" {
+			lines = append(lines, "resolution: "+resolution)
+		}
+		return lines
+	case action.DurableMethodDropThread:
+		id := durableLabel(strings.TrimSpace(delta.Update.ThreadID), "thread")
+		lines := []string{id + " status: open -> dropped"}
+		if reason := oneLine(delta.Update.Reason); reason != "" {
+			lines = append(lines, "reason: "+reason)
+		}
+		return lines
+	default:
+		if summary := oneLine(delta.Summary); summary != "" {
+			return []string{summary}
+		}
+		return nil
+	}
+}
+
+func lookupAssumption(state *DurableState, id string) (DurableAssumptionState, bool) {
+	if state == nil || strings.TrimSpace(id) == "" {
+		return DurableAssumptionState{}, false
+	}
+	for _, item := range state.Assumptions {
+		if item.ID == strings.TrimSpace(id) {
+			return item, true
+		}
+	}
+	return DurableAssumptionState{}, false
+}
+
+func lookupDecision(state *DurableState, id string) (DurableDecisionState, bool) {
+	if state == nil || strings.TrimSpace(id) == "" {
+		return DurableDecisionState{}, false
+	}
+	for _, item := range state.Decisions {
+		if item.ID == strings.TrimSpace(id) {
+			return item, true
+		}
+	}
+	return DurableDecisionState{}, false
+}
+
+func lookupThread(state *DurableState, id string) (DurableOpenThreadState, bool) {
+	if state == nil || strings.TrimSpace(id) == "" {
+		return DurableOpenThreadState{}, false
+	}
+	for _, item := range state.OpenThreads {
+		if item.ID == strings.TrimSpace(id) {
+			return item, true
+		}
+	}
+	return DurableOpenThreadState{}, false
+}
+
+func fallbackDurableStatus(status, fallback string) string {
+	status = strings.TrimSpace(status)
+	if status == "" {
+		return fallback
+	}
+	return status
+}
+
+func durableLabel(id, kind string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return kind
+	}
+	return kind + " " + id
 }
 
 func renderTurnActionUpdates(bundle TurnBundle, lc LocalContext) string {

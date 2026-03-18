@@ -40,8 +40,8 @@ func main() {
 
 		llmProvider                     = flag.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|openai|deepseek")
 		llmModel                        = flag.String("llm-model", getenvDefault("NOX_LLM_MODEL", "gpt-4o-mini"), "llm model")
-		historyCompressionTriggerTokens = flag.Int("history-compression-trigger-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", 20000), "estimated prompt token threshold that triggers old-history compression")
-		historyCompressionTargetTokens  = flag.Int("history-compression-target-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", 8000), "estimated prompt token target after old-history compression runs")
+		historyCompressionTriggerTokens = flag.Int("history-compression-trigger-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", 100000), "estimated prompt token threshold that triggers old-history compression")
+		historyCompressionTargetTokens  = flag.Int("history-compression-target-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", 20000), "estimated prompt token target after old-history compression runs")
 
 		openaiKey  = flag.String("openai-key", os.Getenv("NOX_OPENAI_API_KEY"), "openai api key (or env NOX_OPENAI_API_KEY)")
 		openaiBase = flag.String("openai-base", getenvDefault("NOX_OPENAI_BASE_URL", ""), "openai base url (optional; expected to include any required version prefix)")

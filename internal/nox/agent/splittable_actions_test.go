@@ -54,8 +54,8 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") || !strings.Contains(rendered, "load(\"regex\", \"regex\")") {
 		t.Fatalf("expected allowed official library docs, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Other official libraries and direct external access are disabled.") {
-		t.Fatalf("expected official library restriction guidance, got:\n%s", rendered)
+	if !strings.Contains(rendered, "Other libraries and direct external access are disabled.") {
+		t.Fatalf("expected library restriction guidance, got:\n%s", rendered)
 	}
 }
 

@@ -49,8 +49,8 @@ func TestTUIFlags_DefaultHistoryCompressionBudgetsFromEnv(t *testing.T) {
 	t.Setenv("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", "2100")
 
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
-	historyCompressionTriggerTokens := fs.Int("history-compression-trigger-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", 20000), "")
-	historyCompressionTargetTokens := fs.Int("history-compression-target-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", 8000), "")
+	historyCompressionTriggerTokens := fs.Int("history-compression-trigger-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", 100000), "")
+	historyCompressionTargetTokens := fs.Int("history-compression-target-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", 20000), "")
 
 	if err := fs.Parse(nil); err != nil {
 		t.Fatalf("Parse: %v", err)

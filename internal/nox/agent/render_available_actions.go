@@ -26,7 +26,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("- `load(\"json\", \"json\")`: JSON encode/decode helpers such as `json.encode`, `json.decode`, `json.indent`.\n")
 	b.WriteString("- `load(\"regex\", \"regex\")`: pure RE2-style regular-expression helpers: `regex.search(pattern, text) -> bool`, `regex.find(pattern, text) -> str | None`, `regex.findall(pattern, text) -> list[str]`, `regex.replace(pattern, text, repl, count: int = -1) -> str`.\n")
 	b.WriteString("- Nox libraries are enabled by default and can be used directly without a `load`.\n")
-	b.WriteString("- Other official libraries and direct external access are disabled.\n")
+	b.WriteString("- Other libraries and direct external access are disabled.\n")
 	b.WriteString("\n## Nox Libraries\n")
 	b.WriteString("### fs\n")
 	b.WriteString("Use `fs` to inspect the workspace before deciding what to change.\n")

@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	historyCompressionTriggerTokenBudget = 20000
-	historyCompressionTargetTokenBudget  = 8000
+	historyCompressionTriggerTokenBudget = 100000
+	historyCompressionTargetTokenBudget  = 20000
 	historyCompressionMessageOverhead    = 12
 )
 
@@ -158,7 +158,6 @@ func buildHistoryMessagesFromBundles(lc LocalContext) []LLMMessage {
 		return nil
 	}
 	sorted := sortedTurnBundles(lc.TurnBundles)
-	latestAssistantTurn := latestAssistantBundleTurn(sorted)
 	msgs := make([]LLMMessage, 0, len(sorted)*3)
 	for _, bundle := range sorted {
 		if bundle.Compressed {
@@ -172,7 +171,7 @@ func buildHistoryMessagesFromBundles(lc LocalContext) []LLMMessage {
 				msgs = append(msgs, LLMMessage{Role: "user", Content: strings.TrimSpace(content)})
 			}
 		}
-		if transcript, role := renderTurnTranscript(bundle, latestAssistantTurn); transcript != "" {
+		if transcript, role := renderTurnTranscript(bundle); transcript != "" {
 			msgs = append(msgs, LLMMessage{Role: role, Content: transcript})
 		}
 		historyLC := lc
