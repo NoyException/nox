@@ -295,8 +295,8 @@ Suggested initial surface:
 - `code.transcode(path: str, encoding: str) -> None`: rewrites the file using a supported encoding without changing its decoded text content.
 - `code.replace(path: str, old: str, new: str) -> None`: replaces the first matching occurrence of `old` in the target file.
 - `code.replace_all(path: str, old: str, new: str) -> None`: replaces every matching occurrence of `old` in the target file.
-- `code.insert_before(path: str, anchor: str, text: str) -> None`: inserts `text` immediately before the first matching `anchor`.
-- `code.insert_after(path: str, anchor: str, text: str) -> None`: inserts `text` immediately after the first matching `anchor`.
+- `code.insert_before(path: str, pattern: str | pattern, text: str) -> None`: inserts `text` immediately before the first matched span. A plain string means contains-match.
+- `code.insert_after(path: str, pattern: str | pattern, text: str) -> None`: inserts `text` immediately after the first matched span. A plain string means contains-match.
 
 These return `None`.
 

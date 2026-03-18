@@ -40,7 +40,7 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("text = fs.read_text(\"note.txt\")\nprint(text)")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines = fs.read_lines(path=\"note.txt\", end_line=10)\nprint(lines[0][\"text\"])")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 
@@ -68,6 +68,68 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("TODO"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "print(\"quota-lib\", quota.limit(library=\"quota\"), quota.used(library=\"quota\"), quota.remaining(library=\"quota\"))\nprint(\"code-before\", quota.limit(library=\"code\"), quota.used(library=\"code\"), quota.remaining(library=\"code\"))\ncode.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nprint(\"code-after\", quota.limit(library=\"code\"), quota.used(library=\"code\"), quota.remaining(library=\"code\"))"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(data) != "DONE\n" && string(data) != "DONE" {
+		t.Fatalf("file content = %q, want DONE", string(data))
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "quota-lib None 0 None") {
+		t.Fatalf("expected unlimited quota library snapshot in display, got %q", display)
+	}
+	if !strings.Contains(display, "code-before 8 0 8") || !strings.Contains(display, "code-after 8 1 7") {
+		t.Fatalf("expected code quota counters in display, got %q", display)
+	}
+}
+
 func TestHandleAction_ScriptCodeReplaceWritesFileWithDefaultWorkspaceWriteScope(t *testing.T) {
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "todo.txt")
@@ -90,7 +152,7 @@ func TestHandleAction_ScriptCodeReplaceWritesFileWithDefaultWorkspaceWriteScope(
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "text = fs.read_text(\"todo.txt\")\nif \"TODO\" in text:\n    code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")"
+	script := "lines = fs.read_lines(path=\"todo.txt\", end_line=20)\nshould_replace = False\nfor item in lines:\n    if \"TODO\" in item[\"text\"]:\n        should_replace = True\nif should_replace:\n    code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -249,6 +311,97 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFile(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptCodeApplyPatchInvalidDocumentFailsApplyPatchOnly(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("code.apply_patch(content=\"not a patch\")")); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptFailed bool
+	var applyPatchFailure string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			scriptFailed = true
+		}
+		if p.Kind == string(action.KindApplyPatch) && p.Status == "errored" {
+			applyPatchFailure = p.Summary
+		}
+	}
+	if scriptFailed {
+		t.Fatalf("expected script to stay successful when apply_patch document is invalid")
+	}
+	if !strings.Contains(applyPatchFailure, "apply_patch") {
+		t.Fatalf("expected apply_patch failure summary, got %q", applyPatchFailure)
+	}
+}
+
+func TestHandleAction_ScriptCodeInsertAndReplaceComposeWithinOneTurn(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("alpha\nTODO filesystem alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "code.insert_before(path=\"todo.txt\", pattern=\"alpha\", text=\"BEGIN\\n\")\ncode.insert_after(path=\"todo.txt\", pattern=matcher.exact(\"beta\"), text=\"\\nEND\")\ncode.replace_all(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	got := string(data)
+	want := "BEGIN\nalpha\nDONE filesystem alpha\nbeta\nEND\n"
+	if got != want {
+		t.Fatalf("file content = %q, want %q", got, want)
+	}
+}
+
 func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *testing.T) {
 	dir := t.TempDir()
 
@@ -322,7 +475,8 @@ func TestHandleAction_ScriptCodeReplaceReportsRelativePathForVCSDeniedWrite(t *t
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	var failure string
+	var scriptFailed bool
+	var codeWriteFailure string
 	for _, e := range evts {
 		if e.Type != event.TypeActionProgress {
 			continue
@@ -332,14 +486,97 @@ func TestHandleAction_ScriptCodeReplaceReportsRelativePathForVCSDeniedWrite(t *t
 			t.Fatalf("unmarshal action_progress: %v", err)
 		}
 		if p.Kind == string(action.KindScript) && p.Status == "errored" {
-			failure = p.Summary
+			scriptFailed = true
+		}
+		if p.Kind == string(action.KindCodeWrite) && p.Status == "errored" {
+			codeWriteFailure = p.Summary
 		}
 	}
-	if !strings.Contains(failure, ".git/config") {
-		t.Fatalf("expected relative target path in failure, got %q", failure)
+	if scriptFailed {
+		t.Fatalf("expected script to stay successful and code_write to fail separately, events=%#v", evts)
 	}
-	if !strings.Contains(failure, "write access denied by scope") {
-		t.Fatalf("expected scope denial in failure, got %q", failure)
+	if !strings.Contains(codeWriteFailure, ".git/config") {
+		t.Fatalf("expected relative target path in code_write failure, got %q", codeWriteFailure)
+	}
+	if !strings.Contains(codeWriteFailure, "write access denied by scope") {
+		t.Fatalf("expected scope denial in code_write failure, got %q", codeWriteFailure)
+	}
+}
+
+func TestHandleAction_ScriptCodeReplaceAllNotFoundFailsCodeWriteOnly(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	aPath := filepath.Join(dir, "a.txt")
+	bPath := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(aPath, []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(a): %v", err)
+	}
+	if err := os.WriteFile(bPath, []byte("TODO\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(b): %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "code.replace_all(path=\"a.txt\", old=\"TODO\", new=\"DONE\")\ncode.replace(path=\"b.txt\", old=\"TODO\", new=\"DONE\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	aData, err := os.ReadFile(aPath)
+	if err != nil {
+		t.Fatalf("ReadFile(a): %v", err)
+	}
+	if got := string(aData); got != "alpha\nbeta\n" {
+		t.Fatalf("a.txt content = %q, want unchanged", got)
+	}
+	bData, err := os.ReadFile(bPath)
+	if err != nil {
+		t.Fatalf("ReadFile(b): %v", err)
+	}
+	if got := string(bData); got != "DONE\n" && got != "DONE" {
+		t.Fatalf("b.txt content = %q, want DONE", got)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptFailed bool
+	var codeWriteFailure string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			scriptFailed = true
+		}
+		if p.Kind == string(action.KindCodeWrite) && p.Status == "errored" {
+			codeWriteFailure = p.Summary
+		}
+	}
+	if scriptFailed {
+		t.Fatalf("expected script to stay successful when replace_all misses")
+	}
+	if !strings.Contains(codeWriteFailure, "code.replace_all: old text not found in a.txt") {
+		t.Fatalf("expected code_write failure for missing replace_all text, got %q", codeWriteFailure)
 	}
 }
 
@@ -380,6 +617,7 @@ func TestHandleAction_ScriptControlStopRejectsNonChildTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
+	var scriptFailed bool
 	var failure string
 	for _, e := range evts {
 		if e.Type != event.TypeActionProgress {
@@ -389,9 +627,15 @@ func TestHandleAction_ScriptControlStopRejectsNonChildTarget(t *testing.T) {
 		if err := json.Unmarshal(e.Payload, &p); err != nil {
 			t.Fatalf("unmarshal action_progress: %v", err)
 		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			scriptFailed = true
+		}
 		if p.Kind == string(action.KindStop) && p.Status == "errored" {
 			failure = p.Summary
 		}
+	}
+	if scriptFailed {
+		t.Fatalf("expected script to stay successful when stop action rejects target")
 	}
 	if !strings.Contains(failure, "is not a direct child of task") {
 		t.Fatalf("expected direct child failure, got %q", failure)
@@ -470,6 +714,181 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptListReturnsStructuredEntries(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	paths := map[string]string{
+		"src/main.go":     "package main\n",
+		"src/pkg/util.go": "package pkg\n",
+		"src/README.md":   "# readme\n",
+	}
+	for rel, content := range paths {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", rel, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("WriteFile(%s): %v", rel, err)
+		}
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "entries = fs.list(path=\"src\", recurse=False)\nfor entry in entries:\n    print(entry[\"path\"], entry[\"kind\"], entry[\"ext\"])"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "src/README.md file .md") || !strings.Contains(display, "src/main.go file .go") || !strings.Contains(display, "src/pkg dir") {
+		t.Fatalf("expected structured fs.list output in display, got %q", display)
+	}
+	if strings.Contains(display, "src/pkg/util.go") {
+		t.Fatalf("expected non-recursive fs.list to skip nested files, got %q", display)
+	}
+}
+
+func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	paths := map[string]string{
+		"src/a.go": "alpha\nTODO: fix alpha\nomega\n",
+		"src/b.go": "beta\nnoop\n",
+	}
+	for rel, content := range paths {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", rel, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("WriteFile(%s): %v", rel, err)
+		}
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "matches = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), before=1, after=1)\nitem = matches[0]\nprint(item[\"path\"], item[\"line\"], item[\"before\"][0][\"text\"], item[\"text\"], item[\"after\"][0][\"text\"])"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "src/a.go 2 alpha TODO: fix alpha omega") {
+		t.Fatalf("expected fs.search match with context in display, got %q", display)
+	}
+}
+
+func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	filePath := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(filePath, []byte("one\ntwo\nthree\nfour\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "head = fs.read_lines(path=\"note.txt\", start_line=None, end_line=1)\nmid = fs.read_lines(path=\"note.txt\", start_line=2, end_line=3)\ntail = fs.read_lines(path=\"note.txt\", start_line=4, end_line=None)\nprint(\"head\", head[0][\"line\"], head[0][\"text\"])\nfor item in mid:\n    print(\"mid\", item[\"line\"], item[\"text\"])\nprint(\"tail\", tail[0][\"line\"], tail[0][\"text\"])"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "head 1 one") || !strings.Contains(display, "mid 2 two") || !strings.Contains(display, "mid 3 three") || !strings.Contains(display, "tail 4 four") {
+		t.Fatalf("expected fs.read_lines open-ended slice output in display, got %q", display)
+	}
+}
+
 func TestHandleAction_ScriptPinUpdatesPinnedSnapshots(t *testing.T) {
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "note.txt")
@@ -514,6 +933,59 @@ func TestHandleAction_ScriptPinUpdatesPinnedSnapshots(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptPinMissingFileFailsFilesystemOnly(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("fs.pin(path=\"missing.txt\", start_line=1, line_count=2)")); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptFailed bool
+	var filesystemFailure string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			scriptFailed = true
+		}
+		if p.Kind == string(action.KindFilesystem) && p.Status == "errored" {
+			filesystemFailure = p.Summary
+		}
+	}
+	if scriptFailed {
+		t.Fatalf("expected script to stay successful when fs.pin target is missing")
+	}
+	if filesystemFailure == "" {
+		t.Fatalf("expected filesystem pin action to fail separately")
+	}
+}
+
 func TestHandleAction_ScriptAllowsWhitelistedOfficialModules(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -533,7 +1005,7 @@ func TestHandleAction_ScriptAllowsWhitelistedOfficialModules(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "load(\"math\", \"math\")\nload(\"json\", \"json\")\nload(\"regex\", \"regex\")\nprint(math.ceil(1.2), json.encode({\"a\": 1}), regex.find(\"file[a-z]+\", \"filesystem\"))"
+	script := "load(\"math\", \"math\")\nload(\"json\", \"json\")\nprint(math.ceil(1.2), json.encode({\"a\": 1}), matcher.regex(\"file[a-z]+\"))"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -556,8 +1028,55 @@ func TestHandleAction_ScriptAllowsWhitelistedOfficialModules(t *testing.T) {
 			display = p.Display
 		}
 	}
-	if !strings.Contains(display, `2 {"a":1} filesystem`) {
+	if !strings.Contains(display, `2 {"a":1} matcher.regex("file[a-z]+")`) {
 		t.Fatalf("expected whitelisted module output in display, got %q", display)
+	}
+}
+
+func TestHandleAction_ScriptMatcherMatchesAndReplaceStrings(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "print(matcher.matches(pattern=matcher.begin_with(\"TODO\"), text=\"TODO: fix\"), matcher.matches(pattern=\"fix\", text=\"TODO: fix\"))\nprint(matcher.replace(pattern=matcher.regex(\"TODO|FIXME\"), text=\"TODO and FIXME\", repl=\"DONE\"))"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "True True") || !strings.Contains(display, "DONE and DONE") {
+		t.Fatalf("expected matcher.matches and matcher.replace output in display, got %q", display)
 	}
 }
 
@@ -602,12 +1121,12 @@ func TestHandleAction_ScriptRejectsNonWhitelistedLoadModule(t *testing.T) {
 			failure = p.Summary
 		}
 	}
-	if !strings.Contains(failure, `allowed modules: math, json, regex`) {
+	if !strings.Contains(failure, `allowed modules: math, json`) {
 		t.Fatalf("expected non-whitelisted load failure, got %q", failure)
 	}
 }
 
-func TestHandleAction_ScriptReadTextDecodesGBKToUTF8(t *testing.T) {
+func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	data, _, err := transform.Bytes(simplifiedchinese.GBK.NewEncoder(), []byte("你好\r\n第二行\r\n"))
@@ -632,7 +1151,7 @@ func TestHandleAction_ScriptReadTextDecodesGBKToUTF8(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("print(fs.read_text(\"legacy.txt\"))")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("for item in fs.read_lines(path=\"legacy.txt\", end_line=10):\n    print(item[\"text\"])")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 

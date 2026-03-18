@@ -3,7 +3,9 @@ package toolhandler
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/nox/internal/nox/action/protocol"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/pathutil"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
 )
@@ -21,6 +24,10 @@ type actionHandler struct {
 }
 
 type applyPatchActionHandler struct {
+	rt *runtime.Runtime
+}
+
+type codeWriteActionHandler struct {
 	rt *runtime.Runtime
 }
 
@@ -42,6 +49,7 @@ func NewDefaultDetachedHandlers(rt *runtime.Runtime, requiresNetwork func(string
 func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protocol.InstantHandler {
 	return map[action.ActionKind]protocol.InstantHandler{
 		action.KindApplyPatch: applyPatchActionHandler{rt: rt},
+		action.KindCodeWrite:  codeWriteActionHandler{rt: rt},
 	}
 }
 
@@ -120,6 +128,222 @@ func dispatchApplyPatchPins(ctx context.Context, inv protocol.Invocation, report
 		}
 	}
 	return errs
+}
+
+func (h codeWriteActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
+	inv.EmitRequested(ctx, inv.ActionID, "")
+	if inv.Action.CodeWrite == nil || strings.TrimSpace(inv.Action.CodeWrite.Path) == "" {
+		inv.EmitFailed(ctx, inv.ActionID, "code_write", "code_write.path is required")
+		return nil
+	}
+	target, displayPath, mode, currentEncoding, err := resolveCodeWriteTarget(h.rt, inv.TaskID, inv.Action.CodeWrite.Path)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "code_write", err.Error())
+		return nil
+	}
+	nextText, targetEncoding, err := applyCodeWritePayload(*inv.Action.CodeWrite, target, displayPath, currentEncoding)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "code_write", err.Error())
+		return nil
+	}
+	encoded, err := tool.EncodeTextBytes(nextText, targetEncoding)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "code_write", err.Error())
+		return nil
+	}
+	if err := os.WriteFile(target, encoded, mode); err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "code_write", err.Error())
+		return nil
+	}
+	summary := "code_write " + displayPath
+	if method := strings.TrimSpace(inv.Action.CodeWrite.Method); method != "" {
+		summary = "code." + method + " " + displayPath
+	}
+	inv.FinishResult(ctx, summary)
+	return nil
+}
+
+func applyCodeWritePayload(payload action.CodeWritePayload, target, displayPath string, currentEncoding tool.TextEncoding) (string, tool.TextEncoding, error) {
+	method := strings.TrimSpace(payload.Method)
+	if method == "" {
+		method = "write"
+	}
+	switch method {
+	case "write":
+		encoding := currentEncoding
+		if requested := strings.TrimSpace(payload.Encoding); requested != "" {
+			parsed, err := tool.ParseTextEncoding(requested)
+			if err != nil {
+				return "", "", fmt.Errorf("code_write: invalid encoding %q", requested)
+			}
+			encoding = parsed
+		}
+		return payload.Content, encoding, nil
+	case "replace", "replace_all", "insert_before", "insert_after", "transcode":
+		currentText, err := readDecodedCodeText(target)
+		if err != nil {
+			return "", "", err
+		}
+		switch method {
+		case "replace", "replace_all":
+			count := 1
+			if method == "replace_all" {
+				count = -1
+			}
+			next := strings.Replace(currentText, payload.Old, payload.New, count)
+			if next == currentText {
+				return "", "", fmt.Errorf("code.%s: old text not found in %s", method, displayPath)
+			}
+			return next, currentEncoding, nil
+		case "insert_before", "insert_after":
+			matcher, err := newCodePayloadMatcher(payload.PatternKind, payload.PatternValue)
+			if err != nil {
+				return "", "", fmt.Errorf("code.%s: invalid pattern: %w", method, err)
+			}
+			start, end, ok := matcher.FindSpan(currentText)
+			if !ok {
+				return "", "", fmt.Errorf("code.%s: pattern not found in %s", method, displayPath)
+			}
+			if method == "insert_before" {
+				return currentText[:start] + payload.Content + currentText[start:], currentEncoding, nil
+			}
+			return currentText[:end] + payload.Content + currentText[end:], currentEncoding, nil
+		case "transcode":
+			parsed, err := tool.ParseTextEncoding(strings.TrimSpace(payload.Encoding))
+			if err != nil {
+				return "", "", fmt.Errorf("code.transcode: invalid encoding %q", payload.Encoding)
+			}
+			return currentText, parsed, nil
+		}
+	default:
+		return "", "", fmt.Errorf("code_write: unsupported method %q", method)
+	}
+	return "", "", fmt.Errorf("code_write: unsupported method %q", method)
+}
+
+func readDecodedCodeText(target string) (string, error) {
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return "", err
+	}
+	decoded, err := tool.DecodeTextBytes(data)
+	if err != nil {
+		return "", err
+	}
+	return decoded.Text, nil
+}
+
+type codePayloadMatcher struct {
+	kind  string
+	value string
+	regex *regexp.Regexp
+}
+
+func newCodePayloadMatcher(kind, value string) (*codePayloadMatcher, error) {
+	kind = strings.TrimSpace(kind)
+	value = strings.TrimSpace(value)
+	if kind == "" {
+		kind = "contains"
+	}
+	if value == "" {
+		return nil, fmt.Errorf("value is required")
+	}
+	matcher := &codePayloadMatcher{kind: kind, value: value}
+	switch kind {
+	case "exact", "begin_with", "end_with", "contains":
+		return matcher, nil
+	case "regex":
+		re, err := regexp.Compile(value)
+		if err != nil {
+			return nil, err
+		}
+		matcher.regex = re
+		return matcher, nil
+	default:
+		return nil, fmt.Errorf("unknown matcher kind %q", kind)
+	}
+}
+
+func (m *codePayloadMatcher) FindSpan(text string) (start int, end int, ok bool) {
+	switch m.kind {
+	case "exact", "contains":
+		start = strings.Index(text, m.value)
+		if start < 0 {
+			return 0, 0, false
+		}
+		return start, start + len(m.value), true
+	case "begin_with":
+		if !strings.HasPrefix(text, m.value) {
+			return 0, 0, false
+		}
+		return 0, len(m.value), true
+	case "end_with":
+		if !strings.HasSuffix(text, m.value) {
+			return 0, 0, false
+		}
+		return len(text) - len(m.value), len(text), true
+	case "regex":
+		if m.regex == nil {
+			return 0, 0, false
+		}
+		loc := m.regex.FindStringIndex(text)
+		if len(loc) != 2 {
+			return 0, 0, false
+		}
+		return loc[0], loc[1], true
+	default:
+		return 0, 0, false
+	}
+}
+
+func resolveCodeWriteTarget(rt *runtime.Runtime, tid task.TaskID, rawPath string) (string, string, os.FileMode, tool.TextEncoding, error) {
+	if rt == nil {
+		return "", "", 0, "", fmt.Errorf("runtime is not configured")
+	}
+	projectRoot := strings.TrimSpace(rt.ProjectRoot())
+	if projectRoot == "" {
+		return "", "", 0, "", fmt.Errorf("project root is not configured")
+	}
+	target := rawPath
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(projectRoot, filepath.FromSlash(rawPath))
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	rel, err := filepath.Rel(projectRoot, abs)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", "", 0, "", fmt.Errorf("path escapes project root: %s", rawPath)
+	}
+	taskState, ok := rt.TaskByID(tid)
+	if !ok {
+		return "", "", 0, "", fmt.Errorf("unknown task %d", tid)
+	}
+	displayPath := filepath.ToSlash(filepath.Clean(rel))
+	if taskState.Scope.Perms != task.ScopeRW {
+		return "", "", 0, "", fmt.Errorf("write access denied by scope: %s", displayPath)
+	}
+	if blockedRoot, blocked := pathutil.BlockedVCSRoot(abs, projectRoot); blocked && !pathutil.ScopeExplicitlyAllowsVCS(abs, projectRoot, taskState.Scope.Paths) {
+		return "", "", 0, "", fmt.Errorf("write access denied by scope: %s is under VCS directory %s", displayPath, blockedRoot)
+	}
+	if !pathutil.PathWithinScope(abs, projectRoot, taskState.Scope.Paths) {
+		return "", "", 0, "", fmt.Errorf("target path outside current scope: %s", displayPath)
+	}
+	mode := os.FileMode(0o644)
+	encoding := tool.TextEncoding("utf-8")
+	if info, statErr := os.Stat(abs); statErr == nil {
+		mode = info.Mode().Perm()
+		if data, readErr := os.ReadFile(abs); readErr == nil {
+			if decoded, decodeErr := tool.DecodeTextBytes(data); decodeErr == nil {
+				encoding = decoded.Encoding
+			}
+		}
+	}
+	return abs, displayPath, mode, encoding, nil
 }
 
 func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error {
@@ -569,23 +793,23 @@ func missingScopePaths(projectRoot string, scopePaths, targets []string) []strin
 	root := strings.TrimSpace(projectRoot)
 	allowed := make([]string, 0, len(scopePaths))
 	for _, path := range scopePaths {
-		resolved, err := resolveScopePath(root, path)
+		resolved, err := pathutil.ResolveScopePath(root, path)
 		if err == nil {
 			allowed = append(allowed, resolved)
 		}
 	}
 	var missing []string
 	for _, target := range targets {
-		resolved, err := resolveScopePath(root, target)
+		resolved, err := pathutil.ResolveScopePath(root, target)
 		if err != nil {
 			missing = append(missing, filepath.ToSlash(filepath.Clean(target)))
 			continue
 		}
-		if blockedVCSPath(target) && !scopeExplicitlyAllowsVCSPath(projectRoot, scopePaths, resolved) {
+		if pathutil.BlockedVCSPath(target) && !pathutil.ScopeExplicitlyAllowsVCSPath(projectRoot, scopePaths, resolved) {
 			missing = append(missing, filepath.ToSlash(filepath.Clean(target)))
 			continue
 		}
-		if !pathWithinAny(resolved, allowed) {
+		if !pathutil.PathWithinAny(resolved, allowed) {
 			missing = append(missing, filepath.ToSlash(filepath.Clean(target)))
 		}
 	}
@@ -620,33 +844,6 @@ func appendUniquePaths(existing []string, extra ...string) []string {
 	return out
 }
 
-func resolveScopePath(projectRoot, raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", fmt.Errorf("empty scope path")
-	}
-	if projectRoot == "" {
-		return filepath.Abs(filepath.FromSlash(raw))
-	}
-	if filepath.IsAbs(raw) {
-		return filepath.Abs(raw)
-	}
-	return filepath.Abs(filepath.Join(projectRoot, filepath.FromSlash(raw)))
-}
-
-func pathWithinAny(target string, allowed []string) bool {
-	for _, root := range allowed {
-		rel, err := filepath.Rel(root, target)
-		if err != nil {
-			continue
-		}
-		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-			return true
-		}
-	}
-	return false
-}
-
 func summarizeTargets(targets []string) string {
 	cleaned := make([]string, 0, len(targets))
 	for _, target := range targets {
@@ -666,30 +863,4 @@ func summarizeTargets(targets []string) string {
 	default:
 		return fmt.Sprintf("%s and %d more", cleaned[0], len(cleaned)-1)
 	}
-}
-
-func blockedVCSPath(raw string) bool {
-	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(raw)), "/") {
-		switch part {
-		case ".git", ".hg", ".svn", ".bzr":
-			return true
-		}
-	}
-	return false
-}
-
-func scopeExplicitlyAllowsVCSPath(projectRoot string, scopePaths []string, target string) bool {
-	for _, raw := range scopePaths {
-		resolved, err := resolveScopePath(projectRoot, raw)
-		if err != nil {
-			continue
-		}
-		if !pathWithinAny(target, []string{resolved}) {
-			continue
-		}
-		if blockedVCSPath(raw) || blockedVCSPath(resolved) {
-			return true
-		}
-	}
-	return false
 }

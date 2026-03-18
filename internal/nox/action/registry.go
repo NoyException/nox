@@ -77,6 +77,7 @@ func NewDefaultRegistry() *Registry {
 	r.MustRegister(Spec{Kind: KindKill, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "force kill an agent"})
 	r.MustRegister(Spec{Kind: KindDurable, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "submit typed durable semantic state updates"})
 	r.MustRegister(Spec{Kind: KindApplyPatch, Class: ClassTool, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "apply a workspace patch"})
+	r.MustRegister(Spec{Kind: KindCodeWrite, Class: ClassTool, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "write one full text file through the dispatcher runtime"})
 	r.MustRegister(Spec{Kind: KindFilesystem, Class: ClassTool, ExecutionMode: ExecutionGraceAsync, ExecutionGrace: 500 * time.Millisecond, Visibility: VisibilityAttached, ClosePolicy: ClosePolicyManual, Description: "start a tracked filesystem action with grace-before-attach"})
 	r.MustRegister(Spec{Kind: KindTerminal, Class: ClassTool, ExecutionMode: ExecutionGraceAsync, ExecutionGrace: 5 * time.Second, Visibility: VisibilityAttached, ClosePolicy: ClosePolicyManual, Description: "start a tracked terminal action with grace-before-attach"})
 	return r

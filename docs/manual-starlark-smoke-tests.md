@@ -17,11 +17,11 @@ summary: running smoke test
 PASTE SCRIPT HERE
 ```
 
-All examples below only touch `test/*.txt`.
+All examples below only touch `test/*`.
 
-## 0. Bootstrap Files
+## 0. Bootstrap Workspace
 
-Creates a few text files under `test/` so the later scripts have something deterministic to work with.
+Create a deterministic workspace once before the later scenarios.
 
 ```python
 code.apply_patch(content="""*** Begin Patch
@@ -37,6 +37,11 @@ code.apply_patch(content="""*** Begin Patch
 +123
 +456
 +filesystem 789
+*** Add File: test/sub/nested.go
++package test
++
++// TODO nested
++func run() {}
 *** End Patch""")
 
 fs.pin(path="test/a.txt", start_line=1, line_count=20)
@@ -45,84 +50,113 @@ fs.pin(path="test/b.txt", start_line=1, line_count=20)
 
 Expected:
 
-- `test/a.txt`, `test/b.txt`, `test/c.txt` are created.
+- `test/a.txt`, `test/b.txt`, `test/c.txt`, and `test/sub/nested.go` exist.
 - Two pinned snapshots appear for `test/a.txt` and `test/b.txt`.
 
-## 1. `fs.glob` + `fs.read_text` + `print`
+## 1. Inspection + Search + Matcher + Pure Libraries
 
-Finds lines containing `filesystem` and prints file path, line number, and line text.
+This is the main read-side smoke test. It covers:
 
-```python
-files = fs.glob("test/*.txt")
-print("matched", len(files), "files")
-for file in files:
-    for line_no, line in enumerate(fs.read_text(file).split("\n"), 1):
-        if "filesystem" in line:
-            print(file + ":" + str(line_no), line)
-```
-
-Expected:
-
-- Work Log shows one `matched ... files` line.
-- Work Log shows matches from `test/a.txt`, `test/b.txt`, and `test/c.txt`.
-
-## 2. `regex` Module
-
-Uses RE2 regex helpers for search, find, findall, and replace.
-
-```python
-load("regex", "regex")
-
-text = fs.read_text("test/b.txt")
-print("search", regex.search("filesystem\\s+TODO", text))
-print("find", regex.find("filesystem\\s+TODO", text))
-print("findall", regex.findall("[a-z]+", text))
-print("replace", regex.replace("filesystem\\s+TODO", text, "filesystem DONE", 1))
-```
-
-Expected:
-
-- `search True`
-- `find filesystem TODO`
-- `findall [...]`
-- `replace ... filesystem DONE ...`
-
-## 3. `math` + `json`
-
-Verifies allowed pure libraries.
+- `fs.list`
+- `fs.search`
+- `fs.read_lines`
+- `matcher.*`
+- `quota.*`
+- `load("math", "math")`
+- `load("json", "json")`
 
 ```python
 load("math", "math")
 load("json", "json")
 
-files = fs.glob("test/*.txt")
-payload = {
-    "file_count": len(files),
+entries = fs.list(
+    path="test",
+    recurse=True,
+    filename=[matcher.end_with(".txt"), matcher.end_with(".go")],
+)
+matches = fs.search(
+    path="test",
+    content=[matcher.contains("filesystem"), matcher.regex("TODO\\s+nested")],
+    filename=[matcher.end_with(".txt"), matcher.end_with(".go")],
+    before=1,
+    after=1,
+)
+head = fs.read_lines(path="test/a.txt", end_line=2)
+tail = fs.read_lines(path="test/b.txt", start_line=2)
+summary = {
+    "entry_count": len(entries),
+    "match_count": len(matches),
+    "fs_remaining": quota.remaining(library="fs"),
     "ceil_demo": math.ceil(1.2),
 }
-print(json.encode(payload))
+print("summary", json.encode(summary))
+print("head", head[0]["line"], head[0]["text"], head[1]["line"], head[1]["text"])
+for item in tail:
+    print("tail", item["line"], item["text"])
+for item in matches:
+    print("match", item["path"], item["line"], item["text"])
+print("contains", matcher.matches(pattern="TODO", text="TODO filesystem alpha"))
+print("prefix", matcher.matches(pattern=matcher.begin_with("hello"), text="hello world"))
+print("replace", matcher.replace(pattern=matcher.regex("TODO|filesystem"), text="TODO filesystem alpha", repl="DONE"))
 ```
 
 Expected:
 
-- Work Log contains JSON like `{"ceil_demo":2,"file_count":3}`.
+- `summary` JSON appears in the Work Log.
+- `ceil_demo` is `2`.
+- Matches include:
+  - `test/a.txt`
+  - `test/b.txt`
+  - `test/c.txt`
+  - `test/sub/nested.go`
+- `head` shows lines 1-2 of `test/a.txt`.
+- `tail` shows lines 2+ of `test/b.txt`.
+- `contains True`
+- `prefix True`
+- `replace DONE DONE alpha`
 
-## 4. `code.replace_all` + `insert_before` + `insert_after` + `pin`
+## 2. Edit + Pin + Encoding Round Trip
 
-Does real edits to `test/a.txt` and pins the result.
+This is the main write-side smoke test. It covers:
+
+- `code.insert_before`
+- `code.insert_after`
+- `code.replace_all`
+- `code.apply_patch`
+- `code.transcode`
+- `fs.read_lines`
+- `fs.pin`
 
 ```python
-text = fs.read_text("test/a.txt")
+lines = fs.read_lines(path="test/a.txt", end_line=20)
+has_begin = False
+has_end = False
+for item in lines:
+    if item["text"] == "BEGIN":
+        has_begin = True
+    if item["text"] == "END":
+        has_end = True
 
-if "BEGIN" not in text:
-    code.insert_before(path="test/a.txt", anchor="alpha", text="BEGIN\n")
-
-text = fs.read_text("test/a.txt")
-if "END" not in text:
-    code.insert_after(path="test/a.txt", anchor="beta", text="\nEND")
+if not has_begin:
+    code.insert_before(path="test/a.txt", pattern="alpha", text="BEGIN\n")
+if not has_end:
+    code.insert_after(path="test/a.txt", pattern=matcher.exact("beta"), text="\nEND")
 
 code.replace_all(path="test/a.txt", old="TODO", new="DONE")
+code.apply_patch(content="""*** Begin Patch
+*** Update File: test/c.txt
+@@
+-123
++123 patched
+*** End Patch""")
+code.transcode(path="test/b.txt", encoding="utf-16le-bom")
+
+print("b-lines")
+for item in fs.read_lines(path="test/b.txt", end_line=20):
+    print(item["line"], item["text"])
+
 fs.pin(path="test/a.txt", start_line=1, line_count=20)
+fs.pin(path="test/c.txt", start_line=1, line_count=20)
 ```
 
 Expected `test/a.txt` content:
@@ -135,43 +169,17 @@ beta
 END
 ```
 
-## 5. `code.apply_patch`
-
-Applies a full patch document directly.
-
-```python
-code.apply_patch(content="""*** Begin Patch
-*** Update File: test/c.txt
-@@
--123
-+123 patched
-*** End Patch""")
-
-fs.pin(path="test/c.txt", start_line=1, line_count=20)
-```
-
-Expected:
+Expected additional outcomes:
 
 - `test/c.txt` line 1 becomes `123 patched`.
+- `test/b.txt` stays readable in the Work Log after transcoding.
+- New pinned snapshots appear for `test/a.txt` and `test/c.txt`.
 
-## 6. `code.transcode`
+## 3. Long-Running Terminal + Cancel + Verification
 
-Changes file encoding explicitly, while text should remain readable through `fs.read_text`.
+This is the detached-work smoke test.
 
-```python
-code.transcode(path="test/b.txt", encoding="utf-16le-bom")
-print(fs.read_text("test/b.txt"))
-```
-
-Expected:
-
-- Work Log still shows decoded text correctly.
-- File encoding on disk changes to `utf-16le-bom`.
-
-## 7. Long-Running `term.run` Snapshot
-
-Starts a long-running PowerShell command.
-It writes one file immediately, then sleeps, then writes another file.
+### 3.1 Start terminal work
 
 ```python
 term.run(
@@ -186,7 +194,7 @@ Expected:
 - `test/term-started.txt` should appear quickly.
 - `test/term-finished.txt` should appear only after the sleep completes.
 
-## 8. Cancel The Long-Running Terminal
+### 3.2 Cancel the running terminal
 
 This is not a script. On the next turn, reply with:
 
@@ -209,15 +217,12 @@ Expected:
 - The running terminal snapshot disappears.
 - If you cancel before the sleep finishes, `test/term-started.txt` should exist but `test/term-finished.txt` should not.
 
-## 9. Verify Cancel Actually Released
-
-Run this after cancellation:
+### 3.3 Verify cancellation state
 
 ```python
 print("started", fs.exists("test/term-started.txt"))
 print("finished", fs.exists("test/term-finished.txt"))
-files = fs.glob("test/*.txt")
-print("files", files)
+print("files", fs.glob("test/*.txt"))
 ```
 
 Expected when cancellation worked early enough:
@@ -225,7 +230,7 @@ Expected when cancellation worked early enough:
 - `started True`
 - `finished False`
 
-## 10. Cancel A Pin Snapshot
+## 4. Cancel A Pin Snapshot
 
 First create or refresh a pin:
 

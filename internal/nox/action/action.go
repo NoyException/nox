@@ -42,6 +42,7 @@ const (
 	KindKill       ActionKind = "kill"
 	KindDurable    ActionKind = "durable"
 	KindApplyPatch ActionKind = "apply_patch"
+	KindCodeWrite  ActionKind = "code_write"
 	KindFilesystem ActionKind = "filesystem"
 	KindTerminal   ActionKind = "terminal"
 )
@@ -151,6 +152,17 @@ type ApplyPatchPayload struct {
 	Content string `json:"content"`
 }
 
+type CodeWritePayload struct {
+	Method       string `json:"method,omitempty"`
+	Path         string `json:"path"`
+	Content      string `json:"content,omitempty"`
+	Old          string `json:"old,omitempty"`
+	New          string `json:"new,omitempty"`
+	PatternKind  string `json:"pattern_kind,omitempty"`
+	PatternValue string `json:"pattern_value,omitempty"`
+	Encoding     string `json:"encoding,omitempty"`
+}
+
 type DurableMethod string
 
 const (
@@ -190,6 +202,7 @@ type Action struct {
 	Kill       *KillPayload       `json:"kill,omitempty"`
 	Durable    *DurablePayload    `json:"durable,omitempty"`
 	ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
+	CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
 	Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 	Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 }
@@ -205,6 +218,7 @@ func (a Action) Audit() any {
 		Kill       *KillPayload       `json:"kill,omitempty"`
 		Durable    *DurablePayload    `json:"durable,omitempty"`
 		ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
+		CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
 		Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 		Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 	}{
@@ -217,6 +231,7 @@ func (a Action) Audit() any {
 		Kill:       a.Kill,
 		Durable:    a.Durable,
 		ApplyPatch: a.ApplyPatch,
+		CodeWrite:  a.CodeWrite,
 		Filesystem: a.Filesystem,
 		Terminal:   a.Terminal,
 	}
@@ -257,4 +272,8 @@ func NewTerminalAction(payload TerminalPayload) Action {
 
 func NewApplyPatchAction(content string) Action {
 	return Action{Kind: KindApplyPatch, ApplyPatch: &ApplyPatchPayload{Content: content}}
+}
+
+func NewCodeWriteAction(payload CodeWritePayload) Action {
+	return Action{Kind: KindCodeWrite, CodeWrite: &payload}
 }

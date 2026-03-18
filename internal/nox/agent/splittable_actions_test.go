@@ -39,8 +39,14 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "durable.validate_assumption(assumption_id: str) -> None") || !strings.Contains(rendered, "durable.resolve_thread(thread_id: str, resolution: str) -> None") {
 		t.Fatalf("expected durable variants to be expanded explicitly, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Use `load()` only for whitelisted official modules: `math`, `json`, and `regex`") {
+	if !strings.Contains(rendered, "Use `load()` only for whitelisted official modules: `math` and `json`") {
 		t.Fatalf("expected explicit load whitelist, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "### quota") || !strings.Contains(rendered, "quota.limit(library: str) -> int | None") {
+		t.Fatalf("expected quota inspection library docs, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "### matcher") || !strings.Contains(rendered, "matcher.matches(pattern: str | pattern, text: str) -> bool") {
+		t.Fatalf("expected matcher helper docs, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "fs.unpin") {
 		t.Fatalf("did not expect deprecated fs.unpin docs, got:\n%s", rendered)
@@ -51,8 +57,11 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "## How Results Return") || !strings.Contains(rendered, "Calls that return values give you those values immediately inside the current script") || !strings.Contains(rendered, "To see what happened after a `None` command, look at the next turn's Work Log and Current Active State.") {
 		t.Fatalf("expected explicit result-return guidance, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") || !strings.Contains(rendered, "load(\"regex\", \"regex\")") {
+	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") {
 		t.Fatalf("expected allowed official library docs, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "load(\"regex\", \"regex\")") {
+		t.Fatalf("did not expect deprecated regex load docs, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "Other libraries and direct external access are disabled.") {
 		t.Fatalf("expected library restriction guidance, got:\n%s", rendered)

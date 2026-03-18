@@ -47,6 +47,15 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 			entry.Text = summarizeApplyPatchAction(*act.ApplyPatch)
 			break
 		}
+	case action.KindCodeWrite:
+		if act.CodeWrite != nil {
+			method := strings.TrimSpace(act.CodeWrite.Method)
+			if method == "" {
+				method = "write"
+			}
+			entry.Text = "code." + method + " " + strings.TrimSpace(act.CodeWrite.Path)
+			break
+		}
 	case action.KindDurable:
 		if act.Durable != nil {
 			entry.Text = summarizeDurableAction(*act.Durable)

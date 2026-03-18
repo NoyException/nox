@@ -175,14 +175,23 @@ func TestBuildPromptMessages_SplitByRoleAndOrder(t *testing.T) {
 	if !strings.Contains(req.Messages[10].Content, "Zero or one raw script tail after </cancel>.") || !strings.Contains(req.Messages[10].Content, "If no script step is needed, end the reply immediately after </cancel>.") {
 		t.Fatalf("final developer message should describe only script block output format, got:\n%s", req.Messages[10].Content)
 	}
-	if strings.Contains(req.Messages[10].Content, "Calls that return values give you those values immediately in the script.") || strings.Contains(req.Messages[10].Content, "Use `fs.glob`, `fs.read_text`, and `fs.exists`") {
+	if strings.Contains(req.Messages[10].Content, "Calls that return values give you those values immediately in the script.") || strings.Contains(req.Messages[10].Content, "Quick pick: `fs.list(...)` for directory structure") {
 		t.Fatalf("final developer message should not repeat starlark runtime guidance, got:\n%s", req.Messages[10].Content)
 	}
 	if strings.Contains(req.Messages[10].Content, "# Starlark Runtime") || strings.Contains(req.Messages[10].Content, "# Decision Policy") {
 		t.Fatalf("final developer message should exclude policy and runtime guidance, got:\n%s", req.Messages[10].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "files = fs.glob(\"src/**/*.go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.replace(path: str, old: str, new: str) -> None") {
+	if !strings.Contains(req.Messages[1].Content, "matches = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.replace(path: str, old: str, new: str) -> None") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "fs.read_lines(path: str, start_line: int | None = None, end_line: int | None = None) -> list[dict]") || !strings.Contains(req.Messages[1].Content, "fs.search(path: str, content: str | pattern | list[str | pattern] | None = None") {
+		t.Fatalf("policy message should document the new fs read/search APIs, got:\n%s", req.Messages[1].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "### matcher") || !strings.Contains(req.Messages[1].Content, "matcher.regex(value: str) -> pattern") || !strings.Contains(req.Messages[1].Content, "matcher.matches(pattern: str | pattern, text: str) -> bool") || !strings.Contains(req.Messages[1].Content, "matcher.replace(pattern: str | pattern, text: str, repl: str, count: int = -1) -> str") {
+		t.Fatalf("policy message should document matcher helpers, got:\n%s", req.Messages[1].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "### quota") || !strings.Contains(req.Messages[1].Content, "quota.remaining(library: str) -> int | None") {
+		t.Fatalf("policy message should document the quota inspection library, got:\n%s", req.Messages[1].Content)
 	}
 }
 
@@ -321,8 +330,11 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Running Work Semantics") || !strings.Contains(actions, "## How Results Return") {
 		t.Fatalf("runtime docs should expose the current top-level sections, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "start_line: int") {
+	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "start_line: int | None = None, end_line: int | None = None") {
 		t.Fatalf("library docs should describe parameter types, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "### quota") || !strings.Contains(actions, "Quota: unlimited. `quota.*` calls do not consume any library quota.") {
+		t.Fatalf("quota library docs should describe unlimited inspection calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "returns workspace-relative paths matching the glob pattern") {
 		t.Fatalf("library docs should describe method meaning, got:\n%s", actions)
@@ -336,10 +348,10 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "## How Results Return") || !strings.Contains(actions, "Calls that return values give you those values immediately inside the current script") {
 		t.Fatalf("starlark runtime docs should explain how results return and pin guidance, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "Queued `None` commands execute only after the whole script succeeds.") || !strings.Contains(actions, "Respect per-library quotas inside one script turn.") {
+	if !strings.Contains(actions, "Queued `None` commands execute only after the whole script succeeds.") || !strings.Contains(actions, "their mutations are not visible inside the same script") || !strings.Contains(actions, "Respect per-library quotas inside one script turn.") {
 		t.Fatalf("starlark runtime docs should describe queued command semantics and per-library quotas, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "files = fs.glob(\"src/**/*.go\")") || !strings.Contains(actions, "print(file + \":\" + str(line_no), line)") {
+	if !strings.Contains(actions, "matches = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(actions, "print(item[\"path\"] + \":\" + str(item[\"line\"]), item[\"text\"])") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "term.run(content: str, pid: int | None = None, terminal_type: str | None = None) -> None") {
@@ -353,6 +365,9 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	}
 	if !strings.Contains(actions, "control.stop(target_task_id: int, reason: str = \"\") -> None") || !strings.Contains(actions, "control.kill(target_task_id: int, reason: str = \"\") -> None") {
 		t.Fatalf("control stop/kill docs should require target_task_id, got:\n%s", actions)
+	}
+	if strings.Contains(actions, "quota.snapshot()") || !strings.Contains(actions, "quota.libraries() -> list[str]") {
+		t.Fatalf("quota docs should expose library listing but not snapshot, got:\n%s", actions)
 	}
 }
 
