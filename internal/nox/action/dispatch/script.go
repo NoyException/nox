@@ -12,6 +12,7 @@ import (
 	starlarkmath "go.starlark.net/lib/math"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
+	"go.starlark.net/syntax"
 )
 
 const (
@@ -118,7 +119,12 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 	}
 	thread.SetMaxExecutionSteps(starlarkMaxExecutionSteps)
 	thread.SetLocal("ctx", ctx)
-	_, err := starlark.ExecFile(thread, "agent.star", wrapScriptAsFunction(source), s.predeclared())
+	_, err := starlark.ExecFileOptions(&syntax.FileOptions{
+		While:           true,
+		TopLevelControl: false,
+		GlobalReassign:  false,
+		Recursion:       false,
+	}, thread, "agent.star", wrapScriptAsFunction(source), s.predeclared())
 	if err != nil {
 		return err
 	}
