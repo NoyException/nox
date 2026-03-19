@@ -145,6 +145,53 @@ func TestAgent_ActionProgress_ErroredResultStoredIntoLocalContext(t *testing.T) 
 	t.Fatalf("expected errored action_progress event in local context, got %#v", a.local.FlattenActionEvents())
 }
 
+func TestAgent_ActionProgress_ScriptWithPlanOutputStillKeepsScriptDisplayHistory(t *testing.T) {
+	a := NewAgent(1, 1)
+	a.local.CurrentTurn = 1
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	got := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) {
+		got <- act
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:     string(action.KindScript),
+		Name:     "starlark",
+		ActionID: 7,
+		Status:   "completed",
+		Summary:  "starlark script completed with 1 log line(s)",
+		Display:  "created plan",
+		Output: map[string]any{
+			"plan": map[string]any{
+				"items": []any{
+					map[string]any{"step": "1111", "status": "Pending"},
+					map[string]any{"step": "2222", "status": "Pending"},
+				},
+			},
+		},
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case <-got:
+		default:
+		}
+		if len(a.local.PlanState.Items) == 2 {
+			for _, item := range a.local.FlattenActionEvents() {
+				if item.ActionID == 7 && item.EventKind == ActionEventKindResult && item.Display == "created plan" {
+					return
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("expected script display to be preserved alongside plan update, plan=%#v events=%#v", a.local.PlanState, a.local.FlattenActionEvents())
+}
+
 func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
 	a := NewAgent(1, 1)
 	ctx, cancel := context.WithCancel(context.Background())

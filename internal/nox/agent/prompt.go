@@ -136,7 +136,8 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 	b.WriteString("\n# Presenting your work and final message\n\n" +
 		"You are producing plain text using `nox.speak` that will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value.\n\n" +
 		"- Default: be very concise; friendly coding teammate tone.\n" +
-		"- Format: Use natural language with high-level headings.\n" +
+		"- Format: Use the same natural language as the user with high-level headings.\n" +
+		"- Reply immediately after the user speaks.\n" +
 		"- Ask only when needed; suggest ideas; mirror the user's style.\n" +
 		"- For substantial work, summarize clearly; follow final‑answer formatting.\n" +
 		"- Skip heavy formatting for simple confirmations.\n" +

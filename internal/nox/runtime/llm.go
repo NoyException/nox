@@ -99,7 +99,16 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		Metadata:  metadata,
 	})
 
-	llmReq := llm.Request{ID: requestID, Provider: prov, Model: model, Stream: false, Messages: msgs, Metadata: metadata, Timeout: requestTimeout}
+	llmReq := llm.Request{
+		ID:          requestID,
+		Provider:    prov,
+		Model:       model,
+		Stream:      false,
+		Messages:    msgs,
+		Temperature: 0,
+		Metadata:    metadata,
+		Timeout:     requestTimeout,
+	}
 
 	res, err := client.Complete(ctxLLM, llmReq)
 	if err != nil {

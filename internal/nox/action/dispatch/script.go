@@ -28,6 +28,7 @@ const (
 	starlarkQuotaControl  = 4
 
 	starlarkFSListMaxEntries               = 200
+	starlarkFSGlobMaxEntries               = 200
 	starlarkFSReadLinesMaxLines            = 500
 	starlarkFSSearchMaxMatches             = 100
 	starlarkFSSearchMaxContextLines        = 20

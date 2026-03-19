@@ -1102,15 +1102,15 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						}
 						if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
 							preempt = true
-						} else if applyPlanUpdateOutput(&a.local, p) {
+						}
+						if applyPlanUpdateOutput(&a.local, p) {
 							preempt = true
-						} else if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindTask)) {
+						}
+						if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindTask)) {
 							markTaskTreeStatusUpdate(&a.local)
-							if item, ok := actionEventFromProgress(p); ok {
-								upsertActionEvent(&a.local, item)
-							}
 							preempt = true
-						} else if item, ok := actionEventFromProgress(p); ok {
+						}
+						if item, ok := actionEventFromProgress(p); ok {
 							upsertActionEvent(&a.local, item)
 						}
 						if meta, ok, err := scriptNoxMetaFromProgress(p); ok {

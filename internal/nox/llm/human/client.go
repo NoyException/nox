@@ -151,9 +151,7 @@ func renderPrompt(req llm.Request) string {
 	if req.Timeout > 0 {
 		fmt.Fprintf(&b, "timeout: %s\n", req.Timeout)
 	}
-	if req.Temperature != 0 {
-		fmt.Fprintf(&b, "temperature: %v\n", req.Temperature)
-	}
+	fmt.Fprintf(&b, "temperature: %v\n", req.Temperature)
 	if req.TopP != 0 {
 		fmt.Fprintf(&b, "top_p: %v\n", req.TopP)
 	}

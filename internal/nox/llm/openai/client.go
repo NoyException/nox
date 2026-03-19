@@ -77,9 +77,7 @@ func (c *Client) newParams(req llm.Request) openaiapi.ChatCompletionNewParams {
 		Model:    shared.ChatModel(req.Model),
 		Messages: c.toMessages(req.Messages),
 	}
-	if req.Temperature != 0 {
-		params.Temperature = openaiapi.Float(req.Temperature)
-	}
+	params.Temperature = openaiapi.Float(req.Temperature)
 	if req.TopP != 0 {
 		params.TopP = openaiapi.Float(req.TopP)
 	}

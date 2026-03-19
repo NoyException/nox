@@ -84,6 +84,9 @@ func TestRenderPromptIncludesMessages(t *testing.T) {
 	if want := "second"; !strings.Contains(text, want) {
 		t.Fatalf("rendered prompt missing %q: %s", want, text)
 	}
+	if want := "temperature: 0"; !strings.Contains(text, want) {
+		t.Fatalf("rendered prompt missing %q: %s", want, text)
+	}
 }
 
 func TestNormalizeDialogNewlines(t *testing.T) {

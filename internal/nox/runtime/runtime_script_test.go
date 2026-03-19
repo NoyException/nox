@@ -1092,7 +1092,7 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "files, err = fs.glob(\"internal/nox/**/*.go\")\nif err:\n    nox.fail(err)\nprint(\"matched\", len(files), \"files\")\nfor path in files:\n    print(path)"
+	script := "files, err = fs.glob(\"internal/nox/**/*.go\", 10)\nif err:\n    nox.fail(err)\nprint(\"matched\", len(files), \"files\")\nfor path in files:\n    print(path)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1124,6 +1124,56 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 	}
 	if !strings.Contains(display, "internal/nox/runtime/runtime.go") {
 		t.Fatalf("expected recursive glob path in display, got %q", display)
+	}
+}
+
+func TestHandleAction_ScriptGlobRequiresExplicitLimit(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	path := filepath.Join(dir, "a.go")
+	if err := os.WriteFile(path, []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("files, err = fs.glob(\"*.go\")\nprint(files, err)")); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var failure string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			failure = p.Summary
+		}
+	}
+	if !strings.Contains(failure, "missing argument for limit") {
+		t.Fatalf("expected missing fs.glob limit failure, got %q", failure)
 	}
 }
 

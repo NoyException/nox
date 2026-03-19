@@ -62,10 +62,13 @@ func (s *scriptExecutor) resolveReadPath(raw string) (string, error) {
 	return target, nil
 }
 
-func (s *scriptExecutor) glob(pattern string) ([]string, error) {
+func (s *scriptExecutor) glob(pattern string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("limit must be >= 1")
+	}
 	root := filepath.Clean(s.projectRoot())
 	if strings.Contains(pattern, "**") {
-		return s.globDoublestar(root, pattern)
+		return s.globDoublestar(root, pattern, limit)
 	}
 	absPattern, err := s.resolveReadPath(pattern)
 	if err != nil {
@@ -75,10 +78,14 @@ func (s *scriptExecutor) glob(pattern string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return relativeSorted(root, matches), nil
+	rel := relativeSorted(root, matches)
+	if len(rel) > limit {
+		rel = rel[:limit]
+	}
+	return rel, nil
 }
 
-func (s *scriptExecutor) globDoublestar(root, pattern string) ([]string, error) {
+func (s *scriptExecutor) globDoublestar(root, pattern string, limit int) ([]string, error) {
 	re, err := doublestarPatternToRegexp(filepath.ToSlash(filepath.Clean(pattern)))
 	if err != nil {
 		return nil, err
@@ -98,10 +105,13 @@ func (s *scriptExecutor) globDoublestar(root, pattern string) ([]string, error) 
 		}
 		if re.MatchString(rel) {
 			matches = append(matches, rel)
+			if len(matches) >= limit {
+				return io.EOF
+			}
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && err != io.EOF {
 		return nil, err
 	}
 	sort.Strings(matches)

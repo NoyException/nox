@@ -427,7 +427,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "### plan") || !strings.Contains(actions, "plan.create(items: list[str]) -> err: str") || !strings.Contains(actions, "plan.update(step: int, status: str) -> err: str") {
 		t.Fatalf("plan library docs should describe create/update, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "returns workspace-relative paths matching the glob pattern") {
+	if !strings.Contains(actions, "returns up to `limit` workspace-relative paths matching the glob pattern") {
 		t.Fatalf("library docs should describe method meaning, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "code.apply_patch(content: str) -> (changed: bool, err: str)") {

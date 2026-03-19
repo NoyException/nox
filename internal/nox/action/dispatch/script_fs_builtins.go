@@ -40,13 +40,14 @@ func starlarkLineSliceValue(lines []starlarkFSLine) starlark.Value {
 
 func (s *scriptExecutor) builtinFSGlob(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var pattern string
-	if err := starlark.UnpackArgs("fs.glob", args, kwargs, "pattern", &pattern); err != nil {
+	limit := starlarkFSGlobMaxEntries
+	if err := starlark.UnpackArgs("fs.glob", args, kwargs, "pattern", &pattern, "limit", &limit); err != nil {
 		return nil, err
 	}
 	if err := s.consumeMethodQuota("fs.glob"); err != nil {
 		return starlarkValueAndErr(starlark.NewList(nil), err)
 	}
-	matches, err := s.glob(pattern)
+	matches, err := s.glob(pattern, limit)
 	values := make([]starlark.Value, 0, len(matches))
 	for _, item := range matches {
 		values = append(values, starlark.String(item))
