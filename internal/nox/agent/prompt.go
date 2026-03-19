@@ -13,7 +13,7 @@ import (
 	"github.com/nox/internal/nox/task"
 )
 
-const maxScriptHistoryWindowTokens = 20000
+const maxScriptHistoryWindowTokens = 10000
 
 // BuildSystemPrompt constructs the system message.
 // It should only describe identity and execution environment.
@@ -165,14 +165,14 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("# Output\n")
 	b.WriteString("You MUST output plain Starlark script only. Do NOT output natural language.\n")
 	b.WriteString("You MAY call nox.update_status(state=..., summary=...) when a status update is useful. If you call it, `state` must be `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("You MAY call nox.speak(text=...) for user-facing feedback: incremental progress updates, an immediate reply after a user message, or a concise summary when you stop `working`. If no new user-facing update is needed, omit nox.speak(...).\n")
+	b.WriteString("You MAY call nox.speak(text=...) for user-facing feedback: incremental progress updates, an immediate reply after a user message, or a concise summary when you stop `working`. Put `nox.update_status(...)` / `nox.speak(...)` near the start of the script when you already know them, so they are reported promptly. If no new user-facing update is needed, omit nox.speak(...).\n")
 	b.WriteString("\n### Exact example\n")
 	b.WriteString("err = nox.speak(text=\"Implemented plan is now in motion.\\nI will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\")\n")
 	b.WriteString("if err:\n")
-	b.WriteString("    nox.fail(err)\n")
+	b.WriteString("    fail(err)\n")
 	b.WriteString("lines, err = fs.read_lines(\"app/handler/auth.go\", end_line=80)\n")
 	b.WriteString("if err:\n")
-	b.WriteString("    nox.fail(err)\n")
+	b.WriteString("    fail(err)\n")
 	b.WriteString("missing_check = True\n")
 	b.WriteString("for item in lines:\n")
 	b.WriteString("    if \"req.Nonce == \\\"\\\"\" in item[\"text\"]:\n")
@@ -184,7 +184,7 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("        new=\"if req.Nonce == \\\"\\\" {\\n    return errMissingNonce\\n}\\n\\ntoken, err := issueSessionToken(user)\\n\",\n")
 	b.WriteString("    )\n")
 	b.WriteString("    if err:\n")
-	b.WriteString("        nox.fail(err)\n")
+	b.WriteString("        fail(err)\n")
 	b.WriteString("    if changed:\n")
 	b.WriteString("        print(\"updated app/handler/auth.go\")\n")
 	b.WriteString("\n")

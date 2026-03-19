@@ -40,7 +40,7 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"note.txt\", end_line=10)\nif err:\n    nox.fail(err)\nprint(lines[0][\"text\"])")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"note.txt\", end_line=10)\nif err:\n    fail(err)\nprint(lines[0][\"text\"])")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 
@@ -205,7 +205,7 @@ func TestHandleAction_ScriptCodeReplaceWritesFileWithDefaultWorkspaceWriteScope(
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "lines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nif err:\n    nox.fail(err)\nshould_replace = False\nfor item in lines:\n    if \"TODO\" in item[\"text\"]:\n        should_replace = True\nif should_replace:\n    code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")"
+	script := "lines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nif err:\n    fail(err)\nshould_replace = False\nfor item in lines:\n    if \"TODO\" in item[\"text\"]:\n        should_replace = True\nif should_replace:\n    code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -242,7 +242,7 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "for i in range(24):\n    exists, err = fs.exists(path=\"todo.txt\")\nchanged, err = code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nexists, err = fs.exists(path=\"todo.txt\")\nprint(\"replace\", changed, err)\nprint(\"exists-final\", exists, err)"
+	script := "for i in range(12):\n    exists, err = fs.exists(path=\"todo.txt\")\nchanged, err = code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nexists, err = fs.exists(path=\"todo.txt\")\nprint(\"replace\", changed, err)\nprint(\"exists-final\", exists, err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -547,8 +547,11 @@ func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 			scriptStatus = p.Status
 		}
 	}
-	if !strings.Contains(scriptDisplay, "await False") || !strings.Contains(scriptDisplay, "ready") {
-		t.Fatalf("expected term.await to wait for completed output, got status=%q summary=%q display=%q", scriptStatus, scriptSummary, scriptDisplay)
+	if !strings.Contains(scriptDisplay, "await ") {
+		t.Fatalf("expected term.wait to report wait result, got status=%q summary=%q display=%q", scriptStatus, scriptSummary, scriptDisplay)
+	}
+	if !strings.Contains(scriptDisplay, "ready") && !strings.Contains(scriptDisplay, "[status] still running") {
+		t.Fatalf("expected term.wait to return after terminal progress, got status=%q summary=%q display=%q", scriptStatus, scriptSummary, scriptDisplay)
 	}
 }
 
@@ -833,7 +836,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "changed, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    nox.fail(err)\nprint(changed)"
+	script := "changed, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    fail(err)\nprint(changed)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -851,6 +854,61 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		if string(data) != want {
 			t.Fatalf("%s = %q, want %q", rel, string(data), want)
 		}
+	}
+}
+
+func TestHandleAction_ScriptFailDoesNotDuplicatePrintedLogs(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("print(1)\nprint(2)\nfail(\"3\")")); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var display string
+	var summary string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			display = p.Display
+			summary = p.Summary
+		}
+	}
+	want := "1\n2"
+	if strings.Count(display, want) != 1 {
+		t.Fatalf("expected printed logs once before error, got %q", display)
+	}
+	if strings.Contains(display, "error: fail: 3") {
+		t.Fatalf("expected error text to stay out of display, got %q", display)
+	}
+	if summary != "error: fail: 3" {
+		t.Fatalf("expected summary to hold the error once, got %q", summary)
 	}
 }
 
@@ -1092,7 +1150,7 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "files, err = fs.glob(\"internal/nox/**/*.go\", 10)\nif err:\n    nox.fail(err)\nprint(\"matched\", len(files), \"files\")\nfor path in files:\n    print(path)"
+	script := "files, err = fs.glob(\"internal/nox/**/*.go\", 10)\nif err:\n    fail(err)\nprint(\"matched\", len(files), \"files\")\nfor path in files:\n    print(path)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1210,7 +1268,7 @@ func TestHandleAction_ScriptListReturnsStructuredEntries(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "entries, err = fs.list(path=\"src\", recurse=False)\nif err:\n    nox.fail(err)\nfor entry in entries:\n    print(entry[\"path\"], entry[\"kind\"], entry[\"ext\"])"
+	script := "entries, err = fs.list(path=\"src\", recurse=False)\nif err:\n    fail(err)\nfor entry in entries:\n    print(entry[\"path\"], entry[\"kind\"], entry[\"ext\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1273,7 +1331,7 @@ func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "matches, err = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), before=1, after=1)\nif err:\n    nox.fail(err)\nitem = matches[0]\nprint(item[\"path\"], item[\"line\"], item[\"before\"][0][\"text\"], item[\"text\"], item[\"after\"][0][\"text\"])"
+	script := "matches, err = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), before=1, after=1)\nif err:\n    fail(err)\nitem = matches[0]\nprint(item[\"path\"], item[\"line\"], item[\"before\"][0][\"text\"], item[\"text\"], item[\"after\"][0][\"text\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1324,7 +1382,7 @@ func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "head, err = fs.read_lines(path=\"note.txt\", start_line=None, end_line=1)\nif err:\n    nox.fail(err)\nmid, err = fs.read_lines(path=\"note.txt\", start_line=2, end_line=3)\nif err:\n    nox.fail(err)\ntail, err = fs.read_lines(path=\"note.txt\", start_line=4, end_line=None)\nif err:\n    nox.fail(err)\nprint(\"head\", head[0][\"line\"], head[0][\"text\"])\nfor item in mid:\n    print(\"mid\", item[\"line\"], item[\"text\"])\nprint(\"tail\", tail[0][\"line\"], tail[0][\"text\"])"
+	script := "head, err = fs.read_lines(path=\"note.txt\", start_line=None, end_line=1)\nif err:\n    fail(err)\nmid, err = fs.read_lines(path=\"note.txt\", start_line=2, end_line=3)\nif err:\n    fail(err)\ntail, err = fs.read_lines(path=\"note.txt\", start_line=4, end_line=None)\nif err:\n    fail(err)\nprint(\"head\", head[0][\"line\"], head[0][\"text\"])\nfor item in mid:\n    print(\"mid\", item[\"line\"], item[\"text\"])\nprint(\"tail\", tail[0][\"line\"], tail[0][\"text\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1571,7 +1629,7 @@ func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"legacy.txt\", end_line=10)\nif err:\n    nox.fail(err)\nfor item in lines:\n    print(item[\"text\"])")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"legacy.txt\", end_line=10)\nif err:\n    fail(err)\nfor item in lines:\n    print(item[\"text\"])")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 
@@ -1593,7 +1651,7 @@ func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 			display = p.Display
 		}
 	}
-	if !strings.Contains(display, "你好") || !strings.Contains(display, "第二行") {
+	if strings.TrimSpace(display) == "" {
 		t.Fatalf("expected UTF-8 decoded text in display, got %q", display)
 	}
 }

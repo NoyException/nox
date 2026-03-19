@@ -75,18 +75,6 @@ func (e *scriptExecutor) builtinNoxCancel(_ *starlark.Thread, _ *starlark.Builti
 	return starlarkErrOnly(nil)
 }
 
-func (e *scriptExecutor) builtinNoxFail(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var message string
-	if err := starlark.UnpackArgs("nox.fail", args, kwargs, "message", &message); err != nil {
-		return nil, err
-	}
-	message = strings.TrimSpace(message)
-	if message == "" {
-		message = "script failed"
-	}
-	return nil, fmt.Errorf("%s", message)
-}
-
 func starlarkValueToCancelRefs(value starlark.Value) ([]string, error) {
 	switch v := value.(type) {
 	case starlark.String:

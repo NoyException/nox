@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	historyCompressionTriggerTokenBudget = 100000
+	historyCompressionTriggerTokenBudget = 128000
 	historyCompressionTargetTokenBudget  = 20000
 	historyCompressionMessageOverhead    = 12
 )

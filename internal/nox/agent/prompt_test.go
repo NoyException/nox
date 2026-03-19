@@ -438,8 +438,11 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") {
 		t.Fatalf("starlark runtime docs should explain value-return semantics, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "If a failed call should stop the script, call `nox.fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
+	if !strings.Contains(actions, "If a failed call should stop the script, call `fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("starlark runtime docs should describe command semantics, and execution guidance, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "`nox.update_status(...)` is for runtime/supervisor state only. It does not count as replying to the user.") || !strings.Contains(actions, "If the user spoke in this exchange, you must reply with `nox.speak(...)`.") {
+		t.Fatalf("nox docs should separate status from user reply semantics, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(actions, "print(item[\"path\"] + \":\" + str(item[\"line\"]), item[\"text\"])") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
@@ -565,6 +568,34 @@ func TestRenderTurnActionUpdates_TruncatesOversizedScriptOutput(t *testing.T) {
 	}
 	if strings.Contains(rendered, headMarker) {
 		t.Fatalf("expected oversized head content to be truncated, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_ErroredScriptDoesNotDuplicatePrintedLogs(t *testing.T) {
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
+				ActionID:   1,
+				Kind:       string(action.KindScript),
+				Name:       "starlark",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "errored",
+				Summary:    "error: fail: 3",
+				Display:    "1\n2",
+				Turn:       1,
+				Seq:        1,
+			}},
+		}},
+	}
+
+	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
+	if strings.Count(rendered, "1\n2") != 1 {
+		t.Fatalf("expected printed logs once in rendered error window, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "error: fail: 3") {
+		t.Fatalf("expected rendered error window to include the failure summary, got:\n%s", rendered)
 	}
 }
 

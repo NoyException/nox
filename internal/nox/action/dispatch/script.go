@@ -20,7 +20,7 @@ const (
 	starlarkRegexMaxPatternLen = 512
 	starlarkMaxExecutionSteps  = 10_000_000
 
-	starlarkQuotaReadOnly = 24
+	starlarkQuotaReadOnly = 12
 	starlarkQuotaEdit     = 8
 	starlarkQuotaTask     = 6
 	starlarkQuotaDurable  = 8
@@ -362,10 +362,7 @@ func isEscapedQuote(line string, idx int) bool {
 }
 
 func (s *scriptExecutor) failureText(err error) string {
-	if len(s.prints) == 0 {
-		return err.Error()
-	}
-	return strings.TrimSpace(strings.Join(append(append([]string{}, s.prints...), "error: "+err.Error()), "\n"))
+	return "error: " + strings.TrimSpace(err.Error())
 }
 
 func (s *scriptExecutor) predeclared() starlark.StringDict {
@@ -412,7 +409,6 @@ func (s *scriptExecutor) noxModule() starlark.StringDict {
 		"update_status": starlark.NewBuiltin("nox.update_status", s.builtinNoxUpdateStatus),
 		"speak":         starlark.NewBuiltin("nox.speak", s.builtinNoxSpeak),
 		"cancel":        starlark.NewBuiltin("nox.cancel", s.builtinNoxCancel),
-		"fail":          starlark.NewBuiltin("nox.fail", s.builtinNoxFail),
 	}
 }
 
