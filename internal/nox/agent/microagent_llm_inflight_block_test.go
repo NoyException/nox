@@ -17,7 +17,7 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
@@ -46,7 +46,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
@@ -69,12 +69,12 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: reply("<working_memory>\nuncertainty resolved; continue the planned patch now and verify the outcome next turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>resumed after llm response</summary>\n</status>\n<speech>the response removed the temporary uncertainty, so execution can continue immediately with the next planned step</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"llm response received\")")})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if !a.llmInFlight && !a.blocked {
+		if a.local.SelfStatus.Summary == "resumed after llm response" && len(requester.Calls()) >= 2 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected llm response to clear llmInFlight blocking, got blocked=%v llmInFlight=%v", a.blocked, a.llmInFlight)
+	t.Fatalf("expected llm response to settle the old in-flight request and allow the next one, got blocked=%v llmInFlight=%v calls=%d status=%q", a.blocked, a.llmInFlight, len(requester.Calls()), a.local.SelfStatus.Summary)
 }
 
 func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
@@ -83,7 +83,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	var call llmRequestCall
@@ -111,12 +111,12 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 	})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if !a.llmInFlight && a.local.SelfStatus.Summary == "correct" {
+		if a.local.SelfStatus.Summary == "correct" && len(requester.Calls()) >= 2 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected matching request id to settle request, got llmInFlight=%v status=%q", a.llmInFlight, a.local.SelfStatus.Summary)
+	t.Fatalf("expected matching request id to settle the old request and continue, got llmInFlight=%v calls=%d status=%q", a.llmInFlight, len(requester.Calls()), a.local.SelfStatus.Summary)
 }
 
 func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
@@ -125,7 +125,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	var first llmRequestCall

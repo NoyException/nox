@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nox/internal/nox/action/protocol"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	starlarkjson "go.starlark.net/lib/json"
 	starlarkmath "go.starlark.net/lib/math"
@@ -19,12 +20,12 @@ const (
 	starlarkRegexMaxPatternLen = 512
 	starlarkMaxExecutionSteps  = 10_000_000
 
-	starlarkQuotaFS      = 24
-	starlarkQuotaCode    = 8
-	starlarkQuotaTask    = 6
-	starlarkQuotaDurable = 8
-	starlarkQuotaTerm    = 1
-	starlarkQuotaControl = 4
+	starlarkQuotaReadOnly = 24
+	starlarkQuotaEdit     = 8
+	starlarkQuotaTask     = 6
+	starlarkQuotaDurable  = 8
+	starlarkQuotaDanger   = 1
+	starlarkQuotaControl  = 4
 
 	starlarkFSListMaxEntries               = 200
 	starlarkFSReadLinesMaxLines            = 500
@@ -34,12 +35,13 @@ const (
 )
 
 type scriptExecutor struct {
-	engine        *DefaultEngine
-	inv           protocol.Invocation
-	ctx           context.Context
-	prints        []string
-	libraryCounts map[string]int
-	followUps     scriptFollowUpQueue
+	engine       *DefaultEngine
+	inv          protocol.Invocation
+	ctx          context.Context
+	prints       []string
+	methodCounts map[string]int
+	nox          scriptNoxState
+	plan         scriptPlanState
 }
 
 var starlarkFSIgnoredDirNames = map[string]struct{}{
@@ -65,13 +67,40 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 
 	inv.EmitStart(ctx, inv.ActionID, "starlark")
 	exec := &scriptExecutor{
-		engine:        e,
-		inv:           inv,
-		ctx:           ctx,
-		libraryCounts: make(map[string]int),
+		engine:       e,
+		inv:          inv,
+		ctx:          ctx,
+		methodCounts: make(map[string]int),
+		plan:         planStateFromScriptPayload(inv.Action.Script.Plan),
 	}
 	if err := exec.run(ctx, inv.Action.Script.Source); err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "starlark", exec.failureText(err))
+		summary := exec.failureText(err)
+		display := strings.TrimSpace(strings.Join(exec.prints, "\n"))
+		output := map[string]any{
+			"language": "starlark",
+			"logs":     append([]string(nil), exec.prints...),
+		}
+		if meta := exec.nox.outputMap(); len(meta) > 0 {
+			output["nox"] = meta
+		}
+		if plan := exec.plan.outputMap(); len(plan) > 0 {
+			output["plan"] = plan
+		}
+		payload := event.ActionProgressPayload{
+			Kind:          string(inv.Action.Kind),
+			ActionID:      inv.ActionID,
+			Name:          "starlark",
+			Status:        string(tool.StatusErrored),
+			Summary:       summary,
+			RenderKey:     protocol.FormatActionIDKey(inv.ActionID),
+			Display:       display,
+			Output:        output,
+			ExecutionMode: string(inv.Spec.ExecutionMode),
+			Visibility:    string(inv.Spec.Visibility),
+			ClosePolicy:   string(inv.Spec.ClosePolicy),
+		}
+		_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
+		inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
 		inv.EmitEnd(ctx, inv.ActionID, "starlark", "error", true)
 		return nil
 	}
@@ -84,6 +113,12 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 	output := map[string]any{
 		"language": "starlark",
 		"logs":     append([]string(nil), exec.prints...),
+	}
+	if meta := exec.nox.outputMap(); len(meta) > 0 {
+		output["nox"] = meta
+	}
+	if plan := exec.plan.outputMap(); len(plan) > 0 {
+		output["plan"] = plan
 	}
 	payload := event.ActionProgressPayload{
 		Kind:          string(inv.Action.Kind),
@@ -128,21 +163,40 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 	if err != nil {
 		return err
 	}
-	return s.commitPending()
+	return nil
 }
 
-func starlarkLibraryQuota(library string) int {
-	switch library {
-	case "fs":
-		return starlarkQuotaFS
-	case "code":
-		return starlarkQuotaCode
-	case "task":
+func starlarkQuotaGroupForMethod(name string) string {
+	switch strings.TrimSpace(name) {
+	case "fs.glob", "fs.list", "fs.search", "fs.read_lines", "fs.exists":
+		return "read_only"
+	case "code.apply_patch", "code.transcode", "code.replace", "code.replace_all", "code.insert_before", "code.insert_after":
+		return "edit"
+	case "task.add_child", "task.patch", "task.delete":
+		return "task_graph"
+	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
+		return "durable_memory"
+	case "term.run", "term.write":
+		return "dangerous"
+	case "control.say", "control.stop", "control.kill":
+		return "control"
+	default:
+		return ""
+	}
+}
+
+func starlarkQuotaLimitForGroup(name string) int {
+	switch strings.TrimSpace(name) {
+	case "read_only":
+		return starlarkQuotaReadOnly
+	case "edit":
+		return starlarkQuotaEdit
+	case "task_graph":
 		return starlarkQuotaTask
-	case "durable":
+	case "durable_memory":
 		return starlarkQuotaDurable
-	case "term":
-		return starlarkQuotaTerm
+	case "dangerous":
+		return starlarkQuotaDanger
 	case "control":
 		return starlarkQuotaControl
 	default:
@@ -150,16 +204,21 @@ func starlarkLibraryQuota(library string) int {
 	}
 }
 
-func (s *scriptExecutor) consumeLibraryQuota(library, fnName string) error {
-	limit := starlarkLibraryQuota(library)
+func starlarkMethodQuota(name string) int {
+	return starlarkQuotaLimitForGroup(starlarkQuotaGroupForMethod(name))
+}
+
+func (s *scriptExecutor) consumeMethodQuota(name string) error {
+	group := starlarkQuotaGroupForMethod(name)
+	limit := starlarkQuotaLimitForGroup(group)
 	if limit <= 0 {
 		return nil
 	}
-	next := s.libraryCounts[library] + 1
+	next := s.methodCounts[group] + 1
 	if next > limit {
-		return fmt.Errorf("%s: %s library quota exceeded (%d call(s) per turn)", fnName, library, limit)
+		return fmt.Errorf("%s: quota exceeded for %s (%d call(s) per script)", name, group, limit)
 	}
-	s.libraryCounts[library] = next
+	s.methodCounts[group] = next
 	return nil
 }
 
@@ -312,6 +371,8 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 	return starlark.StringDict{
 		"fs":      &starlarkstruct.Module{Name: "fs", Members: s.fsModule()},
 		"matcher": &starlarkstruct.Module{Name: "matcher", Members: s.matchModule()},
+		"nox":     &starlarkstruct.Module{Name: "nox", Members: s.noxModule()},
+		"plan":    &starlarkstruct.Module{Name: "plan", Members: s.planModule()},
 		"quota":   &starlarkstruct.Module{Name: "quota", Members: s.quotaModule()},
 		"code":    &starlarkstruct.Module{Name: "code", Members: s.codeModule()},
 		"task":    &starlarkstruct.Module{Name: "task", Members: s.taskModule()},
@@ -327,7 +388,6 @@ func (s *scriptExecutor) fsModule() starlark.StringDict {
 		"list":       starlark.NewBuiltin("fs.list", s.builtinFSList),
 		"search":     starlark.NewBuiltin("fs.search", s.builtinFSSearch),
 		"read_lines": starlark.NewBuiltin("fs.read_lines", s.builtinFSReadLines),
-		"pin":        starlark.NewBuiltin("fs.pin", s.builtinFSPin),
 		"exists":     starlark.NewBuiltin("fs.exists", s.builtinFSExists),
 	}
 }
@@ -344,12 +404,29 @@ func (s *scriptExecutor) matchModule() starlark.StringDict {
 	}
 }
 
+func (s *scriptExecutor) noxModule() starlark.StringDict {
+	return starlark.StringDict{
+		"update_status": starlark.NewBuiltin("nox.update_status", s.builtinNoxUpdateStatus),
+		"speak":         starlark.NewBuiltin("nox.speak", s.builtinNoxSpeak),
+		"cancel":        starlark.NewBuiltin("nox.cancel", s.builtinNoxCancel),
+		"fail":          starlark.NewBuiltin("nox.fail", s.builtinNoxFail),
+	}
+}
+
 func (s *scriptExecutor) quotaModule() starlark.StringDict {
 	return starlark.StringDict{
 		"limit":     starlark.NewBuiltin("quota.limit", s.builtinQuotaLimit),
 		"used":      starlark.NewBuiltin("quota.used", s.builtinQuotaUsed),
 		"remaining": starlark.NewBuiltin("quota.remaining", s.builtinQuotaRemaining),
-		"libraries": starlark.NewBuiltin("quota.libraries", s.builtinQuotaLibraries),
+		"methods":   starlark.NewBuiltin("quota.methods", s.builtinQuotaMethods),
+		"groups":    starlark.NewBuiltin("quota.groups", s.builtinQuotaGroups),
+	}
+}
+
+func (s *scriptExecutor) planModule() starlark.StringDict {
+	return starlark.StringDict{
+		"create": starlark.NewBuiltin("plan.create", s.builtinPlanCreate),
+		"update": starlark.NewBuiltin("plan.update", s.builtinPlanUpdate),
 	}
 }
 
@@ -389,7 +466,12 @@ func (s *scriptExecutor) durableModule() starlark.StringDict {
 
 func (s *scriptExecutor) termModule() starlark.StringDict {
 	return starlark.StringDict{
-		"run": starlark.NewBuiltin("term.run", s.builtinTermRun),
+		"run":    starlark.NewBuiltin("term.run", s.builtinTermRun),
+		"write":  starlark.NewBuiltin("term.write", s.builtinTermWrite),
+		"wait":   starlark.NewBuiltin("term.wait", s.builtinTermAwait),
+		"tail":   starlark.NewBuiltin("term.tail", s.builtinTermTail),
+		"status": starlark.NewBuiltin("term.status", s.builtinTermStatus),
+		"cancel": starlark.NewBuiltin("term.cancel", s.builtinTermCancel),
 	}
 }
 

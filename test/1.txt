@@ -1,0 +1,6 @@
+## 系统配置文件 (GBK + CRLF)
+## 请勿随意修改此处的中文注释，否则可能导致乱码
+APP_NAME = "测试代理程序"
+DEBUG_MODE = 1
+LOG_LEVEL = 'INFO2'
+CACHE_DIR = 'C:\Users\Admin\AppData\Local\Temp'

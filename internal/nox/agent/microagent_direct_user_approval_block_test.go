@@ -24,7 +24,7 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 	defer cancel()
 
 	got := make(chan action.Action, 16)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, got, nil))
 
 	time.Sleep(50 * time.Millisecond)
 	for {
@@ -36,7 +36,7 @@ func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *te
 	}
 
 sendLLM:
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nwait for user approval on the terminal step; after approval, run it and inspect the output.\n</working_memory>\n<status>\n<state>working</state>\n<summary>need approval</summary>\n</status>\n<speech>the next action is useful but requires direct user approval before it can be executed safely</speech>\n<next_wake>5s</next_wake>\n<cancel>none</cancel>\nterm.run(content=\"dir\", pid=1234)")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nwait for user approval on the terminal step; after approval, run it and inspect the output.\n</working_memory>\n<status>\n<state>working</state>\n<summary>need approval</summary>\n</status>\n<speech>the next action is useful but requires direct user approval before it can be executed safely</speech>\n<next_wake>5s</next_wake>\n<cancel>none</cancel>\nterm.run(content=\"dir\", terminal_type=\"powershell.exe\")")})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 1, Tool: "terminal", Reason: "needs approval"})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
@@ -88,7 +88,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nthere are two blockers: user approval and supervisor guidance; wait for both before resuming execution.\n</working_memory>\n<status>\n<state>request_decision</state>\n<summary>need approval and guidance</summary>\n</status>\n<speech>execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 2, Tool: "terminal", Reason: "needs approval"})}
 

@@ -94,7 +94,7 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	}
 }
 
-func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
+func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecoration(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(3)
 	reqEvt := event.Event{
@@ -143,7 +143,10 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsIgnoredTailInRed(t *testing.T) {
 	if !strings.Contains(entries[0].Reply, "task.patch(task_id=1, note=\"first\")") {
 		t.Fatalf("reply=%q", entries[0].Reply)
 	}
-	if !strings.Contains(entries[0].Reply, "[red]Ignored tail") || !strings.Contains(entries[0].Reply, "<summary>bad</summary>") {
+	if strings.Contains(entries[0].Reply, "[red]Ignored tail") {
+		t.Fatalf("reply=%q", entries[0].Reply)
+	}
+	if !strings.Contains(entries[0].Reply, "<summary>bad</summary>") {
 		t.Fatalf("reply=%q", entries[0].Reply)
 	}
 }

@@ -25,8 +25,8 @@ func (s *scriptExecutor) builtinTaskAddChild(_ *starlark.Thread, _ *starlark.Bui
 	); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("task", "task.add_child"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("task.add_child"); err != nil {
+		return starlarkValueAndErr(starlark.MakeInt(0), err)
 	}
 	deps, err := starlarkValueToTaskIDs(depsVal)
 	if err != nil {
@@ -40,7 +40,7 @@ func (s *scriptExecutor) builtinTaskAddChild(_ *starlark.Thread, _ *starlark.Bui
 	if err != nil {
 		return nil, fmt.Errorf("task.add_child: %w", err)
 	}
-	return s.dispatchAction(action.NewTaskAction(action.TaskPayload{
+	outcome, err := s.executeActionNow(action.NewTaskAction(action.TaskPayload{
 		Method:     "add_child",
 		Summary:    summary,
 		Acceptance: acceptance,
@@ -49,6 +49,25 @@ func (s *scriptExecutor) builtinTaskAddChild(_ *starlark.Thread, _ *starlark.Bui
 		Scope:      scope,
 		Splittable: splittable,
 	}))
+	if err != nil {
+		return starlarkValueAndErr(starlark.MakeInt(0), err)
+	}
+	if errText := outcome.errString(); errText != "" {
+		return starlarkValueAndErr(starlark.MakeInt(0), fmt.Errorf("%s", errText))
+	}
+	var taskID int64
+	if created := outcome.outputValue("task_id"); created != nil {
+		if value, ok := created.(float64); ok {
+			taskID = int64(value)
+		}
+		if value, ok := created.(int64); ok {
+			taskID = value
+		}
+		if value, ok := created.(int); ok {
+			taskID = int64(value)
+		}
+	}
+	return starlarkValueAndErr(starlark.MakeInt64(taskID), nil)
 }
 
 func (s *scriptExecutor) builtinTaskPatch(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -72,8 +91,8 @@ func (s *scriptExecutor) builtinTaskPatch(_ *starlark.Thread, _ *starlark.Builti
 	); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("task", "task.patch"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("task.patch"); err != nil {
+		return starlarkErrOnly(err)
 	}
 	deps, err := starlarkValueToTaskIDs(depsVal)
 	if err != nil {
@@ -100,7 +119,11 @@ func (s *scriptExecutor) builtinTaskPatch(_ *starlark.Thread, _ *starlark.Builti
 	if strings.TrimSpace(note) != "" {
 		payload.Notes = []string{note}
 	}
-	return s.dispatchAction(action.NewTaskAction(payload))
+	outcome, err := s.executeActionNow(action.NewTaskAction(payload))
+	if err != nil {
+		return starlarkErrOnly(err)
+	}
+	return starlarkErrOnly(errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) builtinTaskDelete(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -108,10 +131,14 @@ func (s *scriptExecutor) builtinTaskDelete(_ *starlark.Thread, _ *starlark.Built
 	if err := starlark.UnpackArgs("task.delete", args, kwargs, "task_id", &taskID); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("task", "task.delete"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("task.delete"); err != nil {
+		return starlarkErrOnly(err)
 	}
-	return s.dispatchAction(action.NewTaskAction(action.TaskPayload{Method: "delete", TaskID: taskID}))
+	outcome, err := s.executeActionNow(action.NewTaskAction(action.TaskPayload{Method: "delete", TaskID: taskID}))
+	if err != nil {
+		return starlarkErrOnly(err)
+	}
+	return starlarkErrOnly(errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) durableBuiltin(method string, fields ...string) *starlark.Builtin {
@@ -124,8 +151,11 @@ func (s *scriptExecutor) durableBuiltin(method string, fields ...string) *starla
 		if err := starlark.UnpackArgs("durable."+method, args, kwargs, unpack...); err != nil {
 			return nil, err
 		}
-		if err := s.consumeLibraryQuota("durable", "durable."+method); err != nil {
-			return nil, err
+		if err := s.consumeMethodQuota("durable." + method); err != nil {
+			if method == "add_assumption" || method == "accept_decision" || method == "reject_decision" || method == "add_thread" {
+				return starlarkValueAndErr(starlark.String(""), err)
+			}
+			return starlarkErrOnly(err)
 		}
 		payload := action.DurablePayload{Method: action.DurableMethod(method)}
 		for i, field := range fields {
@@ -148,7 +178,24 @@ func (s *scriptExecutor) durableBuiltin(method string, fields ...string) *starla
 				payload.Resolution = values[i]
 			}
 		}
-		return s.dispatchAction(action.NewDurableAction(payload))
+		outcome, err := s.executeActionNow(action.NewDurableAction(payload))
+		if err != nil {
+			if method == "add_assumption" || method == "accept_decision" || method == "reject_decision" || method == "add_thread" {
+				return starlarkValueAndErr(starlark.String(""), err)
+			}
+			return starlarkErrOnly(err)
+		}
+		errText := strings.TrimSpace(outcome.errString())
+		switch method {
+		case "add_assumption":
+			return starlarkValueAndErr(starlark.String(stringValue(outcome.outputValue("assumption_id"))), errStringAsError(errText))
+		case "accept_decision", "reject_decision":
+			return starlarkValueAndErr(starlark.String(stringValue(outcome.outputValue("decision_id"))), errStringAsError(errText))
+		case "add_thread":
+			return starlarkValueAndErr(starlark.String(stringValue(outcome.outputValue("thread_id"))), errStringAsError(errText))
+		default:
+			return starlarkErrOnly(errStringAsError(errText))
+		}
 	})
 }
 
@@ -158,10 +205,14 @@ func (s *scriptExecutor) builtinControlSay(_ *starlark.Thread, _ *starlark.Built
 	if err := starlark.UnpackArgs("control.say", args, kwargs, "message", &message, "target_task_id", &targetTaskID); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("control", "control.say"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("control.say"); err != nil {
+		return starlarkErrOnly(err)
 	}
-	return s.dispatchAction(action.NewSayAction(targetTaskID, message))
+	outcome, err := s.executeActionNow(action.NewSayAction(targetTaskID, message))
+	if err != nil {
+		return starlarkErrOnly(err)
+	}
+	return starlarkErrOnly(errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) builtinControlStop(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -170,10 +221,14 @@ func (s *scriptExecutor) builtinControlStop(_ *starlark.Thread, _ *starlark.Buil
 	if err := starlark.UnpackArgs("control.stop", args, kwargs, "target_task_id", &targetTaskID, "reason?", &reason); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("control", "control.stop"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("control.stop"); err != nil {
+		return starlarkErrOnly(err)
 	}
-	return s.dispatchAction(action.NewStopAction(targetTaskID, reason))
+	outcome, err := s.executeActionNow(action.NewStopAction(targetTaskID, reason))
+	if err != nil {
+		return starlarkErrOnly(err)
+	}
+	return starlarkErrOnly(errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) builtinControlKill(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -182,8 +237,12 @@ func (s *scriptExecutor) builtinControlKill(_ *starlark.Thread, _ *starlark.Buil
 	if err := starlark.UnpackArgs("control.kill", args, kwargs, "target_task_id", &targetTaskID, "reason?", &reason); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("control", "control.kill"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("control.kill"); err != nil {
+		return starlarkErrOnly(err)
 	}
-	return s.dispatchAction(action.NewKillAction(targetTaskID, reason))
+	outcome, err := s.executeActionNow(action.NewKillAction(targetTaskID, reason))
+	if err != nil {
+		return starlarkErrOnly(err)
+	}
+	return starlarkErrOnly(errStringAsError(outcome.errString()))
 }

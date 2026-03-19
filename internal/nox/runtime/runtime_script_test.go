@@ -40,7 +40,7 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines = fs.read_lines(path=\"note.txt\", end_line=10)\nprint(lines[0][\"text\"])")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"note.txt\", end_line=10)\nif err:\n    nox.fail(err)\nprint(lines[0][\"text\"])")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "print(\"quota-lib\", quota.limit(library=\"quota\"), quota.used(library=\"quota\"), quota.remaining(library=\"quota\"))\nprint(\"code-before\", quota.limit(library=\"code\"), quota.used(library=\"code\"), quota.remaining(library=\"code\"))\ncode.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nprint(\"code-after\", quota.limit(library=\"code\"), quota.used(library=\"code\"), quota.remaining(library=\"code\"))"
+	script := "print(\"term-run\", quota.limit(name=\"term.run\"), quota.used(name=\"term.run\"), quota.remaining(name=\"term.run\"))\nprint(\"dangerous-group\", quota.limit(name=\"dangerous\"), quota.used(name=\"dangerous\"), quota.remaining(name=\"dangerous\"))\nprint(\"code-before\", quota.limit(name=\"code.replace\"), quota.used(name=\"code.replace\"), quota.remaining(name=\"code.replace\"))\nchanged, err = code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nprint(\"replace-result\", changed, err)\nprint(\"code-after\", quota.limit(name=\"code.replace\"), quota.used(name=\"code.replace\"), quota.remaining(name=\"code.replace\"))"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -169,11 +169,17 @@ func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
 			display = p.Display
 		}
 	}
-	if !strings.Contains(display, "quota-lib None 0 None") {
-		t.Fatalf("expected unlimited quota library snapshot in display, got %q", display)
+	if !strings.Contains(display, "term-run 1 0 1") {
+		t.Fatalf("expected method quota snapshot in display, got %q", display)
+	}
+	if !strings.Contains(display, "dangerous-group 1 0 1") {
+		t.Fatalf("expected group quota snapshot in display, got %q", display)
 	}
 	if !strings.Contains(display, "code-before 8 0 8") || !strings.Contains(display, "code-after 8 1 7") {
 		t.Fatalf("expected code quota counters in display, got %q", display)
+	}
+	if !strings.Contains(display, "replace-result True") {
+		t.Fatalf("expected replace result in display, got %q", display)
 	}
 }
 
@@ -199,7 +205,7 @@ func TestHandleAction_ScriptCodeReplaceWritesFileWithDefaultWorkspaceWriteScope(
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "lines = fs.read_lines(path=\"todo.txt\", end_line=20)\nshould_replace = False\nfor item in lines:\n    if \"TODO\" in item[\"text\"]:\n        should_replace = True\nif should_replace:\n    code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")"
+	script := "lines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nif err:\n    nox.fail(err)\nshould_replace = False\nfor item in lines:\n    if \"TODO\" in item[\"text\"]:\n        should_replace = True\nif should_replace:\n    code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -236,7 +242,7 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "for i in range(24):\n    fs.exists(path=\"todo.txt\")\ncode.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nfs.exists(path=\"todo.txt\")"
+	script := "for i in range(24):\n    exists, err = fs.exists(path=\"todo.txt\")\nchanged, err = code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nexists, err = fs.exists(path=\"todo.txt\")\nprint(\"replace\", changed, err)\nprint(\"exists-final\", exists, err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -245,8 +251,8 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if string(data) != "TODO" {
-		t.Fatalf("file content = %q, want queued code.replace to be dropped", string(data))
+	if string(data) != "DONE" {
+		t.Fatalf("file content = %q, want immediate code.replace to persist before later quota failure", string(data))
 	}
 
 	time.Sleep(100 * time.Millisecond)
@@ -254,7 +260,8 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 	if err != nil {
 		t.Fatalf("ReadFile(events): %v", err)
 	}
-	var failure string
+	var display string
+	var scriptErrored bool
 	for _, e := range evts {
 		if e.Type != event.TypeActionProgress {
 			continue
@@ -263,12 +270,16 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 		if err := json.Unmarshal(e.Payload, &p); err != nil {
 			t.Fatalf("unmarshal action_progress: %v", err)
 		}
-		if p.Kind == string(action.KindScript) && p.Status == "errored" {
-			failure = p.Summary
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+			scriptErrored = p.Status == "errored"
 		}
 	}
-	if !strings.Contains(failure, "fs.exists: fs library quota exceeded") {
-		t.Fatalf("expected fs quota failure, got %q", failure)
+	if scriptErrored {
+		t.Fatalf("expected fs quota exhaustion to surface through err return instead of failing the whole script, got %q", display)
+	}
+	if !strings.Contains(display, "replace True") || !strings.Contains(display, "exists-final False fs.exists: quota exceeded") {
+		t.Fatalf("expected fs quota failure in returned err plus successful immediate replace, got %q", display)
 	}
 }
 
@@ -291,7 +302,108 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "term.run(content=\"Write-Output first\", terminal_type=\"powershell.exe\")\nterm.run(content=\"Write-Output second\", terminal_type=\"powershell.exe\")"
+	script := "pid1, err1 = term.run(content=\"Write-Output first\", terminal_type=\"powershell.exe\")\nprint(\"term-1\", pid1, err1)\nerr2 = term.write(pid=pid1, content=\"Write-Output second\")\nprint(\"term-2\", err2)"
+	scriptDone := make(chan error, 1)
+	go func() {
+		scriptDone <- rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script))
+	}()
+
+	var approvalActionID uint64
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("ReadFile(events): %v", err)
+		}
+		for _, e := range evts {
+			if e.Type != event.TypeUserApprovalRequested {
+				continue
+			}
+			var p event.UserApprovalRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal user_approval_requested: %v", err)
+			}
+			approvalActionID = p.ActionID
+			break
+		}
+		if approvalActionID != 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if approvalActionID == 0 {
+		t.Fatal("expected term.run to request direct user approval")
+	}
+	select {
+	case err := <-scriptDone:
+		t.Fatalf("expected script to remain blocked before approval, got %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := rt.ApproveUserTool(context.Background(), tid, approvalActionID, "approved"); err != nil {
+		t.Fatalf("ApproveUserTool: %v", err)
+	}
+	select {
+	case err := <-scriptDone:
+		if err != nil {
+			t.Fatalf("HandleAction(script): %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected script to finish after approval")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	approvalRequests := 0
+	for _, e := range evts {
+		if e.Type == event.TypeUserApprovalRequested {
+			approvalRequests++
+		}
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if approvalRequests != 1 {
+		t.Fatalf("expected exactly one approval request, got %d", approvalRequests)
+	}
+	if !strings.Contains(scriptDisplay, "term.run created terminal_type=powershell.exe pid=") {
+		t.Fatalf("expected term.run to log terminal type and pid into script output, got %q", scriptDisplay)
+	}
+	if !strings.Contains(scriptDisplay, "term-2 term.write: quota exceeded for dangerous") {
+		t.Fatalf("expected term.write to share the dangerous quota with term.run, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptTermRunRequiresExplicitTerminalType(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "pid, err = term.run(content=\"echo 1\")\nprint(\"term\", pid, err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -301,7 +413,126 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(events): %v", err)
 	}
-	var failure string
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type == event.TypeUserApprovalRequested {
+			t.Fatal("did not expect approval request for invalid term.run without terminal_type")
+		}
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "term 0 term.run: terminal_type is required") {
+		t.Fatalf("expected missing terminal_type to surface explicit script error, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewTerminalAction(action.TerminalPayload{
+		Content:      "Start-Sleep -Milliseconds 400; Write-Output ready",
+		TerminalType: "powershell.exe",
+	})); err != nil {
+		t.Fatalf("HandleAction(terminal): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var approvalActionID uint64
+	for _, e := range evts {
+		if e.Type != event.TypeUserApprovalRequested {
+			continue
+		}
+		var p event.UserApprovalRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal user_approval_requested: %v", err)
+		}
+		approvalActionID = p.ActionID
+	}
+	if approvalActionID == 0 {
+		t.Fatal("expected terminal action to request user approval")
+	}
+	if err := rt.ApproveUserTool(context.Background(), tid, approvalActionID, "test approval"); err != nil {
+		t.Fatalf("ApproveUserTool: %v", err)
+	}
+
+	var pid int
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		evts, err = event.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("ReadFile(events): %v", err)
+		}
+		for _, e := range evts {
+			if e.Type != event.TypeActionProgress {
+				continue
+			}
+			var p event.ActionProgressPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal action_progress: %v", err)
+			}
+			if p.Kind != string(action.KindTerminal) {
+				continue
+			}
+			switch v := p.Output["pid"].(type) {
+			case float64:
+				pid = int(v)
+			case int:
+				pid = v
+			}
+			if pid > 0 {
+				break
+			}
+		}
+		if pid > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if pid <= 0 {
+		t.Fatal("expected approved terminal action to expose pid")
+	}
+
+	script := fmt.Sprintf("text, running, err = term.wait(pid=%d, duration=\"2s\")\nprint(\"await\", running, err)\nprint(text)", pid)
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err = event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	var scriptSummary string
+	var scriptStatus string
 	for _, e := range evts {
 		if e.Type != event.TypeActionProgress {
 			continue
@@ -310,15 +541,150 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 		if err := json.Unmarshal(e.Payload, &p); err != nil {
 			t.Fatalf("unmarshal action_progress: %v", err)
 		}
-		if p.Kind == string(action.KindTerminal) {
-			t.Fatalf("expected queued terminal commands to be dropped before dispatch, got terminal progress %#v", p)
-		}
-		if p.Kind == string(action.KindScript) && p.Status == "errored" {
-			failure = p.Summary
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+			scriptSummary = p.Summary
+			scriptStatus = p.Status
 		}
 	}
-	if !strings.Contains(failure, "term.run: term library quota exceeded") {
-		t.Fatalf("expected term quota failure, got %q", failure)
+	if !strings.Contains(scriptDisplay, "await False") || !strings.Contains(scriptDisplay, "ready") {
+		t.Fatalf("expected term.await to wait for completed output, got status=%q summary=%q display=%q", scriptStatus, scriptSummary, scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptPlanCreateAndUpdateEmitsPlanOutput(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "err = plan.create(items=[\"inspect auth flow\", \"edit nonce validation\"])\nprint(\"create-1\", err)\nerr = plan.update(step=1, status=\"InProgress\")\nprint(\"update-1\", err)\nerr = plan.create(items=[\"new plan\"])\nprint(\"create-2\", err)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var display string
+	var output map[string]any
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+			output = p.Output
+		}
+	}
+	if !strings.Contains(display, "create-1") || !strings.Contains(display, "update-1") || !strings.Contains(display, "create-2 plan.create: current plan is still active") {
+		t.Fatalf("expected create/update/recreate results in display, got %q", display)
+	}
+	rawPlan, ok := output["plan"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected plan output, got %#v", output)
+	}
+	rawItems, ok := rawPlan["items"].([]any)
+	if !ok || len(rawItems) != 2 {
+		t.Fatalf("expected two plan items, got %#v", rawPlan["items"])
+	}
+	first, _ := rawItems[0].(map[string]any)
+	second, _ := rawItems[1].(map[string]any)
+	if first["step"] != "inspect auth flow" || first["status"] != "InProgress" {
+		t.Fatalf("first plan item=%#v", first)
+	}
+	if second["step"] != "edit nonce validation" || second["status"] != "Pending" {
+		t.Fatalf("second plan item=%#v", second)
+	}
+}
+
+func TestHandleAction_ScriptPlanUpdateResumesExistingPlan(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	act := action.NewScriptActionWithPlan(
+		"err = plan.update(1, \"Done\")\nprint(\"update-1\", err)",
+		[]action.ScriptPlanItem{
+			{Step: "1111", Status: "Pending"},
+			{Step: "2222", Status: "Pending"},
+		},
+	)
+	if err := rt.HandleAction(context.Background(), aid, tid, act); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var display string
+	var output map[string]any
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+			output = p.Output
+		}
+	}
+	if !strings.Contains(display, "update-1") {
+		t.Fatalf("expected positional plan.update result in display, got %q", display)
+	}
+	rawPlan, ok := output["plan"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected plan output, got %#v", output)
+	}
+	rawItems, ok := rawPlan["items"].([]any)
+	if !ok || len(rawItems) != 2 {
+		t.Fatalf("expected two plan items, got %#v", rawPlan["items"])
+	}
+	first, _ := rawItems[0].(map[string]any)
+	second, _ := rawItems[1].(map[string]any)
+	if first["step"] != "1111" || first["status"] != "Done" {
+		t.Fatalf("first plan item=%#v", first)
+	}
+	if second["step"] != "2222" || second["status"] != "Pending" {
+		t.Fatalf("second plan item=%#v", second)
 	}
 }
 
@@ -467,7 +833,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\n\nfs.pin(path=\"test/a.txt\", start_line=1, line_count=20)\nfs.pin(path=\"test/b.txt\", start_line=1, line_count=20)"
+	script := "changed, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    nox.fail(err)\nprint(changed)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -726,7 +1092,7 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "files = fs.glob(\"internal/nox/**/*.go\")\nprint(\"matched\", len(files), \"files\")\nfor path in files:\n    print(path)"
+	script := "files, err = fs.glob(\"internal/nox/**/*.go\")\nif err:\n    nox.fail(err)\nprint(\"matched\", len(files), \"files\")\nfor path in files:\n    print(path)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -794,7 +1160,7 @@ func TestHandleAction_ScriptListReturnsStructuredEntries(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "entries = fs.list(path=\"src\", recurse=False)\nfor entry in entries:\n    print(entry[\"path\"], entry[\"kind\"], entry[\"ext\"])"
+	script := "entries, err = fs.list(path=\"src\", recurse=False)\nif err:\n    nox.fail(err)\nfor entry in entries:\n    print(entry[\"path\"], entry[\"kind\"], entry[\"ext\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -857,7 +1223,7 @@ func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "matches = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), before=1, after=1)\nitem = matches[0]\nprint(item[\"path\"], item[\"line\"], item[\"before\"][0][\"text\"], item[\"text\"], item[\"after\"][0][\"text\"])"
+	script := "matches, err = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), before=1, after=1)\nif err:\n    nox.fail(err)\nitem = matches[0]\nprint(item[\"path\"], item[\"line\"], item[\"before\"][0][\"text\"], item[\"text\"], item[\"after\"][0][\"text\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -908,7 +1274,7 @@ func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "head = fs.read_lines(path=\"note.txt\", start_line=None, end_line=1)\nmid = fs.read_lines(path=\"note.txt\", start_line=2, end_line=3)\ntail = fs.read_lines(path=\"note.txt\", start_line=4, end_line=None)\nprint(\"head\", head[0][\"line\"], head[0][\"text\"])\nfor item in mid:\n    print(\"mid\", item[\"line\"], item[\"text\"])\nprint(\"tail\", tail[0][\"line\"], tail[0][\"text\"])"
+	script := "head, err = fs.read_lines(path=\"note.txt\", start_line=None, end_line=1)\nif err:\n    nox.fail(err)\nmid, err = fs.read_lines(path=\"note.txt\", start_line=2, end_line=3)\nif err:\n    nox.fail(err)\ntail, err = fs.read_lines(path=\"note.txt\", start_line=4, end_line=None)\nif err:\n    nox.fail(err)\nprint(\"head\", head[0][\"line\"], head[0][\"text\"])\nfor item in mid:\n    print(\"mid\", item[\"line\"], item[\"text\"])\nprint(\"tail\", tail[0][\"line\"], tail[0][\"text\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -936,51 +1302,7 @@ func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *test
 	}
 }
 
-func TestHandleAction_ScriptPinUpdatesPinnedSnapshots(t *testing.T) {
-	dir := t.TempDir()
-	filePath := filepath.Join(dir, "note.txt")
-	if err := os.WriteFile(filePath, []byte("line1\nline2\nline3\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
-	if err != nil {
-		t.Fatalf("NewWithConfig: %v", err)
-	}
-	defer func() { _ = rt.Close() }()
-
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
-	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
-	}
-	aid, err := rt.SpawnAgent(context.Background(), tid)
-	if err != nil {
-		t.Fatalf("SpawnAgent: %v", err)
-	}
-
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("fs.pin(path=\"note.txt\", start_line=1, line_count=2)")); err != nil {
-		t.Fatalf("HandleAction(pin): %v", err)
-	}
-
-	deadline := time.Now().Add(750 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		snap, ok := rt.AgentLocalContextSnapshot(aid)
-		if ok && len(snap.ActionSnapshots) == 1 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	snap, ok := rt.AgentLocalContextSnapshot(aid)
-	if !ok {
-		t.Fatalf("agent %d not found", aid)
-	}
-	if len(snap.ActionSnapshots) != 1 {
-		t.Fatalf("expected one pinned snapshot, got %#v", snap.ActionSnapshots)
-	}
-}
-
-func TestHandleAction_ScriptPinMissingFileFailsFilesystemOnly(t *testing.T) {
+func TestHandleAction_ScriptReadLinesMissingFileReturnsErrValue(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
@@ -999,17 +1321,18 @@ func TestHandleAction_ScriptPinMissingFileFailsFilesystemOnly(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("fs.pin(path=\"missing.txt\", start_line=1, line_count=2)")); err != nil {
+	script := "lines, err = fs.read_lines(path=\"missing.txt\", end_line=10)\nprint(\"lines\", len(lines))\nprint(\"err\", err)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 
 	time.Sleep(100 * time.Millisecond)
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
-		t.Fatalf("ReadFile(events): %v", err)
+		t.Fatalf("ReadFile: %v", err)
 	}
+	var display string
 	var scriptFailed bool
-	var filesystemFailure string
 	for _, e := range evts {
 		if e.Type != event.TypeActionProgress {
 			continue
@@ -1018,18 +1341,18 @@ func TestHandleAction_ScriptPinMissingFileFailsFilesystemOnly(t *testing.T) {
 		if err := json.Unmarshal(e.Payload, &p); err != nil {
 			t.Fatalf("unmarshal action_progress: %v", err)
 		}
-		if p.Kind == string(action.KindScript) && p.Status == "errored" {
-			scriptFailed = true
-		}
-		if p.Kind == string(action.KindFilesystem) && p.Status == "errored" {
-			filesystemFailure = p.Summary
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+			if p.Status == "errored" {
+				scriptFailed = true
+			}
 		}
 	}
 	if scriptFailed {
-		t.Fatalf("expected script to stay successful when fs.pin target is missing")
+		t.Fatalf("expected missing fs.read_lines target to surface through err return, got display=%q", display)
 	}
-	if filesystemFailure == "" {
-		t.Fatalf("expected filesystem pin action to fail separately")
+	if !strings.Contains(display, "lines 0") || !strings.Contains(display, "err fs.read_lines:") {
+		t.Fatalf("expected fs.read_lines missing-file err in display, got %q", display)
 	}
 }
 
@@ -1198,7 +1521,7 @@ func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("for item in fs.read_lines(path=\"legacy.txt\", end_line=10):\n    print(item[\"text\"])")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"legacy.txt\", end_line=10)\nif err:\n    nox.fail(err)\nfor item in lines:\n    print(item[\"text\"])")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 

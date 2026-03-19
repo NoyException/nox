@@ -4,11 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
@@ -30,18 +28,6 @@ func (noopController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64,
 func (noopController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
 func (noopController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
 	return nil
-}
-
-type updatingController struct {
-	noopController
-	calls    int
-	state    tool.State
-	rendered action.Rendered
-}
-
-func (c *updatingController) UpdateDetachedAction(_ context.Context, _ uint64, _ map[string]any) (tool.State, action.Rendered, error) {
-	c.calls++
-	return c.state, c.rendered, nil
 }
 
 func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
@@ -204,128 +190,6 @@ func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 	}
 	if lines[0] != "1 [yellow](working)[-] root" {
 		t.Fatalf("line=%q want working display to survive non-status actions", lines[0])
-	}
-}
-
-func TestProjection_ActionProgressTracksDetachedSnapshotByRenderKey(t *testing.T) {
-	proj := NewProjection(10, 10)
-	tid := uint64(1)
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:          string(action.KindFilesystem),
-		Name:          "filesystem",
-		ActionID:      1,
-		Status:        "running",
-		RenderKey:     "file:go.mod",
-		Summary:       "filesystem.pin \"go.mod\" lines 1-2",
-		Visibility:    string(action.VisibilityAttached),
-		ExecutionMode: string(action.ExecutionGraceAsync),
-		Output: map[string]any{
-			"method": "pin",
-			"path":   "go.mod",
-			"lines": []map[string]any{
-				{"line": 1, "text": "module github.com/nox"},
-			},
-		},
-	})})
-
-	items := proj.SnapshotActionSnapshots()
-	if len(items) != 1 {
-		t.Fatalf("len(items)=%d want 1", len(items))
-	}
-	if items[0].RenderKey != "file:go.mod" || items[0].ActionID != 1 || items[0].Status != "running" {
-		t.Fatalf("unexpected detached action snapshot: %+v", items[0])
-	}
-
-	line := FormatEventOneLine(event.Event{TS: time.Unix(10, 0), Type: event.TypeActionProgress, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Name:      "filesystem",
-		Status:    "completed",
-		RenderKey: "file:go.mod",
-		Summary:   "filesystem.pin \"go.mod\" lines 1-2",
-	})})
-	if !strings.Contains(line, "action_progress") || !strings.Contains(line, "key=file:go.mod") {
-		t.Fatalf("formatted line = %q", line)
-	}
-}
-
-func TestApp_RenderActionSnapshotsShowsSnapshotsForSelectedTask(t *testing.T) {
-	proj := NewProjection(10, 10)
-	app := NewApp(noopController{}, proj)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
-	_ = proj.graph.Add(&task.Task{ID: 2, Summary: "other", Status: task.StatusRunning})
-
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: uint64Ptr(1), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:          string(action.KindFilesystem),
-		Name:          "filesystem",
-		ActionID:      1,
-		Status:        "running",
-		RenderKey:     "file:go.mod",
-		Summary:       "filesystem.pin \"go.mod\" lines 1-2",
-		Visibility:    string(action.VisibilityAttached),
-		ExecutionMode: string(action.ExecutionGraceAsync),
-	})})
-	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionProgress, TaskID: uint64Ptr(2), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:          string(action.KindTerminal),
-		Name:          "terminal",
-		ActionID:      2,
-		Status:        "running",
-		RenderKey:     "terminal:123",
-		Summary:       "terminal pid=123 running",
-		Visibility:    string(action.VisibilityAttached),
-		ExecutionMode: string(action.ExecutionGraceAsync),
-	})})
-	proj.SelectTask(1)
-
-	app.refreshRight()
-	if got := app.detached.GetItemCount(); got != 1 {
-		t.Fatalf("snapshot item count = %d want 1", got)
-	}
-	main, secondary := app.detached.GetItemText(0)
-	if !strings.Contains(main, "A1 [running]") || !strings.Contains(secondary, "filesystem") {
-		t.Fatalf("unexpected detached row: %q / %q", main, secondary)
-	}
-	if title := app.detached.GetTitle(); !strings.Contains(title, "Action Snapshots for task 1") {
-		t.Fatalf("snapshot title = %q", title)
-	}
-}
-
-func TestApp_OpenDetachedPreview_RefreshesDetachedActionBeforeRender(t *testing.T) {
-	proj := NewProjection(10, 10)
-	ctrl := &updatingController{
-		state: tool.State{
-			ActionID:  1,
-			Name:      "terminal",
-			RenderKey: "terminal:123",
-			Status:    tool.StatusRunning,
-			Summary:   "terminal pid=123 running",
-		},
-		rendered: action.Rendered{
-			ActionID:  1,
-			RenderKey: "terminal:123",
-			Summary:   "terminal pid=123 running",
-			Display:   "[sent] > echo ready\n[received] < ready\n[status] still running",
-		},
-	}
-	app := NewApp(ctrl, proj)
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeActionProgress, TaskID: uint64Ptr(1), Payload: event.MustMarshalPayload(event.ActionProgressPayload{
-		Kind:          string(action.KindTerminal),
-		Name:          "terminal",
-		ActionID:      1,
-		Status:        "running",
-		RenderKey:     "terminal:123",
-		Summary:       "terminal pid=123 running",
-		Display:       "[received] < (no output yet)\n[status] still running",
-		Visibility:    string(action.VisibilityAttached),
-		ExecutionMode: string(action.ExecutionGraceAsync),
-	})})
-
-	app.refreshRight()
-	app.openActionSnapshotPreview(0)
-
-	if ctrl.calls != 1 {
-		t.Fatalf("UpdateDetachedAction calls = %d want 1", ctrl.calls)
-	}
-	if got := app.actionSnapshotItems[0].Display; !strings.Contains(got, "[sent] > echo ready") || !strings.Contains(got, "[received] < ready") {
-		t.Fatalf("preview display = %q", got)
 	}
 }
 

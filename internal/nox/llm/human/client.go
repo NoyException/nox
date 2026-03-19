@@ -16,17 +16,7 @@ import (
 )
 
 const defaultDialogTitle = "nox human llm"
-const defaultAnswerTemplate = `<reply>
-<working_memory>
-test script
-</working_memory>
-<status>
-<state>working</state>
-<summary>running smoke test</summary>
-</status>
-<next_wake>1s</next_wake>
-<cancel>none</cancel>
-</reply>
+const defaultAnswerTemplate = `nox.update_status(state="working", summary="running smoke test")
 `
 
 type dialogRequest struct {

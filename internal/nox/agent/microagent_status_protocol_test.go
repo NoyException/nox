@@ -16,7 +16,7 @@ func TestAgent_BlocksOnIdleUntilSay(t *testing.T) {
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) { got <- act })
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, got, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-1",
@@ -57,7 +57,7 @@ func TestAgent_BlocksOnRequestParentDecision(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-2",

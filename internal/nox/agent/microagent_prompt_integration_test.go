@@ -41,7 +41,7 @@ func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(_ action.Action) {})
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	select {
 	case <-time.After(400 * time.Millisecond):

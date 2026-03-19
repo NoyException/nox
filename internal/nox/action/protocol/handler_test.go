@@ -68,7 +68,7 @@ func TestEmitDetachedProgress_PreservesDetachedActionSpecFields(t *testing.T) {
 		UpdatedAt: time.Now(),
 		Spec: action.Spec{
 			Kind:          action.KindTerminal,
-			ExecutionMode: action.ExecutionGraceAsync,
+			ExecutionMode: action.ExecutionAsync,
 			Visibility:    action.VisibilityAttached,
 			ClosePolicy:   action.ClosePolicyManual,
 		},
@@ -104,7 +104,7 @@ func TestEmitDetachedProgress_PreservesDetachedActionSpecFields(t *testing.T) {
 	if emitted.Visibility != string(action.VisibilityAttached) || delivered.Visibility != string(action.VisibilityAttached) {
 		t.Fatalf("visibility lost in detached progress: emitted=%q delivered=%q", emitted.Visibility, delivered.Visibility)
 	}
-	if emitted.ExecutionMode != string(action.ExecutionGraceAsync) || delivered.ExecutionMode != string(action.ExecutionGraceAsync) {
+	if emitted.ExecutionMode != string(action.ExecutionAsync) || delivered.ExecutionMode != string(action.ExecutionAsync) {
 		t.Fatalf("execution mode lost in detached progress: emitted=%q delivered=%q", emitted.ExecutionMode, delivered.ExecutionMode)
 	}
 	if emitted.ClosePolicy != string(action.ClosePolicyManual) || delivered.ClosePolicy != string(action.ClosePolicyManual) {

@@ -29,8 +29,7 @@ type ActionPolicySnapshot struct {
 type ActionEventKind string
 
 const (
-	ActionEventKindSnapshot ActionEventKind = "snapshot"
-	ActionEventKindResult   ActionEventKind = "result"
+	ActionEventKindResult ActionEventKind = "result"
 )
 
 type ActionEventEntry struct {
@@ -87,11 +86,27 @@ type DurableState struct {
 	OpenThreads []DurableOpenThreadState `json:"open_threads,omitempty"`
 }
 
+type PlanItemState struct {
+	Step   string `json:"step,omitempty"`
+	Status string `json:"status,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+type PlanState struct {
+	Items []PlanItemState `json:"items,omitempty"`
+}
+
 type DurableDeltaEntry struct {
 	Turn    uint64                `json:"turn,omitempty"`
 	Seq     uint64                `json:"seq,omitempty"`
 	Summary string                `json:"summary,omitempty"`
 	Update  action.DurablePayload `json:"update,omitempty"`
+}
+
+type StatusUpdateState struct {
+	TaskTree bool `json:"task_tree,omitempty"`
+	Durable  bool `json:"durable,omitempty"`
+	Plan     bool `json:"plan,omitempty"`
 }
 
 type LocalContext struct {
@@ -100,9 +115,12 @@ type LocalContext struct {
 	TurnBundles        []TurnBundle                    `json:"turn_bundles,omitempty"`
 	NextHistorySeq     uint64                          `json:"next_history_seq,omitempty"`
 	CurrentTurn        uint64                          `json:"current_turn,omitempty"`
+	TaskTreePrompted   bool                            `json:"task_tree_prompted,omitempty"`
+	StatusUpdates      StatusUpdateState               `json:"status_updates,omitempty"`
 	ActionStartedTurns map[uint64]uint64               `json:"action_started_turns,omitempty"`
 	ActionUpdatedTurns map[uint64]uint64               `json:"action_updated_turns,omitempty"`
 	DurableState       DurableState                    `json:"durable_state,omitempty"`
+	PlanState          PlanState                       `json:"plan_state,omitempty"`
 	SelfStatus         llmreply.Status                 `json:"self_status,omitempty"`
 
 	// LLMParseErrors records recent parse/validation failures of LLM replies.
@@ -204,6 +222,12 @@ func cloneDurableState(in DurableState) DurableState {
 	out.Assumptions = append([]DurableAssumptionState(nil), in.Assumptions...)
 	out.Decisions = append([]DurableDecisionState(nil), in.Decisions...)
 	out.OpenThreads = append([]DurableOpenThreadState(nil), in.OpenThreads...)
+	return out
+}
+
+func clonePlanState(in PlanState) PlanState {
+	out := in
+	out.Items = append([]PlanItemState(nil), in.Items...)
 	return out
 }
 

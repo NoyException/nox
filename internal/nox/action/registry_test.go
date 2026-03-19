@@ -1,9 +1,6 @@
 package action
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 func TestNewDefaultRegistry_ContainsOnlyAgentFacingKinds(t *testing.T) {
 	r := NewDefaultRegistry()
@@ -31,7 +28,7 @@ func TestNewDefaultRegistry_UsesSplitActionTraits(t *testing.T) {
 	if !ok {
 		t.Fatal("expected filesystem spec")
 	}
-	if fs.ExecutionMode != ExecutionGraceAsync || fs.ExecutionGrace != 500*time.Millisecond || fs.Visibility != VisibilityAttached || fs.ClosePolicy != ClosePolicyManual {
+	if fs.ExecutionMode != ExecutionAsync || fs.Visibility != VisibilityAttached || fs.ClosePolicy != ClosePolicyManual {
 		t.Fatalf("filesystem spec = %+v", fs)
 	}
 
@@ -47,7 +44,7 @@ func TestNewDefaultRegistry_UsesSplitActionTraits(t *testing.T) {
 	if !ok {
 		t.Fatal("expected terminal spec")
 	}
-	if terminal.ExecutionMode != ExecutionGraceAsync || terminal.ExecutionGrace != 5*time.Second || terminal.Visibility != VisibilityAttached || terminal.ClosePolicy != ClosePolicyManual {
+	if terminal.ExecutionMode != ExecutionAsync || terminal.Visibility != VisibilityAttached || terminal.ClosePolicy != ClosePolicyManual {
 		t.Fatalf("terminal spec = %+v", terminal)
 	}
 }

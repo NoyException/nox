@@ -102,7 +102,7 @@ func TestRuntime_MUST3_DetachedFilesystemAction_IsNonBlocking(t *testing.T) {
 	}
 }
 
-func TestRuntime_TerminalGraceAsync_DelaysFirstProgressUntilGraceExpires(t *testing.T) {
+func TestRuntime_TerminalAsync_EmitsProgressWithoutGraceDelay(t *testing.T) {
 	ctx := context.Background()
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
 	rt, err := newRuntimeForTest(logPath)
@@ -114,8 +114,7 @@ func TestRuntime_TerminalGraceAsync_DelaysFirstProgressUntilGraceExpires(t *test
 	reg := action.NewRegistry()
 	for _, spec := range action.NewDefaultRegistry().List() {
 		if spec.Kind == action.KindTerminal {
-			spec.ExecutionMode = action.ExecutionGraceAsync
-			spec.ExecutionGrace = 200 * time.Millisecond
+			spec.ExecutionMode = action.ExecutionAsync
 		}
 		reg.MustRegister(spec)
 	}
@@ -140,27 +139,9 @@ func TestRuntime_TerminalGraceAsync_DelaysFirstProgressUntilGraceExpires(t *test
 		t.Fatalf("ApproveUserTool: %v", err)
 	}
 
-	time.Sleep(100 * time.Millisecond)
-	evts, err := event.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range evts {
-		if e.Type != event.TypeActionProgress {
-			continue
-		}
-		var p event.ActionProgressPayload
-		if err := json.Unmarshal(e.Payload, &p); err != nil {
-			t.Fatalf("decode action_progress: %v", err)
-		}
-		if p.ActionID == 1 {
-			t.Fatalf("unexpected early action_progress before grace expiry: %+v", p)
-		}
-	}
-
 	deadline := time.Now().Add(1200 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		evts, err = event.ReadFile(logPath)
+		evts, err := event.ReadFile(logPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +159,7 @@ func TestRuntime_TerminalGraceAsync_DelaysFirstProgressUntilGraceExpires(t *test
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatal("expected action_progress after grace expiry")
+	t.Fatal("expected action_progress after approval without any grace delay")
 }
 
 func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {

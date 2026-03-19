@@ -38,15 +38,21 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		prompt := agent.BuildDeveloperCurrentStatePrompt(rt.Overview(), parentID, agent.LocalContext{})
+		prompt := agent.BuildDeveloperStatusUpdatePrompt(rt.Overview(), parentID, agent.LocalContext{
+			TaskTreePrompted: true,
+			StatusUpdates:    agent.StatusUpdateState{TaskTree: true},
+		})
 		if strings.Contains(prompt, "task 2: state=`request_decision`; summary=child") {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	prompt := agent.BuildDeveloperCurrentStatePrompt(rt.Overview(), parentID, agent.LocalContext{})
-	t.Fatalf("prompt should render child status from overview, got:\n%s", prompt)
+	prompt := agent.BuildDeveloperStatusUpdatePrompt(rt.Overview(), parentID, agent.LocalContext{
+		TaskTreePrompted: true,
+		StatusUpdates:    agent.StatusUpdateState{TaskTree: true},
+	})
+	t.Fatalf("status update prompt should render child status from overview, got:\n%s", prompt)
 }
 
 // Keep imports referenced in case build tags trim.

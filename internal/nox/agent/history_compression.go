@@ -116,9 +116,6 @@ func compressSystemFacts(items []ActionEventEntry) []string {
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
-		if item.EventKind == ActionEventKindSnapshot {
-			continue
-		}
 		if strings.EqualFold(strings.TrimSpace(item.Kind), string(action.KindDurable)) {
 			continue
 		}
@@ -179,13 +176,19 @@ func buildHistoryMessagesFromBundles(lc LocalContext) []LLMMessage {
 		if updates := renderTurnHistoryUpdates(bundle, historyLC); updates != "" {
 			msgs = append(msgs, LLMMessage{Role: "developer", Content: updates})
 		}
+		if receipt := renderTurnSpeechReceipt(bundle); receipt != "" {
+			msgs = append(msgs, LLMMessage{Role: "developer", Content: receipt})
+		}
+		if note := renderTurnUserIdleNote(bundle); note != "" {
+			msgs = append(msgs, LLMMessage{Role: "developer", Content: note})
+		}
 	}
 	return msgs
 }
 
 func renderCompressedTurnBundle(bundle TurnBundle) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Compressed History (turn %d)\n", bundle.Turn)
+	fmt.Fprintf(&b, "## Compressed History %d\n", bundle.Turn)
 	if rendered := renderDurableDeltasBlock(bundle.DurableDeltas); rendered != "" {
 		b.WriteString("\n")
 		b.WriteString(rendered)

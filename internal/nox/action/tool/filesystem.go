@@ -96,34 +96,34 @@ func (Filesystem) Spec() Spec {
 		Operations: []OperationSpec{
 			{
 				Name:        "list",
-				Description: "List a directory and persist the latest directory snapshot.",
+				Description: "List a directory.",
 				InputSchema: `{"method":"list","path":".","recurse":true,"filename_regex":".*\\.go$"}`,
 			},
 			{
 				Name:        filesystemPinMethod,
-				Description: "Read and persist a pinned file-line snapshot.",
+				Description: "Read a pinned file-line slice.",
 				InputSchema: `{"method":"pin","path":"go.mod","start_line":1,"line_count":20}`,
 			},
 			{
 				Name:        "search",
-				Description: "Search files and persist the latest result snapshot.",
+				Description: "Search files for matching content.",
 				InputSchema: `{"method":"search","path":".","recurse":true,"content":["needle","fallback"]}`,
 			},
 		},
 		Methods: []OperationSpec{
 			{
 				Name:        "list",
-				Description: "List a directory and persist the latest directory snapshot.",
+				Description: "List a directory.",
 				InputSchema: `{"method":"list","path":".","recurse":true,"filename_regex":".*\\.go$"}`,
 			},
 			{
 				Name:        filesystemPinMethod,
-				Description: "Read and persist a pinned file-line snapshot.",
+				Description: "Read a pinned file-line slice.",
 				InputSchema: `{"method":"pin","path":"go.mod","start_line":1,"line_count":20}`,
 			},
 			{
 				Name:        "search",
-				Description: "Search files and persist the latest result snapshot.",
+				Description: "Search files for matching content.",
 				InputSchema: `{"method":"search","path":".","recurse":true,"content":["needle","fallback"]}`,
 			},
 		},

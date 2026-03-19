@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +50,6 @@ type actionSnapshotUpdater interface {
 }
 
 type actionSnapshotController interface {
-	actionSnapshotUpdater
 	CancelDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
 }
 
@@ -86,14 +84,15 @@ type Agent struct {
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
-	lastLLMRequestUnix    int64
-	activeLLMRequestID    string
-	nextLLMRequestSeq     uint64
-	lastSettledRequestID  string
-	lastSettledRequestSeq uint64
-	lastPublishedStatus   llmreply.Status
-	lastPublishedBlocked  bool
-	hasPublishedStatus    bool
+	lastLLMRequestUnix      int64
+	activeLLMRequestID      string
+	nextLLMRequestSeq       uint64
+	lastSettledRequestID    string
+	lastSettledRequestSeq   uint64
+	lastPublishedStatus     llmreply.Status
+	lastPublishedBlocked    bool
+	hasPublishedStatus      bool
+	awaitingReplyScriptMeta bool
 
 	// Local-only state.
 	local   LocalContext
@@ -233,12 +232,14 @@ func (a *Agent) publishSpeech(speech string) {
 }
 
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
-	sys, devPolicy, devContext, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
+	sys, devPolicy, devContext, statusUpdate, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
 	history := BuildConversationHistoryMessages(a.overview(), a.taskID, a.local)
 	a.local.LLMParseErrors = nil
+	a.local.TaskTreePrompted = true
+	a.local.StatusUpdates = StatusUpdateState{}
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]LLMMessage, 0, 5+len(history))
+	msgs := make([]LLMMessage, 0, 6+len(history))
 	if strings.TrimSpace(sys) != "" {
 		msgs = append(msgs, LLMMessage{Role: "system", Content: sys})
 	}
@@ -249,6 +250,9 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: devContext})
 	}
 	msgs = append(msgs, history...)
+	if strings.TrimSpace(statusUpdate) != "" {
+		msgs = append(msgs, LLMMessage{Role: "developer", Content: statusUpdate})
+	}
 	if strings.TrimSpace(currentState) != "" {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: currentState})
 	}
@@ -258,19 +262,20 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	return LLMRequest{Messages: msgs}
 }
 
-func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
+func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string, string) {
 	a.refreshActionSet()
 	a.refreshActionSnapshots(ctx)
-	refreshPinnedFileSnapshots(&a.local)
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
 	devPolicy := BuildDeveloperPolicyPrompt(a.actionSet)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
+	statusUpdate := BuildDeveloperStatusUpdatePrompt(a.overview(), a.taskID, a.local)
 	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
-	devReturn := BuildDeveloperReturnFormatPrompt(a.local.CurrentTurn)
+	devReturn := BuildDeveloperReturnFormatPrompt()
 	fixed := nonEmptyPromptMessages(
 		LLMMessage{Role: "system", Content: sys},
 		LLMMessage{Role: "developer", Content: devPolicy},
 		LLMMessage{Role: "developer", Content: devContext},
+		LLMMessage{Role: "developer", Content: statusUpdate},
 		LLMMessage{Role: "developer", Content: currentState},
 		LLMMessage{Role: "developer", Content: devReturn},
 	)
@@ -279,7 +284,7 @@ func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) 
 	} else {
 		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget(), fixed...)
 	}
-	return sys, devPolicy, devContext, currentState, devReturn
+	return sys, devPolicy, devContext, statusUpdate, currentState, devReturn
 }
 
 func (a *Agent) historyCompressionTriggerBudget() int {
@@ -294,6 +299,26 @@ func (a *Agent) historyCompressionTargetBudget() int {
 		return DefaultHistoryCompressionTargetTokenBudget()
 	}
 	return a.historyCompressionTargetTokenBudget
+}
+
+func scriptPlanItemsFromState(state PlanState) []action.ScriptPlanItem {
+	if len(state.Items) == 0 {
+		return nil
+	}
+	out := make([]action.ScriptPlanItem, 0, len(state.Items))
+	for _, item := range state.Items {
+		step := strings.TrimSpace(item.Step)
+		status := strings.TrimSpace(item.Status)
+		if step == "" || status == "" {
+			continue
+		}
+		out = append(out, action.ScriptPlanItem{
+			Step:   step,
+			Status: status,
+			Note:   strings.TrimSpace(item.Note),
+		})
+	}
+	return out
 }
 
 func nonEmptyPromptMessages(msgs ...LLMMessage) []LLMMessage {
@@ -347,9 +372,6 @@ func (a *Agent) refreshActionSnapshots(ctx context.Context) {
 	}
 	for key, snap := range a.local.ActionSnapshots {
 		if snap.ActionID == 0 {
-			continue
-		}
-		if isPinnedActionSnapshot(snap) {
 			continue
 		}
 		state, rendered, err := updater.UpdateDetachedAction(ctx, snap.ActionID, nil)
@@ -439,6 +461,7 @@ func cloneLocalContext(in LocalContext) LocalContext {
 	out.ActionStartedTurns = cloneUint64Map(in.ActionStartedTurns)
 	out.ActionUpdatedTurns = cloneUint64Map(in.ActionUpdatedTurns)
 	out.DurableState = cloneDurableState(in.DurableState)
+	out.PlanState = clonePlanState(in.PlanState)
 	out.LLMParseErrors = append([]string(nil), in.LLMParseErrors...)
 	return out
 }
@@ -536,7 +559,7 @@ func shouldBlockOnActionStart(p event.ActionStartPayload) bool {
 		return false
 	}
 	switch action.ActionExecutionMode(strings.TrimSpace(p.ExecutionMode)) {
-	case action.ExecutionAsync, action.ExecutionGraceAsync:
+	case action.ExecutionAsync:
 		return true
 	default:
 		return false
@@ -690,7 +713,7 @@ func parseTrackedActionID(ref string) (uint64, bool) {
 	return 0, false
 }
 
-func runningAttachedSnapshotActionIDs(lc LocalContext) map[uint64]struct{} {
+func currentAttachedSnapshotActionIDs(lc LocalContext) map[uint64]struct{} {
 	if len(lc.ActionSnapshots) == 0 {
 		return nil
 	}
@@ -702,9 +725,7 @@ func runningAttachedSnapshotActionIDs(lc LocalContext) map[uint64]struct{} {
 		if action.ActionVisibility(strings.TrimSpace(snap.Visibility)) != action.VisibilityAttached {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(snap.Status), string(tool.StatusRunning)) {
-			out[snap.ActionID] = struct{}{}
-		}
+		out[snap.ActionID] = struct{}{}
 	}
 	if len(out) == 0 {
 		return nil
@@ -716,18 +737,11 @@ func (a *Agent) cancelTrackedActions(actionIDs map[uint64]struct{}) {
 	if a == nil || len(actionIDs) == 0 {
 		return
 	}
-	pinned := pinnedSnapshotRefsByActionID(a.local.ActionSnapshots)
 	controller, _ := a.overviewProvider.(actionSnapshotController)
+	if controller == nil {
+		return
+	}
 	for actionID := range actionIDs {
-		if key, ok := pinned[actionID]; ok {
-			removePinnedSnapshotsByKey(&a.local, map[string]struct{}{key: struct{}{}})
-			delete(a.local.ActionStartedTurns, actionID)
-			delete(a.pendingActionIDs, actionID)
-			continue
-		}
-		if controller == nil {
-			continue
-		}
 		_ = controller.CancelDetachedAction(context.Background(), actionID, nil)
 	}
 }
@@ -740,21 +754,6 @@ func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
 		if snap.ActionID == actionID {
 			delete(lc.ActionSnapshots, key)
 		}
-	}
-	if len(lc.ActionSnapshots) == 0 {
-		lc.ActionSnapshots = nil
-	}
-}
-
-func removeNonPinnedActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
-	if lc == nil || actionID == 0 || len(lc.ActionSnapshots) == 0 {
-		return
-	}
-	for key, snap := range lc.ActionSnapshots {
-		if snap.ActionID != actionID || isPinnedActionSnapshot(snap) {
-			continue
-		}
-		delete(lc.ActionSnapshots, key)
 	}
 	if len(lc.ActionSnapshots) == 0 {
 		lc.ActionSnapshots = nil
@@ -774,7 +773,7 @@ func (a *Agent) refreshActionSet() {
 }
 
 func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
-	// Agent-owned wake timer (downstream of LLM <next_wake>).
+	// Agent-owned wake timer for preemption and cheap retry scheduling.
 	var wakeTimer *time.Timer
 	var wakeC <-chan time.Time
 	resetWake := func(d time.Duration) {
@@ -841,29 +840,13 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			if remaining < 0 {
 				remaining = 0
 			}
-			if limit > 0 && remaining > limit {
+			if limit <= 0 {
+				remaining = 0
+			} else if remaining > limit {
 				remaining = limit
 			}
 		}
 		resetWake(remaining)
-	}
-	scheduleWake := func(d time.Duration) {
-		d = ClampWake(d)
-		if !a.blocked {
-			resetWake(d)
-			return
-		}
-		if d <= 0 {
-			return
-		}
-		if a.blockedWakeFor <= 0 {
-			a.blockedWakeFor = d
-			return
-		}
-		a.blockedWakeFor += d
-		if a.blockedWakeFor > 30*time.Second {
-			a.blockedWakeFor = 30 * time.Second
-		}
 	}
 	stopWake := func() {
 		if wakeTimer == nil {
@@ -950,6 +933,10 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			func() {
 				a.localMu.Lock()
 				defer a.localMu.Unlock()
+				if len(a.mb) > 0 {
+					setWakeMin(0)
+					return
+				}
 				if a.blocked {
 					a.pendingPreempt = true
 					return
@@ -1071,19 +1058,29 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					var p event.TaskApprovalBlockedPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
 						addDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
+						markTaskTreeStatusUpdate(&a.local)
 					}
 				case event.TypeTaskApprovalUnblocked:
 					var p event.TaskApprovalUnblockedPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
 						removeDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
+						markTaskTreeStatusUpdate(&a.local)
 					}
+				case event.TypeStatusUpdated, event.TypeTaskStatusChanged, event.TypeTaskCreated, event.TypeTaskDeleted, event.TypePatchApplied, event.TypePatchRejected:
+					markTaskTreeStatusUpdate(&a.local)
 
 				case event.TypeActionProgress:
 					var p event.ActionProgressPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						isCompletedScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == "completed"
+						isErroredScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == string(tool.StatusErrored)
+						isFinishedScript := isCompletedScript || isErroredScript
+						actionUnblockedNow := false
 						if p.ActionID != 0 {
+							wasActionBlocked := a.actionBlocked
 							delete(a.pendingActionIDs, p.ActionID)
 							refreshBlocked()
+							actionUnblockedNow = wasActionBlocked && !a.actionBlocked && !a.blocked
 						}
 						markSupersededActionEventsByProgress(&a.local, p)
 						markActionUpdatedTurn(&a.local, p.ActionID)
@@ -1105,18 +1102,89 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						}
 						if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
 							preempt = true
-						} else if applyPinnedSnapshotProgress(&a.local, p) {
+						} else if applyPlanUpdateOutput(&a.local, p) {
+							preempt = true
+						} else if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindTask)) {
+							markTaskTreeStatusUpdate(&a.local)
+							if item, ok := actionEventFromProgress(p); ok {
+								upsertActionEvent(&a.local, item)
+							}
 							preempt = true
 						} else if item, ok := actionEventFromProgress(p); ok {
 							upsertActionEvent(&a.local, item)
 						}
-					}
-
-				case event.TypePinnedSnapshotPatched:
-					var p event.PinnedSnapshotPatchedPayload
-					if err := json.Unmarshal(e.Payload, &p); err == nil {
-						if applyPinnedSnapshotPatch(&a.local, p) {
+						if meta, ok, err := scriptNoxMetaFromProgress(p); ok {
+							if err != nil {
+								if isFinishedScript {
+									a.awaitingReplyScriptMeta = false
+								}
+								a.local.LLMParseErrors = []string{err.Error()}
+								setWakeMin(250 * time.Millisecond)
+								preempt = true
+							} else {
+								if isFinishedScript {
+									a.awaitingReplyScriptMeta = false
+								}
+								a.local.LLMParseErrors = nil
+								if meta.Status != nil {
+									a.local.SelfStatus = *meta.Status
+								}
+								storeAssistantSpeechInTurnBundle(&a.local, a.local.CurrentTurn, meta.Speech)
+								if len(meta.Cancel) > 0 {
+									running := currentAttachedSnapshotActionIDs(a.local)
+									cancellable := make(map[uint64]struct{}, len(meta.Cancel))
+									for _, ref := range meta.Cancel {
+										actionID, ok := parseTrackedActionID(ref)
+										if !ok {
+											continue
+										}
+										if _, ok := running[actionID]; ok {
+											cancellable[actionID] = struct{}{}
+										}
+									}
+									a.cancelTrackedActions(cancellable)
+									pruneActionUpdatedTurns(&a.local)
+								}
+								statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
+								setStatusBlocked(statusBlocks)
+								a.publishStatus(a.blocked)
+								a.publishSpeech(meta.Speech)
+								a.refreshActionSet()
+								if !a.blocked {
+									a.pendingPreempt = false
+									setWakeMin(0)
+								}
+								preempt = false
+							}
+						} else if a.awaitingReplyScriptMeta && isFinishedScript {
+							a.awaitingReplyScriptMeta = false
+							a.local.LLMParseErrors = nil
+							if isCompletedScript {
+								a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "script completed; choosing next step"}
+								setStatusBlocked(false)
+								a.publishStatus(a.blocked)
+								if !a.blocked {
+									a.pendingPreempt = false
+									setWakeMin(0)
+									preempt = false
+								}
+							} else {
+								a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "script failed; reviewing error output"}
+								setStatusBlocked(false)
+								a.publishStatus(a.blocked)
+								setWakeMin(250 * time.Millisecond)
+								preempt = true
+							}
+						} else if isErroredScript {
+							if a.awaitingReplyScriptMeta {
+								a.awaitingReplyScriptMeta = false
+							}
+							setWakeMin(250 * time.Millisecond)
 							preempt = true
+						} else if actionUnblockedNow {
+							a.pendingPreempt = false
+							setWakeMin(0)
+							preempt = false
 						}
 					}
 
@@ -1125,7 +1193,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
 						delete(a.local.ActionStartedTurns, p.ActionID)
 						delete(a.pendingActionIDs, p.ActionID)
-						removeNonPinnedActionSnapshotsByActionID(&a.local, p.ActionID)
+						removeActionSnapshotsByActionID(&a.local, p.ActionID)
 						refreshBlocked()
 					}
 
@@ -1180,48 +1248,15 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						}
 					}
 					a.local.CurrentTurn++
-					acceptedReply, _ := llmreply.SplitFirstEnvelopeAndTail(p.Text)
-					reply := llmreply.ParseLLMReply(p.Text)
-					a.local.SelfStatus = reply.Status
-					if len(reply.ParseErrors) == 0 {
-						storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReply, reply.Status.Speech)
-					}
-					scheduleWake(reply.NextWake)
-					if len(reply.CancelIDs) > 0 {
-						running := runningAttachedSnapshotActionIDs(a.local)
-						cancellable := make(map[uint64]struct{}, len(reply.CancelIDs))
-						for _, ref := range reply.CancelIDs {
-							actionID, ok := parseTrackedActionID(ref)
-							if !ok {
-								continue
-							}
-							if _, ok := running[actionID]; ok {
-								cancellable[actionID] = struct{}{}
-							}
-						}
-						a.cancelTrackedActions(cancellable)
-						pruneActionUpdatedTurns(&a.local)
-					}
-					a.local.LLMParseErrors = reply.ParseErrors
-					if len(reply.ParseErrors) > 0 {
-						setWakeMin(250 * time.Millisecond)
-						t := 250 * time.Duration(math.Pow(2, float64(len(reply.ParseErrors)-1))) * time.Millisecond
-						setWakeMin(t)
-						shouldContinue = true
-						return
-					}
-
-					statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
-					setStatusBlocked(statusBlocks)
+					scriptSource := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
+					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, scriptSource, "")
+					a.local.LLMParseErrors = nil
+					a.awaitingReplyScriptMeta = true
+					a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "executing returned script"}
+					setStatusBlocked(false)
 					a.publishStatus(a.blocked)
-					a.publishSpeech(reply.Status.Speech)
-					if !a.blocked {
-						schedulePendingPreempt()
-					}
-					a.refreshActionSet() // In case the new reply enables/disables actions via status or tools.
-					if strings.TrimSpace(reply.Script) != "" {
-						emit(action.NewScriptAction(reply.Script))
-					}
+					a.refreshActionSet()
+					emit(action.NewScriptActionWithPlan(scriptSource, scriptPlanItemsFromState(a.local.PlanState)))
 
 				case event.TypeLLMFailed:
 					var p event.LLMFailedPayload

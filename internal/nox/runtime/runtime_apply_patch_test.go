@@ -64,7 +64,7 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	var ok bool
 	for time.Now().Before(deadline) {
 		snap, ok = rt.AgentLocalContextSnapshot(aid)
-		if ok && containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "apply_patch success") && hasPinnedSnapshot(snap.ActionSnapshots, "foo.txt") {
+		if ok && containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "apply_patch success") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -74,17 +74,6 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	}
 	if !containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "apply_patch success") {
 		t.Fatalf("expected apply_patch success result event, got %#v", snap.FlattenActionEvents())
-	}
-	for _, detached := range snap.ActionSnapshots {
-		if detached.Kind == string(action.KindApplyPatch) {
-			t.Fatalf("apply_patch should not be stored in action snapshots, got %#v", snap.ActionSnapshots)
-		}
-	}
-	if !hasPinnedSnapshot(snap.ActionSnapshots, "foo.txt") {
-		t.Fatalf("expected follow-up pin to persist only as snapshot, got events=%#v snapshots=%#v", snap.FlattenActionEvents(), snap.ActionSnapshots)
-	}
-	if containsActionEventSubstring(snap.FlattenActionEvents(), agent.ActionEventKindResult, "filesystem.pin foo.txt lines 1-2") {
-		t.Fatalf("pin should not create a result event, got events=%#v", snap.FlattenActionEvents())
 	}
 
 	data, err := os.ReadFile(filepath.Join(root, "foo.txt"))
@@ -344,21 +333,6 @@ func TestRuntime_ApproveAll_ApprovesMixedApplyPatchAndTerminalRequests(t *testin
 func containsActionEventSubstring(items []agent.ActionEventEntry, kind agent.ActionEventKind, needle string) bool {
 	for _, item := range items {
 		if item.EventKind == kind && strings.Contains(item.Summary, needle) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasPinnedSnapshot(items map[string]agent.ActionSnapshot, path string) bool {
-	for key, item := range items {
-		if !strings.HasPrefix(key, "pinned:") {
-			continue
-		}
-		if item.Kind != string(action.KindFilesystem) || item.Name != "pin" {
-			continue
-		}
-		if got, _ := item.Output["path"].(string); strings.TrimSpace(got) == path {
 			return true
 		}
 	}

@@ -172,6 +172,22 @@ func (m *DetachedActionManager) GetRendered(renderKey string) (action.Rendered, 
 	return CloneRendered(rendered), true
 }
 
+func (m *DetachedActionManager) GetByRenderKey(renderKey string) (DetachedActionRecord, bool) {
+	key := strings.TrimSpace(renderKey)
+	if key == "" {
+		return DetachedActionRecord{}, false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, rec := range m.actions {
+		if strings.TrimSpace(rec.State.RenderKey) == key {
+			rec.State = CloneToolState(rec.State)
+			return rec, true
+		}
+	}
+	return DetachedActionRecord{}, false
+}
+
 func (m *DetachedActionManager) Delete(actionID uint64) {
 	if actionID == 0 {
 		return

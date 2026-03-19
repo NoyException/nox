@@ -8,71 +8,122 @@ import (
 	"go.starlark.net/starlark"
 )
 
-func starlarkQuotaLibraryNames() []string {
-	return []string{"fs", "quota", "code", "task", "durable", "term", "control"}
+func starlarkQuotaMethodNames() []string {
+	return []string{
+		"fs.glob", "fs.list", "fs.search", "fs.read_lines", "fs.exists",
+		"code.apply_patch", "code.transcode", "code.replace", "code.replace_all", "code.insert_before", "code.insert_after",
+		"task.add_child", "task.patch", "task.delete",
+		"durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread",
+		"term.run", "term.write", "term.wait", "term.tail", "term.status", "term.cancel",
+		"control.say", "control.stop", "control.kill",
+	}
 }
 
-func (s *scriptExecutor) quotaLimitValue(library string) starlark.Value {
-	limit := starlarkLibraryQuota(library)
+func starlarkQuotaGroupNames() []string {
+	return []string{
+		"read_only",
+		"edit",
+		"task_graph",
+		"durable_memory",
+		"dangerous",
+		"control",
+	}
+}
+
+func (s *scriptExecutor) resolveQuotaQueryName(name string) (query string, group string, err error) {
+	name = strings.TrimSpace(name)
+	for _, item := range starlarkQuotaMethodNames() {
+		if name == item {
+			return name, starlarkQuotaGroupForMethod(name), nil
+		}
+	}
+	for _, item := range starlarkQuotaGroupNames() {
+		if name == item {
+			return name, name, nil
+		}
+	}
+	return "", "", fmt.Errorf("unknown quota name %q", name)
+}
+
+func (s *scriptExecutor) quotaLimitValue(name string) starlark.Value {
+	_, group, err := s.resolveQuotaQueryName(name)
+	if err != nil {
+		return starlark.None
+	}
+	limit := starlarkQuotaLimitForGroup(group)
 	if limit <= 0 {
 		return starlark.None
 	}
 	return starlark.MakeInt(limit)
 }
 
-func (s *scriptExecutor) quotaUsedValue(library string) starlark.Value {
-	return starlark.MakeInt(s.libraryCounts[library])
+func (s *scriptExecutor) quotaUsedValue(name string) starlark.Value {
+	_, group, err := s.resolveQuotaQueryName(name)
+	if err != nil {
+		return starlark.MakeInt(0)
+	}
+	return starlark.MakeInt(s.methodCounts[group])
 }
 
-func (s *scriptExecutor) quotaRemainingValue(library string) starlark.Value {
-	limit := starlarkLibraryQuota(library)
+func (s *scriptExecutor) quotaRemainingValue(name string) starlark.Value {
+	_, group, err := s.resolveQuotaQueryName(name)
+	if err != nil {
+		return starlark.None
+	}
+	limit := starlarkQuotaLimitForGroup(group)
 	if limit <= 0 {
 		return starlark.None
 	}
-	return starlark.MakeInt(limit - s.libraryCounts[library])
+	return starlark.MakeInt(limit - s.methodCounts[group])
 }
 
-func (s *scriptExecutor) unpackQuotaLibrary(fnName string, args starlark.Tuple, kwargs []starlark.Tuple) (string, error) {
-	var library string
-	if err := starlark.UnpackArgs(fnName, args, kwargs, "library", &library); err != nil {
+func (s *scriptExecutor) unpackQuotaName(fnName string, args starlark.Tuple, kwargs []starlark.Tuple) (string, error) {
+	var name string
+	if err := starlark.UnpackArgs(fnName, args, kwargs, "name", &name); err != nil {
 		return "", err
 	}
-	library = strings.TrimSpace(library)
-	for _, name := range starlarkQuotaLibraryNames() {
-		if library == name {
-			return library, nil
-		}
+	name = strings.TrimSpace(name)
+	if _, _, err := s.resolveQuotaQueryName(name); err != nil {
+		return "", fmt.Errorf("%s: %w", fnName, err)
 	}
-	return "", fmt.Errorf("%s: unknown library %q", fnName, library)
+	return name, nil
 }
 
 func (s *scriptExecutor) builtinQuotaLimit(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	library, err := s.unpackQuotaLibrary("quota.limit", args, kwargs)
+	name, err := s.unpackQuotaName("quota.limit", args, kwargs)
 	if err != nil {
 		return nil, err
 	}
-	return s.quotaLimitValue(library), nil
+	return s.quotaLimitValue(name), nil
 }
 
 func (s *scriptExecutor) builtinQuotaUsed(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	library, err := s.unpackQuotaLibrary("quota.used", args, kwargs)
+	name, err := s.unpackQuotaName("quota.used", args, kwargs)
 	if err != nil {
 		return nil, err
 	}
-	return s.quotaUsedValue(library), nil
+	return s.quotaUsedValue(name), nil
 }
 
 func (s *scriptExecutor) builtinQuotaRemaining(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	library, err := s.unpackQuotaLibrary("quota.remaining", args, kwargs)
+	name, err := s.unpackQuotaName("quota.remaining", args, kwargs)
 	if err != nil {
 		return nil, err
 	}
-	return s.quotaRemainingValue(library), nil
+	return s.quotaRemainingValue(name), nil
 }
 
-func (s *scriptExecutor) builtinQuotaLibraries(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
-	values := make([]starlark.Value, 0, len(starlarkQuotaLibraryNames()))
-	for _, name := range starlarkQuotaLibraryNames() {
+func (s *scriptExecutor) builtinQuotaMethods(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+	values := make([]starlark.Value, 0, len(starlarkQuotaMethodNames()))
+	for _, name := range starlarkQuotaMethodNames() {
+		values = append(values, starlark.String(name))
+	}
+	return starlark.NewList(values), nil
+}
+
+func (s *scriptExecutor) builtinQuotaGroups(_ *starlark.Thread, _ *starlark.Builtin, _ starlark.Tuple, _ []starlark.Tuple) (starlark.Value, error) {
+	values := make([]starlark.Value, 0, len(starlarkQuotaGroupNames()))
+	for _, name := range starlarkQuotaGroupNames() {
 		values = append(values, starlark.String(name))
 	}
 	return starlark.NewList(values), nil

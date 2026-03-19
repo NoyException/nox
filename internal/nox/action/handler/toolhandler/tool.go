@@ -79,8 +79,8 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 				Tool:           "apply_patch",
 				Input:          map[string]any{"targets": doc.TargetPaths()},
 			}
-			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
-			h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
+			_, _ = inv.Events.Emit(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
 			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
 				TaskID:  inv.TaskID,
@@ -104,30 +104,8 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 		return nil
 	}
 	summary := tool.SummarizeApplyPatch(report)
-	if followUpErrors := dispatchApplyPatchPins(ctx, inv, report); len(followUpErrors) > 0 {
-		summary += "\nfollow-up pin dispatch failed:\n" + strings.Join(followUpErrors, "\n")
-	}
 	inv.FinishResult(ctx, summary)
 	return nil
-}
-
-func dispatchApplyPatchPins(ctx context.Context, inv protocol.Invocation, report tool.ApplyPatchReport) []string {
-	errs := make([]string, 0, len(report.Pins))
-	for _, rng := range report.Pins {
-		if strings.TrimSpace(rng.Path) == "" || rng.StartLine <= 0 || rng.LineCount <= 0 {
-			continue
-		}
-		err := inv.DispatchFollowUp(ctx, action.NewFilesystemAction(action.FilesystemPayload{
-			Method:    "pin",
-			Path:      rng.Path,
-			StartLine: rng.StartLine,
-			LineCount: rng.LineCount,
-		}))
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("- %s lines %d-%d: %v", rng.Path, rng.StartLine, rng.StartLine+rng.LineCount-1, err))
-		}
-	}
-	return errs
 }
 
 func (h codeWriteActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
@@ -347,9 +325,9 @@ func resolveCodeWriteTarget(rt *runtime.Runtime, tid task.TaskID, rawPath string
 }
 
 func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error {
-	req, ok := startRequestFromAction(inv)
-	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "", "missing start payload")
+	req, err := startRequestFromAction(inv)
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "", err.Error())
 		return nil
 	}
 	if req.Name == "" {
@@ -395,8 +373,8 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 			Reason:   reason,
 			Input:    req.Input,
 		}
-		_, _ = h.rt.EmitEvent(ctx, event.TypeUserApprovalRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
-		h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
+		_, _ = inv.Events.Emit(ctx, event.TypeUserApprovalRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+		inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
 		_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for direct user approval", SourceTaskID: uint64(inv.TaskID)})
 		resume.SkipUserApproval = true
 		h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
@@ -420,8 +398,8 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 				Tool:           req.Name,
 				Input:          req.Input,
 			}
-			_, _ = h.rt.EmitEvent(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
-			h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
+			_, _ = inv.Events.Emit(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
 			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
 			resume.SkipPermissionCheck = true
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
@@ -468,54 +446,17 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		Action:          inv.Action,
 		Spec:            inv.Spec,
 		Resume:          inv.Resume,
-	}, exec, req, timeout, inv.Spec.ExecutionGrace)
+	}, exec, req, timeout)
 	return nil
 }
 
-func runDetachedToolStart(inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, timeout, grace time.Duration) {
+func runDetachedToolStart(inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, timeout time.Duration) {
 	ctx := context.Background()
 	ctxTool, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if inv.Spec.ExecutionMode == action.ExecutionGraceAsync && grace > 0 {
-		runGraceAsyncDetachedToolStart(ctx, ctxTool, inv, exec, req, timeout, grace)
-		return
-	}
 	state, err := startDetachedTool(ctxTool, exec, req, timeout)
 	applyDetachedToolStartOutcome(ctx, inv, exec, req, state, err, 0)
-}
-
-type detachedStartOutcome struct {
-	state tool.State
-	err   error
-}
-
-func runGraceAsyncDetachedToolStart(ctx, ctxTool context.Context, inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, timeout, grace time.Duration) {
-	startedAt := time.Now()
-	outcomeCh := make(chan detachedStartOutcome, 1)
-	go func() {
-		state, err := startDetachedTool(ctxTool, exec, req, timeout)
-		outcomeCh <- detachedStartOutcome{state: state, err: err}
-	}()
-
-	timer := time.NewTimer(grace)
-	defer timer.Stop()
-
-	select {
-	case outcome := <-outcomeCh:
-		remaining := grace - time.Since(startedAt)
-		if remaining < 0 {
-			remaining = 0
-		}
-		applyDetachedToolStartOutcome(ctx, inv, exec, req, outcome.state, outcome.err, remaining)
-	case <-timer.C:
-		_ = emitDetachedToolSnapshot(ctx, inv, req)
-		outcome := <-outcomeCh
-		applyDetachedToolStartOutcome(ctx, inv, exec, req, outcome.state, outcome.err, 0)
-	case <-ctxTool.Done():
-		outcome := <-outcomeCh
-		applyDetachedToolStartOutcome(ctx, inv, exec, req, outcome.state, outcome.err, 0)
-	}
 }
 
 func startDetachedTool(ctx context.Context, exec tool.Detached, req detachedStartRequest, timeout time.Duration) (tool.State, error) {
@@ -624,7 +565,7 @@ func emitDetachedToolSnapshot(ctx context.Context, inv protocol.Invocation, req 
 		})
 		return true
 	}
-	if rec.State.Status == tool.StatusRunning && strings.TrimSpace(rendered.Display) == "" {
+	if rec.State.Status == tool.StatusRunning && strings.TrimSpace(rendered.Display) == "" && !strings.EqualFold(req.Name, "terminal") {
 		return false
 	}
 	inv.EmitProgress(ctx, req.ActionID, req.Name, rec.State, rendered)
@@ -667,11 +608,11 @@ func emitDetachedToolState(ctx context.Context, inv protocol.Invocation, req det
 	inv.DetachedActions.MarkEnded(req.ActionID)
 }
 
-func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool) {
+func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, error) {
 	switch inv.Action.Kind {
 	case action.KindFilesystem:
 		if inv.Action.Filesystem == nil {
-			return detachedStartRequest{}, false
+			return detachedStartRequest{}, fmt.Errorf("filesystem action is missing payload")
 		}
 		p := inv.Action.Filesystem
 		input := map[string]any{
@@ -703,19 +644,22 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool
 		if p.Recurse != nil {
 			input["recurse"] = *p.Recurse
 		}
-		return detachedStartRequest{Name: "filesystem", Input: input}, true
+		return detachedStartRequest{Name: "filesystem", Input: input}, nil
 	case action.KindTerminal:
 		if inv.Action.Terminal == nil {
-			return detachedStartRequest{}, false
+			return detachedStartRequest{}, fmt.Errorf("terminal action is missing payload")
 		}
 		p := inv.Action.Terminal
 		if strings.TrimSpace(p.Content) == "" {
-			return detachedStartRequest{}, false
+			return detachedStartRequest{}, fmt.Errorf("terminal content is required")
 		}
 		hasPID := p.PID > 0
 		hasType := strings.TrimSpace(p.TerminalType) != ""
-		if hasPID == hasType {
-			return detachedStartRequest{}, false
+		if hasPID && hasType {
+			return detachedStartRequest{}, fmt.Errorf("terminal action must specify exactly one of pid or terminal_type")
+		}
+		if !hasPID && !hasType {
+			return detachedStartRequest{}, fmt.Errorf("terminal_type is required for a new terminal session")
 		}
 		input := map[string]any{"content": p.Content}
 		if hasPID {
@@ -724,9 +668,9 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, bool
 		if hasType {
 			input["terminal_type"] = p.TerminalType
 		}
-		return detachedStartRequest{Name: "terminal", Input: input}, true
+		return detachedStartRequest{Name: "terminal", Input: input}, nil
 	default:
-		return detachedStartRequest{}, false
+		return detachedStartRequest{}, fmt.Errorf("missing start payload")
 	}
 }
 

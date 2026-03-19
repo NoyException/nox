@@ -410,7 +410,7 @@ func (t Terminal) Spec() Spec {
 		Operations: []OperationSpec{
 			{
 				Name:        "execute",
-				Description: "Execute content in a new terminal or an existing terminal pid. Exactly one of terminal_type or pid is required.",
+				Description: "Execute content in a new terminal or an existing terminal pid. Use terminal_type for a new session, or pid for an existing session.",
 				InputSchema: `{"terminal_type":"powershell.exe","content":"dir"}`,
 				Notes:       terminalTypeDescription() + " All terminal execution requests require direct user approval.",
 				Approval: ApprovalSpec{

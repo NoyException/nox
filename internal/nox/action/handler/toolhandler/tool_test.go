@@ -61,7 +61,7 @@ func (d delayedEmptyRenderTool) Render(state tool.State) (action.Rendered, error
 	return action.Rendered{ActionID: state.ActionID, RenderKey: state.RenderKey, Summary: state.Summary, Display: "content:\ndone"}, nil
 }
 
-func TestGraceAsync_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
+func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 	var mu sync.Mutex
 	delivered := make([]event.Event, 0, 4)
 	inv := protocol.Invocation{
@@ -82,7 +82,7 @@ func TestGraceAsync_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 		Action:          action.Action{Kind: action.KindFilesystem},
 		Spec: action.Spec{
 			Kind:          action.KindFilesystem,
-			ExecutionMode: action.ExecutionGraceAsync,
+			ExecutionMode: action.ExecutionAsync,
 			Visibility:    action.VisibilityAttached,
 			ClosePolicy:   action.ClosePolicyManual,
 		},
@@ -107,11 +107,11 @@ func TestGraceAsync_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 		},
 	})
 
-	runGraceAsyncDetachedToolStart(context.Background(), context.Background(), inv, delayedEmptyRenderTool{startDelay: 120 * time.Millisecond}, detachedStartRequest{
+	runDetachedToolStart(inv, delayedEmptyRenderTool{startDelay: 120 * time.Millisecond}, detachedStartRequest{
 		ActionID: 1,
 		Name:     "filesystem",
 		Input:    map[string]any{"method": "pin"},
-	}, time.Second, 50*time.Millisecond)
+	}, time.Second)
 
 	mu.Lock()
 	defer mu.Unlock()

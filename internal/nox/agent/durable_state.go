@@ -34,6 +34,7 @@ func applyDurableUpdateOutput(lc *LocalContext, turn uint64, p event.ActionProgr
 	}
 	applyDurablePayloadToState(&lc.DurableState, payload)
 	appendDurableDelta(lc, turn, strings.TrimSpace(p.Summary), payload)
+	markDurableStatusUpdate(lc)
 	return true
 }
 

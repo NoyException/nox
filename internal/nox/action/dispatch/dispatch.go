@@ -121,7 +121,7 @@ func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid tas
 			return fmt.Errorf("no instant handler for action %q", act.Kind)
 		}
 		return h.Handle(ctx, inv)
-	case action.ExecutionGraceAsync, action.ExecutionAsync:
+	case action.ExecutionAsync:
 		h, ok := e.detachedHandlers[act.Kind]
 		if !ok {
 			return fmt.Errorf("no detached handler for action %q", act.Kind)

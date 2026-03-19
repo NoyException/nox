@@ -12,7 +12,7 @@
 //   - The expensive LLM loop may resume only after all active blocking sources are cleared.
 //
 // Wake / preempt contract:
-//   - `next_wake` is owned by the agent loop, not the scheduler.
+//   - Wake timing is owned by the agent loop, not the scheduler.
 //   - When the agent becomes blocked, the wake timer is paused and its remaining delay is preserved.
 //   - While blocked, wall-clock time does not consume that preserved delay.
 //   - Any preempt request must clamp wake delay to min(current remaining delay, 250ms).

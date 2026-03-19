@@ -18,9 +18,8 @@ const (
 )
 
 const (
-	ExecutionInline     ActionExecutionMode = "inline"
-	ExecutionGraceAsync ActionExecutionMode = "grace_async"
-	ExecutionAsync      ActionExecutionMode = "async"
+	ExecutionInline ActionExecutionMode = "inline"
+	ExecutionAsync  ActionExecutionMode = "async"
 )
 
 const (
@@ -48,18 +47,17 @@ const (
 )
 
 type Spec struct {
-	Kind           ActionKind          `json:"kind"`
-	Class          ActionClass         `json:"class"`
-	ExecutionMode  ActionExecutionMode `json:"execution_mode"`
-	ExecutionGrace time.Duration       `json:"execution_grace,omitempty"`
-	Visibility     ActionVisibility    `json:"visibility"`
-	ClosePolicy    ActionClosePolicy   `json:"close_policy"`
-	Description    string              `json:"description,omitempty"`
+	Kind          ActionKind          `json:"kind"`
+	Class         ActionClass         `json:"class"`
+	ExecutionMode ActionExecutionMode `json:"execution_mode"`
+	Visibility    ActionVisibility    `json:"visibility"`
+	ClosePolicy   ActionClosePolicy   `json:"close_policy"`
+	Description   string              `json:"description,omitempty"`
 }
 
 func (s Spec) UsesTrackedExecution() bool {
 	switch s.ExecutionMode {
-	case ExecutionGraceAsync, ExecutionAsync:
+	case ExecutionAsync:
 		return true
 	default:
 		return false
@@ -111,7 +109,14 @@ type TaskPayload struct {
 }
 
 type ScriptPayload struct {
-	Source string `json:"source"`
+	Source string           `json:"source"`
+	Plan   []ScriptPlanItem `json:"plan,omitempty"`
+}
+
+type ScriptPlanItem struct {
+	Step   string `json:"step,omitempty"`
+	Status string `json:"status,omitempty"`
+	Note   string `json:"note,omitempty"`
 }
 
 type SayPayload struct {
@@ -240,6 +245,11 @@ func (a Action) Audit() any {
 
 func NewScriptAction(source string) Action {
 	return Action{Kind: KindScript, Script: &ScriptPayload{Source: source}}
+}
+
+func NewScriptActionWithPlan(source string, plan []ScriptPlanItem) Action {
+	cp := append([]ScriptPlanItem(nil), plan...)
+	return Action{Kind: KindScript, Script: &ScriptPayload{Source: source, Plan: cp}}
 }
 
 func NewSayAction(targetTaskID uint64, message string) Action {

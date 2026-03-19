@@ -16,10 +16,14 @@ func (s *scriptExecutor) builtinCodeApplyPatch(_ *starlark.Thread, _ *starlark.B
 	if err := starlark.UnpackArgs("code.apply_patch", args, kwargs, "content", &content); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("code", "code.apply_patch"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("code.apply_patch"); err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
 	}
-	return s.dispatchAction(action.NewApplyPatchAction(content))
+	outcome, err := s.executeActionNow(action.NewApplyPatchAction(content))
+	if err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
+	}
+	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -27,14 +31,18 @@ func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Bu
 	if err := starlark.UnpackArgs("code.transcode", args, kwargs, "path", &filePath, "encoding", &encodingName); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("code", "code.transcode"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("code.transcode"); err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
 	}
-	return s.queueCodeAction(action.CodeWritePayload{
+	outcome, err := s.executeActionNow(action.NewCodeWriteAction(action.CodeWritePayload{
 		Method:   "transcode",
 		Path:     filePath,
 		Encoding: encodingName,
-	})
+	}))
+	if err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
+	}
+	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) builtinCodeReplaceAll(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -47,20 +55,24 @@ func (s *scriptExecutor) builtinCodeInsertBefore(_ *starlark.Thread, _ *starlark
 	if err := starlark.UnpackArgs("code.insert_before", args, kwargs, "path", &filePath, "pattern", &patternVal, "text", &text); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("code", "code.insert_before"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("code.insert_before"); err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
 	}
 	patternKind, patternValue, err := starlarkPatternSpec(patternVal)
 	if err != nil {
 		return nil, fmt.Errorf("code.insert_before: invalid pattern: %w", err)
 	}
-	return s.queueCodeAction(action.CodeWritePayload{
+	outcome, err := s.executeActionNow(action.NewCodeWriteAction(action.CodeWritePayload{
 		Method:       "insert_before",
 		Path:         filePath,
 		Content:      text,
 		PatternKind:  patternKind,
 		PatternValue: patternValue,
-	})
+	}))
+	if err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
+	}
+	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) builtinCodeInsertAfter(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -69,20 +81,24 @@ func (s *scriptExecutor) builtinCodeInsertAfter(_ *starlark.Thread, _ *starlark.
 	if err := starlark.UnpackArgs("code.insert_after", args, kwargs, "path", &filePath, "pattern", &patternVal, "text", &text); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("code", "code.insert_after"); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota("code.insert_after"); err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
 	}
 	patternKind, patternValue, err := starlarkPatternSpec(patternVal)
 	if err != nil {
 		return nil, fmt.Errorf("code.insert_after: invalid pattern: %w", err)
 	}
-	return s.queueCodeAction(action.CodeWritePayload{
+	outcome, err := s.executeActionNow(action.NewCodeWriteAction(action.CodeWritePayload{
 		Method:       "insert_after",
 		Path:         filePath,
 		Content:      text,
 		PatternKind:  patternKind,
 		PatternValue: patternValue,
-	})
+	}))
+	if err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
+	}
+	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
 }
 
 func (s *scriptExecutor) runReplace(fnName string, count int, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -90,19 +106,23 @@ func (s *scriptExecutor) runReplace(fnName string, count int, args starlark.Tupl
 	if err := starlark.UnpackArgs(fnName, args, kwargs, "path", &filePath, "old", &old, "new", &new); err != nil {
 		return nil, err
 	}
-	if err := s.consumeLibraryQuota("code", fnName); err != nil {
-		return nil, err
+	if err := s.consumeMethodQuota(fnName); err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
 	}
 	method := "replace"
 	if count < 0 {
 		method = "replace_all"
 	}
-	return s.queueCodeAction(action.CodeWritePayload{
+	outcome, err := s.executeActionNow(action.NewCodeWriteAction(action.CodeWritePayload{
 		Method: method,
 		Path:   filePath,
 		Old:    old,
 		New:    new,
-	})
+	}))
+	if err != nil {
+		return starlarkValueAndErr(starlark.Bool(false), err)
+	}
+	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
 }
 
 func starlarkPatternSpec(v starlark.Value) (kind string, value string, err error) {

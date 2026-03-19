@@ -85,17 +85,21 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}
-	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History (turn 1)") || !strings.Contains(msgs[0].Content, "System facts:") {
+	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History 1") || !strings.Contains(msgs[0].Content, "System facts:") {
 		t.Fatalf("expected compressed developer message first, got %#v", msgs)
 	}
 	foundEmptyResults := false
+	foundSpeechReceipt := false
 	foundRecentAssistant := false
 	foundCurrentAssistant := false
 	for _, msg := range msgs {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Turn 3") && strings.Contains(msg.Content, "## Results") && strings.Contains(msg.Content, "(empty)") {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "(empty)") {
 			foundEmptyResults = true
 		}
-		if msg.Role != "assistant" || !strings.Contains(msg.Content, "<working_memory>") {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered") && strings.Contains(msg.Content, "recent speech") {
+			foundSpeechReceipt = true
+		}
+		if msg.Role != "assistant" || !strings.Contains(msg.Content, "nox.update_status(") {
 			continue
 		}
 		if strings.Contains(msg.Content, "recent speech") {
@@ -105,7 +109,7 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 			foundCurrentAssistant = true
 		}
 	}
-	if !foundEmptyResults || !foundRecentAssistant || !foundCurrentAssistant {
+	if !foundEmptyResults || !foundSpeechReceipt || !foundRecentAssistant || !foundCurrentAssistant {
 		t.Fatalf("expected all uncompressed assistant replies to stay raw, got %#v", msgs)
 	}
 }
@@ -182,7 +186,7 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 	req := a.buildLLMRequest(context.Background())
 	foundCompressed := false
 	for _, msg := range req.Messages {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "## Compressed History (turn 1)") {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "## Compressed History 1") {
 			foundCompressed = true
 		}
 	}

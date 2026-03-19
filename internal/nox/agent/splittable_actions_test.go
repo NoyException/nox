@@ -33,16 +33,16 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "Use `durable` for long-lived memory that must survive later prompt compression") {
 		t.Fatalf("expected durable section to explain long-term memory purpose, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "code.transcode(path: str, encoding: str) -> None") || !strings.Contains(rendered, "`utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`") {
+	if !strings.Contains(rendered, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(rendered, "`utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`") {
 		t.Fatalf("expected code.transcode docs with supported encodings, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "durable.validate_assumption(assumption_id: str) -> None") || !strings.Contains(rendered, "durable.resolve_thread(thread_id: str, resolution: str) -> None") {
+	if !strings.Contains(rendered, "durable.validate_assumption(assumption_id: str) -> err: str") || !strings.Contains(rendered, "durable.resolve_thread(thread_id: str, resolution: str) -> err: str") {
 		t.Fatalf("expected durable variants to be expanded explicitly, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "Use `load()` only for whitelisted official modules: `math` and `json`") {
 		t.Fatalf("expected explicit load whitelist, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "### quota") || !strings.Contains(rendered, "quota.limit(library: str) -> int | None") {
+	if !strings.Contains(rendered, "### quota") || !strings.Contains(rendered, "quota.limit(name: str) -> int | None") || !strings.Contains(rendered, "quota.groups() -> list[str]") {
 		t.Fatalf("expected quota inspection library docs, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "### matcher") || !strings.Contains(rendered, "matcher.matches(pattern: str | pattern, text: str) -> bool") {
@@ -51,13 +51,10 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if strings.Contains(rendered, "fs.unpin") {
 		t.Fatalf("did not expect deprecated fs.unpin docs, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Use this when you want file content to stay visible") || !strings.Contains(rendered, "Cancel it later with its shown `A{id}` in `<cancel>`") {
-		t.Fatalf("expected fs.pin cancel guidance, got:\n%s", rendered)
-	}
-	if !strings.Contains(rendered, "## Script Rules") || !strings.Contains(rendered, "Calls that return values execute immediately, return usable values inline, and are side-effect free.") || !strings.Contains(rendered, "Commands that return `None` do not block the script.") {
+	if !strings.Contains(rendered, "## Script Rules") || !strings.Contains(rendered, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") || !strings.Contains(rendered, "If a failed call should stop the script, call `nox.fail(err)` yourself.") {
 		t.Fatalf("expected compact script rules guidance, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "`term.run(...)` is the last resort.") || !strings.Contains(rendered, "Within the step budget and library quotas, prefer executing as much independent useful work as you can in one script.") {
+	if !strings.Contains(rendered, "`term.run(...)` is the last resort.") || !strings.Contains(rendered, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("expected term and budget guidance in script rules, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") {

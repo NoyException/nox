@@ -63,6 +63,7 @@ type Runtime struct {
 	permQueue []permissionRequest
 
 	actionSubs []chan log.Entry
+	eventSubs  []chan event.Event
 }
 
 func (r *Runtime) Overview() *task.Overview {
@@ -147,23 +148,31 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 
 	llmReg := llm.NewRegistry()
 	_ = llmReg.Register(llmmock.New([]string{
-		"<reply>\n<working_memory>\nwait for supervisor guidance; once it arrives, continue from the chosen task split without re-planning from scratch.\n</working_memory>\n" +
-			"<status>\n<state>request_decision</state>\n<summary>mock response waiting for supervisor guidance</summary>\n</status>\n" +
-			"<speech>mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first</speech>\n" +
-			"<next_wake>0</next_wake>\n" +
-			"<cancel>none</cancel>\n</reply>",
-		"<reply>\n<working_memory>\nstart the terminal validation now; after it runs, inspect its output on the next turn.\n</working_memory>\n" +
-			"<status>\n<state>working</state>\n<summary>mock response 2</summary>\n</status>\n" +
-			"<speech>mock provider completed the previous turn and is immediately starting the next actionable tool step</speech>\n" +
-			"<next_wake>1s</next_wake>\n" +
-			"<cancel>none</cancel>\n" +
-			"term.run(content=\"dir\", terminal_type=\"powershell.exe\")\n</reply>",
-		"<reply>\n<working_memory>\nkeep following the terminal session; next turn should inspect the refreshed terminal output.\n</working_memory>\n" +
-			"<status>\n<state>working</state>\n<summary>mock response 2</summary>\n</status>\n" +
-			"<speech>mock provider keeps progressing with the terminal session and schedules a quick follow-up wake</speech>\n" +
-			"<next_wake>50ms</next_wake>\n" +
-			"<cancel>none</cancel>\n" +
-			"term.run(content=\"dir\", pid=1234)\n</reply>",
+		"err = nox.update_status(state=\"request_decision\", summary=\"mock response waiting for supervisor guidance\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)\n" +
+			"err = nox.speak(text=\"mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)",
+		"err = nox.update_status(state=\"working\", summary=\"mock response 2\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)\n" +
+			"err = nox.speak(text=\"mock provider completed the previous turn and is immediately starting the next actionable tool step\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)\n" +
+			"pid, err = term.run(content=\"dir\", terminal_type=\"powershell.exe\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)\n" +
+			"print(\"mock pid\", pid)",
+		"err = nox.update_status(state=\"working\", summary=\"mock response 2\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)\n" +
+			"err = nox.speak(text=\"mock provider keeps progressing with the terminal session and immediately continues with the next available step\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)\n" +
+			"err = term.write(pid=1234, content=\"dir\")\n" +
+			"if err:\n" +
+			"    nox.fail(err)",
 	}))
 	_ = llmReg.Register(human.New())
 
@@ -258,7 +267,11 @@ func (r *Runtime) SetActionEngine(engine protocol.Engine) {
 }
 
 func (r *Runtime) emit(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
-	return r.state.Emit(typ, actor, taskID, agentID, payload)
+	evt, err := r.state.Emit(typ, actor, taskID, agentID, payload)
+	if err == nil {
+		r.publishEvent(evt)
+	}
+	return evt, err
 }
 
 func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blocked bool) error {
@@ -1090,6 +1103,34 @@ func (r *Runtime) SubscribeActions(buffer int) (<-chan log.Entry, func()) {
 	}
 }
 
+func (r *Runtime) SubscribeEvents(buffer int) (<-chan event.Event, func()) {
+	if r == nil {
+		ch := make(chan event.Event)
+		close(ch)
+		return ch, func() {}
+	}
+	if buffer <= 0 {
+		buffer = 64
+	}
+	ch := make(chan event.Event, buffer)
+
+	r.mu.Lock()
+	r.eventSubs = append(r.eventSubs, ch)
+	r.mu.Unlock()
+
+	return ch, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for i, sub := range r.eventSubs {
+			if sub == ch {
+				r.eventSubs = append(r.eventSubs[:i], r.eventSubs[i+1:]...)
+				close(ch)
+				break
+			}
+		}
+	}
+}
+
 func (r *Runtime) publishAction(entry log.Entry) {
 	if r == nil {
 		return
@@ -1100,6 +1141,21 @@ func (r *Runtime) publishAction(entry log.Entry) {
 	for _, ch := range subs {
 		select {
 		case ch <- entry:
+		default:
+		}
+	}
+}
+
+func (r *Runtime) publishEvent(evt event.Event) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	subs := append([]chan event.Event(nil), r.eventSubs...)
+	r.mu.Unlock()
+	for _, ch := range subs {
+		select {
+		case ch <- evt:
 		default:
 		}
 	}

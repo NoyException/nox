@@ -124,7 +124,8 @@ func (h patchActionHandler) handleTaskAddChild(ctx context.Context, inv protocol
 		rememberTaskRef(inv.AgentID, inv.Action.BatchID, ref, childID)
 	}
 	h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypeTaskCreated, Payload: event.MustMarshalPayload(event.TaskCreatedPayload{TaskID: uint64(childID)})})
-	inv.FinishResult(ctx, fmt.Sprintf("task add_child %d", childID))
+	inv.EmitResult(ctx, inv.ActionID, "task", fmt.Sprintf("task add_child %d", childID), map[string]any{"task_id": uint64(childID)})
+	inv.EmitEnd(ctx, inv.ActionID, string(inv.Action.Kind), "ok", true)
 	return nil
 }
 

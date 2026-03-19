@@ -10,9 +10,7 @@ import (
 
 	"github.com/atotto/clipboard"
 	"github.com/gdamore/tcell/v2"
-	"github.com/nox/internal/nox/action"
 	log "github.com/nox/internal/nox/action/log"
-	"github.com/nox/internal/nox/action/tool"
 	"github.com/rivo/tview"
 
 	"github.com/nox/internal/nox/event"
@@ -21,10 +19,6 @@ import (
 
 type actionSource interface {
 	log.Source
-}
-
-type actionSnapshotUpdater interface {
-	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
 }
 
 type runtimeLogBuffer struct {
@@ -76,13 +70,11 @@ type App struct {
 	rightColumn     *tview.Flex
 	approvalsHeight int
 
-	tasks               *tview.Table
-	actions             *tview.TextView
-	detached            *tview.List
-	input               *tview.InputField
-	approvals           *tview.TextView
-	actionSnapshotItems []ActionSnapshot
-	taskRows            []task.TaskID
+	tasks     *tview.Table
+	actions   *tview.TextView
+	input     *tview.InputField
+	approvals *tview.TextView
+	taskRows  []task.TaskID
 
 	cmdlogView       *tview.List
 	cmdlog           *CmdLog
@@ -120,15 +112,6 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.actions = tview.NewTextView().SetDynamicColors(true)
 	a.actions.SetBorder(true).SetTitle("Actions")
 	a.actions.SetScrollable(true)
-
-	a.detached = tview.NewList().ShowSecondaryText(true)
-	a.detached.SetBorder(true).SetTitle("Action Snapshots")
-	a.detached.SetSelectedTextColor(tcell.ColorDefault)
-	a.detached.SetSelectedBackgroundColor(tcell.ColorDefault)
-	a.detached.SetSelectedFocusOnly(true)
-	a.detached.SetSelectedFunc(func(index int, _, _ string, _ rune) {
-		a.openActionSnapshotPreview(index)
-	})
 
 	a.input = tview.NewInputField().SetLabel("> ")
 	a.input.SetPlaceholderTextColor(tcell.ColorWhite)
@@ -186,7 +169,6 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(a.actions, 0, 1, false).
-		AddItem(a.detached, 0, 1, false).
 		AddItem(a.cmdlogView, 0, 2, false).
 		AddItem(a.approvals, 0, 0, false).
 		AddItem(a.input, 1, 0, true)
@@ -205,9 +187,9 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		// Preview pages own their local key handling. Do not let global focus
 		// switching swallow their Tab/Ctrl bindings.
-		if a.pages != nil && (a.pages.HasPage("cmdlog-preview") || a.pages.HasPage("action-snapshot-preview")) {
+		if a.pages != nil && a.pages.HasPage("cmdlog-preview") {
 			switch ev.Key() {
-			case tcell.KeyTAB, tcell.KeyCtrlD, tcell.KeyCtrlL:
+			case tcell.KeyTAB, tcell.KeyCtrlL:
 				return ev
 			}
 		}
@@ -223,7 +205,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			return nil
 		}
 
-		// Tab cycles between input, detached action list, and command log.
+		// Tab cycles between input and command log.
 		if ev.Key() == tcell.KeyTAB {
 			a.focusNextPane()
 			return nil
@@ -234,11 +216,6 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			a.ui.SetFocus(a.cmdlogView)
 			return nil
 		}
-		if ev.Key() == tcell.KeyCtrlD {
-			a.ui.SetFocus(a.detached)
-			return nil
-		}
-
 		// When command log is focused, switch between follow-tail and manual selection.
 		if a.ui.GetFocus() == a.cmdlogView {
 			switch ev.Key() {
@@ -410,8 +387,6 @@ func (a *App) refreshRight() {
 	}
 	a.actions.ScrollToEnd()
 
-	a.renderActionSnapshots(selected)
-
 	a.renderPendingApprovals(selected)
 
 	// Command log is append-only; don't Clear()/rewrite it here.
@@ -422,50 +397,9 @@ func (a *App) refreshRight() {
 	}
 }
 
-func (a *App) renderActionSnapshots(selected task.TaskID) {
-	if a.detached == nil {
-		return
-	}
-	prevKey := ""
-	if idx := a.detached.GetCurrentItem(); idx >= 0 && idx < len(a.actionSnapshotItems) {
-		prevKey = actionSnapshotStableKey(a.actionSnapshotItems[idx])
-	}
-	a.actionSnapshotItems = a.actionSnapshotItems[:0]
-	a.detached.Clear()
-	for _, item := range a.proj.SnapshotActionSnapshots() {
-		if selected != 0 && item.TaskID != selected {
-			continue
-		}
-		a.actionSnapshotItems = append(a.actionSnapshotItems, item)
-		main := formatActionSnapshotListMain(item)
-		secondary := formatActionSnapshotListSecondary(item)
-		a.detached.AddItem(main, secondary, 0, nil)
-	}
-	title := fmt.Sprintf("Action Snapshots (%d)", len(a.actionSnapshotItems))
-	if selected != 0 {
-		title = fmt.Sprintf("Action Snapshots for task %d (%d)", selected, len(a.actionSnapshotItems))
-	}
-	if len(a.actionSnapshotItems) == 0 {
-		title = "Action Snapshots"
-		a.detached.AddItem("(empty)", "No running action snapshots yet", 0, nil)
-	}
-	a.detached.SetTitle(title)
-	if prevKey != "" {
-		for i, item := range a.actionSnapshotItems {
-			if actionSnapshotStableKey(item) == prevKey {
-				a.detached.SetCurrentItem(i)
-				return
-			}
-		}
-	}
-	a.detached.SetCurrentItem(0)
-}
-
 func (a *App) focusNextPane() {
 	switch a.ui.GetFocus() {
 	case a.input:
-		a.ui.SetFocus(a.detached)
-	case a.detached:
 		a.ui.SetFocus(a.cmdlogView)
 	case a.cmdlogView:
 		a.ui.SetFocus(a.input)
@@ -476,54 +410,6 @@ func (a *App) focusNextPane() {
 	default:
 		a.ui.SetFocus(a.input)
 	}
-}
-
-func (a *App) openActionSnapshotPreview(index int) {
-	if a.pages == nil || index < 0 || index >= len(a.actionSnapshotItems) {
-		return
-	}
-	item := a.actionSnapshotItems[index]
-	if item.ActionID != 0 {
-		if updater, ok := a.ctrl.(actionSnapshotUpdater); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			state, rendered, err := updater.UpdateDetachedAction(ctx, item.ActionID, nil)
-			cancel()
-			if err == nil {
-				item.Status = strings.TrimSpace(string(state.Status))
-				if summary := strings.TrimSpace(rendered.Summary); summary != "" {
-					item.Summary = summary
-				}
-				if renderKey := strings.TrimSpace(rendered.RenderKey); renderKey != "" {
-					item.RenderKey = renderKey
-				}
-				item.Display = strings.TrimSpace(rendered.Display)
-				item.Output = cloneMap(rendered.Output)
-				a.actionSnapshotItems[index] = item
-				if a.detached != nil && index < a.detached.GetItemCount() {
-					a.detached.SetItemText(index, formatActionSnapshotListMain(item), formatActionSnapshotListSecondary(item))
-				}
-			}
-		}
-	}
-	view := tview.NewTextView().SetDynamicColors(true)
-	view.SetBorder(true).SetTitle("Action Snapshot Render")
-	view.SetScrollable(true)
-	view.SetWrap(true)
-	view.SetWordWrap(true)
-	view.SetText(formatActionSnapshotPreview(item) + "\n\n[gray]Enter/Esc to close[-]")
-	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		switch ev.Key() {
-		case tcell.KeyEnter, tcell.KeyEsc:
-			a.pages.RemovePage("action-snapshot-preview")
-			a.ui.SetFocus(a.detached)
-			return nil
-		default:
-			return ev
-		}
-	})
-	modal := centeredPrimitive(view, 100, 0)
-	a.pages.AddPage("action-snapshot-preview", modal, true, true)
-	a.ui.SetFocus(view)
 }
 
 func (a *App) refreshCmdLogView() {
@@ -771,7 +657,7 @@ func tuiHelpLines() []string {
 		"Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
 		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
 		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled). COMPRESS asks that task's agent to compact old history once, optionally down to target_tokens.",
-		"Keys: Tab=input/snapshots/log, Ctrl+D=snapshots, Ctrl+L=log, Enter on snapshots/log=preview",
+		"Keys: Tab=input/log, Ctrl+L=log, Enter on log=preview",
 		"Keys: Up/Down/PgUp/PgDn browse log, End=follow tail",
 	}
 }
@@ -858,50 +744,6 @@ func stripTUIViewTags(s string) string {
 	return b.String()
 }
 
-func actionSnapshotStableKey(item ActionSnapshot) string {
-	if item.ActionID != 0 {
-		return fmt.Sprintf("A%d", item.ActionID)
-	}
-	if strings.TrimSpace(item.RenderKey) != "" {
-		return strings.TrimSpace(item.RenderKey)
-	}
-	return ""
-}
-
-func formatActionSnapshotListMain(item ActionSnapshot) string {
-	label := actionSnapshotStableKey(item)
-	if label == "" {
-		label = item.Name
-	}
-	status := strings.TrimSpace(item.Status)
-	if status == "" {
-		status = "unknown"
-	}
-	return fmt.Sprintf("%s [%s]", label, status)
-}
-
-func formatActionSnapshotListSecondary(item ActionSnapshot) string {
-	parts := make([]string, 0, 3)
-	if item.TaskID != 0 {
-		parts = append(parts, fmt.Sprintf("task %d", item.TaskID))
-	}
-	if kind := strings.TrimSpace(item.Kind); kind != "" {
-		parts = append(parts, kind)
-	}
-	if summary := strings.TrimSpace(item.Summary); summary != "" {
-		parts = append(parts, summary)
-	}
-	return strings.Join(parts, " | ")
-}
-
-func formatActionSnapshotPreview(item ActionSnapshot) string {
-	rendered := formatActionSnapshotRenderOutput(item.Display)
-	if strings.TrimSpace(rendered) == "" {
-		return "(empty render)"
-	}
-	return rendered
-}
-
 func centeredPrimitive(p tview.Primitive, width, height int) tview.Primitive {
 	if width <= 0 {
 		width = 100
@@ -916,8 +758,4 @@ func centeredPrimitive(p tview.Primitive, width, height int) tview.Primitive {
 			width, 1, true,
 		).
 		AddItem(nil, 0, 1, false)
-}
-
-func formatActionSnapshotRenderOutput(display string) string {
-	return strings.TrimSpace(display)
 }

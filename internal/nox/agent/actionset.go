@@ -130,10 +130,6 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 			return fmt.Errorf("filesystem.path is empty")
 		}
 		switch strings.TrimSpace(act.Filesystem.Method) {
-		case "pin":
-			if act.Filesystem.StartLine <= 0 || act.Filesystem.LineCount <= 0 {
-				return fmt.Errorf("filesystem.pin requires positive start_line and line_count")
-			}
 		case "search":
 			if len(act.Filesystem.Contents) == 0 {
 				return fmt.Errorf("filesystem.search.content is empty")
