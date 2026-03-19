@@ -160,7 +160,7 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("# Output\n")
 	b.WriteString("You MUST output plain Starlark script only. Do NOT output natural language.\n")
 	b.WriteString("You MAY call nox.update_status(state=..., summary=...) when a status update is useful. If you call it, `state` must be `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("You MAY call nox.speak(text=...) when there is incremental information worth reporting to user. If no new user-facing update is needed, omit nox.speak(...).\n")
+	b.WriteString("You MAY call nox.speak(text=...) for user-facing feedback: incremental progress updates, an immediate reply after a user message, or a concise summary when you stop `working`. If no new user-facing update is needed, omit nox.speak(...).\n")
 	b.WriteString("\n### Exact example\n")
 	b.WriteString("err = nox.speak(text=\"Implemented plan is now in motion.\\nI will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\")\n")
 	b.WriteString("if err:\n")

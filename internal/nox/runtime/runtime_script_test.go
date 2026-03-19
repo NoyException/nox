@@ -1375,7 +1375,7 @@ func TestHandleAction_ScriptAllowsWhitelistedOfficialModules(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "load(\"math\", \"math\")\nload(\"json\", \"json\")\nprint(math.ceil(1.2), json.encode({\"a\": 1}), matcher.regex(\"file[a-z]+\"))"
+	script := "print(math.ceil(1.2), json.encode({\"a\": 1}), matcher.regex(\"file[a-z]+\"))"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1491,7 +1491,7 @@ func TestHandleAction_ScriptRejectsNonWhitelistedLoadModule(t *testing.T) {
 			failure = p.Summary
 		}
 	}
-	if !strings.Contains(failure, `allowed modules: math, json`) {
+	if !strings.Contains(failure, `already available by default`) {
 		t.Fatalf("expected non-whitelisted load failure, got %q", failure)
 	}
 }

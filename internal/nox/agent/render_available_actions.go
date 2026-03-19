@@ -8,14 +8,13 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("\n## Script Rules\n")
 	b.WriteString("- Methods that may fail return zero or more normal values followed by `err: str` as the last return value. `err == \"\"` means success; a non-empty `err` means that call failed.\n")
 	b.WriteString("- If a failed call should stop the script, call `nox.fail(err)` yourself. Otherwise, branch on `err` and continue deliberately.\n")
-	b.WriteString("- Use `load()` only for whitelisted official modules: `math` and `json`. Put all `load(...)` statements first at top level.\n")
 	b.WriteString("- Respect per-method quotas inside one script. Use `quota.*` to inspect the current budget while scripting.\n")
 	b.WriteString("- `term.run(...)` is the last resort. Use it only when shell/process execution is truly necessary, and remember it requires direct user approval.\n")
 	b.WriteString("- The script evaluation has a hard limit of `10_000_000` abstract Starlark steps.\n")
 	b.WriteString("- Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.\n")
-	b.WriteString("\n## Allowed Official Libraries\n")
-	b.WriteString("- `load(\"math\", \"math\")`: pure numeric helpers and constants such as `math.ceil`, `math.floor`, `math.sqrt`, `math.pi`.\n")
-	b.WriteString("- `load(\"json\", \"json\")`: JSON encode/decode helpers such as `json.encode`, `json.decode`, `json.indent`.\n")
+
+	b.WriteString("\n## Libraries \n")
+	b.WriteString("- Built in by default: `math` for numeric helpers such as `math.ceil`, `math.floor`, `math.sqrt`, `math.pi`; `json` for `json.encode`, `json.decode`, `json.indent`. Use them directly as `math.*` and `json.*`; no `load(...)` is needed.\n")
 	b.WriteString("- Nox libraries are enabled by default and can be used directly without a `load`.\n")
 	b.WriteString("- Other libraries and direct external access are disabled.\n")
 
@@ -24,7 +23,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("\n### nox\n")
 	b.WriteString("Use `nox` for optional supervisor-facing feedback and control from inside the script.\n")
 	b.WriteString("- `nox.update_status(state: str, summary: str) -> err: str`: optionally updates visible status. `state` must be `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("- `nox.speak(text: str) -> err: str`: optional incremental feedback for your supervisor. Omit it when there is nothing new to report.\n")
+	b.WriteString("- `nox.speak(text: str) -> err: str`: optional user-facing feedback. Use it for incremental progress updates, to reply promptly after a user message, or to give a concise summary when you stop `working`. Omit it when there is nothing new to report.\n")
 	b.WriteString("- `nox.fail(message: str) -> never`: aborts the script immediately with that error message.\n")
 
 	b.WriteString("\n### durable\n")

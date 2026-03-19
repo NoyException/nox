@@ -39,9 +39,6 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "durable.validate_assumption(assumption_id: str) -> err: str") || !strings.Contains(rendered, "durable.resolve_thread(thread_id: str, resolution: str) -> err: str") {
 		t.Fatalf("expected durable variants to be expanded explicitly, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Use `load()` only for whitelisted official modules: `math` and `json`") {
-		t.Fatalf("expected explicit load whitelist, got:\n%s", rendered)
-	}
 	if !strings.Contains(rendered, "### quota") || !strings.Contains(rendered, "quota.limit(name: str) -> int | None") || !strings.Contains(rendered, "quota.groups() -> list[str]") {
 		t.Fatalf("expected quota inspection library docs, got:\n%s", rendered)
 	}
@@ -57,8 +54,8 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "`term.run(...)` is the last resort.") || !strings.Contains(rendered, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("expected term and budget guidance in script rules, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "load(\"math\", \"math\")") || !strings.Contains(rendered, "load(\"json\", \"json\")") {
-		t.Fatalf("expected allowed official library docs, got:\n%s", rendered)
+	if !strings.Contains(rendered, "Built in by default: `math`") || !strings.Contains(rendered, "`json` for `json.encode`, `json.decode`, `json.indent`") {
+		t.Fatalf("expected built-in math/json docs, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "load(\"regex\", \"regex\")") {
 		t.Fatalf("did not expect deprecated regex load docs, got:\n%s", rendered)

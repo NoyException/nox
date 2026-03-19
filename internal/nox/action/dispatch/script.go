@@ -229,7 +229,7 @@ func allowedStarlarkLoadModule(module string) (starlark.StringDict, error) {
 	case "json":
 		return starlarkModuleLoadDict("json", starlarkjson.Module), nil
 	default:
-		return nil, fmt.Errorf("load(%q) is not allowed; allowed modules: math, json", module)
+		return nil, fmt.Errorf("load(%q) is not allowed; only math and json may be loaded, and both are already available by default", module)
 	}
 }
 
@@ -369,6 +369,8 @@ func (s *scriptExecutor) failureText(err error) string {
 
 func (s *scriptExecutor) predeclared() starlark.StringDict {
 	return starlark.StringDict{
+		"math":    starlarkmath.Module,
+		"json":    starlarkjson.Module,
 		"fs":      &starlarkstruct.Module{Name: "fs", Members: s.fsModule()},
 		"matcher": &starlarkstruct.Module{Name: "matcher", Members: s.matchModule()},
 		"nox":     &starlarkstruct.Module{Name: "nox", Members: s.noxModule()},

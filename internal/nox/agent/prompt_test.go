@@ -195,7 +195,7 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if outputMsg == "" {
 		t.Fatalf("missing final output prompt, got %#v", req.Messages)
 	}
-	if !strings.Contains(outputMsg, "You MUST output plain Starlark script only.") || !strings.Contains(outputMsg, "You MAY call nox.speak(text=...)") {
+	if !strings.Contains(outputMsg, "You MUST output plain Starlark script only.") || !strings.Contains(outputMsg, "You MAY call nox.speak(text=...)") || !strings.Contains(outputMsg, "an immediate reply after a user message") {
 		t.Fatalf("final developer message missing output guidance, got:\n%s", outputMsg)
 	}
 	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") || strings.Contains(outputMsg, "<reply>") {
@@ -439,8 +439,8 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") {
 		t.Fatalf("starlark runtime docs should explain value-return semantics, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "If a failed call should stop the script, call `nox.fail(err)` yourself.") || !strings.Contains(actions, "Use `load()` only for whitelisted official modules: `math` and `json`.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
-		t.Fatalf("starlark runtime docs should describe command semantics, load rules, and execution guidance, got:\n%s", actions)
+	if !strings.Contains(actions, "If a failed call should stop the script, call `nox.fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
+		t.Fatalf("starlark runtime docs should describe command semantics, and execution guidance, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(actions, "print(item[\"path\"] + \":\" + str(item[\"line\"]), item[\"text\"])") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
