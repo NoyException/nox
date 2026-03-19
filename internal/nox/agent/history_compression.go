@@ -179,9 +179,6 @@ func buildHistoryMessagesFromBundles(lc LocalContext) []LLMMessage {
 		if receipt := renderTurnSpeechReceipt(bundle); receipt != "" {
 			msgs = append(msgs, LLMMessage{Role: "developer", Content: receipt})
 		}
-		if note := renderTurnUserIdleNote(bundle); note != "" {
-			msgs = append(msgs, LLMMessage{Role: "developer", Content: note})
-		}
 	}
 	return msgs
 }

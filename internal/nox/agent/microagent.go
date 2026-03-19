@@ -1247,8 +1247,16 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							a.activeLLMRequestID = ""
 						}
 					}
-					a.local.CurrentTurn++
 					scriptSource := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
+					if scriptSource == "" {
+						a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same task context."}
+						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "LLM returned empty response; retrying"}
+						setStatusBlocked(false)
+						a.publishStatus(a.blocked)
+						preempt = true
+						break
+					}
+					a.local.CurrentTurn++
 					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, scriptSource, "")
 					a.local.LLMParseErrors = nil
 					a.awaitingReplyScriptMeta = true

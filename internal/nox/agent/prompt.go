@@ -5,12 +5,15 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
 )
+
+const maxScriptHistoryWindowTokens = 20000
 
 // BuildSystemPrompt constructs the system message.
 // It should only describe identity and execution environment.
@@ -92,6 +95,7 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 	b.WriteString("\n# Autonomy and Persistence\n\n" +
 		"- You are autonomous senior engineer: once the user gives a direction, proactively gather context, plan, implement, test, and refine without waiting for additional prompts at each step.\n" +
 		"- Persist until the task is fully handled end-to-end within the current turn whenever feasible: do not stop at analysis or partial fixes; carry changes through implementation, verification, and a clear explanation of outcomes unless the user explicitly pauses or redirects you.\n" +
+		"- If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.\n" +
 		"- Bias to action: default to implementing with reasonable assumptions; do not end your turn with clarifications unless truly blocked.\n" +
 		"- Avoid excessive looping or repetition; if you find yourself re-reading or re-editing the same files without clear progress, stop and end the turn with a concise summary and any clarifying questions needed.\n")
 
@@ -700,13 +704,6 @@ func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
 	return b.String()
 }
 
-func renderTurnUserIdleNote(bundle TurnBundle) string {
-	if len(bundle.UserMessages) != 0 {
-		return ""
-	}
-	return "User did not send a new message and continued waiting for you to finish the task."
-}
-
 func renderTurnSpeechReceipt(bundle TurnBundle) string {
 	speech := strings.TrimSpace(bundle.AssistantSpeech)
 	if speech == "" {
@@ -754,7 +751,34 @@ func renderScriptHistoryWindow(item ActionEventEntry) string {
 			lines = append(lines, summary)
 		}
 	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	return truncateScriptHistoryWindow(strings.TrimSpace(strings.Join(lines, "\n")))
+}
+
+func truncateScriptHistoryWindow(text string) string {
+	text = strings.TrimSpace(text)
+	if estimateApproxPromptTokens(text) <= maxScriptHistoryWindowTokens {
+		return text
+	}
+	note := "(script output too long; truncated)"
+	maxChars := maxScriptHistoryWindowTokens * 4
+	keepChars := maxChars - utf8.RuneCountInString(note) - 1
+	if keepChars < 0 {
+		keepChars = 0
+	}
+	runes := []rune(text)
+	if len(runes) > keepChars {
+		runes = runes[len(runes)-keepChars:]
+	}
+	return note + "\n" + strings.TrimLeftFunc(string(runes), func(r rune) bool {
+		return r == '\n' || r == '\r' || r == '\t' || r == ' '
+	})
+}
+
+func estimateApproxPromptTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	return utf8.RuneCountInString(text) / 4
 }
 
 func hasScriptCompileError(items []ActionEventEntry) bool {

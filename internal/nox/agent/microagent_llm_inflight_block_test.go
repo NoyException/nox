@@ -119,6 +119,39 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 	t.Fatalf("expected matching request id to settle the old request and continue, got llmInFlight=%v calls=%d status=%q", a.llmInFlight, len(requester.Calls()), a.local.SelfStatus.Summary)
 }
 
+func TestAgent_LLMResultReady_EmptyResponseDoesNotAdvanceTurnAndRetries(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	a := NewAgentWithTools(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	var first llmRequestCall
+	select {
+	case first = <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: first.req.RequestID,
+		Text:      " \n\t\r\n ",
+	})}
+
+	deadline := time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(requester.Calls()) >= 2 && a.local.CurrentTurn == 0 {
+			if a.local.SelfStatus.Summary == "LLM returned empty response; retrying" && len(a.local.TurnBundles) == 1 && strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected empty llm response to avoid advancing turn and trigger retry, got turn=%d bundles=%#v calls=%d status=%q parse_errors=%#v", a.local.CurrentTurn, a.local.TurnBundles, len(requester.Calls()), a.local.SelfStatus.Summary, a.local.LLMParseErrors)
+}
+
 func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	a := NewAgentWithTools(1, 1, requester)

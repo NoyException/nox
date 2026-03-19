@@ -76,8 +76,8 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 
 func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
-	if len(req.Messages) != 16 {
-		t.Fatalf("expected 16 messages, got %d: %#v", len(req.Messages), req.Messages)
+	if len(req.Messages) != 14 {
+		t.Fatalf("expected 14 messages, got %d: %#v", len(req.Messages), req.Messages)
 	}
 	if req.Messages[0].Role != "system" {
 		t.Fatalf("message 0 role=%q", req.Messages[0].Role)
@@ -94,7 +94,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "# General") || !strings.Contains(req.Messages[1].Content, "# Autonomy and Persistence") || !strings.Contains(req.Messages[1].Content, "# Starlark Runtime") {
 		t.Fatalf("first developer message should contain the current developer policy sections and starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "`dangerous`: limit `1`; shared by `term.run` and `term.write`") {
+	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "`dangerous`: limit `1`; shared by `term.run` and `term.write`") || !strings.Contains(req.Messages[1].Content, "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") {
 		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if strings.Contains(req.Messages[1].Content, "## Task Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
@@ -127,7 +127,6 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
 	foundAssistantOlder := false
 	foundSpeechReceipt := false
-	idleNotes := 0
 	scriptOutputs := 0
 	foundUser := false
 	for _, msg := range req.Messages {
@@ -138,8 +137,6 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 			scriptOutputs++
 		case msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered") && strings.Contains(msg.Content, "I will inspect the current state first."):
 			foundSpeechReceipt = true
-		case msg.Role == "developer" && msg.Content == "User did not send a new message and continued waiting for you to finish the task.":
-			idleNotes++
 		case msg.Role == "user" && msg.Content == "please continue":
 			foundUser = true
 		}
@@ -150,8 +147,10 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 	if scriptOutputs != 3 {
 		t.Fatalf("expected 3 script output developer messages, got %d: %#v", scriptOutputs, req.Messages)
 	}
-	if idleNotes != 2 {
-		t.Fatalf("expected 2 idle-note developer messages, got %d: %#v", idleNotes, req.Messages)
+	for _, msg := range req.Messages {
+		if msg.Role == "developer" && msg.Content == "User did not send a new message and continued waiting for you to finish the task." {
+			t.Fatalf("did not expect idle-note developer messages, got %#v", req.Messages)
+		}
 	}
 }
 
@@ -532,6 +531,40 @@ func TestRenderTurnActionUpdates_RendersScriptOutputWindowOnly(t *testing.T) {
 	}
 	if strings.Contains(rendered, "> ") || strings.Contains(rendered, "status=`") || strings.Contains(rendered, "starlark script completed") {
 		t.Fatalf("script history window should hide script metadata, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_TruncatesOversizedScriptOutput(t *testing.T) {
+	headMarker := "head-marker-should-disappear"
+	largePrefix := strings.Repeat("A", maxScriptHistoryWindowTokens*4)
+	importantTail := "tail-line-kept"
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
+				ActionID:   1,
+				Kind:       string(action.KindScript),
+				Name:       "starlark",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "starlark script completed with many log lines",
+				Display:    headMarker + "\n" + largePrefix + "\n" + importantTail,
+				Turn:       1,
+				Seq:        1,
+			}},
+		}},
+	}
+
+	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
+	if !strings.Contains(rendered, "(script output too long; truncated)") {
+		t.Fatalf("expected truncation notice, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, importantTail) {
+		t.Fatalf("expected truncated window to keep the latest tail, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, headMarker) {
+		t.Fatalf("expected oversized head content to be truncated, got:\n%s", rendered)
 	}
 }
 
