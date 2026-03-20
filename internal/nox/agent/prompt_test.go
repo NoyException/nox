@@ -155,6 +155,50 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 	}
 }
 
+func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t *testing.T) {
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn:           1,
+			AssistantReply: "state: working\nsummary: patching auth\n[starlark_begin]\nprint(\"done\")",
+			ActionEvents: []ActionEventEntry{{
+				ActionID:  9,
+				Kind:      string(action.KindApplyPatch),
+				Name:      "apply_patch",
+				EventKind: ActionEventKindResult,
+				Status:    "completed",
+				Summary:   "apply_patch success: app/handler/auth.go",
+				Turn:      1,
+				Seq:       1,
+				Output: map[string]any{
+					"results": []any{
+						map[string]any{
+							"path":        "app/handler/auth.go",
+							"path_exists": true,
+							"applied":     true,
+							"err":         "",
+						},
+					},
+					"diff": "*** Begin Patch\n*** Update File: app/handler/auth.go\n@@\n-old\n+new\n+more\n*** End Patch",
+				},
+			}},
+		}},
+	}
+
+	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}, 1, lc)
+	foundCombined := false
+	for _, msg := range msgs {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Updates") {
+			foundCombined = true
+			if !strings.Contains(msg.Content, "app/handler/auth.go: +2 -1") {
+				t.Fatalf("unexpected patch summary:\n%s", msg.Content)
+			}
+		}
+	}
+	if !foundCombined {
+		t.Fatalf("expected combined script output and patch update developer message, got %#v", msgs)
+	}
+}
+
 func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
 	var statusUpdate, currentState string
@@ -439,7 +483,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "- `code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)`: applies a full `*** Begin Patch` document and executes file blocks independently, so one file miss does not discard other file blocks. Use raw triple-quoted strings: `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`. Each tuple reports the block's source `path`, whether that path existed before that block ran, whether it applied, the last matched file line before a miss, and that block's own `err`. If the file was found but zero lines matched, `last_match_line` is `None`. The final `err` is still used for whole-document failures and aggregated partial-failure signaling. Before each patch, make sure the file content you read is still current. You may split one edit across multiple `code.apply_patch(...)` calls. Do not immediately `fail(err)` on the returned final error. First inspect `results`, re-read the failed patch paths, and use `log.high(...)` to record the relevant current file content before deciding whether to `fail(err)`.") {
 		t.Fatalf("code library docs should require raw triple quotes and explain multi-patch retry flow, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(actions, "Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
+	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(actions, "Available encodings: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
 		t.Fatalf("code library docs should expose transcode plus supported encodings, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") {

@@ -228,7 +228,6 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("    for path, path_exists, applied, last_match_line, patch_err in results:\n")
 	b.WriteString("        if applied:\n")
 	b.WriteString("            applied_any = True\n")
-	b.WriteString("            print(\"updated\", path)\n")
 	b.WriteString("        elif patch_err:\n")
 	b.WriteString("            print(\"patch failed\", path, patch_err)\n")
 	b.WriteString("    if err and not applied_any:\n")
@@ -737,15 +736,22 @@ func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
 	}
 	b.WriteString(title)
 	windows := renderScriptHistoryWindows(bundle.ActionEvents)
+	_ = lc
 	if len(windows) == 0 {
 		b.WriteString("\n(empty)")
-		return b.String()
+	} else {
+		for _, window := range windows {
+			b.WriteString("\n```text\n")
+			b.WriteString(window)
+			b.WriteString("\n```\n")
+		}
 	}
-	_ = lc
-	for _, window := range windows {
-		b.WriteString("\n```text\n")
-		b.WriteString(window)
-		b.WriteString("\n```\n")
+	if patches := summarizeTurnPatchUpdates(bundle.ActionEvents); len(patches) > 0 {
+		b.WriteString("\n## Patch Updates")
+		for _, line := range patches {
+			b.WriteString("\n- ")
+			b.WriteString(line)
+		}
 	}
 	return b.String()
 }
@@ -756,6 +762,158 @@ func renderTurnSpeechReceipt(bundle TurnBundle) string {
 		return ""
 	}
 	return "# Speech Delivered\n```text\n" + speech + "\n```"
+}
+
+type applyPatchTurnResult struct {
+	Path    string
+	Applied bool
+}
+
+type applyPatchTurnDelta struct {
+	Added   int
+	Removed int
+	Deleted bool
+}
+
+func summarizeTurnPatchUpdates(items []ActionEventEntry) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	events := cloneActionEvents(items)
+	sort.SliceStable(events, func(i, j int) bool {
+		if events[i].Seq == events[j].Seq {
+			return events[i].ActionID < events[j].ActionID
+		}
+		return events[i].Seq < events[j].Seq
+	})
+
+	order := make([]string, 0)
+	seen := map[string]struct{}{}
+	merged := map[string]applyPatchTurnDelta{}
+	for _, item := range events {
+		if item.Stale || item.EventKind != ActionEventKindResult {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(item.Kind), string(action.KindApplyPatch)) {
+			continue
+		}
+		diffDeltas := applyPatchTurnDeltasFromDiff(item.Output["diff"])
+		for _, result := range applyPatchTurnResultsFromAny(item.Output["results"]) {
+			if !result.Applied {
+				continue
+			}
+			path := strings.TrimSpace(result.Path)
+			if path == "" {
+				continue
+			}
+			if _, ok := seen[path]; !ok {
+				seen[path] = struct{}{}
+				order = append(order, path)
+			}
+			current := merged[path]
+			if delta, ok := diffDeltas[path]; ok {
+				current.Added += delta.Added
+				current.Removed += delta.Removed
+				current.Deleted = current.Deleted || delta.Deleted
+			}
+			merged[path] = current
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(order))
+	for _, path := range order {
+		delta := merged[path]
+		switch {
+		case delta.Deleted && delta.Added == 0 && delta.Removed == 0:
+			out = append(out, path+": deleted file")
+		default:
+			out = append(out, fmt.Sprintf("%s: +%d -%d", path, delta.Added, delta.Removed))
+		}
+	}
+	return out
+}
+
+func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
+	switch items := raw.(type) {
+	case []map[string]any:
+		out := make([]applyPatchTurnResult, 0, len(items))
+		for _, item := range items {
+			out = append(out, applyPatchTurnResult{
+				Path:    strings.TrimSpace(anyStringValue(item["path"])),
+				Applied: anyBoolValue(item["applied"]),
+			})
+		}
+		return out
+	case []any:
+		out := make([]applyPatchTurnResult, 0, len(items))
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			out = append(out, applyPatchTurnResult{
+				Path:    strings.TrimSpace(anyStringValue(m["path"])),
+				Applied: anyBoolValue(m["applied"]),
+			})
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func applyPatchTurnDeltasFromDiff(raw any) map[string]applyPatchTurnDelta {
+	diff, _ := raw.(string)
+	diff = strings.TrimSpace(diff)
+	if diff == "" {
+		return nil
+	}
+	doc, err := tool.ParseApplyPatchDocument(diff)
+	if err != nil {
+		return nil
+	}
+	out := map[string]applyPatchTurnDelta{}
+	for _, op := range doc.Ops {
+		path := strings.TrimSpace(op.Path)
+		if moveTo := strings.TrimSpace(op.MoveTo); moveTo != "" {
+			path = moveTo
+		}
+		if path == "" {
+			continue
+		}
+		delta := out[path]
+		switch op.Kind {
+		case tool.PatchOpAdd:
+			delta.Added += len(op.Add)
+		case tool.PatchOpDelete:
+			delta.Deleted = true
+		case tool.PatchOpUpdate:
+			for _, hunk := range op.Hunks {
+				for _, line := range hunk.Lines {
+					switch line.Kind {
+					case '+':
+						delta.Added++
+					case '-':
+						delta.Removed++
+					}
+				}
+			}
+		}
+		out[path] = delta
+	}
+	return out
+}
+
+func anyStringValue(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func anyBoolValue(v any) bool {
+	b, _ := v.(bool)
+	return b
 }
 
 func renderScriptHistoryWindows(items []ActionEventEntry) []string {

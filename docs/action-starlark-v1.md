@@ -48,7 +48,6 @@ applied_any = False
 for path, path_exists, applied, last_match_line, patch_err in results:
     if applied:
         applied_any = True
-        print(path + " updated")
     elif patch_err:
         print(path + " failed: " + patch_err)
 

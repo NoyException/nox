@@ -3,3 +3,4 @@ runs/
 .gocache*/
 .gotmp/
 .tmp*/
+test/
