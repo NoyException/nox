@@ -522,15 +522,8 @@ func (r *Runtime) StopTask(ctx context.Context, tid task.TaskID, reason string) 
 	r.clearAgentStatus(tid)
 
 	if aid, ok := r.store.AgentForTask(tid); ok {
-		// Best effort: notify the agent, then cancel.
+		// Graceful stop is resumable: keep the agent alive so CHECK and SAY still work.
 		r.bus.Deliver(aid, event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: reason})})
-
-		r.mu.Lock()
-		cancel := r.agents[aid]
-		r.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
 	}
 
 	_, err := r.emit(ctx, event.TypeStopApplied, "runtime", &tid, nil, event.StopRequestedPayload{Reason: reason})

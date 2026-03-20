@@ -2,11 +2,16 @@ package runtime_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/task"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
@@ -123,16 +128,13 @@ func TestRuntime_SayTask_RevivesAbortedTaskWithoutRespawningAgent(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	if _, err := rt.EmitEvent(ctx, event.TypeTaskStatusChanged, "test", &tid, &aid, event.TaskStatusChangedPayload{
-		From: string(task.StatusRunning),
-		To:   string(task.StatusAborted),
-	}); err != nil {
-		t.Fatal(err)
+	if err := rt.StopTask(ctx, tid, "pause"); err != nil {
+		t.Fatalf("StopTask: %v", err)
 	}
 
 	got, ok := rt.TaskByID(tid)
 	if !ok || got.Status != task.StatusAborted {
-		t.Fatalf("expected task to be aborted before SAY, got %+v ok=%v", got, ok)
+		t.Fatalf("expected task to be aborted after STOP and before SAY, got %+v ok=%v", got, ok)
 	}
 
 	if err := rt.SayTask(ctx, tid, ""); err != nil {
@@ -148,4 +150,53 @@ func TestRuntime_SayTask_RevivesAbortedTaskWithoutRespawningAgent(t *testing.T) 
 	if !ok || aid2 != aid {
 		t.Fatalf("expected SAY revival to keep same agent binding, got aid=%d aid2=%d ok=%v", aid, aid2, ok)
 	}
+}
+
+func TestRuntime_CheckTask_AfterStop_StillReachesPausedAgent(t *testing.T) {
+	ctx := context.Background()
+	core, logs := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
+	prev := zap.L()
+	zap.ReplaceGlobals(logger)
+	defer func() {
+		_ = logger.Sync()
+		zap.ReplaceGlobals(prev)
+	}()
+
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(ctx, "stopped-check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.StopTask(ctx, tid, "pause"); err != nil {
+		t.Fatalf("StopTask: %v", err)
+	}
+
+	before := logs.Len()
+	if err := rt.CheckTask(ctx, tid); err != nil {
+		t.Fatalf("CheckTask: %v", err)
+	}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	wantTask := fmt.Sprintf("task=%d", tid)
+	for time.Now().Before(deadline) {
+		entries := logs.All()
+		if len(entries) > before {
+			for _, entry := range entries[before:] {
+				if strings.Contains(entry.Message, "agent diagnostic") && strings.Contains(entry.Message, wantTask) {
+					return
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected CheckTask after STOP to still reach the paused agent; logs=%v", logs.All())
 }

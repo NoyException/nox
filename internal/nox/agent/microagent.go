@@ -1024,6 +1024,34 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						preempt = true
 					}
 
+				case event.TypeStopRequested:
+					var p event.StopRequestedPayload
+					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						reason := strings.TrimSpace(p.Reason)
+						if reason == "" {
+							reason = "stopped; waiting for SAY to resume"
+						} else {
+							reason = fmt.Sprintf("stopped: %s; waiting for SAY to resume", reason)
+						}
+						if requestID := strings.TrimSpace(a.activeLLMRequestID); requestID != "" {
+							a.lastSettledRequestID = requestID
+							if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+								a.lastSettledRequestSeq = seq
+							}
+							a.activeLLMRequestID = ""
+						}
+						a.awaitingReplyScriptMeta = false
+						a.local.LLMParseErrors = nil
+						a.local.SelfStatus = llmreply.Status{
+							State:   llmreply.StateIdle,
+							Summary: reason,
+						}
+						setLLMInFlight(false)
+						setStatusBlocked(true)
+						a.publishStatus(a.blocked)
+						preempt = false
+					}
+
 				case event.TypeUserApprovalRequested:
 					var p event.UserApprovalRequestedPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
