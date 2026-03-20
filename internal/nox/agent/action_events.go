@@ -98,6 +98,18 @@ func storeAssistantSpeechInTurnBundle(lc *LocalContext, turn uint64, speech stri
 	lc.TurnBundles[idx].AssistantSpeech = strings.TrimSpace(speech)
 }
 
+func clearAssistantReplyInTurnBundle(lc *LocalContext, turn uint64) {
+	if lc == nil || turn == 0 {
+		return
+	}
+	idx := ensureTurnBundleIndex(lc, turn)
+	if idx < 0 {
+		return
+	}
+	lc.TurnBundles[idx].AssistantReply = ""
+	lc.TurnBundles[idx].AssistantSpeech = ""
+}
+
 func allActionEvents(lc LocalContext) []ActionEventEntry {
 	total := 0
 	for _, bundle := range lc.TurnBundles {

@@ -93,6 +93,7 @@ type Agent struct {
 	lastPublishedBlocked    bool
 	hasPublishedStatus      bool
 	awaitingReplyScriptMeta bool
+	discardReplyScriptTurn  uint64
 
 	// Local-only state.
 	local   LocalContext
@@ -919,6 +920,37 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 		a.pendingPreempt = false
 		setWakeMin(250 * time.Millisecond)
 	}
+	shouldDiscardReplyScriptProgress := func(p event.ActionProgressPayload) bool {
+		if a.discardReplyScriptTurn == 0 || !strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
+			return false
+		}
+		if p.ActionID == 0 {
+			return true
+		}
+		if turn, ok := a.local.ActionStartedTurns[p.ActionID]; ok && turn == a.discardReplyScriptTurn {
+			return true
+		}
+		if turn, ok := a.local.ActionUpdatedTurns[p.ActionID]; ok && turn == a.discardReplyScriptTurn {
+			return true
+		}
+		return false
+	}
+	clearDiscardedReplyScriptTurn := func(actionID uint64) {
+		if a.discardReplyScriptTurn == 0 {
+			return
+		}
+		if actionID == 0 {
+			a.discardReplyScriptTurn = 0
+			return
+		}
+		if turn, ok := a.local.ActionStartedTurns[actionID]; ok && turn == a.discardReplyScriptTurn {
+			a.discardReplyScriptTurn = 0
+			return
+		}
+		if turn, ok := a.local.ActionUpdatedTurns[actionID]; ok && turn == a.discardReplyScriptTurn {
+			a.discardReplyScriptTurn = 0
+		}
+	}
 
 	// First tick wakes soon so the agent can request its first snapshot/LLM.
 	resetWake(250 * time.Millisecond)
@@ -1040,6 +1072,10 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							}
 							a.activeLLMRequestID = ""
 						}
+						if a.awaitingReplyScriptMeta && a.local.CurrentTurn != 0 {
+							clearAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn)
+							a.discardReplyScriptTurn = a.local.CurrentTurn
+						}
 						a.awaitingReplyScriptMeta = false
 						a.local.LLMParseErrors = nil
 						a.local.SelfStatus = llmreply.Status{
@@ -1100,6 +1136,11 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				case event.TypeActionProgress:
 					var p event.ActionProgressPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
+						if shouldDiscardReplyScriptProgress(p) {
+							clearDiscardedReplyScriptTurn(p.ActionID)
+							shouldContinue = true
+							return
+						}
 						isCompletedScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == "completed"
 						isErroredScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == string(tool.StatusErrored)
 						isFinishedScript := isCompletedScript || isErroredScript
@@ -1219,6 +1260,9 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				case event.TypeActionEnd:
 					var p event.ActionEndPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
+						if a.discardReplyScriptTurn != 0 && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
+							clearDiscardedReplyScriptTurn(p.ActionID)
+						}
 						delete(a.local.ActionStartedTurns, p.ActionID)
 						delete(a.pendingActionIDs, p.ActionID)
 						removeActionSnapshotsByActionID(&a.local, p.ActionID)
