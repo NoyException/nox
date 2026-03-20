@@ -148,9 +148,15 @@ type FilesystemPayload struct {
 }
 
 type TerminalPayload struct {
-	Content      string `json:"content"`
-	PID          int    `json:"pid,omitempty"`
-	TerminalType string `json:"terminal_type,omitempty"`
+	Method       string   `json:"method,omitempty"`
+	Content      string   `json:"content"`
+	PID          int      `json:"pid,omitempty"`
+	TerminalType string   `json:"terminal_type,omitempty"`
+	Cmd          string   `json:"cmd,omitempty"`
+	Args         []string `json:"args,omitempty"`
+	CWD          string   `json:"cwd,omitempty"`
+	EnvAllowlist []string `json:"env_allowlist,omitempty"`
+	TimeoutMS    int64    `json:"timeout_ms,omitempty"`
 }
 
 type ApplyPatchPayload struct {

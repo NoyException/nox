@@ -42,8 +42,74 @@ func (s *scriptExecutor) builtinTermRun(_ *starlark.Thread, _ *starlark.Builtin,
 	if createdTerminalType == "" {
 		createdTerminalType = terminalType
 	}
-	s.prints = append(s.prints, fmt.Sprintf("term.run created terminal_type=%s pid=%d", createdTerminalType, pid))
+	s.appendLog(fmt.Sprintf("term.run created terminal_type=%s pid=%d", createdTerminalType, pid), "normal")
 	return starlarkValueAndErr(starlark.MakeInt(pid), nil)
+}
+
+func (s *scriptExecutor) builtinTermExec(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var cmd string
+	var cwd string
+	var timeoutText string
+	var argsVal starlark.Value = starlark.None
+	var envAllowlistVal starlark.Value = starlark.None
+	if err := starlark.UnpackArgs("term.exec", args, kwargs,
+		"cmd", &cmd,
+		"args", &argsVal,
+		"cwd", &cwd,
+		"env_allowlist", &envAllowlistVal,
+		"timeout", &timeoutText,
+	); err != nil {
+		return nil, err
+	}
+	argsList, err := starlarkValueToStrings(argsVal)
+	if err != nil {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: invalid args: %w", err))
+	}
+	envAllowlist, err := starlarkValueToStrings(envAllowlistVal)
+	if err != nil {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: invalid env_allowlist: %w", err))
+	}
+	timeoutText = strings.TrimSpace(timeoutText)
+	if timeoutText == "" {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: timeout is required"))
+	}
+	timeout, err := time.ParseDuration(timeoutText)
+	if err != nil {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: invalid timeout %q: %w", timeoutText, err))
+	}
+	if timeout <= 0 {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: timeout must be > 0"))
+	}
+	if err := s.consumeMethodQuota("term.exec"); err != nil {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, err)
+	}
+	outcome, err := s.executeActionNow(action.NewTerminalAction(action.TerminalPayload{
+		Method:       "exec",
+		Cmd:          cmd,
+		Args:         argsList,
+		CWD:          cwd,
+		EnvAllowlist: envAllowlist,
+		TimeoutMS:    int64(timeout / time.Millisecond),
+	}))
+	if err != nil {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, err)
+	}
+	exitCode, ok := intValue(outcome.outputValue("exit_code"))
+	if !ok {
+		exitCode = -1
+	}
+	stdout := stringValue(outcome.outputValue("stdout"))
+	stderr := stringValue(outcome.outputValue("stderr"))
+	timedOut, _ := outcome.outputValue("timed_out").(bool)
+	return starlarkValuesAndErr(
+		[]starlark.Value{
+			starlark.MakeInt(exitCode),
+			starlark.String(stdout),
+			starlark.String(stderr),
+			starlark.Bool(timedOut),
+		},
+		errStringAsError(outcome.errString()),
+	)
 }
 
 func (s *scriptExecutor) builtinTermWrite(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

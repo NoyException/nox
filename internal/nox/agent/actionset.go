@@ -143,6 +143,18 @@ func (s *ActionSet) ValidateAction(act action.Action) error {
 		if !s.Allows(action.KindTerminal, "terminal") {
 			return fmt.Errorf("terminal not allowed")
 		}
+		if strings.EqualFold(strings.TrimSpace(act.Terminal.Method), "exec") {
+			if strings.TrimSpace(act.Terminal.Cmd) == "" {
+				return fmt.Errorf("terminal.cmd is empty")
+			}
+			if strings.TrimSpace(act.Terminal.CWD) == "" {
+				return fmt.Errorf("terminal.cwd is empty")
+			}
+			if act.Terminal.TimeoutMS <= 0 {
+				return fmt.Errorf("terminal.timeout_ms must be > 0")
+			}
+			return nil
+		}
 		if strings.TrimSpace(act.Terminal.Content) == "" {
 			return fmt.Errorf("terminal.content is empty")
 		}

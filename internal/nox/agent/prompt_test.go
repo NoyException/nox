@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -94,7 +95,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "# General") || !strings.Contains(req.Messages[1].Content, "# Autonomy and Persistence") || !strings.Contains(req.Messages[1].Content, "# Starlark Runtime") {
 		t.Fatalf("first developer message should contain the current developer policy sections and starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "`dangerous`: limit `1`; shared by `term.run` and `term.write`") || !strings.Contains(req.Messages[1].Content, "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") {
+	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "`dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`") || !strings.Contains(req.Messages[1].Content, "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") {
 		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if strings.Contains(req.Messages[1].Content, "## Task Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
@@ -450,19 +451,22 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "`nox.update_status(...)` is for runtime/supervisor state only. It does not count as replying to the user.") || !strings.Contains(actions, "If the user spoke in this exchange, you must reply with `nox.speak(...)`.") {
 		t.Fatalf("nox docs should separate status from user reply semantics, got:\n%s", actions)
 	}
+	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is equivalent to normal-importance output.") || !strings.Contains(actions, "log.high(text: str) -> err: str") {
+		t.Fatalf("log docs should explain script output importance controls, got:\n%s", actions)
+	}
 	if !strings.Contains(actions, "Call `nox.update_status(...)` and `nox.speak(...)` at the start of the script, before any real work.") || !strings.Contains(actions, "Do not put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.") || !strings.Contains(actions, "While still `working`, omit `nox.speak(...)` only when the user did not send a new message and you have no new progress worth reporting.") {
 		t.Fatalf("nox docs should strongly constrain nox.* usage and speak omission, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(actions, "print(item[\"path\"] + \":\" + str(item[\"line\"]), item[\"text\"])") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "term.run(content: str, terminal_type: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
+	if !strings.Contains(actions, "term.exec(cmd: str, args: list[str], cwd: str, env_allowlist: list[str], timeout: str) -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)") || !strings.Contains(actions, "term.run(content: str, terminal_type: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
 		t.Fatalf("terminal docs should use typed script signature, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "Always choose and pass the terminal type explicitly when starting a new session.") {
+	if !strings.Contains(actions, "If the project includes tests, use `term.*` to verify before handing off. Prefer `term.exec(...)` for one-shot non-interactive commands.") || !strings.Contains(actions, "Always choose and pass the terminal type explicitly when starting a new session.") {
 		t.Fatalf("terminal docs should require explicit terminal_type selection, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `1`; shared by `term.run` and `term.write`") {
+	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`") {
 		t.Fatalf("quota docs should describe the shared dangerous group, got:\n%s", actions)
 	}
 	if strings.Contains(actions, "Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.") || strings.Contains(actions, "waits for approval if needed") {
@@ -547,7 +551,7 @@ func TestRenderTurnActionUpdates_RendersScriptOutputWindowOnly(t *testing.T) {
 }
 
 func TestRenderTurnActionUpdates_TruncatesOversizedScriptOutput(t *testing.T) {
-	headMarker := "head-marker-should-disappear"
+	headMarker := "head-marker-kept"
 	largePrefix := strings.Repeat("A", maxScriptHistoryWindowTokens*4)
 	importantTail := "tail-line-kept"
 	lc := LocalContext{
@@ -575,8 +579,102 @@ func TestRenderTurnActionUpdates_TruncatesOversizedScriptOutput(t *testing.T) {
 	if !strings.Contains(rendered, importantTail) {
 		t.Fatalf("expected truncated window to keep the latest tail, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, headMarker) {
-		t.Fatalf("expected oversized head content to be truncated, got:\n%s", rendered)
+	if !strings.Contains(rendered, headMarker) {
+		t.Fatalf("expected truncated window to keep small head context, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "<") || !strings.Contains(rendered, "chars omitted") {
+		t.Fatalf("expected oversized single entry to be compacted in-place, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_DeletesNonCoreScriptEntriesBeforeCompactingCoreEntries(t *testing.T) {
+	lines := make([]string, 0, 40)
+	for i := 0; i < 30; i++ {
+		lines = append(lines, fmt.Sprintf("noise-%02d-%s", i, strings.Repeat("n", 1600)))
+	}
+	lines = append(lines, "tail-context-before-error")
+	lines = append(lines, "tail-context-after-error")
+	display := strings.Join(lines, "\n")
+	summary := "error: agent.star:42:1: boom\nline 42: fail(\"boom\")"
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
+				ActionID:   1,
+				Kind:       string(action.KindScript),
+				Name:       "starlark",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "errored",
+				Summary:    summary,
+				Display:    display,
+				Turn:       1,
+				Seq:        1,
+			}},
+		}},
+	}
+
+	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
+	if !strings.Contains(rendered, "(script output too long; truncated)") {
+		t.Fatalf("expected truncation notice, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "... ") || !strings.Contains(rendered, "log entries omitted") {
+		t.Fatalf("expected non-core entries to be removed before compacting core entries, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "noise-00-") {
+		t.Fatalf("expected small head context to remain, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "tail-context-before-error") || !strings.Contains(rendered, "tail-context-after-error") {
+		t.Fatalf("expected tail context to remain, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "error: agent.star:42:1: boom") || !strings.Contains(rendered, "line 42: fail(\"boom\")") {
+		t.Fatalf("expected high-importance error summary to remain, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_UsesStructuredScriptLogImportanceWhenTruncating(t *testing.T) {
+	logs := make([]any, 0, 34)
+	for i := 0; i < 32; i++ {
+		logs = append(logs, map[string]any{
+			"text":       fmt.Sprintf("noise-%02d-%s", i, strings.Repeat("n", 1600)),
+			"importance": "low",
+		})
+	}
+	logs = append(logs, map[string]any{"text": "important-before", "importance": "high"})
+	logs = append(logs, map[string]any{"text": "important-after", "importance": "high"})
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
+				ActionID:   1,
+				Kind:       string(action.KindScript),
+				Name:       "starlark",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "starlark script completed with many log lines",
+				Display:    "fallback display should not drive truncation here",
+				Output: map[string]any{
+					"logs": logs,
+				},
+				Turn: 1,
+				Seq:  1,
+			}},
+		}},
+	}
+
+	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
+	if !strings.Contains(rendered, "(script output too long; truncated)") {
+		t.Fatalf("expected truncation notice, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "important-before") || !strings.Contains(rendered, "important-after") {
+		t.Fatalf("expected high-importance script logs to survive truncation, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "log entries omitted") {
+		t.Fatalf("expected low-importance logs to be omitted first, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "fallback display should not drive truncation here") {
+		t.Fatalf("expected structured logs to take precedence over raw display when present, got:\n%s", rendered)
 	}
 }
 

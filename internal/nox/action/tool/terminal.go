@@ -2,9 +2,12 @@ package tool
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"sort"
@@ -364,6 +367,19 @@ func terminalTypeDescription() string {
 }
 
 func terminalApprovalReason(input map[string]any) string {
+	if strings.EqualFold(strings.TrimSpace(firstNonEmptyString(input["operation"])), "exec") {
+		cmd := strings.TrimSpace(firstNonEmptyString(input["cmd"]))
+		cwd := strings.TrimSpace(firstNonEmptyString(input["cwd"]))
+		args := stringSliceFromAny(input["args"])
+		summary := "dangerous terminal execution requires direct user approval: cmd=" + strconv.Quote(cmd)
+		if len(args) > 0 {
+			summary += " args=" + strconv.Quote(strings.Join(args, " "))
+		}
+		if cwd != "" {
+			summary += " cwd=" + strconv.Quote(cwd)
+		}
+		return summary
+	}
 	pid, _ := numberToInt(input["pid"])
 	text, _ := input["content"].(string)
 	text = strings.TrimSpace(text)
@@ -419,6 +435,17 @@ func (t Terminal) Spec() Spec {
 					Reason:   "all terminal execution requests require direct user approval",
 				},
 			},
+			{
+				Name:        "exec",
+				Description: "Run one non-interactive command once with explicit cmd, args, cwd, env_allowlist, and timeout.",
+				InputSchema: `{"operation":"exec","cmd":"go","args":["test","./..."],"cwd":".","env_allowlist":["PATH","SystemRoot"],"timeout_ms":30000}`,
+				Notes:       "Returns structured exit_code/stdout/stderr/timed_out data. All terminal execution requests require direct user approval.",
+				Approval: ApprovalSpec{
+					Required: true,
+					Target:   "user",
+					Reason:   "all terminal execution requests require direct user approval",
+				},
+			},
 		},
 	}
 }
@@ -432,6 +459,9 @@ func (t Terminal) ApprovalFor(action string, input map[string]any, _ *State) App
 }
 
 func (t Terminal) Start(_ context.Context, req StartRequest) (State, error) {
+	if strings.EqualFold(strings.TrimSpace(firstNonEmptyString(req.Input["operation"])), "exec") {
+		return t.startExec(req)
+	}
 	if t.Manager == nil {
 		return State{}, fmt.Errorf("terminal manager is nil")
 	}
@@ -492,6 +522,124 @@ func (t Terminal) Start(_ context.Context, req StartRequest) (State, error) {
 	}
 	state.ActionID = req.ActionID
 	return state, nil
+}
+
+func (t Terminal) startExec(req StartRequest) (State, error) {
+	cmdName := strings.TrimSpace(firstNonEmptyString(req.Input["cmd"]))
+	if cmdName == "" {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  "terminal exec requires cmd",
+			Error:    "terminal exec requires cmd",
+		}, nil
+	}
+	cwd := strings.TrimSpace(firstNonEmptyString(req.Input["cwd"]))
+	if cwd == "" {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  "terminal exec requires cwd",
+			Error:    "terminal exec requires cwd",
+		}, nil
+	}
+	if info, err := os.Stat(cwd); err != nil {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  err.Error(),
+			Error:    err.Error(),
+		}, nil
+	} else if !info.IsDir() {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  "terminal exec cwd is not a directory",
+			Error:    "terminal exec cwd is not a directory",
+		}, nil
+	}
+
+	args := stringSliceFromAny(req.Input["args"])
+	envAllowlist := stringSliceFromAny(req.Input["env_allowlist"])
+	cmd := exec.CommandContext(context.Background(), cmdName, args...)
+	cmd.Dir = cwd
+	cmd.Env = terminalExecEnv(envAllowlist)
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runCtx := context.Background()
+	cancel := func() {}
+	if req.TimeoutMS > 0 {
+		runCtx, cancel = context.WithTimeout(context.Background(), time.Duration(req.TimeoutMS)*time.Millisecond)
+	}
+	defer cancel()
+	cmd = exec.CommandContext(runCtx, cmdName, args...)
+	cmd.Dir = cwd
+	cmd.Env = terminalExecEnv(envAllowlist)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	runErr := cmd.Run()
+	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	exitCode := terminalExecExitCode(cmd.ProcessState)
+	stdoutText := strings.TrimRight(stdout.String(), "\r\n")
+	stderrText := strings.TrimRight(stderr.String(), "\r\n")
+	result := map[string]any{
+		"operation":     "exec",
+		"cmd":           cmdName,
+		"args":          append([]string{}, args...),
+		"cwd":           cwd,
+		"env_allowlist": append([]string{}, envAllowlist...),
+		"exit_code":     exitCode,
+		"stdout":        stdoutText,
+		"stderr":        stderrText,
+		"timed_out":     timedOut,
+		"running":       false,
+		"exited":        true,
+	}
+	if timedOut {
+		return State{
+			ActionID:  req.ActionID,
+			Name:      req.Name,
+			RenderKey: fmt.Sprintf("terminal_exec:%d", req.ActionID),
+			Status:    StatusCompleted,
+			Summary:   "terminal exec timed out",
+			Snapshot:  CloneMap(result),
+			Result:    CloneMap(result),
+		}, nil
+	}
+	var exitErr *exec.ExitError
+	if runErr != nil && !errors.As(runErr, &exitErr) {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  runErr.Error(),
+			Error:    runErr.Error(),
+			Snapshot: CloneMap(result),
+			Result:   CloneMap(result),
+		}, nil
+	}
+	summary := fmt.Sprintf("terminal exec exited with code %d", exitCode)
+	if exitCode == 0 {
+		summary = "terminal exec completed"
+	}
+	return State{
+		ActionID:  req.ActionID,
+		Name:      req.Name,
+		RenderKey: fmt.Sprintf("terminal_exec:%d", req.ActionID),
+		Status:    StatusCompleted,
+		Summary:   summary,
+		Snapshot:  CloneMap(result),
+		Result:    CloneMap(result),
+	}, nil
 }
 
 func (t Terminal) Cancel(_ context.Context, state State, req ControlRequest) (State, error) {
@@ -570,6 +718,9 @@ func (t Terminal) Status(ctx context.Context, state State, req ControlRequest) (
 }
 
 func (t Terminal) Render(state State) (action.Rendered, error) {
+	if strings.EqualFold(strings.TrimSpace(firstNonEmptyString(state.Snapshot["operation"], state.Result["operation"])), "exec") {
+		return renderTerminalExec(state), nil
+	}
 	meta := map[string]any{
 		"terminal_type": firstNonEmptyString(state.Snapshot["terminal_type"]),
 		"pid":           state.Snapshot["pid"],
@@ -600,6 +751,50 @@ func (t Terminal) Render(state State) (action.Rendered, error) {
 		Display:   display,
 		Output:    output,
 	}, nil
+}
+
+func renderTerminalExec(state State) action.Rendered {
+	output := CloneMap(state.Result)
+	if output == nil {
+		output = CloneMap(state.Snapshot)
+	}
+	if output == nil {
+		output = map[string]any{}
+	}
+	exitCode, _ := numberToInt(output["exit_code"])
+	timedOut, _ := output["timed_out"].(bool)
+	stdout := strings.TrimSpace(firstNonEmptyString(output["stdout"]))
+	stderr := strings.TrimSpace(firstNonEmptyString(output["stderr"]))
+
+	var b strings.Builder
+	if stdout != "" {
+		b.WriteString("stdout:\n")
+		b.WriteString(stdout)
+	}
+	if stderr != "" {
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("stderr:\n")
+		b.WriteString(stderr)
+	}
+	if b.Len() > 0 {
+		b.WriteByte('\n')
+	}
+	if timedOut {
+		b.WriteString(fmt.Sprintf("[status] timed out exit_code=%d", exitCode))
+	} else {
+		b.WriteString(fmt.Sprintf("[status] completed exit_code=%d", exitCode))
+	}
+	display := b.String()
+	output["display"] = display
+	return action.Rendered{
+		ActionID:  state.ActionID,
+		RenderKey: state.RenderKey,
+		Summary:   state.Summary,
+		Display:   display,
+		Output:    output,
+	}
 }
 
 func appendTerminalHistoryLine(history []terminalHistoryLine, line terminalHistoryLine) []terminalHistoryLine {
@@ -687,6 +882,35 @@ func firstNonEmptyString(values ...any) string {
 		}
 	}
 	return ""
+}
+
+func terminalExecEnv(allowlist []string) []string {
+	if len(allowlist) == 0 {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(allowlist))
+	for _, key := range allowlist {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[strings.ToUpper(key)]; ok {
+			continue
+		}
+		seen[strings.ToUpper(key)] = struct{}{}
+		if value, ok := os.LookupEnv(key); ok {
+			out = append(out, key+"="+value)
+		}
+	}
+	return out
+}
+
+func terminalExecExitCode(state *os.ProcessState) int {
+	if state == nil {
+		return -1
+	}
+	return state.ExitCode()
 }
 
 func pruneNilMap(in map[string]any) map[string]any {

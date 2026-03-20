@@ -15,6 +15,34 @@ import (
 
 const maxScriptHistoryWindowTokens = 10000
 
+const (
+	scriptHistoryHeadKeepEntries = 4
+	scriptHistoryTailKeepEntries = 12
+	scriptHistoryContextRadius   = 2
+
+	scriptHistoryMaxCharsLow    = 1200
+	scriptHistoryMaxCharsNormal = 2400
+	scriptHistoryMaxCharsHigh   = 4800
+
+	scriptHistoryMinCharsLow    = 160
+	scriptHistoryMinCharsNormal = 320
+	scriptHistoryMinCharsHigh   = 640
+)
+
+type scriptHistoryImportance string
+
+const (
+	scriptHistoryImportanceLow    scriptHistoryImportance = "low"
+	scriptHistoryImportanceNormal scriptHistoryImportance = "normal"
+	scriptHistoryImportanceHigh   scriptHistoryImportance = "high"
+)
+
+type scriptHistoryEntry struct {
+	Seq        int
+	Text       string
+	Importance scriptHistoryImportance
+}
+
 // BuildSystemPrompt constructs the system message.
 // It should only describe identity and execution environment.
 func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *ActionSet, _ *tool.Registry) string {
@@ -736,29 +764,97 @@ func renderScriptHistoryWindows(items []ActionEventEntry) []string {
 }
 
 func renderScriptHistoryWindow(item ActionEventEntry) string {
-	display := strings.TrimSpace(item.Display)
 	summary := strings.TrimSpace(item.Summary)
 	status := strings.TrimSpace(item.Status)
 
-	lines := make([]string, 0, 3)
-	if display != "" {
-		lines = append(lines, display)
+	entries := scriptHistoryEntriesFromAction(item)
+	display := strings.TrimSpace(item.Display)
+	seq := len(entries)
+	if len(entries) == 0 && display != "" {
+		for _, line := range strings.Split(display, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			seq++
+			entries = append(entries, scriptHistoryEntry{Seq: seq, Text: line, Importance: scriptHistoryImportanceNormal})
+		}
 	}
 	switch status {
 	case string(tool.StatusErrored), string(tool.StatusTimedOut), string(tool.StatusCancelled):
 		if summary != "" && !strings.Contains(display, summary) {
-			lines = append(lines, summary)
+			seq++
+			entries = append(entries, scriptHistoryEntry{
+				Seq:        seq,
+				Text:       summary,
+				Importance: scriptHistoryImportanceHigh,
+			})
 		}
 	default:
 		if display == "" && summary != "" && !isPureScriptCompletionSummary(summary) {
-			lines = append(lines, summary)
+			seq++
+			entries = append(entries, scriptHistoryEntry{
+				Seq:        seq,
+				Text:       summary,
+				Importance: scriptHistoryImportanceNormal,
+			})
 		}
 	}
-	return truncateScriptHistoryWindow(strings.TrimSpace(strings.Join(lines, "\n")))
+	return truncateScriptHistoryWindow(entries)
 }
 
-func truncateScriptHistoryWindow(text string) string {
-	text = strings.TrimSpace(text)
+func scriptHistoryEntriesFromAction(item ActionEventEntry) []scriptHistoryEntry {
+	if len(item.Output) == 0 {
+		return nil
+	}
+	rawEntries, ok := scriptHistoryRawLogEntries(item.Output["logs"])
+	if !ok {
+		return nil
+	}
+	out := make([]scriptHistoryEntry, 0, len(rawEntries))
+	for i, m := range rawEntries {
+		text, _ := m["text"].(string)
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		importance := scriptHistoryImportanceNormal
+		importanceText, _ := m["importance"].(string)
+		switch strings.ToLower(strings.TrimSpace(importanceText)) {
+		case "low":
+			importance = scriptHistoryImportanceLow
+		case "high":
+			importance = scriptHistoryImportanceHigh
+		}
+		out = append(out, scriptHistoryEntry{
+			Seq:        i + 1,
+			Text:       text,
+			Importance: importance,
+		})
+	}
+	return out
+}
+
+func scriptHistoryRawLogEntries(raw any) ([]map[string]any, bool) {
+	switch items := raw.(type) {
+	case []any:
+		out := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if ok {
+				out = append(out, m)
+			}
+		}
+		return out, len(out) > 0
+	case []map[string]any:
+		return items, len(items) > 0
+	default:
+		return nil, false
+	}
+}
+
+func truncateScriptHistoryWindow(entries []scriptHistoryEntry) string {
+	text := renderScriptHistoryEntries(entries, nil)
 	if estimateApproxPromptTokens(text) <= maxScriptHistoryWindowTokens {
 		return text
 	}
@@ -768,13 +864,179 @@ func truncateScriptHistoryWindow(text string) string {
 	if keepChars < 0 {
 		keepChars = 0
 	}
-	runes := []rune(text)
-	if len(runes) > keepChars {
-		runes = runes[len(runes)-keepChars:]
+	compressed := compressScriptHistoryEntries(entries, keepChars)
+	if compressed == "" {
+		return note
 	}
-	return note + "\n" + strings.TrimLeftFunc(string(runes), func(r rune) bool {
+	return note + "\n" + strings.TrimLeftFunc(compressed, func(r rune) bool {
 		return r == '\n' || r == '\r' || r == '\t' || r == ' '
 	})
+}
+
+func compressScriptHistoryEntries(entries []scriptHistoryEntry, budget int) string {
+	if len(entries) == 0 || budget <= 0 {
+		return ""
+	}
+	kept := make([]bool, len(entries))
+	for i := range kept {
+		kept[i] = true
+	}
+	mustKeep := markScriptHistoryMustKeep(entries)
+
+	if renderScriptHistoryLength(entries, kept) <= budget {
+		return renderScriptHistoryEntries(entries, kept)
+	}
+
+	for {
+		idx := nextScriptHistoryRemoval(entries, kept, mustKeep)
+		if idx < 0 {
+			break
+		}
+		kept[idx] = false
+		if renderScriptHistoryLength(entries, kept) <= budget {
+			return renderScriptHistoryEntries(entries, kept)
+		}
+	}
+
+	texts := make([]string, len(entries))
+	for i := range entries {
+		texts[i] = entries[i].Text
+	}
+
+	stages := []struct {
+		importance scriptHistoryImportance
+		limit      int
+	}{
+		{scriptHistoryImportanceLow, scriptHistoryMaxCharsLow},
+		{scriptHistoryImportanceNormal, scriptHistoryMaxCharsNormal},
+		{scriptHistoryImportanceHigh, scriptHistoryMaxCharsHigh},
+		{scriptHistoryImportanceLow, scriptHistoryMinCharsLow},
+		{scriptHistoryImportanceNormal, scriptHistoryMinCharsNormal},
+		{scriptHistoryImportanceHigh, scriptHistoryMinCharsHigh},
+	}
+	for _, stage := range stages {
+		for i := range entries {
+			if !kept[i] || entries[i].Importance != stage.importance {
+				continue
+			}
+			texts[i] = compactScriptHistoryEntry(entries[i].Text, stage.limit)
+		}
+		if renderScriptHistoryLengthWithTexts(entries, kept, texts) <= budget {
+			return renderScriptHistoryEntriesWithTexts(entries, kept, texts)
+		}
+	}
+
+	fallback := renderScriptHistoryEntriesWithTexts(entries, kept, texts)
+	if utf8.RuneCountInString(fallback) <= budget {
+		return fallback
+	}
+	return compactScriptHistoryEntry(fallback, budget)
+}
+
+func markScriptHistoryMustKeep(entries []scriptHistoryEntry) []bool {
+	mustKeep := make([]bool, len(entries))
+	for i := range entries {
+		if i < scriptHistoryHeadKeepEntries || i >= len(entries)-scriptHistoryTailKeepEntries {
+			mustKeep[i] = true
+		}
+		if entries[i].Importance != scriptHistoryImportanceHigh {
+			continue
+		}
+		start := i - scriptHistoryContextRadius
+		if start < 0 {
+			start = 0
+		}
+		end := i + scriptHistoryContextRadius
+		if end >= len(entries) {
+			end = len(entries) - 1
+		}
+		for j := start; j <= end; j++ {
+			mustKeep[j] = true
+		}
+	}
+	return mustKeep
+}
+
+func nextScriptHistoryRemoval(entries []scriptHistoryEntry, kept, mustKeep []bool) int {
+	for _, importance := range []scriptHistoryImportance{scriptHistoryImportanceLow, scriptHistoryImportanceNormal, scriptHistoryImportanceHigh} {
+		for i := range entries {
+			if !kept[i] || mustKeep[i] || entries[i].Importance != importance {
+				continue
+			}
+			return i
+		}
+	}
+	return -1
+}
+
+func renderScriptHistoryLength(entries []scriptHistoryEntry, kept []bool) int {
+	return utf8.RuneCountInString(renderScriptHistoryEntries(entries, kept))
+}
+
+func renderScriptHistoryEntries(entries []scriptHistoryEntry, kept []bool) string {
+	texts := make([]string, len(entries))
+	for i := range entries {
+		texts[i] = entries[i].Text
+	}
+	return renderScriptHistoryEntriesWithTexts(entries, kept, texts)
+}
+
+func renderScriptHistoryLengthWithTexts(entries []scriptHistoryEntry, kept []bool, texts []string) int {
+	return utf8.RuneCountInString(renderScriptHistoryEntriesWithTexts(entries, kept, texts))
+}
+
+func renderScriptHistoryEntriesWithTexts(entries []scriptHistoryEntry, kept []bool, texts []string) string {
+	lines := make([]string, 0, len(entries))
+	omitted := 0
+	flushOmitted := func() {
+		if omitted <= 0 {
+			return
+		}
+		lines = append(lines, fmt.Sprintf("... %d log entries omitted ...", omitted))
+		omitted = 0
+	}
+	for i := range entries {
+		include := kept == nil || kept[i]
+		if !include {
+			omitted++
+			continue
+		}
+		flushOmitted()
+		text := strings.TrimSpace(texts[i])
+		if text == "" {
+			continue
+		}
+		lines = append(lines, text)
+	}
+	flushOmitted()
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func compactScriptHistoryEntry(text string, limit int) string {
+	text = strings.TrimSpace(text)
+	if limit <= 0 || utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	omitted := len(runes) - limit
+	if omitted <= 0 {
+		return text
+	}
+	marker := fmt.Sprintf(" ... <%d chars omitted> ... ", omitted)
+	markerRunes := []rune(marker)
+	if len(markerRunes) >= limit {
+		return string(runes[len(runes)-limit:])
+	}
+	available := limit - len(markerRunes)
+	prefixLen := available / 2
+	suffixLen := available - prefixLen
+	if prefixLen < 0 {
+		prefixLen = 0
+	}
+	if suffixLen < 0 {
+		suffixLen = 0
+	}
+	return strings.TrimSpace(string(runes[:prefixLen]) + marker + string(runes[len(runes)-suffixLen:]))
 }
 
 func estimateApproxPromptTokens(text string) int {

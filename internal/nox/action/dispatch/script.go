@@ -41,10 +41,15 @@ type scriptExecutor struct {
 	engine       *DefaultEngine
 	inv          protocol.Invocation
 	ctx          context.Context
-	prints       []string
+	logs         []scriptLogEntry
 	methodCounts map[string]int
 	nox          scriptNoxState
 	plan         scriptPlanState
+}
+
+type scriptLogEntry struct {
+	Text       string `json:"text,omitempty"`
+	Importance string `json:"importance,omitempty"`
 }
 
 var starlarkFSIgnoredDirNames = map[string]struct{}{
@@ -78,10 +83,10 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 	}
 	if err := exec.run(ctx, inv.Action.Script.Source); err != nil {
 		summary := exec.failureText(inv.Action.Script.Source, err)
-		display := strings.TrimSpace(strings.Join(exec.prints, "\n"))
+		display := strings.TrimSpace(exec.logsDisplay())
 		output := map[string]any{
 			"language": "starlark",
-			"logs":     append([]string(nil), exec.prints...),
+			"logs":     exec.logsOutput(),
 		}
 		if meta := exec.nox.outputMap(); len(meta) > 0 {
 			output["nox"] = meta
@@ -109,13 +114,13 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 	}
 
 	summary := "starlark script completed"
-	if len(exec.prints) > 0 {
-		summary = fmt.Sprintf("starlark script completed with %d log line(s)", len(exec.prints))
+	if len(exec.logs) > 0 {
+		summary = fmt.Sprintf("starlark script completed with %d log line(s)", len(exec.logs))
 	}
-	display := strings.TrimSpace(strings.Join(exec.prints, "\n"))
+	display := strings.TrimSpace(exec.logsDisplay())
 	output := map[string]any{
 		"language": "starlark",
-		"logs":     append([]string(nil), exec.prints...),
+		"logs":     exec.logsOutput(),
 	}
 	if meta := exec.nox.outputMap(); len(meta) > 0 {
 		output["nox"] = meta
@@ -146,7 +151,7 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 	thread := &starlark.Thread{
 		Name: "nox-starlark",
 		Print: func(_ *starlark.Thread, msg string) {
-			s.prints = append(s.prints, strings.TrimSpace(msg))
+			s.appendLog(strings.TrimSpace(msg), "normal")
 		},
 		Load: func(_ *starlark.Thread, module string) (starlark.StringDict, error) {
 			return allowedStarlarkLoadModule(module)
@@ -179,7 +184,7 @@ func starlarkQuotaGroupForMethod(name string) string {
 		return "task_graph"
 	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return "durable_memory"
-	case "term.run", "term.write":
+	case "term.run", "term.write", "term.exec":
 		return "dangerous"
 	case "control.say", "control.stop", "control.kill":
 		return "control"
@@ -523,6 +528,7 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 		"matcher": &starlarkstruct.Module{Name: "matcher", Members: s.matchModule()},
 		"nox":     &starlarkstruct.Module{Name: "nox", Members: s.noxModule()},
 		"plan":    &starlarkstruct.Module{Name: "plan", Members: s.planModule()},
+		"log":     &starlarkstruct.Module{Name: "log", Members: s.logModule()},
 		"quota":   &starlarkstruct.Module{Name: "quota", Members: s.quotaModule()},
 		"code":    &starlarkstruct.Module{Name: "code", Members: s.codeModule()},
 		"task":    &starlarkstruct.Module{Name: "task", Members: s.taskModule()},
@@ -530,6 +536,58 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 		"term":    &starlarkstruct.Module{Name: "term", Members: s.termModule()},
 		"control": &starlarkstruct.Module{Name: "control", Members: s.controlModule()},
 	}
+}
+
+func (s *scriptExecutor) appendLog(text, importance string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	importance = strings.ToLower(strings.TrimSpace(importance))
+	switch importance {
+	case "low", "high":
+	default:
+		importance = "normal"
+	}
+	s.logs = append(s.logs, scriptLogEntry{
+		Text:       text,
+		Importance: importance,
+	})
+}
+
+func (s *scriptExecutor) logsDisplay() string {
+	if len(s.logs) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(s.logs))
+	for _, item := range s.logs {
+		text := strings.TrimSpace(item.Text)
+		if text != "" {
+			lines = append(lines, text)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *scriptExecutor) logsOutput() []map[string]any {
+	if len(s.logs) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(s.logs))
+	for _, item := range s.logs {
+		text := strings.TrimSpace(item.Text)
+		if text == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"text":       text,
+			"importance": strings.TrimSpace(item.Importance),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *scriptExecutor) fsModule() starlark.StringDict {
@@ -616,6 +674,7 @@ func (s *scriptExecutor) durableModule() starlark.StringDict {
 func (s *scriptExecutor) termModule() starlark.StringDict {
 	return starlark.StringDict{
 		"run":    starlark.NewBuiltin("term.run", s.builtinTermRun),
+		"exec":   starlark.NewBuiltin("term.exec", s.builtinTermExec),
 		"write":  starlark.NewBuiltin("term.write", s.builtinTermWrite),
 		"wait":   starlark.NewBuiltin("term.wait", s.builtinTermAwait),
 		"tail":   starlark.NewBuiltin("term.tail", s.builtinTermTail),

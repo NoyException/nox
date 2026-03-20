@@ -138,6 +138,18 @@ func summarizeFilesystemAction(req action.FilesystemPayload) string {
 }
 
 func summarizeTerminalAction(req action.TerminalPayload) string {
+	if strings.EqualFold(strings.TrimSpace(req.Method), "exec") {
+		cmd := truncateSummary(strings.TrimSpace(req.Cmd), 48)
+		cwd := truncateSummary(strings.TrimSpace(req.CWD), 32)
+		switch {
+		case cmd != "" && cwd != "":
+			return fmt.Sprintf("terminal exec %s @ %s", cmd, cwd)
+		case cmd != "":
+			return "terminal exec " + cmd
+		default:
+			return "terminal exec"
+		}
+	}
 	content := truncateSummary(strings.TrimSpace(req.Content), 32)
 	if req.PID > 0 {
 		if content != "" {

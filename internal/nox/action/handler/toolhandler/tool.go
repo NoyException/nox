@@ -384,7 +384,7 @@ func resolveCodeWriteTarget(rt *runtime.Runtime, tid task.TaskID, rawPath string
 }
 
 func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error {
-	req, err := startRequestFromAction(inv)
+	req, err := startRequestFromAction(h.rt, inv)
 	if err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "", err.Error())
 		return nil
@@ -667,7 +667,7 @@ func emitDetachedToolState(ctx context.Context, inv protocol.Invocation, req det
 	inv.DetachedActions.MarkEnded(req.ActionID)
 }
 
-func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, error) {
+func startRequestFromAction(rt *runtime.Runtime, inv protocol.Invocation) (detachedStartRequest, error) {
 	switch inv.Action.Kind {
 	case action.KindFilesystem:
 		if inv.Action.Filesystem == nil {
@@ -709,6 +709,29 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, erro
 			return detachedStartRequest{}, fmt.Errorf("terminal action is missing payload")
 		}
 		p := inv.Action.Terminal
+		if strings.EqualFold(strings.TrimSpace(p.Method), "exec") {
+			if strings.TrimSpace(p.Cmd) == "" {
+				return detachedStartRequest{}, fmt.Errorf("terminal cmd is required")
+			}
+			if strings.TrimSpace(p.CWD) == "" {
+				return detachedStartRequest{}, fmt.Errorf("terminal cwd is required")
+			}
+			if p.TimeoutMS <= 0 {
+				return detachedStartRequest{}, fmt.Errorf("terminal timeout_ms must be > 0")
+			}
+			cwd, err := resolveTerminalExecCWD(rt, inv.TaskID, p.CWD)
+			if err != nil {
+				return detachedStartRequest{}, err
+			}
+			input := map[string]any{
+				"operation":     "exec",
+				"cmd":           strings.TrimSpace(p.Cmd),
+				"args":          append([]string{}, p.Args...),
+				"cwd":           cwd,
+				"env_allowlist": append([]string{}, p.EnvAllowlist...),
+			}
+			return detachedStartRequest{Name: "terminal", Input: input, TimeoutMS: p.TimeoutMS}, nil
+		}
 		if strings.TrimSpace(p.Content) == "" {
 			return detachedStartRequest{}, fmt.Errorf("terminal content is required")
 		}
@@ -731,6 +754,50 @@ func startRequestFromAction(inv protocol.Invocation) (detachedStartRequest, erro
 	default:
 		return detachedStartRequest{}, fmt.Errorf("missing start payload")
 	}
+}
+
+func resolveTerminalExecCWD(rt *runtime.Runtime, tid task.TaskID, rawPath string) (string, error) {
+	if rt == nil {
+		return "", fmt.Errorf("runtime is not configured")
+	}
+	projectRoot := strings.TrimSpace(rt.ProjectRoot())
+	if projectRoot == "" {
+		return "", fmt.Errorf("project root is not configured")
+	}
+	target := strings.TrimSpace(rawPath)
+	if target == "" {
+		return "", fmt.Errorf("terminal cwd is required")
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(projectRoot, filepath.FromSlash(target))
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(projectRoot, abs)
+	if err != nil {
+		return "", err
+	}
+	displayPath := filepath.ToSlash(filepath.Clean(rel))
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("cwd escapes project root: %s", rawPath)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("cwd is not a directory: %s", displayPath)
+	}
+	taskState, ok := rt.TaskByID(tid)
+	if !ok {
+		return "", fmt.Errorf("unknown task %d", tid)
+	}
+	if !pathutil.PathWithinScope(abs, projectRoot, taskState.Scope.Paths) {
+		return "", fmt.Errorf("cwd outside current scope: %s", displayPath)
+	}
+	return abs, nil
 }
 
 func approvalForToolAction(exec tool.Detached, actionName string, input map[string]any, state *tool.State) tool.ApprovalSpec {

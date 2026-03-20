@@ -3,6 +3,8 @@ package tool
 import (
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -157,4 +159,105 @@ func TestTerminalRenderExitedSessionShowsCompleted(t *testing.T) {
 	if strings.Contains(rendered.Display, "[status] unknown") {
 		t.Fatalf("display = %q, should not be unknown", rendered.Display)
 	}
+}
+
+func TestTerminalExecReturnsStructuredOutput(t *testing.T) {
+	mgr := NewTerminalManagerForRuntime()
+	defer CloseAllTerminalsForRuntime(mgr)
+	term := NewTerminalForRuntime(mgr)
+
+	envName := "NOX_TERM_EXEC_TEST"
+	envValue := "ready"
+	if err := os.Setenv(envName, envValue); err != nil {
+		t.Fatalf("Setenv: %v", err)
+	}
+
+	cmd, args, allowlist := terminalExecFixture(t, `Write-Output ("OUT:" + $env:NOX_TERM_EXEC_TEST); [Console]::Error.WriteLine("ERR"); exit 7`, `printf 'OUT:%s\n' "$NOX_TERM_EXEC_TEST"; printf 'ERR\n' 1>&2; exit 7`, envName)
+	res, err := term.Run(context.Background(), Request{
+		ID:        "term-exec-1",
+		Name:      "terminal",
+		TimeoutMS: 2_000,
+		Input: map[string]any{
+			"operation":     "exec",
+			"cmd":           cmd,
+			"args":          args,
+			"cwd":           t.TempDir(),
+			"env_allowlist": allowlist,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected ok result, got %s", res.Error)
+	}
+	if got, _ := res.Output["exit_code"].(int); got != 7 {
+		t.Fatalf("exit_code = %#v, want 7", res.Output["exit_code"])
+	}
+	if got, _ := res.Output["stdout"].(string); got != "OUT:"+envValue {
+		t.Fatalf("stdout = %#v, want %q", res.Output["stdout"], "OUT:"+envValue)
+	}
+	if got, _ := res.Output["stderr"].(string); got != "ERR" {
+		t.Fatalf("stderr = %#v, want %q", res.Output["stderr"], "ERR")
+	}
+	if got, _ := res.Output["timed_out"].(bool); got {
+		t.Fatalf("timed_out = %#v, want false", res.Output["timed_out"])
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "stdout:") || !strings.Contains(display, "stderr:") || !strings.Contains(display, "exit_code=7") {
+		t.Fatalf("display = %q, want structured exec render", display)
+	}
+}
+
+func TestTerminalExecTimeoutReturnsStructuredTimeout(t *testing.T) {
+	mgr := NewTerminalManagerForRuntime()
+	defer CloseAllTerminalsForRuntime(mgr)
+	term := NewTerminalForRuntime(mgr)
+
+	cmd, args, allowlist := terminalExecFixture(t, "Start-Sleep -Milliseconds 500; Write-Output done", "sleep 0.5; printf 'done\\n'", "")
+	res, err := term.Run(context.Background(), Request{
+		ID:        "term-exec-timeout",
+		Name:      "terminal",
+		TimeoutMS: 100,
+		Input: map[string]any{
+			"operation":     "exec",
+			"cmd":           cmd,
+			"args":          args,
+			"cwd":           t.TempDir(),
+			"env_allowlist": allowlist,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("expected timeout to return structured completed result, got %s", res.Error)
+	}
+	if got, _ := res.Output["timed_out"].(bool); !got {
+		t.Fatalf("timed_out = %#v, want true", res.Output["timed_out"])
+	}
+	display, _ := res.Output["display"].(string)
+	if !strings.Contains(display, "[status] timed out") {
+		t.Fatalf("display = %q, want timed out status", display)
+	}
+}
+
+func terminalExecFixture(t *testing.T, windowsScript, posixScript, envName string) (cmd string, args []string, allowlist []string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		cmd = "powershell.exe"
+		args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsScript}
+		allowlist = []string{"SystemRoot", "ComSpec", "PATH", "PATHEXT", "TMP", "TEMP"}
+		if strings.TrimSpace(envName) != "" {
+			allowlist = append(allowlist, envName)
+		}
+		return cmd, args, allowlist
+	}
+	cmd = "/bin/sh"
+	args = []string{"-lc", posixScript}
+	allowlist = []string{"PATH", "HOME", "TMPDIR"}
+	if strings.TrimSpace(envName) != "" {
+		allowlist = append(allowlist, envName)
+	}
+	return cmd, args, allowlist
 }

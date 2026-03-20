@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,74 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	if !found {
 		t.Fatalf("expected script print output in action progress display, events=%#v", evts)
 	}
+}
+
+func TestHandleAction_ScriptLogImportanceEmitsStructuredLogs(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	script := "log.low(text=\"low-line\")\nprint(\"normal-line\")\nerr = log.high(text=\"high-line\")\nif err:\n    fail(err)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind != string(action.KindScript) {
+			continue
+		}
+		if !strings.Contains(p.Display, "low-line\nnormal-line\nhigh-line") {
+			t.Fatalf("expected display to preserve output order, got %q", p.Display)
+		}
+		rawLogs, ok := p.Output["logs"].([]any)
+		if !ok || len(rawLogs) != 3 {
+			t.Fatalf("expected structured logs in output, got %#v", p.Output["logs"])
+		}
+		want := []struct {
+			text       string
+			importance string
+		}{
+			{text: "low-line", importance: "low"},
+			{text: "normal-line", importance: "normal"},
+			{text: "high-line", importance: "high"},
+		}
+		for i, item := range rawLogs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				t.Fatalf("log item %d = %#v, want map", i, item)
+			}
+			if m["text"] != want[i].text || m["importance"] != want[i].importance {
+				t.Fatalf("log item %d = %#v, want text=%q importance=%q", i, m, want[i].text, want[i].importance)
+			}
+		}
+		return
+	}
+	t.Fatal("expected script action_progress event")
 }
 
 func TestHandleAction_ScriptAllowsWhileLoopsInsideScriptBody(t *testing.T) {
@@ -434,6 +503,104 @@ func TestHandleAction_ScriptTermRunRequiresExplicitTerminalType(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptTermExecReturnsStructuredTuple(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	envName := "NOX_TERM_EXEC_TEST"
+	envValue := "ready"
+	if err := os.Setenv(envName, envValue); err != nil {
+		t.Fatalf("Setenv: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	cmd, args, allowlist := runtimeScriptTerminalExecFixture(`Write-Output ("OUT:" + $env:NOX_TERM_EXEC_TEST); [Console]::Error.WriteLine("ERR"); exit 7`, `printf 'OUT:%s\n' "$NOX_TERM_EXEC_TEST"; printf 'ERR\n' 1>&2; exit 7`, envName)
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(cmd=%q, args=%s, cwd=%q, env_allowlist=%s, timeout=%q)\nprint(\"exec\", exit_code, stdout, stderr, timed_out, err == \"\")", cmd, scriptStringListLiteral(args), ".", scriptStringListLiteral(allowlist), "2s")
+	scriptDone := make(chan error, 1)
+	go func() {
+		scriptDone <- rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script))
+	}()
+
+	var approvalActionID uint64
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("ReadFile(events): %v", err)
+		}
+		for _, e := range evts {
+			if e.Type != event.TypeUserApprovalRequested {
+				continue
+			}
+			var p event.UserApprovalRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal user_approval_requested: %v", err)
+			}
+			approvalActionID = p.ActionID
+			break
+		}
+		if approvalActionID != 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if approvalActionID == 0 {
+		t.Fatal("expected term.exec to request direct user approval")
+	}
+	select {
+	case err := <-scriptDone:
+		t.Fatalf("expected script to remain blocked before approval, got %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := rt.ApproveUserTool(context.Background(), tid, approvalActionID, "approved"); err != nil {
+		t.Fatalf("ApproveUserTool: %v", err)
+	}
+	select {
+	case err := <-scriptDone:
+		if err != nil {
+			t.Fatalf("HandleAction(script): %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected script to finish after approval")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "exec 7 OUT:"+envValue+" ERR False True") {
+		t.Fatalf("expected term.exec tuple result in script output, got %q", scriptDisplay)
+	}
+}
+
 func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -553,6 +720,33 @@ func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 	if !strings.Contains(scriptDisplay, "ready") && !strings.Contains(scriptDisplay, "[status] still running") {
 		t.Fatalf("expected term.wait to return after terminal progress, got status=%q summary=%q display=%q", scriptStatus, scriptSummary, scriptDisplay)
 	}
+}
+
+func runtimeScriptTerminalExecFixture(windowsScript, posixScript, envName string) (cmd string, args []string, allowlist []string) {
+	if runtime.GOOS == "windows" {
+		cmd = "powershell.exe"
+		args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsScript}
+		allowlist = []string{"SystemRoot", "ComSpec", "PATH", "PATHEXT", "TMP", "TEMP"}
+		if strings.TrimSpace(envName) != "" {
+			allowlist = append(allowlist, envName)
+		}
+		return cmd, args, allowlist
+	}
+	cmd = "/bin/sh"
+	args = []string{"-lc", posixScript}
+	allowlist = []string{"PATH", "HOME", "TMPDIR"}
+	if strings.TrimSpace(envName) != "" {
+		allowlist = append(allowlist, envName)
+	}
+	return cmd, args, allowlist
+}
+
+func scriptStringListLiteral(items []string) string {
+	quoted := make([]string, 0, len(items))
+	for _, item := range items {
+		quoted = append(quoted, fmt.Sprintf("%q", item))
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 func TestHandleAction_ScriptPlanCreateAndUpdateEmitsPlanOutput(t *testing.T) {
