@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/nox/internal/nox/event"
 	starlarkjson "go.starlark.net/lib/json"
 	starlarkmath "go.starlark.net/lib/math"
+	"go.starlark.net/resolve"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 	"go.starlark.net/syntax"
@@ -75,7 +77,7 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 		plan:         planStateFromScriptPayload(inv.Action.Script.Plan),
 	}
 	if err := exec.run(ctx, inv.Action.Script.Source); err != nil {
-		summary := exec.failureText(err)
+		summary := exec.failureText(inv.Action.Script.Source, err)
 		display := strings.TrimSpace(strings.Join(exec.prints, "\n"))
 		output := map[string]any{
 			"language": "starlark",
@@ -261,10 +263,27 @@ func compileStarlarkRegex(pattern string) (*regexp.Regexp, error) {
 }
 
 func wrapScriptAsFunction(source string) string {
+	prelude, body := splitStarlarkPreludeAndBody(source)
+	var b strings.Builder
+	for _, line := range prelude {
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
+	b.WriteString("def __nox_main__():\n")
+	if len(body) == 0 {
+		b.WriteString("    pass\n")
+	} else {
+		b.WriteString(indentWrappedStarlarkBody(body))
+	}
+	b.WriteString("__nox_main__()\n")
+	return b.String()
+}
+
+func splitStarlarkPreludeAndBody(source string) (prelude, body []string) {
 	source = strings.ReplaceAll(source, "\r\n", "\n")
 	lines := strings.Split(source, "\n")
-	prelude := make([]string, 0, len(lines))
-	body := make([]string, 0, len(lines))
+	prelude = make([]string, 0, len(lines))
+	body = make([]string, 0, len(lines))
 	inPrelude := true
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -282,20 +301,28 @@ func wrapScriptAsFunction(source string) string {
 		}
 		body = append(body, line)
 	}
+	return prelude, body
+}
 
-	var b strings.Builder
-	for _, line := range prelude {
-		b.WriteString(line)
-		b.WriteString("\n")
+type wrappedScriptLayout struct {
+	preludeLines   int
+	bodyIndentUsed []bool
+	sourceLines    []string
+}
+
+func analyzeWrappedScriptLayout(source string) wrappedScriptLayout {
+	prelude, body := splitStarlarkPreludeAndBody(source)
+	layout := wrappedScriptLayout{
+		preludeLines:   len(prelude),
+		bodyIndentUsed: make([]bool, len(body)),
+		sourceLines:    strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n"),
 	}
-	b.WriteString("def __nox_main__():\n")
-	if len(body) == 0 {
-		b.WriteString("    pass\n")
-	} else {
-		b.WriteString(indentWrappedStarlarkBody(body))
+	inMultiline := ""
+	for i, line := range body {
+		layout.bodyIndentUsed[i] = inMultiline == ""
+		inMultiline = scanStarlarkMultilineQuoteState(line, inMultiline)
 	}
-	b.WriteString("__nox_main__()\n")
-	return b.String()
+	return layout
 }
 
 func indentWrappedStarlarkBody(lines []string) string {
@@ -361,8 +388,131 @@ func isEscapedQuote(line string, idx int) bool {
 	return backslashes%2 == 1
 }
 
-func (s *scriptExecutor) failureText(err error) string {
+func (s *scriptExecutor) failureText(source string, err error) string {
+	if text := formatStarlarkCompileError(source, err); text != "" {
+		return text
+	}
+	if text := formatStarlarkRuntimeError(source, err); text != "" {
+		return text
+	}
 	return "error: " + strings.TrimSpace(err.Error())
+}
+
+func formatStarlarkCompileError(source string, err error) string {
+	layout := analyzeWrappedScriptLayout(source)
+
+	var syntaxErr syntax.Error
+	if errors.As(err, &syntaxErr) {
+		return "compile error: " + formatStarlarkPositionMessage(layout, syntaxErr.Pos, syntaxErr.Msg)
+	}
+
+	var resolveErrs resolve.ErrorList
+	if errors.As(err, &resolveErrs) {
+		lines := make([]string, 0, len(resolveErrs))
+		for _, item := range resolveErrs {
+			lines = append(lines, formatStarlarkPositionMessage(layout, item.Pos, item.Msg))
+		}
+		return joinStarlarkCompileErrors(lines)
+	}
+
+	var resolveErr resolve.Error
+	if errors.As(err, &resolveErr) {
+		return "compile error: " + formatStarlarkPositionMessage(layout, resolveErr.Pos, resolveErr.Msg)
+	}
+
+	return ""
+}
+
+func formatStarlarkRuntimeError(source string, err error) string {
+	var evalErr *starlark.EvalError
+	if !errors.As(err, &evalErr) || evalErr == nil {
+		return ""
+	}
+	layout := analyzeWrappedScriptLayout(source)
+	posText := ""
+	sourceText := ""
+	for i := len(evalErr.CallStack) - 1; i >= 0; i-- {
+		pos := layout.originalPosition(evalErr.CallStack[i].Pos)
+		if !pos.IsValid() || pos.Filename() == "<builtin>" {
+			continue
+		}
+		posText = pos.String()
+		sourceText = layout.sourceLineWindow(pos.Line)
+		break
+	}
+	msg := strings.TrimSpace(evalErr.Msg)
+	if posText == "" {
+		return ""
+	}
+	return formatStarlarkErrorWindow("error", posText, msg, sourceText)
+}
+
+func joinStarlarkCompileErrors(lines []string) string {
+	filtered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			filtered = append(filtered, line)
+		}
+	}
+	switch len(filtered) {
+	case 0:
+		return "compile error"
+	case 1:
+		return "compile error: " + filtered[0]
+	default:
+		return "compile error:\n" + strings.Join(filtered, "\n")
+	}
+}
+
+func formatStarlarkPositionMessage(layout wrappedScriptLayout, pos syntax.Position, msg string) string {
+	msg = strings.TrimSpace(msg)
+	if !pos.IsValid() {
+		return msg
+	}
+	pos = layout.originalPosition(pos)
+	return formatStarlarkErrorWindow("", pos.String(), msg, layout.sourceLineWindow(pos.Line))
+}
+
+func formatStarlarkErrorWindow(prefix, posText, msg, sourceText string) string {
+	header := strings.TrimSpace(strings.TrimSpace(posText) + ": " + strings.TrimSpace(msg))
+	if strings.TrimSpace(prefix) != "" {
+		header = strings.TrimSpace(prefix) + ": " + header
+	}
+	sourceText = strings.TrimSpace(sourceText)
+	if sourceText == "" {
+		return header
+	}
+	return header + "\n" + sourceText
+}
+
+func (l wrappedScriptLayout) originalPosition(pos syntax.Position) syntax.Position {
+	if !pos.IsValid() {
+		return pos
+	}
+	bodyStartLine := l.preludeLines + 2
+	bodyIdx := int(pos.Line) - bodyStartLine
+	if bodyIdx < 0 || bodyIdx >= len(l.bodyIndentUsed) {
+		return pos
+	}
+	filename := pos.Filename()
+	line := pos.Line - 1
+	col := pos.Col
+	if l.bodyIndentUsed[bodyIdx] && col > 4 {
+		col -= 4
+	}
+	return syntax.MakePosition(&filename, line, col)
+}
+
+func (l wrappedScriptLayout) sourceLineWindow(line int32) string {
+	if line <= 0 {
+		return ""
+	}
+	idx := int(line - 1)
+	if idx < 0 || idx >= len(l.sourceLines) {
+		return ""
+	}
+	return fmt.Sprintf("line %d: %s", line, l.sourceLines[idx])
 }
 
 func (s *scriptExecutor) predeclared() starlark.StringDict {

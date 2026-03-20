@@ -904,11 +904,115 @@ func TestHandleAction_ScriptFailDoesNotDuplicatePrintedLogs(t *testing.T) {
 	if strings.Count(display, want) != 1 {
 		t.Fatalf("expected printed logs once before error, got %q", display)
 	}
-	if strings.Contains(display, "error: fail: 3") {
+	if strings.Contains(display, "fail: 3") {
 		t.Fatalf("expected error text to stay out of display, got %q", display)
 	}
-	if summary != "error: fail: 3" {
-		t.Fatalf("expected summary to hold the error once, got %q", summary)
+	if !strings.Contains(summary, "error: agent.star:3:5: fail: 3") {
+		t.Fatalf("expected summary to include source position, got %q", summary)
+	}
+	if !strings.Contains(summary, "line 3: fail(\"3\")") {
+		t.Fatalf("expected summary to include source line, got %q", summary)
+	}
+}
+
+func TestHandleAction_ScriptRuntimeErrorReportsOriginalLineContent(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "files = [\"internal/nox/agent/actionset.go\"]\nfor _, path in files:\n    print(path)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var summary string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			summary = p.Summary
+		}
+	}
+	if !strings.Contains(summary, "error: agent.star:2:1: got string in sequence assignment") {
+		t.Fatalf("expected runtime error summary with source position, got %q", summary)
+	}
+	if !strings.Contains(summary, "line 2: for _, path in files:") {
+		t.Fatalf("expected runtime error summary with source line, got %q", summary)
+	}
+}
+
+func TestHandleAction_ScriptCompileErrorReportsOriginalLineContent(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "if True print(\"x\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var summary string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) && p.Status == "errored" {
+			summary = p.Summary
+		}
+	}
+	if !strings.Contains(summary, "compile error: agent.star:1:14: got identifier, want ':'") &&
+		!strings.Contains(summary, "compile error: agent.star:1:14:") {
+		t.Fatalf("expected compile error summary with source position, got %q", summary)
+	}
+	if !strings.Contains(summary, "line 1: if True print(\"x\")") {
+		t.Fatalf("expected compile error summary with source line, got %q", summary)
 	}
 }
 

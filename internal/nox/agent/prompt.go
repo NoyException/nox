@@ -164,8 +164,10 @@ func BuildDeveloperReturnFormatPrompt() string {
 	var b strings.Builder
 	b.WriteString("# Output\n")
 	b.WriteString("You MUST output plain Starlark script only. Do NOT output natural language.\n")
+	b.WriteString("If you use `nox.update_status(...)` or `nox.speak(...)`, put them at the start of the script before any real work.\n")
+	b.WriteString("Do NOT put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.\n")
 	b.WriteString("You MAY call nox.update_status(state=..., summary=...) when a status update is useful. If you call it, `state` must be `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("You MAY call nox.speak(text=...) for user-facing feedback: incremental progress updates, an immediate reply after a user message, or a concise summary when you stop `working`. Put `nox.update_status(...)` / `nox.speak(...)` near the start of the script when you already know them, so they are reported promptly. If no new user-facing update is needed, omit nox.speak(...).\n")
+	b.WriteString("Use `nox.speak(text=...)` for user-facing feedback: an immediate reply after a user message, meaningful new progress while `working`, or a concise summary when you stop `working`. Omit `nox.speak(...)` only when the user did not send a new message, you are still `working`, and there is no new progress worth reporting.\n")
 	b.WriteString("\n### Exact example\n")
 	b.WriteString("err = nox.speak(text=\"Implemented plan is now in motion.\\nI will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\")\n")
 	b.WriteString("if err:\n")

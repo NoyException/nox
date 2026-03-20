@@ -9,7 +9,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("- Methods that may fail return zero or more normal values followed by `err: str` as the last return value. `err == \"\"` means success; a non-empty `err` means that call failed.\n")
 	b.WriteString("- If a failed call should stop the script, call `fail(err)` yourself. Otherwise, branch on `err` and continue deliberately.\n")
 	b.WriteString("- Respect per-method quotas inside one script. Use `quota.*` to inspect the current budget while scripting.\n")
-	b.WriteString("- `term.run(...)` is the last resort. Use it only when shell/process execution is truly necessary, and remember it requires direct user approval.\n")
+	b.WriteString("- `term.run(...)` is the last resort. Use it only when shell/process execution is truly necessary, for example, run `go test`.\n")
 	b.WriteString("- The script evaluation has a hard limit of `10_000_000` abstract Starlark steps.\n")
 	b.WriteString("- Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.\n")
 
@@ -22,10 +22,11 @@ func RenderAvailableActions(_ *ActionSet) string {
 
 	b.WriteString("\n### nox\n")
 	b.WriteString("Use `nox` for reporting, not for doing work.\n")
+	b.WriteString("Call `nox.update_status(...)` and `nox.speak(...)` at the start of the script, before any real work.\n")
 	b.WriteString("`nox.update_status(...)` is for runtime/supervisor state only. It does not count as replying to the user.\n")
 	b.WriteString("`nox.speak(...)` is for the user. If the user spoke in this exchange, you must reply with `nox.speak(...)`. If you stop `working` by moving to `idle`, `request_decision`, or `finished`, you must send one concise `nox.speak(...)` summary.\n")
-	b.WriteString("During `working`, `nox.speak(...)` is optional unless there is meaningful progress or a user-visible result worth reporting.\n")
-	b.WriteString("- When you already know the status or message, put `nox.update_status(...)` / `nox.speak(...)` near the start of the script so they are reported promptly.\n")
+	b.WriteString("Do not put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.\n")
+	b.WriteString("While still `working`, omit `nox.speak(...)` only when the user did not send a new message and you have no new progress worth reporting.\n")
 	b.WriteString("- `nox.update_status(state: str, summary: str) -> err: str`: `state` must be `working`, `idle`, `finished`, or `request_decision`.\n")
 	b.WriteString("- `nox.speak(text: str) -> err: str`: sends user-facing plain text or markdown.\n")
 
@@ -98,10 +99,9 @@ func RenderAvailableActions(_ *ActionSet) string {
 
 	b.WriteString("\n### term\n")
 	b.WriteString("Use `term` only as a last resort when you actually need shell/process execution, program output, or an interactive terminal session.\n")
-	b.WriteString("Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.\n")
 	b.WriteString("Always choose and pass the terminal type explicitly when starting a new session.\n")
 	b.WriteString("Use `term.run(...)` to start a new session, then `term.wait(...)`, `term.write(...)`, `term.tail(...)`, `term.status(...)`, or `term.cancel(...)` against its returned `pid`.\n")
-	b.WriteString("- `term.run(content: str, terminal_type: str) -> (pid: int, err: str)`: starts a new terminal session with the chosen shell, waits for approval if needed, and writes `terminal_type` plus `pid` into the script output.\n")
+	b.WriteString("- `term.run(content: str, terminal_type: str) -> (pid: int, err: str)`: starts a new terminal session with the chosen shell and writes `terminal_type` plus `pid` into the script output.\n")
 	b.WriteString("- `term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)`: waits up to the given duration for fresh terminal state, then returns the latest rendered output and running flag.\n")
 	b.WriteString("- `term.write(pid: int, content: str) -> err: str`: sends more input to an existing terminal session.\n")
 	b.WriteString("- `term.tail(pid: int) -> (text: str, running: bool, err: str)`: returns the latest rendered terminal output and whether the session is still running.\n")

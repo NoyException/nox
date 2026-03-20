@@ -194,7 +194,7 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if outputMsg == "" {
 		t.Fatalf("missing final output prompt, got %#v", req.Messages)
 	}
-	if !strings.Contains(outputMsg, "You MUST output plain Starlark script only.") || !strings.Contains(outputMsg, "You MAY call nox.speak(text=...)") || !strings.Contains(outputMsg, "an immediate reply after a user message") {
+	if !strings.Contains(outputMsg, "You MUST output plain Starlark script only.") || !strings.Contains(outputMsg, "If you use `nox.update_status(...)` or `nox.speak(...)`, put them at the start of the script before any real work.") || !strings.Contains(outputMsg, "Do NOT put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.") || !strings.Contains(outputMsg, "Omit `nox.speak(...)` only when the user did not send a new message, you are still `working`, and there is no new progress worth reporting.") {
 		t.Fatalf("final developer message missing output guidance, got:\n%s", outputMsg)
 	}
 	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") || strings.Contains(outputMsg, "<reply>") {
@@ -444,6 +444,9 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "`nox.update_status(...)` is for runtime/supervisor state only. It does not count as replying to the user.") || !strings.Contains(actions, "If the user spoke in this exchange, you must reply with `nox.speak(...)`.") {
 		t.Fatalf("nox docs should separate status from user reply semantics, got:\n%s", actions)
 	}
+	if !strings.Contains(actions, "Call `nox.update_status(...)` and `nox.speak(...)` at the start of the script, before any real work.") || !strings.Contains(actions, "Do not put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.") || !strings.Contains(actions, "While still `working`, omit `nox.speak(...)` only when the user did not send a new message and you have no new progress worth reporting.") {
+		t.Fatalf("nox docs should strongly constrain nox.* usage and speak omission, got:\n%s", actions)
+	}
 	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(actions, "print(item[\"path\"] + \":\" + str(item[\"line\"]), item[\"text\"])") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
@@ -456,8 +459,8 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `1`; shared by `term.run` and `term.write`") {
 		t.Fatalf("quota docs should describe the shared dangerous group, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.") {
-		t.Fatalf("terminal docs should mention approval requirement, got:\n%s", actions)
+	if strings.Contains(actions, "Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.") || strings.Contains(actions, "waits for approval if needed") {
+		t.Fatalf("terminal docs should not mention approval requirement, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "control.say(message: str, target_task_id: int) -> err: str") {
 		t.Fatalf("control docs should use typed script signature, got:\n%s", actions)
@@ -582,7 +585,7 @@ func TestRenderTurnActionUpdates_ErroredScriptDoesNotDuplicatePrintedLogs(t *tes
 				Visibility: string(action.VisibilityEphemeral),
 				EventKind:  ActionEventKindResult,
 				Status:     "errored",
-				Summary:    "error: fail: 3",
+				Summary:    "error: agent.star:3:5: fail: 3\nline 3: fail(\"3\")",
 				Display:    "1\n2",
 				Turn:       1,
 				Seq:        1,
@@ -594,7 +597,7 @@ func TestRenderTurnActionUpdates_ErroredScriptDoesNotDuplicatePrintedLogs(t *tes
 	if strings.Count(rendered, "1\n2") != 1 {
 		t.Fatalf("expected printed logs once in rendered error window, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "error: fail: 3") {
+	if !strings.Contains(rendered, "error: agent.star:3:5: fail: 3") || !strings.Contains(rendered, "line 3: fail(\"3\")") {
 		t.Fatalf("expected rendered error window to include the failure summary, got:\n%s", rendered)
 	}
 }

@@ -60,8 +60,8 @@ func TestNewWithConfig_DefaultsHistoryCompressionBudgets(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	if got := rt.HistoryCompressionTriggerTokenBudget(); got != 128000 {
-		t.Fatalf("history compression trigger token budget = %d, want 128000", got)
+	if got := rt.HistoryCompressionTriggerTokenBudget(); got != 192000 {
+		t.Fatalf("history compression trigger token budget = %d, want 192000", got)
 	}
 	if got := rt.HistoryCompressionTargetTokenBudget(); got != 20000 {
 		t.Fatalf("history compression target token budget = %d, want 20000", got)
