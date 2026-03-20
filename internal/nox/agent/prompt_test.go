@@ -20,7 +20,7 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 	_ = g.Add(&task.Task{ID: 3, Status: task.StatusPending, Summary: "grandchild", Parent: ptrTaskID(2)})
 
 	lc := LocalContext{
-		SelfStatus:         llmreply.Status{State: llmreply.StateWorking, Summary: "implemented prompt wording"},
+		SelfStatus:         llmreply.Status{State: llmreply.StateWorking, Target: "implemented prompt wording"},
 		CurrentTurn:        2,
 		TaskTreePrompted:   true,
 		StatusUpdates:      StatusUpdateState{TaskTree: true},
@@ -68,7 +68,7 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 		local:     lc,
 		overviewProvider: staticOverviewProvider{overview: &task.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Summary: "waiting"}},
+			AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -159,7 +159,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{{
 			Turn:           1,
-			AssistantReply: "state: working\nsummary: patching auth\n[starlark_begin]\nprint(\"done\")",
+			AssistantReply: "state: working\ntarget: patching auth\n[starlark_begin]\nprint(\"done\")",
 			ActionEvents: []ActionEventEntry{{
 				ActionID:  9,
 				Kind:      string(action.KindApplyPatch),
@@ -239,7 +239,7 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if outputMsg == "" {
 		t.Fatalf("missing final output prompt, got %#v", req.Messages)
 	}
-	if !strings.Contains(outputMsg, "You MUST output only this plain-text protocol.") || !strings.Contains(outputMsg, "Line 1 must be `state: ...`") || !strings.Contains(outputMsg, "Line 2 must be `summary: ...`.") || !strings.Contains(outputMsg, "Only when state is `working`, you MAY append a line that is exactly `[starlark_begin]`") {
+	if !strings.Contains(outputMsg, "You MUST output only this plain-text protocol.") || !strings.Contains(outputMsg, "Line 1 must be `state: ...`") || !strings.Contains(outputMsg, "Line 2 must be `target: ...`.") || !strings.Contains(outputMsg, "Only when state is `working`, you MAY append a line that is exactly `[starlark_begin]`") {
 		t.Fatalf("final developer message missing output guidance, got:\n%s", outputMsg)
 	}
 	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") || strings.Contains(outputMsg, "<reply>") {
@@ -263,7 +263,7 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 		local:     LocalContext{},
 		overviewProvider: staticOverviewProvider{overview: &task.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Summary: "waiting"}},
+			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -297,7 +297,7 @@ func TestBuildPromptMessages_AfterInitialTaskTreeAllowsStatusUpdatesWithoutAssis
 		local:     LocalContext{TaskTreePrompted: true, StatusUpdates: StatusUpdateState{TaskTree: true}},
 		overviewProvider: staticOverviewProvider{overview: &task.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Summary: "waiting"}},
+			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -368,7 +368,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	_ = g.Add(&task.Task{ID: 3, Status: task.StatusRunning, Summary: "queued", Parent: ptrTaskID(1)})
 	_ = g.Add(&task.Task{ID: 9, Status: task.StatusPending, Summary: "running child", Parent: ptrTaskID(1)})
 	lc := LocalContext{
-		SelfStatus:         llmreply.Status{State: llmreply.StateIdle, Summary: "done with current step\nwaiting"},
+		SelfStatus:         llmreply.Status{State: llmreply.StateIdle, Target: "done with current step\nwaiting"},
 		CurrentTurn:        3,
 		ActionUpdatedTurns: map[uint64]uint64{1: 3, 7: 1},
 		TurnBundles: []TurnBundle{
@@ -418,10 +418,10 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	want := []string{
 		"### Self Status",
 		"- state: `idle`",
-		"- summary: done with current step\\nwaiting",
+		"- target: done with current step\\nwaiting",
 		"### Child Status",
-		"- task 3: state=`working`; summary=queued",
-		"- task 9: state=`pending`; summary=running child",
+		"- task 3: state=`working`; target=queued",
+		"- task 9: state=`pending`; target=running child",
 		"### Work Log",
 		"> result: filesystem; status=`completed`; filesystem.pin \"go.mod\" lines 1-2",
 		"path: go.mod",

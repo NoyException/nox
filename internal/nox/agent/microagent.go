@@ -157,9 +157,9 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		overviewProvider: provider,
 		llmRequester:     llmRequester,
 		local: LocalContext{
-			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
+			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
 		},
-		lastPublishedStatus:                  llmreply.Status{State: llmreply.StateIdle, Summary: "Agent initialized and idle"},
+		lastPublishedStatus:                  llmreply.Status{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
 		lastPublishedBlocked:                 true,
 		hasPublishedStatus:                   true,
 		pendingApprovalActionIDs:             map[uint64]struct{}{},
@@ -995,8 +995,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
 						if a.statusBlocked {
 							a.local.SelfStatus.State = llmreply.StateWorking
-							if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Summary) == "" {
-								a.local.SelfStatus.Summary = "resuming after user input"
+							if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Target) == "" {
+								a.local.SelfStatus.Target = "resuming after user input"
 							}
 						}
 						setStatusBlocked(false)
@@ -1027,8 +1027,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						a.awaitingReplyScriptResult = false
 						a.local.LLMParseErrors = nil
 						a.local.SelfStatus = llmreply.Status{
-							State:   llmreply.StateIdle,
-							Summary: reason,
+							State:  llmreply.StateIdle,
+							Target: reason,
 						}
 						setLLMInFlight(false)
 						setStatusBlocked(true)
@@ -1140,7 +1140,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 									preempt = false
 								}
 							} else {
-								a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "script failed; reviewing error output"}
+								a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "script failed; reviewing error output"}
 								setStatusBlocked(false)
 								a.publishStatus(a.blocked)
 								setWakeMin(250 * time.Millisecond)
@@ -1224,7 +1224,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					replyText := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
 					if replyText == "" {
 						a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same task context."}
-						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "LLM returned empty response; retrying"}
+						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "LLM returned empty response; retrying"}
 						setStatusBlocked(false)
 						a.publishStatus(a.blocked)
 						preempt = true
@@ -1235,7 +1235,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, replyText, parsed.Status.Speech)
 					if len(parsed.ParseErrors) > 0 {
 						a.local.LLMParseErrors = append([]string(nil), parsed.ParseErrors...)
-						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "LLM reply parse failed; retrying"}
+						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"}
 						setStatusBlocked(false)
 						a.publishStatus(a.blocked)
 						setWakeMin(250 * time.Millisecond)
@@ -1301,8 +1301,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							reason = "LLM request timed out; waiting for SAY to resume"
 						}
 						a.local.SelfStatus = llmreply.Status{
-							State:   llmreply.StateIdle,
-							Summary: reason,
+							State:  llmreply.StateIdle,
+							Target: reason,
 						}
 						setStatusBlocked(true)
 						a.publishStatus(a.blocked)

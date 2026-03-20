@@ -194,14 +194,15 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("# Output\n")
 	b.WriteString("You MUST output only this plain-text protocol. Do NOT output XML, markdown fences, or commentary outside the protocol.\n")
 	b.WriteString("Line 1 must be `state: ...` where state is `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("Line 2 must be `summary: ...`.\n")
-	b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include `speak: ...` on the next line.\n")
-	b.WriteString("- If state is `working`, `speak: ...` is optional and should be omitted when there is no meaningful user-facing progress to report.\n")
+	b.WriteString("Line 2 must be `target: ...`.\n")
+	b.WriteString("Line 3 could be `speak: ...`.\n")
+	b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include `speak: ...`.\n")
+	b.WriteString("- If state is `working`, `speak: ...` is optional. While still `working`, omit `speak` only when the user did not send a new message and you have no new progress worth reporting.\n")
 	b.WriteString("Only when state is `working`, you MAY append a line that is exactly `[starlark_begin]` followed by raw multi-line Starlark code.\n")
 	b.WriteString("Do not include `[starlark_begin]` for non-`working` states.\n")
 	b.WriteString("\n### Exact example\n")
 	b.WriteString("state: working\n")
-	b.WriteString("summary: implementing nonce validation in the login flow\n")
+	b.WriteString("target: implementing nonce validation in the login flow\n")
 	b.WriteString("speak: I will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\n")
 	b.WriteString("[starlark_begin]\n")
 	b.WriteString("lines, err = fs.read_lines(\"app/handler/auth.go\", end_line=80)\n")
@@ -516,7 +517,7 @@ func compactActionEventSummary(summary string) string {
 }
 
 func renderStatusBlock(title string, st llmreply.Status) string {
-	if st.State == "" && strings.TrimSpace(st.Summary) == "" {
+	if st.State == "" && strings.TrimSpace(st.Target) == "" {
 		return ""
 	}
 
@@ -528,9 +529,9 @@ func renderStatusBlock(title string, st llmreply.Status) string {
 		b.WriteString(string(st.State))
 		b.WriteString("`")
 	}
-	if summary := oneLine(st.Summary); summary != "" {
-		b.WriteString("\n- summary: ")
-		b.WriteString(summary)
+	if target := oneLine(st.Target); target != "" {
+		b.WriteString("\n- target: ")
+		b.WriteString(target)
 	}
 	return b.String()
 }
@@ -1514,8 +1515,8 @@ func renderOverviewChildStatusesWithTitle(overview *task.Overview, focus task.Ta
 			continue
 		}
 		parts := []string{fmt.Sprintf("state=`%s`", overview.DisplayStatus(cid))}
-		if summary := oneLine(ct.Summary); summary != "" {
-			parts = append(parts, fmt.Sprintf("summary=%s", summary))
+		if target := oneLine(ct.Summary); target != "" {
+			parts = append(parts, fmt.Sprintf("target=%s", target))
 		}
 		b.WriteString("\n- task ")
 		b.WriteString(fmt.Sprintf("%d", cid))

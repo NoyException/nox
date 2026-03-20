@@ -55,7 +55,7 @@ func TestApp_RefreshLeftShowsProjectedSummaryInSecondColumn(t *testing.T) {
 	tid := uint64(1)
 	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
-		Status: llmreply.Status{State: llmreply.StateIdle, Summary: "waiting for parent"},
+		Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting for parent"},
 	})})
 	app := NewApp(noopController{}, proj)
 
@@ -131,8 +131,8 @@ func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *tes
 	_ = proj.graph.Add(&task.Task{ID: task.TaskID(rootID), Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{task.TaskID(childID)}})
 	_ = proj.graph.Add(&task.Task{ID: task.TaskID(childID), Parent: uint64TaskIDPtr(rootID), Summary: "child", Status: task.StatusRunning})
 
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &rootID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateIdle, Summary: "waiting"}})})
-	proj.Apply(event.Event{Seq: 2, Type: event.TypeStatusUpdated, TaskID: &childID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateRequestDecision, Summary: "needs approval"}})})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &rootID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}})})
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeStatusUpdated, TaskID: &childID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateRequestDecision, Target: "needs approval"}})})
 
 	lines := proj.SnapshotTasksTreeLines()
 	want := []string{
@@ -153,7 +153,7 @@ func TestProjection_SnapshotTasksTreeLines_WorkingAgentStateDisplaysWorking(t *t
 	proj := NewProjection(10, 10)
 	tid := uint64(1)
 	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateWorking, Summary: "actively progressing"}})})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateWorking, Target: "actively progressing"}})})
 
 	lines := proj.SnapshotTasksTreeLines()
 	if len(lines) != 1 {
@@ -170,7 +170,7 @@ func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
 
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
-		Status: llmreply.Status{State: llmreply.StateWorking, Summary: "actively progressing"},
+		Status: llmreply.Status{State: llmreply.StateWorking, Target: "actively progressing"},
 	})})
 	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionStart, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionStartPayload{
 		Kind: string(action.KindFilesystem),
@@ -220,7 +220,7 @@ func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
 	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
 
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, AgentID: &aid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
-		Status: llmreply.Status{State: llmreply.StateIdle, Summary: "waiting"},
+		Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"},
 	})})
 	proj.Apply(event.Event{Seq: 2, Type: event.TypeAgentExit, TaskID: &tid, AgentID: &aid, Payload: event.MustMarshalPayload(event.AgentExitPayload{
 		Reason: "finished turn",

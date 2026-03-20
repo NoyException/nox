@@ -52,26 +52,26 @@ func ParseLLMReply(text string) *LLMReply {
 func ExtractStatus(text string) (Status, string, error) {
 	lines := splitReplyLines(text)
 	if len(lines) < 2 {
-		return Status{}, text, fmt.Errorf("state and summary are required")
+		return Status{}, text, fmt.Errorf("state and target are required")
 	}
 	stateText, ok := parseHeaderLine(lines[0], "state")
 	if !ok {
 		return Status{}, text, fmt.Errorf("missing `state:` line")
 	}
-	summary, ok := parseHeaderLine(lines[1], "summary")
+	target, ok := parseHeaderLine(lines[1], "target")
 	if !ok {
-		return Status{}, text, fmt.Errorf("missing `summary:` line")
+		return Status{}, text, fmt.Errorf("missing `target:` line")
 	}
 	state, err := ParseStatusState(strings.ToLower(strings.TrimSpace(stateText)))
 	if err != nil {
 		return Status{}, text, fmt.Errorf("invalid status.state %q", strings.TrimSpace(stateText))
 	}
-	summary = strings.TrimSpace(summary)
-	if summary == "" {
-		return Status{}, text, fmt.Errorf("status.summary is required")
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return Status{}, text, fmt.Errorf("status.target is required")
 	}
 	rest := strings.Join(lines[2:], "\n")
-	return Status{State: state, Summary: summary}, strings.TrimSpace(rest), nil
+	return Status{State: state, Target: target}, strings.TrimSpace(rest), nil
 }
 
 func ExtractSpeech(text string) (speech string, rest string, err error) {

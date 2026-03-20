@@ -698,7 +698,7 @@ func payloadMessageSnippet(evt event.Event) string {
 		return strings.TrimSpace(p.Tool + " " + p.Reason)
 	case event.TypeStatusUpdated:
 		if st, ok := statusFromEvent(evt); ok {
-			return strings.TrimSpace(string(st.State) + " " + st.Summary)
+			return strings.TrimSpace(string(st.State) + " " + st.Target)
 		}
 	case event.TypeActionProgress:
 		var p event.ActionProgressPayload

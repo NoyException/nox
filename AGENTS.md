@@ -257,18 +257,18 @@ Agent 的局部记忆，例如：
 - 最近工具输出
 - 子任务状态
 - 推理缓存
-- `StatusState` / `StatusSummary`：当前 agent 对外暴露的状态对象，供父 agent 或 user 观察
+- `StatusState` / `StatusTarget`：当前 agent 对外暴露的状态对象，供父 agent 或 user 观察
 
 对外状态至少包含：
 
 ```
 state: working | idle | request_decision
-summary: string   # 百字内说明当前进展、阻塞原因或所需决策
+target: string   # 一句话说明当前目标、阻塞原因或所需决策
 ```
 
-父 agent 或 user 不需要等待额外控制消息；它们通过读取子 agent 的 `LocalContext.StatusState` 与 `LocalContext.StatusSummary` 来理解子 agent 当前处于工作中、空转等待，还是请求上级决策。
+父 agent 或 user 不需要等待额外控制消息；它们通过读取子 agent 的 `LocalContext.StatusState` 与 `LocalContext.StatusTarget` 来理解子 agent 当前处于工作中、空转等待，还是请求上级决策。
 
-LocalContext 不属于全局状态，因此可以被安全丢弃或重建；但 `StatusState/StatusSummary` 必须在事件中可重建，以便调度、观测与 replay。
+LocalContext 不属于全局状态，因此可以被安全丢弃或重建；但 `StatusState/StatusTarget` 必须在事件中可重建，以便调度、观测与 replay。
 
 ### Mailbox
 
@@ -290,7 +290,7 @@ DecisionLoop：
 
 ```
 read events
-update summary
+update target
 reason (optional LLM)
 produce action
 execute action
@@ -394,13 +394,13 @@ user 对危险操作审批队列的裁决。
 
 子 agent 与父 agent 的协作不再依赖 `ASK` 这种显式上行控制消息，而改为以下机制：
 
-1. 子 agent 在每次关键决策点更新 `LocalContext.StatusState` 与 `LocalContext.StatusSummary`
+1. 子 agent 在每次关键决策点更新 `LocalContext.StatusState` 与 `LocalContext.StatusTarget`
 2. 当状态为 `idle` 或 `request_decision` 时，子 agent 打开 **状态型阻塞**
 3. 当 LLM 规划出需要 user 审批的危险操作时，子 agent 打开 **审批型阻塞**
 4. 当 agent 已发出 LLM 请求、正在等待结果时，子 agent 打开 **LLM in-flight 阻塞**
 5. agent 的有效阻塞状态为：`blocked = statusBlocked || approvalBlocked || llmInFlight`
 6. runtime 将子状态转发给父 agent（例如通过 `status_updated` 事件）
-7. 父 agent 或 user 读取 `StatusSummary` 并决定下一步
+7. 父 agent 或 user 读取 `StatusTarget` 并决定下一步
 8. 父 agent 或 user 通过 `SAY` 解除状态型阻塞，通过 `APPROVE/REJECT` 解除审批型阻塞，通过 `LLMResultReady` 解除 LLM in-flight 阻塞
 9. 只有当三类阻塞都被解除时，子 agent 才恢复 DecisionLoop
 
@@ -421,14 +421,14 @@ MicroAgent 在每次 DecisionLoop 结束时必须输出：
 ```
 next_wake
 status_summary.state
-status_summary.summary
+status_summary.target
 ```
 
 其中：
 
 ```
 status_summary.state = working | idle | request_decision
-status_summary.summary = 百字内说明
+status_summary.target = 一句话说明
 ```
 
 语义约束：
@@ -443,7 +443,7 @@ status_summary.summary = 百字内说明
 - agent loop 暂停自己的 wake timer
 - runtime 将子状态转发给父 agent
 - 父 agent 收到子状态事件后，将 `pendingPreempt = true`
-- `status_summary.summary` 成为父 agent / user 的主要观察界面
+- `status_summary.target` 成为父 agent / user 的主要观察界面
 - 子 agent 在新的 `SAY` 到来前都不应继续 Expensive Loop
 
 当 LLM 规划出需要 user 审批的危险操作时：
@@ -462,7 +462,7 @@ status_summary.summary = 百字内说明
 
 这里同样强调：这是 **agent 级** blocked，而不是 task 级 blocked；task 是否 blocked 只能由任务/控制面事件决定。
 
-Prompt 协议也必须匹配这一约束：LLM 不能只返回下一步动作，还必须显式返回自身状态与百字摘要，供 agent/runtime 写入 `LocalContext.StatusState` 与 `LocalContext.StatusSummary`。
+Prompt 协议也必须匹配这一约束：LLM 不能只返回下一步动作，还必须显式返回自身状态与一句话 target，供 agent/runtime 写入 `LocalContext.StatusState` 与 `LocalContext.StatusTarget`。
 
 ### 6.1 Wake / Preempt 约定
 
@@ -522,7 +522,7 @@ Cheap Loop（不调用 LLM）：
 - 处理 STOP/KILL
 - 处理 `SAY`
 - 处理 `APPROVE/REJECT`
-- 刷新 `StatusSummary`
+- 刷新 `StatusTarget`
 
 
 Expensive Loop（调用 LLM）：
@@ -769,7 +769,7 @@ tool_heartbeat_missing
 - 强制 STOP
 - 自动 KILL
 
-对于非异常但需要协作的情形，系统不使用 `ASK`。相反，agent 应通过 `StatusState/StatusSummary` 报告 `idle` 或 `request_decision`，由父 agent 或 user 使用 `SAY` 回复。
+对于非异常但需要协作的情形，系统不使用 `ASK`。相反，agent 应通过 `StatusState/StatusTarget` 报告 `idle` 或 `request_decision`，由父 agent 或 user 使用 `SAY` 回复。
 
 ---
 
@@ -804,7 +804,7 @@ Replay 时 **不会重新调用 LLM**。
 
 Runtime 直接使用日志中的 LLM 输出。
 
-因此，LLM 返回的 `status_summary.state` 与 `status_summary.summary` 也必须被记录，以保证：
+因此，LLM 返回的 `status_summary.state` 与 `status_summary.target` 也必须被记录，以保证：
 
 - 父子协作路径可复现
 - blocked / unblocked 转换可审计

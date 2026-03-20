@@ -38,7 +38,7 @@ func TestAgent_PublishStatus_DedupesUnchangedStatus(t *testing.T) {
 		t.Fatalf("initial unchanged status should not republish, got %d calls", provider.calls)
 	}
 
-	a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "working", Speech: "started"}
+	a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "working", Speech: "started"}
 	a.publishStatus(false)
 	a.publishStatus(false)
 

@@ -33,7 +33,7 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummaryForNonFinished
 	beforeSummary := before.Summary
 	beforeStatus := before.Status
 
-	if err := rt.UpdateAgentStatus(tid, llmreply.Status{State: llmreply.StateRequestDecision, Summary: "agent is waiting for parent"}, true); err != nil {
+	if err := rt.UpdateAgentStatus(tid, llmreply.Status{State: llmreply.StateRequestDecision, Target: "agent is waiting for parent"}, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,9 +72,9 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 	}
 
 	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
-		State:   llmreply.StateFinished,
-		Summary: "task complete",
-		Speech:  "Implemented the requested task. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
+		State:  llmreply.StateFinished,
+		Target: "task complete",
+		Speech: "Implemented the requested task. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
 	}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -91,9 +91,9 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 	}
 
 	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
-		State:   llmreply.StateWorking,
-		Summary: "reworking after acceptance feedback",
-		Speech:  "Reopening the task after feedback and continuing with the next change.",
+		State:  llmreply.StateWorking,
+		Target: "reworking after acceptance feedback",
+		Speech: "Reopening the task after feedback and continuing with the next change.",
 	}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -182,9 +182,9 @@ func TestRuntime_UpdateAgentStatus_StripsSpeechFromStatusEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
-		State:   llmreply.StateWorking,
-		Summary: "working",
-		Speech:  "hello",
+		State:  llmreply.StateWorking,
+		Target: "working",
+		Speech: "hello",
 	}, false); err != nil {
 		t.Fatal(err)
 	}

@@ -4,13 +4,16 @@ import "strings"
 
 func reply(body string) string {
 	state := legacyReplyBlock(body, "state")
-	summary := legacyReplyBlock(body, "summary")
+	target := legacyReplyBlock(body, "target")
+	if strings.TrimSpace(target) == "" {
+		target = legacyReplyBlock(body, "summary")
+	}
 	speech := legacyReplyBlock(body, "speech")
 	script := legacyReplyScript(body)
 
 	var lines []string
 	lines = append(lines, "state: "+state)
-	lines = append(lines, "summary: "+summary)
+	lines = append(lines, "target: "+target)
 	if strings.TrimSpace(speech) != "" {
 		lines = append(lines, "speak: "+strings.TrimSpace(speech))
 	}

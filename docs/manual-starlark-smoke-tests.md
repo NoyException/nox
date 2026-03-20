@@ -6,7 +6,7 @@ All examples below use the current reply protocol. Do not wrap them in XML or ma
 
 ```text
 state: working
-summary: running smoke test
+target: running smoke test
 [starlark_begin]
 ```
 
@@ -16,7 +16,7 @@ Append raw Starlark after `[starlark_begin]`.
 
 ```text
 state: working
-summary: bootstrapping smoke test workspace
+target: bootstrapping smoke test workspace
 [starlark_begin]
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Add File: test/a.txt
@@ -52,7 +52,7 @@ Goal:
 
 ```text
 state: working
-summary: running read-side smoke test
+target: running read-side smoke test
 [starlark_begin]
 matches, err = fs.search(path="test", content="TODO", recurse=True, max_matched_files=20)
 if err:
@@ -80,7 +80,7 @@ Goal:
 
 ```text
 state: working
-summary: running write-side success smoke test
+target: running write-side success smoke test
 [starlark_begin]
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/a.txt
@@ -119,7 +119,7 @@ Goal:
 
 ```text
 state: working
-summary: running write-side partial-failure smoke test
+target: running write-side partial-failure smoke test
 [starlark_begin]
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/c.txt

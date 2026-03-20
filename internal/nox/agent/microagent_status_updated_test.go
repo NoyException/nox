@@ -19,7 +19,7 @@ func TestFormatDiagnosticSnapshot_IsHumanReadable(t *testing.T) {
 		WakeIsPaused:     true,
 		WakeRemainingMS:  1500,
 		LocalContext: LocalContext{
-			SelfStatus:     llmreply.Status{State: llmreply.StateIdle, Summary: "waiting for parent"},
+			SelfStatus:     llmreply.Status{State: llmreply.StateIdle, Target: "waiting for parent"},
 			LLMParseErrors: []string{"missing `state:` line"},
 		},
 	})

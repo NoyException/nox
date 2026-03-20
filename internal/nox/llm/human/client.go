@@ -17,7 +17,7 @@ import (
 
 const defaultDialogTitle = "nox human llm"
 const defaultAnswerTemplate = `state: working
-summary: running smoke test
+target: running smoke test
 [starlark_begin]
 `
 

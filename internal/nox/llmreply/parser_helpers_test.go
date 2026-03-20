@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-func replyEnvelope(_ string, state, summary, speech, _ string, _ string, script string) string {
+func replyEnvelope(_ string, state, target, speech, _ string, _ string, script string) string {
 	var b strings.Builder
 	b.WriteString("state: ")
 	b.WriteString(strings.TrimSpace(state))
-	b.WriteString("\nsummary: ")
-	b.WriteString(strings.TrimSpace(summary))
+	b.WriteString("\ntarget: ")
+	b.WriteString(strings.TrimSpace(target))
 	if strings.TrimSpace(speech) != "" {
 		b.WriteString("\nspeak: ")
 		b.WriteString(strings.TrimSpace(speech))

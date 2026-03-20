@@ -6,7 +6,7 @@ Current nox agent replies use a plain-text header plus an optional Starlark body
 
 ```text
 state: working | idle | finished | request_decision
-summary: short runtime-visible progress summary
+target: one-sentence runtime-visible target
 speak: optional user-facing text; required for idle/finished/request_decision
 [starlark_begin]
 ...raw multi-line Starlark script...
@@ -15,8 +15,9 @@ speak: optional user-facing text; required for idle/finished/request_decision
 Rules:
 
 - `state:` must be first.
-- `summary:` must be second.
+- `target:` must be second.
 - `speak:` is optional only while `state: working`.
+- While still `working`, omit `speak` only when the user did not send a new message and you have no new progress worth reporting.
 - `[starlark_begin]` is allowed only while `state: working`.
 - Everything after `[starlark_begin]` is raw Starlark source.
 
@@ -32,7 +33,7 @@ Example:
 
 ```text
 state: working
-summary: editing config loader
+target: editing config loader
 speak: config.go is being updated now.
 [starlark_begin]
 results, err = code.apply_patch(content=r"""*** Begin Patch

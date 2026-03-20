@@ -349,11 +349,11 @@ func (a *App) refreshLeft() {
 			SetExpansion(1).
 			SetTextColor(tcell.ColorWhite)
 		a.tasks.SetCell(row, 0, cell)
-		summary := ""
+		target := ""
 		if tid != 0 {
-			summary = strings.TrimSpace(a.proj.SnapshotAgentStatus(tid).Summary)
+			target = strings.TrimSpace(a.proj.SnapshotAgentStatus(tid).Target)
 		}
-		a.tasks.SetCell(row, 1, tview.NewTableCell(summary).
+		a.tasks.SetCell(row, 1, tview.NewTableCell(target).
 			SetExpansion(2).
 			SetTextColor(tcell.ColorGray))
 	}

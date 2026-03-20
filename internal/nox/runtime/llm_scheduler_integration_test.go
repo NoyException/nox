@@ -42,7 +42,7 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 			TaskTreePrompted: true,
 			StatusUpdates:    agent.StatusUpdateState{TaskTree: true},
 		})
-		if strings.Contains(prompt, "task 2: state=`request_decision`; summary=child") {
+		if strings.Contains(prompt, "task 2: state=`request_decision`; target=child") {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

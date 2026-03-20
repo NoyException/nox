@@ -16,21 +16,21 @@ func TestParseLLMReply_ParsesWorkingReplyWithScript(t *testing.T) {
 }
 
 func TestParseLLMReply_RequiresSpeakForNonWorkingStates(t *testing.T) {
-	reply := ParseLLMReply("state: idle\nsummary: waiting for input")
+	reply := ParseLLMReply("state: idle\ntarget: waiting for input")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "speak") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_RejectsScriptForNonWorkingStates(t *testing.T) {
-	reply := ParseLLMReply("state: idle\nsummary: waiting\nspeak: waiting\n[starlark_begin]\nprint(\"nope\")")
+	reply := ParseLLMReply("state: idle\ntarget: waiting\nspeak: waiting\n[starlark_begin]\nprint(\"nope\")")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "[starlark_begin]") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_RejectsUnexpectedTrailingContent(t *testing.T) {
-	reply := ParseLLMReply("state: working\nsummary: ok\nextra: nope")
+	reply := ParseLLMReply("state: working\ntarget: ok\nextra: nope")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "speak") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}

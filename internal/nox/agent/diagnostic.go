@@ -56,7 +56,7 @@ func formatDiagnosticLocalContext(local any) []string {
 		ParentSummary  string          `json:"parent_summary,omitempty"`
 		UserMessages   []string        `json:"user_messages,omitempty"`
 		StatusState    string          `json:"status_state,omitempty"`
-		StatusSummary  string          `json:"status_summary,omitempty"`
+		StatusTarget   string          `json:"status_target,omitempty"`
 		SelfStatus     llmreply.Status `json:"self_status,omitempty"`
 		LLMParseErrors []string        `json:"llm_parse_errors,omitempty"`
 	}
@@ -82,15 +82,15 @@ func formatDiagnosticLocalContext(local any) []string {
 		}
 		lines = append(lines, line)
 	}
-	if ctx.SelfStatus.State != "" || strings.TrimSpace(ctx.SelfStatus.Summary) != "" {
+	if ctx.SelfStatus.State != "" || strings.TrimSpace(ctx.SelfStatus.Target) != "" {
 		line := "self: " + string(ctx.SelfStatus.State)
-		if s := strings.TrimSpace(ctx.SelfStatus.Summary); s != "" {
+		if s := strings.TrimSpace(ctx.SelfStatus.Target); s != "" {
 			line += " - " + s
 		}
 		lines = append(lines, line)
-	} else if strings.TrimSpace(ctx.StatusState) != "" || strings.TrimSpace(ctx.StatusSummary) != "" {
+	} else if strings.TrimSpace(ctx.StatusState) != "" || strings.TrimSpace(ctx.StatusTarget) != "" {
 		line := "self: " + strings.TrimSpace(ctx.StatusState)
-		if s := strings.TrimSpace(ctx.StatusSummary); s != "" {
+		if s := strings.TrimSpace(ctx.StatusTarget); s != "" {
 			line += " - " + s
 		}
 		lines = append(lines, line)

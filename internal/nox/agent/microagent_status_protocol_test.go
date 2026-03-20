@@ -25,7 +25,7 @@ func TestAgent_BlocksOnIdleUntilSay(t *testing.T) {
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.blocked && a.local.SelfStatus.Summary == "waiting for parent" {
+		if a.blocked && a.local.SelfStatus.Target == "waiting for parent" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
