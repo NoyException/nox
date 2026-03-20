@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +47,77 @@ type ApplyPatchPin struct {
 type ApplyPatchReport struct {
 	Files []string
 	Pins  []ApplyPatchPin
+}
+
+type ApplyPatchFailureInfo struct {
+	LastMatchPath string
+	LastMatchLine int
+}
+
+type applyPatchFailureInfoCarrier interface {
+	ApplyPatchFailureInfo() ApplyPatchFailureInfo
+}
+
+type applyPatchStructuredError struct {
+	message string
+	info    ApplyPatchFailureInfo
+}
+
+func (e *applyPatchStructuredError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.message
+}
+
+func (e *applyPatchStructuredError) ApplyPatchFailureInfo() ApplyPatchFailureInfo {
+	if e == nil {
+		return ApplyPatchFailureInfo{}
+	}
+	return e.info
+}
+
+func ApplyPatchFailureInfoFromError(err error) (ApplyPatchFailureInfo, bool) {
+	if err == nil {
+		return ApplyPatchFailureInfo{}, false
+	}
+	var target applyPatchFailureInfoCarrier
+	if !errors.As(err, &target) {
+		return ApplyPatchFailureInfo{}, false
+	}
+	info := target.ApplyPatchFailureInfo()
+	if strings.TrimSpace(info.LastMatchPath) == "" && info.LastMatchLine <= 0 {
+		return ApplyPatchFailureInfo{}, false
+	}
+	return info, true
+}
+
+func ApplyPatchFailureOutput(err error) map[string]any {
+	info, ok := ApplyPatchFailureInfoFromError(err)
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	if info.LastMatchLine > 0 {
+		out["last_match_line"] = info.LastMatchLine
+	}
+	if path := strings.TrimSpace(info.LastMatchPath); path != "" {
+		out["last_match_path"] = path
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func newApplyPatchStructuredError(message, path string, lastMatchLine int) error {
+	return &applyPatchStructuredError{
+		message: message,
+		info: ApplyPatchFailureInfo{
+			LastMatchPath: strings.TrimSpace(path),
+			LastMatchLine: lastMatchLine,
+		},
+	}
 }
 
 func ParseApplyPatchDocument(content string) (PatchDocument, error) {
@@ -381,15 +453,31 @@ func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]strin
 			switch line.Kind {
 			case ' ':
 				if pos >= len(original) || original[pos] != line.Text {
-					return nil, nil, fmt.Errorf("apply_patch: %s: hunk %d context mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
-						path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos))
+					lastMatchLine := 0
+					if pos > start {
+						lastMatchLine = pos
+					}
+					return nil, nil, newApplyPatchStructuredError(
+						fmt.Sprintf("apply_patch: %s: hunk %d context mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
+							path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos)),
+						path,
+						lastMatchLine,
+					)
 				}
 				result = append(result, original[pos])
 				pos++
 			case '-':
 				if pos >= len(original) || original[pos] != line.Text {
-					return nil, nil, fmt.Errorf("apply_patch: %s: hunk %d delete mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
-						path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos))
+					lastMatchLine := 0
+					if pos > start {
+						lastMatchLine = pos
+					}
+					return nil, nil, newApplyPatchStructuredError(
+						fmt.Sprintf("apply_patch: %s: hunk %d delete mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
+							path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos)),
+						path,
+						lastMatchLine,
+					)
 				}
 				changed = true
 				pos++
@@ -456,8 +544,16 @@ func locatePatchHunk(path string, original []string, cursor int, hunkIndex int, 
 	if failedAt < 0 {
 		failedAt = 0
 	}
-	return 0, fmt.Errorf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nmatch failed at file line %d\nnearby lines:\n%s",
-		path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1, failedAt+1, formatPatchNearbyLines(original, anchor, failedAt))
+	lastMatchLine := 0
+	if bestMatched > 0 {
+		lastMatchLine = bestAnchor + 1
+	}
+	return 0, newApplyPatchStructuredError(
+		fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nmatch failed at file line %d\nnearby lines:\n%s",
+			path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1, failedAt+1, formatPatchNearbyLines(original, anchor, failedAt)),
+		path,
+		lastMatchLine,
+	)
 }
 
 func withPatchLine(err error, index int) error {

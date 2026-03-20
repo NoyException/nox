@@ -176,6 +176,13 @@ func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
 	if strings.Contains(msg, ">1|intro") {
 		t.Fatalf("error=%q", msg)
 	}
+	info, ok := ApplyPatchFailureInfoFromError(err)
+	if !ok {
+		t.Fatalf("expected structured failure info, got err=%v", err)
+	}
+	if info.LastMatchPath != "foo.txt" || info.LastMatchLine != 3 {
+		t.Fatalf("failure info=%+v, want path=foo.txt line=3", info)
+	}
 }
 
 func TestParseApplyPatchDocument_SyntaxFailureIncludesPatchLine(t *testing.T) {

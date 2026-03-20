@@ -19,7 +19,7 @@ err = nox.update_status(state="working", summary="bootstrapping smoke test works
 if err:
     nox.fail(err)
 
-changed, err = code.apply_patch(content="""*** Begin Patch
+changed, last_match_line, last_match_path, err = code.apply_patch(content=r"""*** Begin Patch
 *** Add File: test/a.txt
 +alpha
 +TODO filesystem alpha
@@ -75,8 +75,7 @@ matches, err = fs.search(
     path="test",
     content=[matcher.contains("filesystem"), matcher.regex("TODO\\s+nested")],
     filename=[matcher.end_with(".txt"), matcher.end_with(".go")],
-    before=1,
-    after=1,
+    max_matched_files=20,
 )
 if err:
     nox.fail(err)
@@ -96,8 +95,8 @@ print("summary", json.encode(summary))
 print("head", head[0]["line"], head[0]["text"], head[1]["line"], head[1]["text"])
 for item in tail:
     print("tail", item["line"], item["text"])
-for item in matches:
-    print("match", item["path"], item["line"], item["text"])
+for path, lines in matches.items():
+    print("match", path, lines)
 print("contains", matcher.matches(pattern="TODO", text="TODO filesystem alpha"))
 print("prefix", matcher.matches(pattern=matcher.begin_with("hello"), text="hello world"))
 print("replace", matcher.replace(pattern=matcher.regex("TODO|filesystem"), text="TODO filesystem alpha", repl="DONE"))
@@ -133,7 +132,7 @@ if not has_end:
 changed, err = code.replace_all(path="test/a.txt", old="TODO", new="DONE")
 if err:
     nox.fail(err)
-changed, err = code.apply_patch(content="""*** Begin Patch
+changed, last_match_line, last_match_path, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/c.txt
 @@
 -123

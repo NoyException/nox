@@ -56,17 +56,19 @@ func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protoc
 func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
 	inv.EmitRequested(ctx, inv.ActionID, "")
 	if inv.Action.ApplyPatch == nil || strings.TrimSpace(inv.Action.ApplyPatch.Content) == "" {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(fmt.Errorf("apply_patch: content is required")))
+		err := fmt.Errorf("apply_patch: content is required")
+		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), tool.ApplyPatchFailureOutput(err))
 		return nil
 	}
 	doc, err := tool.ParseApplyPatchDocument(inv.Action.ApplyPatch.Content)
 	if err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err))
+		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), tool.ApplyPatchFailureOutput(err))
 		return nil
 	}
 	taskState, ok := h.rt.TaskByID(inv.TaskID)
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(fmt.Errorf("apply_patch: unknown task %d", inv.TaskID)))
+		err := fmt.Errorf("apply_patch: unknown task %d", inv.TaskID)
+		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), tool.ApplyPatchFailureOutput(err))
 		return nil
 	}
 	if !inv.SkipPermissionCheck() {
@@ -100,11 +102,29 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 	}
 	report, err := tool.ApplyPatch(h.rt.ProjectRoot(), doc)
 	if err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err))
+		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), tool.ApplyPatchFailureOutput(err))
 		return nil
 	}
 	summary := tool.SummarizeApplyPatch(report)
-	inv.FinishResult(ctx, summary)
+	output := map[string]any{}
+	if len(report.Files) > 0 {
+		output["files"] = append([]string(nil), report.Files...)
+	}
+	if len(report.Pins) > 0 {
+		pins := make([]map[string]any, 0, len(report.Pins))
+		for _, pin := range report.Pins {
+			pins = append(pins, map[string]any{
+				"path":       pin.Path,
+				"start_line": pin.StartLine,
+				"line_count": pin.LineCount,
+			})
+		}
+		output["pins"] = pins
+	}
+	if diff := strings.TrimSpace(inv.Action.ApplyPatch.Content); diff != "" {
+		output["diff"] = diff
+	}
+	inv.FinishResultWithOutput(ctx, summary, output)
 	return nil
 }
 

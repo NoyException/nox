@@ -380,6 +380,10 @@ func (inv Invocation) EmitResult(ctx context.Context, actionID uint64, name, sum
 }
 
 func (inv Invocation) EmitFailed(ctx context.Context, actionID uint64, name, reason string) {
+	inv.EmitFailedWithOutput(ctx, actionID, name, reason, nil)
+}
+
+func (inv Invocation) EmitFailedWithOutput(ctx context.Context, actionID uint64, name, reason string, output map[string]any) {
 	display := ""
 	if strings.Contains(strings.TrimSpace(reason), "\n") {
 		display = strings.TrimSpace(reason)
@@ -392,6 +396,7 @@ func (inv Invocation) EmitFailed(ctx context.Context, actionID uint64, name, rea
 		Summary:       reason,
 		RenderKey:     FormatActionIDKey(actionID),
 		Display:       display,
+		Output:        output,
 		ExecutionMode: string(inv.Spec.ExecutionMode),
 		Visibility:    string(inv.Spec.Visibility),
 		ClosePolicy:   string(inv.Spec.ClosePolicy),
@@ -429,7 +434,11 @@ func (inv Invocation) EmitEnd(ctx context.Context, actionID uint64, name, status
 }
 
 func (inv Invocation) FinishResult(ctx context.Context, summary string) {
-	inv.EmitResult(ctx, inv.ActionID, "", summary, nil)
+	inv.FinishResultWithOutput(ctx, summary, nil)
+}
+
+func (inv Invocation) FinishResultWithOutput(ctx context.Context, summary string, output map[string]any) {
+	inv.EmitResult(ctx, inv.ActionID, "", summary, output)
 	inv.EmitEnd(ctx, inv.ActionID, string(inv.Action.Kind), "ok", true)
 }
 

@@ -1102,7 +1102,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "changed, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    fail(err)\nprint(changed)"
+	script := "changed, last_match_line, last_match_path, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    fail(err)\nprint(changed, last_match_line == None, last_match_path)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1120,6 +1120,118 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		if string(data) != want {
 			t.Fatalf("%s = %q, want %q", rel, string(data), want)
 		}
+	}
+}
+
+func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("intro\nalpha\nbeta\ngamma\nomega\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "changed, last_match_line, last_match_path, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n alpha\n beta\n-delta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", changed, last_match_line, last_match_path, err != \"\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	var scriptFailed bool
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+			scriptFailed = p.Status == "errored"
+		}
+	}
+	if scriptFailed {
+		t.Fatalf("expected apply_patch miss to surface through err return, got display=%q", scriptDisplay)
+	}
+	if !strings.Contains(scriptDisplay, "patch False 3 todo.txt True") {
+		t.Fatalf("expected apply_patch tuple to include failure location, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMatch(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("intro\nalpha\nbeta\ngamma\nomega\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "changed, last_match_line, last_match_path, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n-zeta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", changed, last_match_line == None, last_match_path, err != \"\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	var scriptFailed bool
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+			scriptFailed = p.Status == "errored"
+		}
+	}
+	if scriptFailed {
+		t.Fatalf("expected apply_patch miss to surface through err return, got display=%q", scriptDisplay)
+	}
+	if !strings.Contains(scriptDisplay, "patch False True todo.txt True") {
+		t.Fatalf("expected apply_patch tuple to include path and None line when zero lines matched, got %q", scriptDisplay)
 	}
 }
 
@@ -1701,7 +1813,7 @@ func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "matches, err = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), before=1, after=1)\nif err:\n    fail(err)\nitem = matches[0]\nprint(item[\"path\"], item[\"line\"], item[\"before\"][0][\"text\"], item[\"text\"], item[\"after\"][0][\"text\"])"
+	script := "matches, err = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), max_matched_files=10)\nif err:\n    fail(err)\nprint(\"matched\", len(matches), matches[\"src/a.go\"][0])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1724,8 +1836,8 @@ func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
 			display = p.Display
 		}
 	}
-	if !strings.Contains(display, "src/a.go 2 alpha TODO: fix alpha omega") {
-		t.Fatalf("expected fs.search match with context in display, got %q", display)
+	if !strings.Contains(display, "matched 1 2") {
+		t.Fatalf("expected fs.search to return matched file -> line numbers map, got %q", display)
 	}
 }
 

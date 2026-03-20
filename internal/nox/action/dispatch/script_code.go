@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/nox/internal/nox/action"
 	"go.starlark.net/starlark"
@@ -17,13 +18,22 @@ func (s *scriptExecutor) builtinCodeApplyPatch(_ *starlark.Thread, _ *starlark.B
 		return nil, err
 	}
 	if err := s.consumeMethodQuota("code.apply_patch"); err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
+		return starlarkApplyPatchResult(false, nil, "", err)
 	}
 	outcome, err := s.executeActionNow(action.NewApplyPatchAction(content))
 	if err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
+		return starlarkApplyPatchResult(false, nil, "", err)
 	}
-	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
+	var lastMatchLine *int
+	if line, ok := intValue(outcome.outputValue("last_match_line")); ok && line > 0 {
+		lastMatchLine = &line
+	}
+	return starlarkApplyPatchResult(
+		outcome.errString() == "",
+		lastMatchLine,
+		stringValue(outcome.outputValue("last_match_path")),
+		errStringAsError(outcome.errString()),
+	)
 }
 
 func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -142,4 +152,16 @@ func starlarkPatternSpec(v starlark.Value) (kind string, value string, err error
 		return "", "", err
 	}
 	return matcher.kind, matcher.value, nil
+}
+
+func starlarkApplyPatchResult(changed bool, lastMatchLine *int, lastMatchPath string, err error) (starlark.Value, error) {
+	lineValue := starlark.Value(starlark.None)
+	if lastMatchLine != nil && *lastMatchLine > 0 {
+		lineValue = starlark.MakeInt(*lastMatchLine)
+	}
+	return starlarkValuesAndErr([]starlark.Value{
+		starlark.Bool(changed),
+		lineValue,
+		starlark.String(strings.TrimSpace(lastMatchPath)),
+	}, err)
 }

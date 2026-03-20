@@ -421,6 +421,13 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	case event.TypeActionProgress:
 		var pld event.ActionProgressPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
+		if strings.EqualFold(strings.TrimSpace(pld.Status), "completed") &&
+			(strings.EqualFold(strings.TrimSpace(pld.Name), "apply_patch") || strings.EqualFold(strings.TrimSpace(pld.Kind), "apply_patch")) {
+			text, detail := summarizeApplyPatchProgressForCmdLog(pld)
+			if strings.TrimSpace(text) != "" {
+				return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogOK, Tid: tid, Text: text, Detail: detail}}
+			}
+		}
 		if pld.Status != "errored" && pld.Status != "timed_out" && pld.Status != "cancelled" {
 			return nil
 		}
@@ -839,6 +846,67 @@ func firstNonEmptyLine(text string) string {
 		}
 	}
 	return ""
+}
+
+func summarizeApplyPatchProgressForCmdLog(pld event.ActionProgressPayload) (string, string) {
+	files := stringSliceFromAny(pld.Output["files"])
+	diff, _ := pld.Output["diff"].(string)
+	text := strings.TrimSpace(pld.Summary)
+	switch len(files) {
+	case 0:
+		if text == "" {
+			text = "apply_patch completed"
+		}
+	case 1:
+		text = "apply_patch: " + files[0]
+	default:
+		text = fmt.Sprintf("apply_patch: %d files: %s", len(files), strings.Join(files, ", "))
+	}
+
+	var detail strings.Builder
+	if len(files) > 0 {
+		detail.WriteString("Modified files:\n")
+		for _, file := range files {
+			detail.WriteString("- ")
+			detail.WriteString(file)
+			detail.WriteByte('\n')
+		}
+	}
+	diff = strings.TrimSpace(diff)
+	if diff != "" {
+		if detail.Len() > 0 {
+			detail.WriteString("\n")
+		}
+		detail.WriteString("Diff:\n")
+		detail.WriteString(diff)
+	}
+	return text, strings.TrimSpace(detail.String())
+}
+
+func stringSliceFromAny(raw any) []string {
+	switch items := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			item = strings.TrimSpace(item)
+			if item != "" {
+				out = append(out, item)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			text, _ := item.(string)
+			text = strings.TrimSpace(text)
+			if text != "" {
+				out = append(out, text)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func formatLLMReplyForDisplay(text string) string {

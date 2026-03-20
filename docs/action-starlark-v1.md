@@ -103,13 +103,13 @@ Observation:
 
 - `fs.glob(...) -> (paths: list[str], err: str)`
 - `fs.list(...) -> (entries: list[dict], err: str)`
-- `fs.search(...) -> (matches: list[dict], err: str)`
+- `fs.search(...) -> (matches: dict[str, list[int]], err: str)`
 - `fs.read_lines(...) -> (lines: list[dict], err: str)`
 - `fs.exists(...) -> (exists: bool, err: str)`
 
 Code writes:
 
-- `code.apply_patch(...) -> (changed: bool, err: str)`
+- `code.apply_patch(...) -> (changed: bool, last_match_line: int | None, last_match_path: str, err: str)`
 - `code.transcode(...) -> (changed: bool, err: str)`
 - `code.replace(...) -> (changed: bool, err: str)`
 - `code.replace_all(...) -> (changed: bool, err: str)`

@@ -269,21 +269,12 @@ func (s *scriptExecutor) readLinesSelection(filePath string, startLine, endLine 
 	return append([]starlarkFSLine(nil), lines[startIdx:lastLine]...), nil
 }
 
-func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal starlark.Value, recurse bool, excludesVal starlark.Value, maxMatches, before, after int) ([]starlarkFSSearchMatch, error) {
-	if maxMatches <= 0 {
-		return nil, fmt.Errorf("fs.search: max_matches must be > 0")
+func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal starlark.Value, recurse bool, excludesVal starlark.Value, maxMatchedFiles int) ([]starlarkFSSearchResult, error) {
+	if maxMatchedFiles <= 0 {
+		return nil, fmt.Errorf("fs.search: max_matched_files must be > 0")
 	}
-	if maxMatches > starlarkFSSearchMaxMatches {
-		maxMatches = starlarkFSSearchMaxMatches
-	}
-	if before < 0 || after < 0 {
-		return nil, fmt.Errorf("fs.search: before and after must be >= 0")
-	}
-	if before > starlarkFSSearchMaxContextLines {
-		before = starlarkFSSearchMaxContextLines
-	}
-	if after > starlarkFSSearchMaxContextLines {
-		after = starlarkFSSearchMaxContextLines
+	if maxMatchedFiles > starlarkFSSearchMaxMatchedFiles {
+		maxMatchedFiles = starlarkFSSearchMaxMatchedFiles
 	}
 	contentMatchers, err := starlarkMatchersFromValue(contentVal)
 	if err != nil {
@@ -309,7 +300,7 @@ func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal sta
 		return nil, err
 	}
 	root := s.projectRoot()
-	var matches []starlarkFSSearchMatch
+	var results []starlarkFSSearchResult
 	addMatches := func(absPath string, info os.FileInfo) error {
 		if info.IsDir() {
 			return nil
@@ -328,29 +319,19 @@ func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal sta
 		if err != nil {
 			return nil
 		}
-		for idx, line := range lines {
+		matchedLines := make([]int, 0, 4)
+		for _, line := range lines {
 			if !starlarkAnyMatcherMatches(line.Text, contentMatchers) {
 				continue
 			}
-			match := starlarkFSSearchMatch{Path: rel, Line: line.Line, Text: line.Text}
-			if before > 0 {
-				start := idx - before
-				if start < 0 {
-					start = 0
-				}
-				match.Before = append([]starlarkFSLine(nil), lines[start:idx]...)
-			}
-			if after > 0 {
-				end := idx + 1 + after
-				if end > len(lines) {
-					end = len(lines)
-				}
-				match.After = append([]starlarkFSLine(nil), lines[idx+1:end]...)
-			}
-			matches = append(matches, match)
-			if len(matches) >= maxMatches {
-				return io.EOF
-			}
+			matchedLines = append(matchedLines, line.Line)
+		}
+		if len(matchedLines) == 0 {
+			return nil
+		}
+		results = append(results, starlarkFSSearchResult{Path: rel, Lines: matchedLines})
+		if len(results) >= maxMatchedFiles {
+			return io.EOF
 		}
 		return nil
 	}
@@ -358,7 +339,7 @@ func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal sta
 		if err := addMatches(target, info); err != nil && err != io.EOF {
 			return nil, err
 		}
-		return matches, nil
+		return results, nil
 	}
 	err = filepath.Walk(target, func(current string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
@@ -386,7 +367,7 @@ func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal sta
 	if err != nil && err != io.EOF {
 		return nil, err
 	}
-	return matches, nil
+	return results, nil
 }
 
 func starlarkAnyMatcherMatches(text string, matchers []*starlarkStringMatcher) bool {

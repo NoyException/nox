@@ -32,8 +32,7 @@ const (
 	starlarkFSListMaxEntries               = 200
 	starlarkFSGlobMaxEntries               = 200
 	starlarkFSReadLinesMaxLines            = 500
-	starlarkFSSearchMaxMatches             = 100
-	starlarkFSSearchMaxContextLines        = 20
+	starlarkFSSearchMaxMatchedFiles        = 100
 	starlarkFSSearchMaxFileSizeBytes int64 = 1 << 20
 )
 

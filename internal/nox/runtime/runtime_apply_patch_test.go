@@ -92,6 +92,152 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	}
 }
 
+func TestRuntime_ApplyPatch_EmitsStructuredSuccessOutput(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("old\nkeep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root, LogPath: logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	ctx := context.Background()
+	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.PatchTask(ctx, tid, task.Patch{
+		Scope: &task.Scope{
+			Paths:   []string{"."},
+			Perms:   task.ScopeRW,
+			Network: task.NetworkDeny,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	patch := `*** Begin Patch
+*** Update File: foo.txt
+@@
+-old
++new
+ keep
+*** Add File: bar.txt
++hello
+*** End Patch`
+	if err := rt.HandleAction(ctx, agent.AgentID(aid), tid, action.NewApplyPatchAction(patch)); err != nil {
+		t.Fatalf("HandleAction: %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind != string(action.KindApplyPatch) || p.Status != "completed" {
+			continue
+		}
+		files, ok := p.Output["files"].([]any)
+		if !ok || len(files) != 2 || files[0] != "foo.txt" || files[1] != "bar.txt" {
+			t.Fatalf("expected modified files in output, got %#v", p.Output["files"])
+		}
+		diff, _ := p.Output["diff"].(string)
+		if strings.TrimSpace(diff) != strings.TrimSpace(patch) {
+			t.Fatalf("diff=%q want patch=%q", diff, patch)
+		}
+		return
+	}
+	t.Fatal("expected apply_patch action_progress event")
+}
+
+func TestRuntime_ApplyPatch_EmitsFailureLocationOutput(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("intro\nalpha\nbeta\ngamma\nomega\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root, LogPath: logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	ctx := context.Background()
+	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.PatchTask(ctx, tid, task.Patch{
+		Scope: &task.Scope{
+			Paths:   []string{"."},
+			Perms:   task.ScopeRW,
+			Network: task.NetworkDeny,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, agent.AgentID(aid), tid, action.NewApplyPatchAction(`*** Begin Patch
+*** Update File: foo.txt
+@@
+ alpha
+ beta
+-delta
++theta
+*** End Patch`)); err != nil {
+		t.Fatalf("HandleAction: %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind != string(action.KindApplyPatch) || p.Status != "errored" {
+			continue
+		}
+		lastLine, ok := p.Output["last_match_line"].(float64)
+		if !ok || int(lastLine) != 3 {
+			t.Fatalf("expected last_match_line=3, got %#v", p.Output["last_match_line"])
+		}
+		lastPath, _ := p.Output["last_match_path"].(string)
+		if lastPath != "foo.txt" {
+			t.Fatalf("expected last_match_path=foo.txt, got %#v", p.Output["last_match_path"])
+		}
+		return
+	}
+	t.Fatal("expected apply_patch error action_progress event")
+}
+
 func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("old\n"), 0o644); err != nil {

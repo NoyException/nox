@@ -274,6 +274,40 @@ func TestEventToCmdLogEntries_ActionProgressErrorUsesFirstLineAndKeepsDetail(t *
 	}
 }
 
+func TestEventToCmdLogEntries_ApplyPatchSuccessShowsFilesAndDiffDetail(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeActionProgress,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 9,
+			Kind:     "apply_patch",
+			Name:     "apply_patch",
+			Status:   "completed",
+			Summary:  "apply_patch success: 2 files: foo.txt, bar.txt",
+			Output: map[string]any{
+				"files": []string{"foo.txt", "bar.txt"},
+				"diff":  "*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** End Patch",
+			},
+		}),
+	}
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogOK {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogOK)
+	}
+	if entries[0].Text != "apply_patch: 2 files: foo.txt, bar.txt" {
+		t.Fatalf("text=%q", entries[0].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "Modified files:") || !strings.Contains(entries[0].Detail, "- foo.txt") || !strings.Contains(entries[0].Detail, "Diff:") || !strings.Contains(entries[0].Detail, "*** Begin Patch") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+}
+
 func TestProjection_ApplyIfNew_DedupesRepeatedSeqForLogs(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)

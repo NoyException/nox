@@ -110,7 +110,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.replace(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "fs.read_lines(path: str, start_line: int | None = None, end_line: int | None = None) -> (lines: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.search(path: str, content: str | pattern | list[str | pattern] | None = None") {
+	if !strings.Contains(req.Messages[1].Content, "fs.read_lines(path: str, start_line: int | None = None, end_line: int | None = None) -> (lines: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.search(path: str, content: str | pattern | list[str | pattern] | None = None") || !strings.Contains(req.Messages[1].Content, "max_matched_files: int = 100") || !strings.Contains(req.Messages[1].Content, "matches: dict[str, list[int]]") {
 		t.Fatalf("policy message should document the new fs read/search APIs, got:\n%s", req.Messages[1].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "### matcher") || !strings.Contains(req.Messages[1].Content, "matcher.regex(value: str) -> pattern") || !strings.Contains(req.Messages[1].Content, "matcher.matches(pattern: str | pattern, text: str) -> bool") || !strings.Contains(req.Messages[1].Content, "matcher.replace(pattern: str | pattern, text: str, repl: str, count: int = -1) -> str") {
@@ -421,7 +421,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "start_line: int | None = None, end_line: int | None = None") {
 		t.Fatalf("library docs should describe parameter types, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "### quota") || !strings.Contains(actions, "Quota: unlimited. `quota.*` calls do not consume any quota.") {
+	if !strings.Contains(actions, "### quota") || !strings.Contains(actions, "`quota.*` calls do not consume any quota.") {
 		t.Fatalf("quota library docs should describe unlimited inspection calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "### plan") || !strings.Contains(actions, "plan.create(items: list[str]) -> err: str") || !strings.Contains(actions, "plan.update(step: int, status: str) -> err: str") {
@@ -430,13 +430,13 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "returns up to `limit` workspace-relative paths matching the glob pattern") {
 		t.Fatalf("library docs should describe method meaning, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "code.apply_patch(content: str) -> (changed: bool, err: str)") {
+	if !strings.Contains(actions, "code.apply_patch(content: str) -> (changed: bool, last_match_line: int | None, last_match_path: str, err: str)") {
 		t.Fatalf("code library docs should expose apply_patch, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "Prefer `code.apply_patch(...)` for code edits. Treat `code.replace_all(...)` as high risk; use `code.apply_patch(...)` first unless a narrow deterministic replacement is clearly safer.") {
 		t.Fatalf("code library docs should prefer apply_patch and warn that replace_all is high risk, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "- `code.apply_patch(content: str) -> (changed: bool, err: str)`: applies a full `*** Begin Patch` document. Use raw triple-quoted strings: `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`. You may split one edit across multiple `code.apply_patch(...)` calls. When a patch misses, prefer `print(err)` and continue trying later patch blocks in the same script; `fail(err)` stops the whole script immediately and throws away those later chances to land.") {
+	if !strings.Contains(actions, "- `code.apply_patch(content: str) -> (changed: bool, last_match_line: int | None, last_match_path: str, err: str)`: applies a full `*** Begin Patch` document. Use raw triple-quoted strings: `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`. When a patch misses after partially matching, `last_match_line` and `last_match_path` point to the last file line that matched before the failure so you can immediately re-read the right spot. If the file was found but zero lines matched, `last_match_path` is still set and `last_match_line` is `None`. You may split one edit across multiple `code.apply_patch(...)` calls. When a patch misses, prefer `print(err)` and continue trying later patch blocks in the same script; `fail(err)` stops the whole script immediately and throws away those later chances to land.") {
 		t.Fatalf("code library docs should require raw triple quotes and explain multi-patch retry flow, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(actions, "Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
@@ -457,7 +457,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "Call `nox.update_status(...)` and `nox.speak(...)` at the start of the script, before any real work.") || !strings.Contains(actions, "Do not put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.") || !strings.Contains(actions, "While still `working`, omit `nox.speak(...)` only when the user did not send a new message and you have no new progress worth reporting.") {
 		t.Fatalf("nox docs should strongly constrain nox.* usage and speak omission, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(actions, "print(item[\"path\"] + \":\" + str(item[\"line\"]), item[\"text\"])") {
+	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "for path, lines in matches.items():") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "remaining = quota.remaining(name=\"fs.read_lines\")") || !strings.Contains(actions, "if remaining != None and remaining <= 0:") || !strings.Contains(actions, "line = lines[0]") || !strings.Contains(actions, "for line in lines[1:]:") || !strings.Contains(actions, "if start_line <= 0:") || !strings.Contains(actions, "err = log.normal(text=text)") || !strings.Contains(actions, "err = log.low(text=text)") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "term.exec(cmd: str, args: list[str], cwd: str, env_allowlist: list[str], timeout: str) -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)") || !strings.Contains(actions, "term.run(content: str, terminal_type: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
