@@ -45,8 +45,17 @@ type ApplyPatchPin struct {
 }
 
 type ApplyPatchReport struct {
-	Files []string
-	Pins  []ApplyPatchPin
+	Files   []string
+	Pins    []ApplyPatchPin
+	Results []ApplyPatchResult
+}
+
+type ApplyPatchResult struct {
+	Path          string
+	PathExists    bool
+	Applied       bool
+	LastMatchLine int
+	Err           string
 }
 
 type ApplyPatchFailureInfo struct {
@@ -106,6 +115,26 @@ func ApplyPatchFailureOutput(err error) map[string]any {
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+func ApplyPatchResultsOutput(results []ApplyPatchResult) []map[string]any {
+	if len(results) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(results))
+	for _, result := range results {
+		item := map[string]any{
+			"path":        strings.TrimSpace(result.Path),
+			"path_exists": result.PathExists,
+			"applied":     result.Applied,
+			"err":         strings.TrimSpace(result.Err),
+		}
+		if result.LastMatchLine > 0 {
+			item["last_match_line"] = result.LastMatchLine
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -290,87 +319,127 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 
 	touched := make([]string, 0, len(doc.Ops))
 	pins := make([]ApplyPatchPin, 0, len(doc.Ops))
+	results := make([]ApplyPatchResult, 0, len(doc.Ops))
+	var failures []ApplyPatchResult
+	var failureErrs []error
 	for _, op := range doc.Ops {
-		switch op.Kind {
-		case PatchOpAdd:
-			target, err := resolvePatchPath(rootAbs, op.Path)
-			if err != nil {
-				return ApplyPatchReport{}, err
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return ApplyPatchReport{}, err
-			}
-			if _, err := os.Stat(target); err == nil {
-				return ApplyPatchReport{}, fmt.Errorf("apply_patch: add file target %q already exists", op.Path)
-			}
-			if err := os.WriteFile(target, []byte(strings.Join(op.Add, "\n")+"\n"), 0o644); err != nil {
-				return ApplyPatchReport{}, err
-			}
-			touched = append(touched, filepath.ToSlash(op.Path))
-			if len(op.Add) > 0 {
-				pins = append(pins, ApplyPatchPin{
-					Path:      filepath.ToSlash(op.Path),
-					StartLine: 1,
-					LineCount: len(op.Add),
-				})
-			}
-		case PatchOpDelete:
-			target, err := resolvePatchPath(rootAbs, op.Path)
-			if err != nil {
-				return ApplyPatchReport{}, err
-			}
-			if err := os.Remove(target); err != nil {
-				return ApplyPatchReport{}, err
-			}
-			touched = append(touched, filepath.ToSlash(op.Path))
-		case PatchOpUpdate:
-			target, err := resolvePatchPath(rootAbs, op.Path)
-			if err != nil {
-				return ApplyPatchReport{}, err
-			}
-			updated, ranges, err := applyPatchUpdateFile(target, op)
-			if err != nil {
-				return ApplyPatchReport{}, err
-			}
-			finalPath := target
-			displayPath := filepath.ToSlash(op.Path)
-			if strings.TrimSpace(op.MoveTo) != "" {
-				moveTo, err := resolvePatchPath(rootAbs, op.MoveTo)
-				if err != nil {
-					return ApplyPatchReport{}, err
-				}
-				if err := os.MkdirAll(filepath.Dir(moveTo), 0o755); err != nil {
-					return ApplyPatchReport{}, err
-				}
-				if err := os.WriteFile(moveTo, updated, 0o644); err != nil {
-					return ApplyPatchReport{}, err
-				}
-				if moveTo != target {
-					if err := os.Remove(target); err != nil {
-						return ApplyPatchReport{}, err
-					}
-				}
-				finalPath = moveTo
-				displayPath = filepath.ToSlash(op.MoveTo)
-			} else {
-				if err := os.WriteFile(target, updated, 0o644); err != nil {
-					return ApplyPatchReport{}, err
-				}
-			}
-			_ = finalPath
-			touched = append(touched, displayPath)
-			for _, rng := range ranges {
-				rng.Path = displayPath
-				pins = append(pins, rng)
-			}
-		default:
-			return ApplyPatchReport{}, fmt.Errorf("apply_patch: unsupported op kind %q", op.Kind)
+		result, opTouched, opPins, opErr := applyPatchOp(rootAbs, op)
+		results = append(results, result)
+		if opErr != nil {
+			failures = append(failures, result)
+			failureErrs = append(failureErrs, opErr)
+			continue
+		}
+		touched = append(touched, opTouched...)
+		pins = append(pins, opPins...)
+	}
+	report := ApplyPatchReport{
+		Files:   touched,
+		Pins:    mergeApplyPatchPins(pins),
+		Results: results,
+	}
+	if len(failures) > 0 {
+		if len(failureErrs) == 1 {
+			return report, failureErrs[0]
+		}
+		return report, newApplyPatchExecutionError(failures)
+	}
+	return report, nil
+}
+
+func applyPatchOp(rootAbs string, op PatchOp) (ApplyPatchResult, []string, []ApplyPatchPin, error) {
+	result := ApplyPatchResult{Path: filepath.ToSlash(strings.TrimSpace(op.Path))}
+	target, err := resolvePatchPath(rootAbs, op.Path)
+	if err != nil {
+		result.Err = err.Error()
+		return result, nil, nil, err
+	}
+	if info, statErr := os.Stat(target); statErr == nil {
+		result.PathExists = true
+		if op.Kind == PatchOpDelete && info.IsDir() {
+			result.Err = fmt.Sprintf("apply_patch: delete file target %q is a directory", op.Path)
+			return result, nil, nil, fmt.Errorf("%s", result.Err)
 		}
 	}
-	return ApplyPatchReport{
-		Files: touched,
-		Pins:  mergeApplyPatchPins(pins),
-	}, nil
+	switch op.Kind {
+	case PatchOpAdd:
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			result.Err = err.Error()
+			return result, nil, nil, err
+		}
+		if result.PathExists {
+			err := fmt.Errorf("apply_patch: add file target %q already exists", op.Path)
+			result.Err = err.Error()
+			return result, nil, nil, err
+		}
+		if err := os.WriteFile(target, []byte(strings.Join(op.Add, "\n")+"\n"), 0o644); err != nil {
+			result.Err = err.Error()
+			return result, nil, nil, err
+		}
+		result.Applied = true
+		var pins []ApplyPatchPin
+		if len(op.Add) > 0 {
+			pins = append(pins, ApplyPatchPin{
+				Path:      filepath.ToSlash(op.Path),
+				StartLine: 1,
+				LineCount: len(op.Add),
+			})
+		}
+		return result, []string{filepath.ToSlash(op.Path)}, pins, nil
+	case PatchOpDelete:
+		if err := os.Remove(target); err != nil {
+			result.Err = err.Error()
+			return result, nil, nil, err
+		}
+		result.Applied = true
+		return result, []string{filepath.ToSlash(op.Path)}, nil, nil
+	case PatchOpUpdate:
+		updated, ranges, err := applyPatchUpdateFile(target, op)
+		if err != nil {
+			if info, ok := ApplyPatchFailureInfoFromError(err); ok && info.LastMatchLine > 0 {
+				result.LastMatchLine = info.LastMatchLine
+			}
+			result.Err = err.Error()
+			return result, nil, nil, err
+		}
+		displayPath := filepath.ToSlash(op.Path)
+		if strings.TrimSpace(op.MoveTo) != "" {
+			moveTo, err := resolvePatchPath(rootAbs, op.MoveTo)
+			if err != nil {
+				result.Err = err.Error()
+				return result, nil, nil, err
+			}
+			if err := os.MkdirAll(filepath.Dir(moveTo), 0o755); err != nil {
+				result.Err = err.Error()
+				return result, nil, nil, err
+			}
+			if err := os.WriteFile(moveTo, updated, 0o644); err != nil {
+				result.Err = err.Error()
+				return result, nil, nil, err
+			}
+			if moveTo != target {
+				if err := os.Remove(target); err != nil {
+					result.Err = err.Error()
+					return result, nil, nil, err
+				}
+			}
+			displayPath = filepath.ToSlash(op.MoveTo)
+		} else {
+			if err := os.WriteFile(target, updated, 0o644); err != nil {
+				result.Err = err.Error()
+				return result, nil, nil, err
+			}
+		}
+		result.Applied = true
+		for i := range ranges {
+			ranges[i].Path = displayPath
+		}
+		return result, []string{displayPath}, ranges, nil
+	default:
+		err := fmt.Errorf("apply_patch: unsupported op kind %q", op.Kind)
+		result.Err = err.Error()
+		return result, nil, nil, err
+	}
 }
 
 func resolvePatchPath(rootAbs, raw string) (string, error) {
@@ -677,10 +746,34 @@ func formatExpectedHunkContext(hunk PatchHunk) string {
 
 func SummarizeApplyPatch(report ApplyPatchReport) string {
 	if len(report.Files) == 0 {
+		if len(report.Results) > 0 {
+			return "apply_patch success: 0 files"
+		}
 		return "apply_patch success"
 	}
 	if len(report.Files) == 1 {
 		return "apply_patch success: " + report.Files[0]
 	}
 	return fmt.Sprintf("apply_patch success: %d files: %s", len(report.Files), strings.Join(report.Files, ", "))
+}
+
+func newApplyPatchExecutionError(results []ApplyPatchResult) error {
+	if len(results) == 0 {
+		return fmt.Errorf("apply_patch failed")
+	}
+	first := strings.TrimSpace(results[0].Err)
+	if len(results) == 1 {
+		return fmt.Errorf("apply_patch partial failure: 1 patch block failed\n\nDetails:\n%s", first)
+	}
+	lines := make([]string, 0, len(results))
+	for _, result := range results {
+		path := strings.TrimSpace(result.Path)
+		errText := strings.TrimSpace(result.Err)
+		if path == "" {
+			lines = append(lines, errText)
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s: %s", path, errText))
+	}
+	return fmt.Errorf("apply_patch partial failure: %d patch blocks failed\n\nDetails:\n%s", len(results), strings.Join(lines, "\n"))
 }

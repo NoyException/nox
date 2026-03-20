@@ -503,6 +503,56 @@ func TestHandleAction_ScriptTermRunRequiresExplicitTerminalType(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptTermExecRequiresExplicitTerminalType(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "exit_code, stdout, stderr, timed_out, err = term.exec(cmd=\"go\", args=[\"version\"], cwd=\".\", env_allowlist=[\"PATH\"], timeout=\"2s\")\nprint(\"exec\", exit_code, stdout, stderr, timed_out, err)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type == event.TypeUserApprovalRequested {
+			t.Fatal("did not expect approval request for invalid term.exec without terminal_type")
+		}
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "exec -1") || !strings.Contains(scriptDisplay, "term.exec: terminal_type is required") {
+		t.Fatalf("expected missing terminal_type to surface explicit script error, got %q", scriptDisplay)
+	}
+}
+
 func TestHandleAction_ScriptTermExecReturnsStructuredTuple(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -528,8 +578,8 @@ func TestHandleAction_ScriptTermExecReturnsStructuredTuple(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	cmd, args, allowlist := runtimeScriptTerminalExecFixture(`Write-Output ("OUT:" + $env:NOX_TERM_EXEC_TEST); [Console]::Error.WriteLine("ERR"); exit 7`, `printf 'OUT:%s\n' "$NOX_TERM_EXEC_TEST"; printf 'ERR\n' 1>&2; exit 7`, envName)
-	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(cmd=%q, args=%s, cwd=%q, env_allowlist=%s, timeout=%q)\nprint(\"exec\", exit_code, stdout, stderr, timed_out, err == \"\")", cmd, scriptStringListLiteral(args), ".", scriptStringListLiteral(allowlist), "2s")
+	terminalType, cmd, args, allowlist := runtimeScriptTerminalExecFixture(`Write-Output ("OUT:" + $env:NOX_TERM_EXEC_TEST); [Console]::Error.WriteLine("ERR"); exit 7`, `printf 'OUT:%s\n' "$NOX_TERM_EXEC_TEST"; printf 'ERR\n' 1>&2; exit 7`, envName)
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(cmd=%q, terminal_type=%q, args=%s, cwd=%q, env_allowlist=%s, timeout=%q)\nprint(\"exec\", exit_code, stdout, stderr, timed_out, err == \"\")", cmd, terminalType, scriptStringListLiteral(args), ".", scriptStringListLiteral(allowlist), "2s")
 	scriptDone := make(chan error, 1)
 	go func() {
 		scriptDone <- rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script))
@@ -722,23 +772,25 @@ func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 	}
 }
 
-func runtimeScriptTerminalExecFixture(windowsScript, posixScript, envName string) (cmd string, args []string, allowlist []string) {
+func runtimeScriptTerminalExecFixture(windowsScript, posixScript, envName string) (terminalType string, cmd string, args []string, allowlist []string) {
 	if runtime.GOOS == "windows" {
+		terminalType = "powershell.exe"
 		cmd = "powershell.exe"
 		args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsScript}
 		allowlist = []string{"SystemRoot", "ComSpec", "PATH", "PATHEXT", "TMP", "TEMP"}
 		if strings.TrimSpace(envName) != "" {
 			allowlist = append(allowlist, envName)
 		}
-		return cmd, args, allowlist
+		return terminalType, cmd, args, allowlist
 	}
+	terminalType = "/bin/sh"
 	cmd = "/bin/sh"
 	args = []string{"-lc", posixScript}
 	allowlist = []string{"PATH", "HOME", "TMPDIR"}
 	if strings.TrimSpace(envName) != "" {
 		allowlist = append(allowlist, envName)
 	}
-	return cmd, args, allowlist
+	return terminalType, cmd, args, allowlist
 }
 
 func scriptStringListLiteral(items []string) string {
@@ -1102,7 +1154,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "changed, last_match_line, last_match_path, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    fail(err)\nprint(changed, last_match_line == None, last_match_path)"
+	script := "results, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    fail(err)\nprint(len(results), results[0][0], results[0][1], results[0][2], results[0][3] == None, results[0][4] == \"\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1146,7 +1198,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "changed, last_match_line, last_match_path, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n alpha\n beta\n-delta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", changed, last_match_line, last_match_path, err != \"\")"
+	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n alpha\n beta\n-delta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][1], results[0][2], results[0][3], results[0][4] != \"\", err != \"\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1174,8 +1226,8 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing
 	if scriptFailed {
 		t.Fatalf("expected apply_patch miss to surface through err return, got display=%q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "patch False 3 todo.txt True") {
-		t.Fatalf("expected apply_patch tuple to include failure location, got %q", scriptDisplay)
+	if !strings.Contains(scriptDisplay, "patch 1 todo.txt True False 3 True True") {
+		t.Fatalf("expected apply_patch result to include failure location, got %q", scriptDisplay)
 	}
 }
 
@@ -1202,7 +1254,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMat
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "changed, last_match_line, last_match_path, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n-zeta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", changed, last_match_line == None, last_match_path, err != \"\")"
+	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n-zeta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][1], results[0][2], results[0][3] == None, results[0][4] != \"\", err != \"\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1230,8 +1282,74 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMat
 	if scriptFailed {
 		t.Fatalf("expected apply_patch miss to surface through err return, got display=%q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "patch False True todo.txt True") {
-		t.Fatalf("expected apply_patch tuple to include path and None line when zero lines matched, got %q", scriptDisplay)
+	if !strings.Contains(scriptDisplay, "patch 1 todo.txt True False True True True") {
+		t.Fatalf("expected apply_patch result to include path and None line when zero lines matched, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptCodeApplyPatchContinuesAcrossFiles(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(filepath.Join(dir, "good.txt"), []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(good.txt): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.txt"), []byte("intro\nomega\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(bad.txt): %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: good.txt\n@@\n alpha\n-beta\n+done\n*** Update File: bad.txt\n@@\n-missing\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][2], results[0][4] == \"\", results[1][0], results[1][2], results[1][4] != \"\", err != \"\")"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	var scriptFailed bool
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+			scriptFailed = p.Status == "errored"
+		}
+	}
+	if scriptFailed {
+		t.Fatalf("expected partial apply_patch failure to surface through err return, got display=%q", scriptDisplay)
+	}
+	if !strings.Contains(scriptDisplay, "patch 2 good.txt True True bad.txt False True True") {
+		t.Fatalf("expected apply_patch to keep successful file result and failed file result, got %q", scriptDisplay)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "good.txt"))
+	if err != nil {
+		t.Fatalf("ReadFile(good.txt): %v", err)
+	}
+	if got, want := string(data), "alpha\ndone\n"; got != want {
+		t.Fatalf("good.txt = %q, want %q", got, want)
 	}
 }
 

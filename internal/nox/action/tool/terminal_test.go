@@ -172,12 +172,13 @@ func TestTerminalExecReturnsStructuredOutput(t *testing.T) {
 		t.Fatalf("Setenv: %v", err)
 	}
 
-	cmd, args, allowlist := terminalExecFixture(t, `Write-Output ("OUT:" + $env:NOX_TERM_EXEC_TEST); [Console]::Error.WriteLine("ERR"); exit 7`, `printf 'OUT:%s\n' "$NOX_TERM_EXEC_TEST"; printf 'ERR\n' 1>&2; exit 7`, envName)
+	terminalType, cmd, args, allowlist := terminalExecFixture(t, `Write-Output ("OUT:" + $env:NOX_TERM_EXEC_TEST); [Console]::Error.WriteLine("ERR"); exit 7`, `printf 'OUT:%s\n' "$NOX_TERM_EXEC_TEST"; printf 'ERR\n' 1>&2; exit 7`, envName)
 	res, err := term.Run(context.Background(), Request{
 		ID:        "term-exec-1",
 		Name:      "terminal",
 		TimeoutMS: 2_000,
 		Input: map[string]any{
+			"terminal_type": terminalType,
 			"operation":     "exec",
 			"cmd":           cmd,
 			"args":          args,
@@ -203,8 +204,11 @@ func TestTerminalExecReturnsStructuredOutput(t *testing.T) {
 	if got, _ := res.Output["timed_out"].(bool); got {
 		t.Fatalf("timed_out = %#v, want false", res.Output["timed_out"])
 	}
+	if got, _ := res.Output["terminal_type"].(string); got != terminalType {
+		t.Fatalf("terminal_type = %#v, want %q", res.Output["terminal_type"], terminalType)
+	}
 	display, _ := res.Output["display"].(string)
-	if !strings.Contains(display, "stdout:") || !strings.Contains(display, "stderr:") || !strings.Contains(display, "exit_code=7") {
+	if !strings.Contains(display, "[terminal_type] "+terminalType) || !strings.Contains(display, "stdout:") || !strings.Contains(display, "stderr:") || !strings.Contains(display, "exit_code=7") {
 		t.Fatalf("display = %q, want structured exec render", display)
 	}
 }
@@ -214,12 +218,13 @@ func TestTerminalExecTimeoutReturnsStructuredTimeout(t *testing.T) {
 	defer CloseAllTerminalsForRuntime(mgr)
 	term := NewTerminalForRuntime(mgr)
 
-	cmd, args, allowlist := terminalExecFixture(t, "Start-Sleep -Milliseconds 500; Write-Output done", "sleep 0.5; printf 'done\\n'", "")
+	terminalType, cmd, args, allowlist := terminalExecFixture(t, "Start-Sleep -Milliseconds 500; Write-Output done", "sleep 0.5; printf 'done\\n'", "")
 	res, err := term.Run(context.Background(), Request{
 		ID:        "term-exec-timeout",
 		Name:      "terminal",
 		TimeoutMS: 100,
 		Input: map[string]any{
+			"terminal_type": terminalType,
 			"operation":     "exec",
 			"cmd":           cmd,
 			"args":          args,
@@ -242,22 +247,24 @@ func TestTerminalExecTimeoutReturnsStructuredTimeout(t *testing.T) {
 	}
 }
 
-func terminalExecFixture(t *testing.T, windowsScript, posixScript, envName string) (cmd string, args []string, allowlist []string) {
+func terminalExecFixture(t *testing.T, windowsScript, posixScript, envName string) (terminalType string, cmd string, args []string, allowlist []string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
+		terminalType = "powershell.exe"
 		cmd = "powershell.exe"
 		args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsScript}
 		allowlist = []string{"SystemRoot", "ComSpec", "PATH", "PATHEXT", "TMP", "TEMP"}
 		if strings.TrimSpace(envName) != "" {
 			allowlist = append(allowlist, envName)
 		}
-		return cmd, args, allowlist
+		return terminalType, cmd, args, allowlist
 	}
+	terminalType = "/bin/sh"
 	cmd = "/bin/sh"
 	args = []string{"-lc", posixScript}
 	allowlist = []string{"PATH", "HOME", "TMPDIR"}
 	if strings.TrimSpace(envName) != "" {
 		allowlist = append(allowlist, envName)
 	}
-	return cmd, args, allowlist
+	return terminalType, cmd, args, allowlist
 }

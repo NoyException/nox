@@ -370,8 +370,12 @@ func terminalApprovalReason(input map[string]any) string {
 	if strings.EqualFold(strings.TrimSpace(firstNonEmptyString(input["operation"])), "exec") {
 		cmd := strings.TrimSpace(firstNonEmptyString(input["cmd"]))
 		cwd := strings.TrimSpace(firstNonEmptyString(input["cwd"]))
+		terminalType := strings.TrimSpace(firstNonEmptyString(input["terminal_type"]))
 		args := stringSliceFromAny(input["args"])
 		summary := "dangerous terminal execution requires direct user approval: cmd=" + strconv.Quote(cmd)
+		if terminalType != "" {
+			summary += " terminal_type=" + strconv.Quote(terminalType)
+		}
 		if len(args) > 0 {
 			summary += " args=" + strconv.Quote(strings.Join(args, " "))
 		}
@@ -437,8 +441,8 @@ func (t Terminal) Spec() Spec {
 			},
 			{
 				Name:        "exec",
-				Description: "Run one non-interactive command once with explicit cmd, args, cwd, env_allowlist, and timeout.",
-				InputSchema: `{"operation":"exec","cmd":"go","args":["test","./..."],"cwd":".","env_allowlist":["PATH","SystemRoot"],"timeout_ms":30000}`,
+				Description: "Run one non-interactive command once with explicit terminal_type, cmd, args, cwd, env_allowlist, and timeout.",
+				InputSchema: `{"operation":"exec","terminal_type":"powershell.exe","cmd":"go","args":["test","./..."],"cwd":".","env_allowlist":["PATH","SystemRoot"],"timeout_ms":30000}`,
 				Notes:       "Returns structured exit_code/stdout/stderr/timed_out data. All terminal execution requests require direct user approval.",
 				Approval: ApprovalSpec{
 					Required: true,
@@ -535,6 +539,16 @@ func (t Terminal) startExec(req StartRequest) (State, error) {
 			Error:    "terminal exec requires cmd",
 		}, nil
 	}
+	terminalType := strings.TrimSpace(firstNonEmptyString(req.Input["terminal_type"]))
+	if terminalType == "" {
+		return State{
+			ActionID: req.ActionID,
+			Name:     req.Name,
+			Status:   StatusErrored,
+			Summary:  "terminal exec requires terminal_type",
+			Error:    "terminal exec requires terminal_type",
+		}, nil
+	}
 	cwd := strings.TrimSpace(firstNonEmptyString(req.Input["cwd"]))
 	if cwd == "" {
 		return State{
@@ -592,6 +606,7 @@ func (t Terminal) startExec(req StartRequest) (State, error) {
 	stdoutText := strings.TrimRight(stdout.String(), "\r\n")
 	stderrText := strings.TrimRight(stderr.String(), "\r\n")
 	result := map[string]any{
+		"terminal_type": terminalType,
 		"operation":     "exec",
 		"cmd":           cmdName,
 		"args":          append([]string{}, args...),
@@ -763,10 +778,16 @@ func renderTerminalExec(state State) action.Rendered {
 	}
 	exitCode, _ := numberToInt(output["exit_code"])
 	timedOut, _ := output["timed_out"].(bool)
+	terminalType := strings.TrimSpace(firstNonEmptyString(output["terminal_type"]))
 	stdout := strings.TrimSpace(firstNonEmptyString(output["stdout"]))
 	stderr := strings.TrimSpace(firstNonEmptyString(output["stderr"]))
 
 	var b strings.Builder
+	if terminalType != "" {
+		b.WriteString("[terminal_type] ")
+		b.WriteString(terminalType)
+		b.WriteByte('\n')
+	}
 	if stdout != "" {
 		b.WriteString("stdout:\n")
 		b.WriteString(stdout)

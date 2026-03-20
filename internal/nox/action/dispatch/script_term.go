@@ -48,12 +48,14 @@ func (s *scriptExecutor) builtinTermRun(_ *starlark.Thread, _ *starlark.Builtin,
 
 func (s *scriptExecutor) builtinTermExec(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var cmd string
+	terminalType := ""
 	var cwd string
 	var timeoutText string
 	var argsVal starlark.Value = starlark.None
 	var envAllowlistVal starlark.Value = starlark.None
 	if err := starlark.UnpackArgs("term.exec", args, kwargs,
 		"cmd", &cmd,
+		"terminal_type?", &terminalType,
 		"args", &argsVal,
 		"cwd", &cwd,
 		"env_allowlist", &envAllowlistVal,
@@ -68,6 +70,10 @@ func (s *scriptExecutor) builtinTermExec(_ *starlark.Thread, _ *starlark.Builtin
 	envAllowlist, err := starlarkValueToStrings(envAllowlistVal)
 	if err != nil {
 		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: invalid env_allowlist: %w", err))
+	}
+	terminalType = strings.TrimSpace(terminalType)
+	if terminalType == "" {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: terminal_type is required"))
 	}
 	timeoutText = strings.TrimSpace(timeoutText)
 	if timeoutText == "" {
@@ -85,6 +91,7 @@ func (s *scriptExecutor) builtinTermExec(_ *starlark.Thread, _ *starlark.Builtin
 	}
 	outcome, err := s.executeActionNow(action.NewTerminalAction(action.TerminalPayload{
 		Method:       "exec",
+		TerminalType: terminalType,
 		Cmd:          cmd,
 		Args:         argsList,
 		CWD:          cwd,

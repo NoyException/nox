@@ -102,7 +102,36 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 	}
 	report, err := tool.ApplyPatch(h.rt.ProjectRoot(), doc)
 	if err != nil {
-		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), tool.ApplyPatchFailureOutput(err))
+		output := map[string]any{}
+		if len(report.Files) > 0 {
+			output["files"] = append([]string(nil), report.Files...)
+		}
+		if len(report.Pins) > 0 {
+			pins := make([]map[string]any, 0, len(report.Pins))
+			for _, pin := range report.Pins {
+				pins = append(pins, map[string]any{
+					"path":       pin.Path,
+					"start_line": pin.StartLine,
+					"line_count": pin.LineCount,
+				})
+			}
+			output["pins"] = pins
+		}
+		if results := tool.ApplyPatchResultsOutput(report.Results); len(results) > 0 {
+			output["results"] = results
+		}
+		if failureOutput := tool.ApplyPatchFailureOutput(err); len(failureOutput) > 0 {
+			for k, v := range failureOutput {
+				output[k] = v
+			}
+		}
+		if diff := strings.TrimSpace(inv.Action.ApplyPatch.Content); diff != "" {
+			output["diff"] = diff
+		}
+		if len(output) == 0 {
+			output = nil
+		}
+		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), output)
 		return nil
 	}
 	summary := tool.SummarizeApplyPatch(report)
@@ -120,6 +149,9 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 			})
 		}
 		output["pins"] = pins
+	}
+	if results := tool.ApplyPatchResultsOutput(report.Results); len(results) > 0 {
+		output["results"] = results
 	}
 	if diff := strings.TrimSpace(inv.Action.ApplyPatch.Content); diff != "" {
 		output["diff"] = diff
@@ -733,6 +765,9 @@ func startRequestFromAction(rt *runtime.Runtime, inv protocol.Invocation) (detac
 			if strings.TrimSpace(p.Cmd) == "" {
 				return detachedStartRequest{}, fmt.Errorf("terminal cmd is required")
 			}
+			if strings.TrimSpace(p.TerminalType) == "" {
+				return detachedStartRequest{}, fmt.Errorf("terminal terminal_type is required")
+			}
 			if strings.TrimSpace(p.CWD) == "" {
 				return detachedStartRequest{}, fmt.Errorf("terminal cwd is required")
 			}
@@ -744,6 +779,7 @@ func startRequestFromAction(rt *runtime.Runtime, inv protocol.Invocation) (detac
 				return detachedStartRequest{}, err
 			}
 			input := map[string]any{
+				"terminal_type": strings.TrimSpace(p.TerminalType),
 				"operation":     "exec",
 				"cmd":           strings.TrimSpace(p.Cmd),
 				"args":          append([]string{}, p.Args...),
