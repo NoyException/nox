@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
@@ -421,11 +422,9 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	case event.TypeActionProgress:
 		var pld event.ActionProgressPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
-		if strings.EqualFold(strings.TrimSpace(pld.Status), "completed") &&
-			(strings.EqualFold(strings.TrimSpace(pld.Name), "apply_patch") || strings.EqualFold(strings.TrimSpace(pld.Kind), "apply_patch")) {
-			text, detail := summarizeApplyPatchProgressForCmdLog(pld)
-			if strings.TrimSpace(text) != "" {
-				return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogOK, Tid: tid, Text: text, Detail: detail}}
+		if strings.EqualFold(strings.TrimSpace(pld.Name), "apply_patch") || strings.EqualFold(strings.TrimSpace(pld.Kind), "apply_patch") {
+			if entries := summarizeApplyPatchProgressForCmdLog(evt.TS, tid, pld); len(entries) > 0 {
+				return entries
 			}
 		}
 		if pld.Status != "errored" && pld.Status != "timed_out" && pld.Status != "cancelled" {
@@ -848,7 +847,19 @@ func firstNonEmptyLine(text string) string {
 	return ""
 }
 
-func summarizeApplyPatchProgressForCmdLog(pld event.ActionProgressPayload) (string, string) {
+type applyPatchCmdLogResult struct {
+	Path          string
+	PathExists    bool
+	Applied       bool
+	LastMatchLine int
+	Err           string
+}
+
+func summarizeApplyPatchProgressForCmdLog(ts time.Time, tid task.TaskID, pld event.ActionProgressPayload) []CmdLogEntry {
+	results := applyPatchCmdLogResultsFromAny(pld.Output["results"])
+	if len(results) > 0 {
+		return summarizeApplyPatchResultEntries(ts, tid, pld, results)
+	}
 	files := stringSliceFromAny(pld.Output["files"])
 	diff, _ := pld.Output["diff"].(string)
 	text := strings.TrimSpace(pld.Summary)
@@ -880,7 +891,201 @@ func summarizeApplyPatchProgressForCmdLog(pld event.ActionProgressPayload) (stri
 		detail.WriteString("Diff:\n")
 		detail.WriteString(diff)
 	}
-	return text, strings.TrimSpace(detail.String())
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	kind := CmdLogOK
+	if strings.EqualFold(strings.TrimSpace(pld.Status), "errored") || strings.EqualFold(strings.TrimSpace(pld.Status), "timed_out") || strings.EqualFold(strings.TrimSpace(pld.Status), "cancelled") {
+		kind = CmdLogError
+		if summaryLine := firstNonEmptyLine(pld.Summary); summaryLine != "" {
+			text = "apply_patch: " + summaryLine
+		}
+		if detail.Len() == 0 {
+			detail.WriteString(strings.TrimSpace(pld.Summary))
+		}
+	}
+	return []CmdLogEntry{{
+		TS:     ts,
+		Kind:   kind,
+		Tid:    tid,
+		Text:   text,
+		Detail: strings.TrimSpace(detail.String()),
+	}}
+}
+
+func summarizeApplyPatchResultEntries(ts time.Time, tid task.TaskID, pld event.ActionProgressPayload, results []applyPatchCmdLogResult) []CmdLogEntry {
+	diffsByPath := applyPatchDiffsByPath(pld.Output["diff"])
+	entries := make([]CmdLogEntry, 0, len(results))
+	for idx, result := range results {
+		path := strings.TrimSpace(result.Path)
+		if path == "" {
+			path = "(unknown path)"
+		}
+		kind := CmdLogOK
+		if !result.Applied || strings.TrimSpace(result.Err) != "" {
+			kind = CmdLogError
+		}
+		text := "apply_patch: " + path
+		if kind == CmdLogError {
+			text += " failed"
+		}
+		var detail strings.Builder
+		detail.WriteString("Path existed before patch: ")
+		if result.PathExists {
+			detail.WriteString("yes")
+		} else {
+			detail.WriteString("no")
+		}
+		detail.WriteByte('\n')
+		if result.LastMatchLine > 0 {
+			detail.WriteString("Last matched line: ")
+			detail.WriteString(strconv.Itoa(result.LastMatchLine))
+			detail.WriteByte('\n')
+		}
+		errText := strings.TrimSpace(result.Err)
+		if errText == "" && kind == CmdLogError {
+			errText = strings.TrimSpace(pld.Summary)
+		}
+		if errText != "" {
+			detail.WriteString("Error:\n")
+			detail.WriteString(errText)
+		}
+		if patchText := strings.TrimSpace(diffsByPath[path]); patchText != "" {
+			if detail.Len() > 0 {
+				detail.WriteString("\n\n")
+			}
+			detail.WriteString("Patch:\n")
+			detail.WriteString(patchText)
+		}
+		entries = append(entries, CmdLogEntry{
+			TS:     ts,
+			Kind:   kind,
+			Key:    fmt.Sprintf("apply_patch:%d:%d:%s", pld.ActionID, idx, path),
+			Tid:    tid,
+			Text:   text,
+			Detail: strings.TrimSpace(detail.String()),
+		})
+	}
+	return entries
+}
+
+func applyPatchCmdLogResultsFromAny(raw any) []applyPatchCmdLogResult {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	results := make([]applyPatchCmdLogResult, 0, len(items))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		path, _ := m["path"].(string)
+		errText, _ := m["err"].(string)
+		results = append(results, applyPatchCmdLogResult{
+			Path:          strings.TrimSpace(path),
+			PathExists:    boolFromAny(m["path_exists"]),
+			Applied:       boolFromAny(m["applied"]),
+			LastMatchLine: intFromAny(m["last_match_line"]),
+			Err:           strings.TrimSpace(errText),
+		})
+	}
+	return results
+}
+
+func applyPatchDiffsByPath(raw any) map[string]string {
+	diff, _ := raw.(string)
+	diff = strings.TrimSpace(diff)
+	if diff == "" {
+		return nil
+	}
+	doc, err := tool.ParseApplyPatchDocument(diff)
+	if err != nil {
+		return nil
+	}
+	blocksByPath := map[string][]string{}
+	for _, op := range doc.Ops {
+		path := strings.TrimSpace(op.Path)
+		if path == "" {
+			continue
+		}
+		blocksByPath[path] = append(blocksByPath[path], renderApplyPatchOp(op))
+	}
+	if len(blocksByPath) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(blocksByPath))
+	for path, blocks := range blocksByPath {
+		var b strings.Builder
+		b.WriteString("*** Begin Patch\n")
+		for i, block := range blocks {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(strings.TrimRight(block, "\n"))
+			b.WriteByte('\n')
+		}
+		b.WriteString("*** End Patch")
+		out[path] = b.String()
+	}
+	return out
+}
+
+func renderApplyPatchOp(op tool.PatchOp) string {
+	var b strings.Builder
+	switch op.Kind {
+	case tool.PatchOpAdd:
+		b.WriteString("*** Add File: ")
+		b.WriteString(op.Path)
+		b.WriteByte('\n')
+		for _, line := range op.Add {
+			b.WriteByte('+')
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	case tool.PatchOpDelete:
+		b.WriteString("*** Delete File: ")
+		b.WriteString(op.Path)
+		b.WriteByte('\n')
+	case tool.PatchOpUpdate:
+		b.WriteString("*** Update File: ")
+		b.WriteString(op.Path)
+		b.WriteByte('\n')
+		if moveTo := strings.TrimSpace(op.MoveTo); moveTo != "" {
+			b.WriteString("*** Move to: ")
+			b.WriteString(moveTo)
+			b.WriteByte('\n')
+		}
+		for _, hunk := range op.Hunks {
+			b.WriteString("@@\n")
+			for _, line := range hunk.Lines {
+				b.WriteByte(line.Kind)
+				b.WriteString(line.Text)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func boolFromAny(raw any) bool {
+	value, _ := raw.(bool)
+	return value
+}
+
+func intFromAny(raw any) int {
+	switch value := raw.(type) {
+	case int:
+		return value
+	case int32:
+		return int(value)
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	default:
+		return 0
+	}
 }
 
 func stringSliceFromAny(raw any) []string {

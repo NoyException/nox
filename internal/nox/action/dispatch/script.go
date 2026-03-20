@@ -177,7 +177,7 @@ func starlarkQuotaGroupForMethod(name string) string {
 	switch strings.TrimSpace(name) {
 	case "fs.glob", "fs.list", "fs.search", "fs.read_lines", "fs.exists":
 		return "read_only"
-	case "code.apply_patch", "code.transcode", "code.replace", "code.replace_all", "code.insert_before", "code.insert_after":
+	case "code.apply_patch", "code.transcode":
 		return "edit"
 	case "task.add_child", "task.patch", "task.delete":
 		return "task_graph"
@@ -638,12 +638,8 @@ func (s *scriptExecutor) planModule() starlark.StringDict {
 
 func (s *scriptExecutor) codeModule() starlark.StringDict {
 	return starlark.StringDict{
-		"apply_patch":   starlark.NewBuiltin("code.apply_patch", s.builtinCodeApplyPatch),
-		"transcode":     starlark.NewBuiltin("code.transcode", s.builtinCodeTranscode),
-		"replace":       starlark.NewBuiltin("code.replace", s.builtinCodeReplace),
-		"replace_all":   starlark.NewBuiltin("code.replace_all", s.builtinCodeReplaceAll),
-		"insert_before": starlark.NewBuiltin("code.insert_before", s.builtinCodeInsertBefore),
-		"insert_after":  starlark.NewBuiltin("code.insert_after", s.builtinCodeInsertAfter),
+		"apply_patch": starlark.NewBuiltin("code.apply_patch", s.builtinCodeApplyPatch),
+		"transcode":   starlark.NewBuiltin("code.transcode", s.builtinCodeTranscode),
 	}
 }
 

@@ -36,11 +36,8 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(rendered, "`utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`") {
 		t.Fatalf("expected code.transcode docs with supported encodings, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Treat `code.replace_all(...)` as high risk; use `code.apply_patch(...)` first unless a narrow deterministic replacement is clearly safer.") {
-		t.Fatalf("expected code section to warn that replace_all is high risk, got:\n%s", rendered)
-	}
-	if !strings.Contains(rendered, "code.replace(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)") || !strings.Contains(rendered, "code.replace_all(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)") {
-		t.Fatalf("expected code.replace docs to allow pattern old values, got:\n%s", rendered)
+	if strings.Contains(rendered, "code.replace(") || strings.Contains(rendered, "code.insert_before(") || strings.Contains(rendered, "code.insert_after(") || strings.Contains(rendered, "code.replace_all(") {
+		t.Fatalf("expected code docs to expose only apply_patch/transcode edit helpers, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "durable.validate_assumption(assumption_id: str) -> err: str") || !strings.Contains(rendered, "durable.resolve_thread(thread_id: str, resolution: str) -> err: str") {
 		t.Fatalf("expected durable variants to be expanded explicitly, got:\n%s", rendered)
@@ -60,7 +57,7 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "`nox.update_status(...)` is for runtime/supervisor state only.") || !strings.Contains(rendered, "If the user spoke in this exchange, you must reply with `nox.speak(...)`.") {
 		t.Fatalf("expected concise nox guidance, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "If the project includes tests, use `term.*` to verify before handing off.") || !strings.Contains(rendered, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
+	if !strings.Contains(rendered, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("expected term and budget guidance in script rules, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "Built in by default: `math`") || !strings.Contains(rendered, "`json` for `json.encode`, `json.decode`, `json.indent`") {

@@ -288,23 +288,70 @@ func TestEventToCmdLogEntries_ApplyPatchSuccessShowsFilesAndDiffDetail(t *testin
 			Status:   "completed",
 			Summary:  "apply_patch success: 2 files: foo.txt, bar.txt",
 			Output: map[string]any{
+				"results": []map[string]any{
+					{"path": "foo.txt", "path_exists": true, "applied": true, "err": ""},
+					{"path": "bar.txt", "path_exists": true, "applied": true, "err": ""},
+				},
 				"files": []string{"foo.txt", "bar.txt"},
-				"diff":  "*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** End Patch",
+				"diff":  "*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** Update File: bar.txt\n@@\n-old2\n+new2\n*** End Patch",
 			},
 		}),
 	}
 	entries := proj.EventToCmdLogEntries(evt)
-	if got, want := len(entries), 1; got != want {
+	if got, want := len(entries), 2; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogOK || entries[1].Kind != CmdLogOK {
+		t.Fatalf("kinds=%v", []CmdLogKind{entries[0].Kind, entries[1].Kind})
+	}
+	if entries[0].Text != "apply_patch: foo.txt" || entries[1].Text != "apply_patch: bar.txt" {
+		t.Fatalf("texts=%q / %q", entries[0].Text, entries[1].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "Patch:") || !strings.Contains(entries[0].Detail, "*** Update File: foo.txt") || strings.Contains(entries[0].Detail, "*** Update File: bar.txt") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+	if !strings.Contains(entries[1].Detail, "Patch:") || !strings.Contains(entries[1].Detail, "*** Update File: bar.txt") || strings.Contains(entries[1].Detail, "*** Update File: foo.txt") {
+		t.Fatalf("detail=%q", entries[1].Detail)
+	}
+}
+
+func TestEventToCmdLogEntries_ApplyPatchPartialFailureShowsPerFileEntries(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeActionProgress,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 9,
+			Kind:     "apply_patch",
+			Name:     "apply_patch",
+			Status:   "errored",
+			Summary:  "apply_patch partial failure",
+			Output: map[string]any{
+				"results": []map[string]any{
+					{"path": "foo.txt", "path_exists": true, "applied": true, "err": ""},
+					{"path": "bar.txt", "path_exists": true, "applied": false, "last_match_line": 12, "err": "hunk not found"},
+				},
+				"diff": "*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** Update File: bar.txt\n@@\n-miss\n+hit\n*** End Patch",
+			},
+		}),
+	}
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 2; got != want {
 		t.Fatalf("len=%d want=%d", got, want)
 	}
 	if entries[0].Kind != CmdLogOK {
-		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogOK)
+		t.Fatalf("kind[0]=%s want=%s", entries[0].Kind, CmdLogOK)
 	}
-	if entries[0].Text != "apply_patch: 2 files: foo.txt, bar.txt" {
-		t.Fatalf("text=%q", entries[0].Text)
+	if entries[1].Kind != CmdLogError {
+		t.Fatalf("kind[1]=%s want=%s", entries[1].Kind, CmdLogError)
 	}
-	if !strings.Contains(entries[0].Detail, "Modified files:") || !strings.Contains(entries[0].Detail, "- foo.txt") || !strings.Contains(entries[0].Detail, "Diff:") || !strings.Contains(entries[0].Detail, "*** Begin Patch") {
-		t.Fatalf("detail=%q", entries[0].Detail)
+	if entries[1].Text != "apply_patch: bar.txt failed" {
+		t.Fatalf("text=%q", entries[1].Text)
+	}
+	if !strings.Contains(entries[1].Detail, "Last matched line: 12") || !strings.Contains(entries[1].Detail, "Error:\nhunk not found") || !strings.Contains(entries[1].Detail, "*** Update File: bar.txt") {
+		t.Fatalf("detail=%q", entries[1].Detail)
 	}
 }
 

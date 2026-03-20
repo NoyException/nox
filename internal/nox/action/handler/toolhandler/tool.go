@@ -209,46 +209,12 @@ func applyCodeWritePayload(payload action.CodeWritePayload, target, displayPath 
 			encoding = parsed
 		}
 		return payload.Content, encoding, nil
-	case "replace", "replace_all", "insert_before", "insert_after", "transcode":
+	case "transcode":
 		currentText, err := readDecodedCodeText(target)
 		if err != nil {
 			return "", "", err
 		}
 		switch method {
-		case "replace", "replace_all":
-			count := 1
-			if method == "replace_all" {
-				count = -1
-			}
-			if strings.TrimSpace(payload.PatternKind) != "" || strings.TrimSpace(payload.PatternValue) != "" {
-				matcher, err := newCodePayloadMatcher(payload.PatternKind, payload.PatternValue)
-				if err != nil {
-					return "", "", fmt.Errorf("code.%s: invalid old pattern: %w", method, err)
-				}
-				next := matcher.Replace(currentText, payload.New, count)
-				if next == currentText {
-					return "", "", fmt.Errorf("code.%s: old pattern not found in %s", method, displayPath)
-				}
-				return next, currentEncoding, nil
-			}
-			next := strings.Replace(currentText, payload.Old, payload.New, count)
-			if next == currentText {
-				return "", "", fmt.Errorf("code.%s: old text not found in %s", method, displayPath)
-			}
-			return next, currentEncoding, nil
-		case "insert_before", "insert_after":
-			matcher, err := newCodePayloadMatcher(payload.PatternKind, payload.PatternValue)
-			if err != nil {
-				return "", "", fmt.Errorf("code.%s: invalid pattern: %w", method, err)
-			}
-			start, end, ok := matcher.FindSpan(currentText)
-			if !ok {
-				return "", "", fmt.Errorf("code.%s: pattern not found in %s", method, displayPath)
-			}
-			if method == "insert_before" {
-				return currentText[:start] + payload.Content + currentText[start:], currentEncoding, nil
-			}
-			return currentText[:end] + payload.Content + currentText[end:], currentEncoding, nil
 		case "transcode":
 			parsed, err := tool.ParseTextEncoding(strings.TrimSpace(payload.Encoding))
 			if err != nil {

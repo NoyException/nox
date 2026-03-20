@@ -19,7 +19,7 @@ err = nox.update_status(state="working", summary="bootstrapping smoke test works
 if err:
     nox.fail(err)
 
-changed, last_match_line, last_match_path, err = code.apply_patch(content=r"""*** Begin Patch
+results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Add File: test/a.txt
 +alpha
 +TODO filesystem alpha
@@ -120,19 +120,17 @@ for item in lines:
     if item["text"] == "END":
         has_end = True
 
-if not has_begin:
-    changed, err = code.insert_before(path="test/a.txt", pattern="alpha", text="BEGIN\n")
-    if err:
-        nox.fail(err)
-if not has_end:
-    changed, err = code.insert_after(path="test/a.txt", pattern=matcher.exact("beta"), text="\nEND")
-    if err:
-        nox.fail(err)
-
-changed, err = code.replace_all(path="test/a.txt", old="TODO", new="DONE")
-if err:
-    nox.fail(err)
 changed, last_match_line, last_match_path, err = code.apply_patch(content=r"""*** Begin Patch
+*** Update File: test/a.txt
+@@
+-alpha
+-TODO filesystem alpha
+-beta
++BEGIN
++alpha
++DONE filesystem alpha
++beta
++END
 *** Update File: test/c.txt
 @@
 -123

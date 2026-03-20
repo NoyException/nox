@@ -1,16 +1,11 @@
 package dispatch
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/nox/internal/nox/action"
 	"go.starlark.net/starlark"
 )
-
-func (s *scriptExecutor) builtinCodeReplace(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	return s.runReplace("code.replace", 1, args, kwargs)
-}
 
 func (s *scriptExecutor) builtinCodeApplyPatch(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var content string
@@ -44,105 +39,6 @@ func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Bu
 		return starlarkValueAndErr(starlark.Bool(false), err)
 	}
 	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
-}
-
-func (s *scriptExecutor) builtinCodeReplaceAll(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	return s.runReplace("code.replace_all", -1, args, kwargs)
-}
-
-func (s *scriptExecutor) builtinCodeInsertBefore(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var filePath, text string
-	var patternVal starlark.Value
-	if err := starlark.UnpackArgs("code.insert_before", args, kwargs, "path", &filePath, "pattern", &patternVal, "text", &text); err != nil {
-		return nil, err
-	}
-	if err := s.consumeMethodQuota("code.insert_before"); err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
-	}
-	patternKind, patternValue, err := starlarkPatternSpec(patternVal)
-	if err != nil {
-		return nil, fmt.Errorf("code.insert_before: invalid pattern: %w", err)
-	}
-	outcome, err := s.executeActionNow(action.NewCodeWriteAction(action.CodeWritePayload{
-		Method:       "insert_before",
-		Path:         filePath,
-		Content:      text,
-		PatternKind:  patternKind,
-		PatternValue: patternValue,
-	}))
-	if err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
-	}
-	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
-}
-
-func (s *scriptExecutor) builtinCodeInsertAfter(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var filePath, text string
-	var patternVal starlark.Value
-	if err := starlark.UnpackArgs("code.insert_after", args, kwargs, "path", &filePath, "pattern", &patternVal, "text", &text); err != nil {
-		return nil, err
-	}
-	if err := s.consumeMethodQuota("code.insert_after"); err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
-	}
-	patternKind, patternValue, err := starlarkPatternSpec(patternVal)
-	if err != nil {
-		return nil, fmt.Errorf("code.insert_after: invalid pattern: %w", err)
-	}
-	outcome, err := s.executeActionNow(action.NewCodeWriteAction(action.CodeWritePayload{
-		Method:       "insert_after",
-		Path:         filePath,
-		Content:      text,
-		PatternKind:  patternKind,
-		PatternValue: patternValue,
-	}))
-	if err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
-	}
-	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
-}
-
-func (s *scriptExecutor) runReplace(fnName string, count int, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var filePath, new string
-	var oldVal starlark.Value
-	if err := starlark.UnpackArgs(fnName, args, kwargs, "path", &filePath, "old", &oldVal, "new", &new); err != nil {
-		return nil, err
-	}
-	if err := s.consumeMethodQuota(fnName); err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
-	}
-	method := "replace"
-	if count < 0 {
-		method = "replace_all"
-	}
-	payload := action.CodeWritePayload{
-		Method: method,
-		Path:   filePath,
-		New:    new,
-	}
-	if old, ok := starlark.AsString(oldVal); ok {
-		payload.Old = old
-	} else {
-		patternKind, patternValue, err := starlarkPatternSpec(oldVal)
-		if err != nil {
-			return nil, fmt.Errorf("%s: invalid old pattern: %w", fnName, err)
-		}
-		payload.PatternKind = patternKind
-		payload.PatternValue = patternValue
-	}
-	outcome, err := s.executeActionNow(action.NewCodeWriteAction(payload))
-	if err != nil {
-		return starlarkValueAndErr(starlark.Bool(false), err)
-	}
-	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
-}
-
-func starlarkPatternSpec(v starlark.Value) (kind string, value string, err error) {
-	matcher, err := starlarkMatcherFromValue(v)
-	if err != nil {
-		return "", "", err
-	}
-	return matcher.kind, matcher.value, nil
 }
 
 func starlarkApplyPatchResult(rawResults any, err error) (starlark.Value, error) {

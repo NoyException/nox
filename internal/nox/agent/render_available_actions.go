@@ -10,7 +10,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("- If a failed call should stop the script, call `fail(err)` yourself. Otherwise, branch on `err` and continue deliberately.\n")
 	b.WriteString("- For any `str | pattern` input, a plain `str` is treated as `matcher.contains(...)`.\n")
 	b.WriteString("- Respect per-method quotas inside one script. Use `quota.*` to inspect the current budget while scripting.\n")
-	b.WriteString("- If the project includes tests, use `term.*` to verify before handing off.\n")
+	b.WriteString("- After you confirm the edits have landed completely, if the project includes tests, use `term.*` to verify before handing off.\n")
 	b.WriteString("- The script evaluation has a hard limit of `10_000_000` abstract Starlark steps.\n")
 	b.WriteString("- Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.\n")
 
@@ -84,18 +84,14 @@ func RenderAvailableActions(_ *ActionSet) string {
 
 	b.WriteString("\n### code\n")
 	b.WriteString("Use `code` when the change is local and straightforward enough that you can perform it directly instead of creating a subtask.\n")
-	b.WriteString("Prefer `code.apply_patch(...)` for code edits. Treat `code.replace_all(...)` as high risk; use `code.apply_patch(...)` first unless a narrow deterministic replacement is clearly safer.\n")
+	b.WriteString("Prefer `code.apply_patch(...)` for code edits.\n")
 	b.WriteString("Text reads are normalized to UTF-8 in the script. Text writes preserve the file's current encoding unless you explicitly change it with `code.transcode(...)`.\n")
 	b.WriteString("Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.\n")
 	b.WriteString("- `code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)`: applies a full `*** Begin Patch` document and executes file blocks independently, so one file miss does not discard other file blocks. Use raw triple-quoted strings: `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`. " +
 		"Each tuple reports the block's source `path`, whether that path existed before that block ran, whether it applied, the last matched file line before a miss, and that block's own `err`. " +
 		"If the file was found but zero lines matched, `last_match_line` is `None`. The final `err` is still used for whole-document failures and aggregated partial-failure signaling. " +
-		"You may split one edit across multiple `code.apply_patch(...)` calls. Do not immediately `fail(err)` on the returned final error. First inspect `results`, re-read the failed patch paths, and use `log.high(...)` to record the relevant current file content before deciding whether to `fail(err)`.\n")
+		"Before each patch, make sure the file content you read is still current. You may split one edit across multiple `code.apply_patch(...)` calls. Do not immediately `fail(err)` on the returned final error. First inspect `results`, re-read the failed patch paths, and use `log.high(...)` to record the relevant current file content before deciding whether to `fail(err)`.\n")
 	b.WriteString("- `code.transcode(path: str, encoding: str) -> (changed: bool, err: str)`: rewrites the file using one of the supported encodings without changing its decoded text content.\n")
-	b.WriteString("- `code.replace(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)`: replaces the first matching occurrence of `old` in the target file.\n")
-	b.WriteString("- `code.replace_all(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)`: replaces every matching occurrence of `old` in the target file.\n")
-	b.WriteString("- `code.insert_before(path: str, pattern: str | pattern, text: str) -> (changed: bool, err: str)`: inserts `text` immediately before the first matched span.\n")
-	b.WriteString("- `code.insert_after(path: str, pattern: str | pattern, text: str) -> (changed: bool, err: str)`: inserts `text` immediately after the first matched span.\n")
 
 	b.WriteString("\n### task\n")
 	b.WriteString("Use `task` to create or reshape real subproblems that should live in the task tree and can later run as their own child agents.\n")
@@ -110,7 +106,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 
 	b.WriteString("\n### term\n")
 	b.WriteString("Use `term` when you need shell/process execution, program output, or an interactive terminal session.\n")
-	b.WriteString("If the project includes tests, use `term.*` to verify before handing off. Prefer `term.exec(...)` for one-shot non-interactive commands. Use `term.run(...)` only when you truly need a persistent interactive session.\n")
+	b.WriteString("Prefer `term.exec(...)` for one-shot non-interactive commands. Use `term.run(...)` only when you truly need a persistent interactive session.\n")
 	b.WriteString("Always choose and pass the terminal type explicitly.\n")
 	b.WriteString("Use `term.run(...)` to start a new session, then `term.wait(...)`, `term.write(...)`, `term.tail(...)`, `term.status(...)`, or `term.cancel(...)` against its returned `pid`.\n")
 	b.WriteString("- `term.exec(cmd: str, terminal_type: str, args: list[str], cwd: str, env_allowlist: list[str], timeout: str) -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)`: runs one non-interactive command once with the chosen terminal type and returns structured process output.\n")

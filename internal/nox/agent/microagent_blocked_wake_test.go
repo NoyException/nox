@@ -32,7 +32,7 @@ func TestAgent_WorkingScriptDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *t
 		})}
 		a.Mailbox() <- event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
 			ActionID: 2,
-			Tool:     "code.replace",
+			Tool:     "code.apply_patch",
 			Reason:   "write access denied by scope",
 			Target:   "user",
 		})}
@@ -45,7 +45,7 @@ func TestAgent_WorkingScriptDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *t
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular task update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"update note\")\ncode.replace(path=\"foo.txt\", old=\"old\", new=\"new\")")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular task update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"update note\")\ncode.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** End Patch\"\"\")")})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {

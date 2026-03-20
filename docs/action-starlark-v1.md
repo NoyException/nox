@@ -20,11 +20,16 @@ err = nox.update_status(state="working", summary="editing config loader")
 if err:
     nox.fail(err)
 
-changed, err = code.replace(path="config.go", old="TODO", new="DONE")
+results, err = code.apply_patch(content=r"""*** Begin Patch
+*** Update File: config.go
+@@
+-TODO
++DONE
+*** End Patch""")
 if err:
     nox.fail(err)
 
-if changed:
+if len(results) > 0 and results[0][2]:
     err = nox.speak(text="config.go updated")
     if err:
         nox.fail(err)
@@ -109,12 +114,8 @@ Observation:
 
 Code writes:
 
-- `code.apply_patch(...) -> (changed: bool, last_match_line: int | None, last_match_path: str, err: str)`
+- `code.apply_patch(...) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)`
 - `code.transcode(...) -> (changed: bool, err: str)`
-- `code.replace(...) -> (changed: bool, err: str)`
-- `code.replace_all(...) -> (changed: bool, err: str)`
-- `code.insert_before(...) -> (changed: bool, err: str)`
-- `code.insert_after(...) -> (changed: bool, err: str)`
 
 Task graph:
 
