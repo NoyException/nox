@@ -168,6 +168,17 @@ func applyCodeWritePayload(payload action.CodeWritePayload, target, displayPath 
 			if method == "replace_all" {
 				count = -1
 			}
+			if strings.TrimSpace(payload.PatternKind) != "" || strings.TrimSpace(payload.PatternValue) != "" {
+				matcher, err := newCodePayloadMatcher(payload.PatternKind, payload.PatternValue)
+				if err != nil {
+					return "", "", fmt.Errorf("code.%s: invalid old pattern: %w", method, err)
+				}
+				next := matcher.Replace(currentText, payload.New, count)
+				if next == currentText {
+					return "", "", fmt.Errorf("code.%s: old pattern not found in %s", method, displayPath)
+				}
+				return next, currentEncoding, nil
+			}
 			next := strings.Replace(currentText, payload.Old, payload.New, count)
 			if next == currentText {
 				return "", "", fmt.Errorf("code.%s: old text not found in %s", method, displayPath)
@@ -271,6 +282,54 @@ func (m *codePayloadMatcher) FindSpan(text string) (start int, end int, ok bool)
 		return loc[0], loc[1], true
 	default:
 		return 0, 0, false
+	}
+}
+
+func (m *codePayloadMatcher) Replace(text, repl string, count int) string {
+	switch m.kind {
+	case "regex":
+		if count == 0 || m.regex == nil {
+			return text
+		}
+		if count < 0 {
+			return m.regex.ReplaceAllString(text, repl)
+		}
+		locs := m.regex.FindAllStringSubmatchIndex(text, count)
+		if len(locs) == 0 {
+			return text
+		}
+		var b strings.Builder
+		last := 0
+		for _, loc := range locs {
+			if len(loc) < 2 {
+				continue
+			}
+			b.WriteString(text[last:loc[0]])
+			b.Write(m.regex.ExpandString(nil, repl, text, loc))
+			last = loc[1]
+		}
+		b.WriteString(text[last:])
+		return b.String()
+	case "exact", "contains":
+		if count == 0 || m.value == "" {
+			return text
+		}
+		if count < 0 {
+			return strings.ReplaceAll(text, m.value, repl)
+		}
+		return strings.Replace(text, m.value, repl, count)
+	case "begin_with":
+		if !strings.HasPrefix(text, m.value) || count == 0 {
+			return text
+		}
+		return repl + text[len(m.value):]
+	case "end_with":
+		if !strings.HasSuffix(text, m.value) || count == 0 {
+			return text
+		}
+		return text[:len(text)-len(m.value)] + repl
+	default:
+		return text
 	}
 }
 

@@ -36,6 +36,12 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(rendered, "`utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`") {
 		t.Fatalf("expected code.transcode docs with supported encodings, got:\n%s", rendered)
 	}
+	if !strings.Contains(rendered, "Treat `code.replace_all(...)` as high risk; use `code.apply_patch(...)` first unless a narrow deterministic replacement is clearly safer.") {
+		t.Fatalf("expected code section to warn that replace_all is high risk, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "code.replace(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)") || !strings.Contains(rendered, "code.replace_all(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)") {
+		t.Fatalf("expected code.replace docs to allow pattern old values, got:\n%s", rendered)
+	}
 	if !strings.Contains(rendered, "durable.validate_assumption(assumption_id: str) -> err: str") || !strings.Contains(rendered, "durable.resolve_thread(thread_id: str, resolution: str) -> err: str") {
 		t.Fatalf("expected durable variants to be expanded explicitly, got:\n%s", rendered)
 	}

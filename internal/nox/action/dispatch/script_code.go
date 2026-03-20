@@ -102,8 +102,9 @@ func (s *scriptExecutor) builtinCodeInsertAfter(_ *starlark.Thread, _ *starlark.
 }
 
 func (s *scriptExecutor) runReplace(fnName string, count int, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var filePath, old, new string
-	if err := starlark.UnpackArgs(fnName, args, kwargs, "path", &filePath, "old", &old, "new", &new); err != nil {
+	var filePath, new string
+	var oldVal starlark.Value
+	if err := starlark.UnpackArgs(fnName, args, kwargs, "path", &filePath, "old", &oldVal, "new", &new); err != nil {
 		return nil, err
 	}
 	if err := s.consumeMethodQuota(fnName); err != nil {
@@ -113,12 +114,22 @@ func (s *scriptExecutor) runReplace(fnName string, count int, args starlark.Tupl
 	if count < 0 {
 		method = "replace_all"
 	}
-	outcome, err := s.executeActionNow(action.NewCodeWriteAction(action.CodeWritePayload{
+	payload := action.CodeWritePayload{
 		Method: method,
 		Path:   filePath,
-		Old:    old,
 		New:    new,
-	}))
+	}
+	if old, ok := starlark.AsString(oldVal); ok {
+		payload.Old = old
+	} else {
+		patternKind, patternValue, err := starlarkPatternSpec(oldVal)
+		if err != nil {
+			return nil, fmt.Errorf("%s: invalid old pattern: %w", fnName, err)
+		}
+		payload.PatternKind = patternKind
+		payload.PatternValue = patternValue
+	}
+	outcome, err := s.executeActionNow(action.NewCodeWriteAction(payload))
 	if err != nil {
 		return starlarkValueAndErr(starlark.Bool(false), err)
 	}

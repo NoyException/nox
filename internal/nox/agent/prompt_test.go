@@ -106,7 +106,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[2].Content, "## Task Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
 		t.Fatalf("second developer message should contain only stable task context, got:\n%s", req.Messages[2].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.replace(path: str, old: str, new: str) -> (changed: bool, err: str)") {
+	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.replace(path: str, old: str | pattern, new: str) -> (changed: bool, err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "fs.read_lines(path: str, start_line: int | None = None, end_line: int | None = None) -> (lines: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.search(path: str, content: str | pattern | list[str | pattern] | None = None") {
@@ -431,6 +431,12 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	}
 	if !strings.Contains(actions, "code.apply_patch(content: str) -> (changed: bool, err: str)") {
 		t.Fatalf("code library docs should expose apply_patch, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "Prefer `code.apply_patch(...)` for code edits. Treat `code.replace_all(...)` as high risk; use `code.apply_patch(...)` first unless a narrow deterministic replacement is clearly safer.") {
+		t.Fatalf("code library docs should prefer apply_patch and warn that replace_all is high risk, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "- `code.apply_patch(content: str) -> (changed: bool, err: str)`: applies a full `*** Begin Patch` document. Use raw triple-quoted strings: `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`. You may split one edit across multiple `code.apply_patch(...)` calls. When a patch misses, prefer `print(err)` and continue trying later patch blocks in the same script; `fail(err)` stops the whole script immediately and throws away those later chances to land.") {
+		t.Fatalf("code library docs should require raw triple quotes and explain multi-patch retry flow, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(actions, "Available encodings for `code.transcode(...)`: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
 		t.Fatalf("code library docs should expose transcode plus supported encodings, got:\n%s", actions)

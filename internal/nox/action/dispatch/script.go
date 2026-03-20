@@ -22,7 +22,7 @@ const (
 	starlarkRegexMaxPatternLen = 512
 	starlarkMaxExecutionSteps  = 10_000_000
 
-	starlarkQuotaReadOnly = 12
+	starlarkQuotaReadOnly = 16
 	starlarkQuotaEdit     = 8
 	starlarkQuotaTask     = 6
 	starlarkQuotaDurable  = 8

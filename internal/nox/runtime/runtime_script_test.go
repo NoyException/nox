@@ -242,7 +242,7 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "for i in range(12):\n    exists, err = fs.exists(path=\"todo.txt\")\nchanged, err = code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nexists, err = fs.exists(path=\"todo.txt\")\nprint(\"replace\", changed, err)\nprint(\"exists-final\", exists, err)"
+	script := "for i in range(16):\n    exists, err = fs.exists(path=\"todo.txt\")\nchanged, err = code.replace(path=\"todo.txt\", old=\"TODO\", new=\"DONE\")\nexists, err = fs.exists(path=\"todo.txt\")\nprint(\"replace\", changed, err)\nprint(\"exists-final\", exists, err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -814,6 +814,78 @@ func TestHandleAction_ScriptCodeInsertAndReplaceComposeWithinOneTurn(t *testing.
 	got := string(data)
 	want := "BEGIN\nalpha\nDONE filesystem alpha\nbeta\nEND\n"
 	if got != want {
+		t.Fatalf("file content = %q, want %q", got, want)
+	}
+}
+
+func TestHandleAction_ScriptCodeReplaceSupportsPatternOld(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("alpha TODO-123 beta\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "changed, err = code.replace(path=\"todo.txt\", old=matcher.regex(\"TODO-[0-9]+\"), new=\"DONE\")\nif err:\n    fail(err)\nprint(changed)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if got, want := string(data), "alpha DONE beta\n"; got != want {
+		t.Fatalf("file content = %q, want %q", got, want)
+	}
+}
+
+func TestHandleAction_ScriptCodeReplaceAllSupportsPatternOld(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("TODO-1\nTODO-22\nkeep\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "changed, err = code.replace_all(path=\"todo.txt\", old=matcher.regex(\"TODO-[0-9]+\"), new=\"DONE\")\nif err:\n    fail(err)\nprint(changed)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if got, want := string(data), "DONE\nDONE\nkeep\n"; got != want {
 		t.Fatalf("file content = %q, want %q", got, want)
 	}
 }
