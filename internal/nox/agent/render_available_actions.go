@@ -21,16 +21,6 @@ func RenderAvailableActions(_ *ActionSet) string {
 
 	b.WriteString("\n## Nox Libraries\n")
 
-	b.WriteString("\n### nox\n")
-	b.WriteString("Use `nox` for reporting, not for doing work.\n")
-	b.WriteString("Call `nox.update_status(...)` and `nox.speak(...)` at the start of the script, before any real work.\n")
-	b.WriteString("`nox.update_status(...)` is for runtime/supervisor state only. It does not count as replying to the user.\n")
-	b.WriteString("`nox.speak(...)` is for the user. If the user spoke in this exchange, you must reply with `nox.speak(...)`. If you stop `working` by moving to `idle`, `request_decision`, or `finished`, you must send one concise `nox.speak(...)` summary.\n")
-	b.WriteString("Do not put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.\n")
-	b.WriteString("While still `working`, omit `nox.speak(...)` only when the user did not send a new message and you have no new progress worth reporting.\n")
-	b.WriteString("- `nox.update_status(state: str, summary: str) -> err: str`: `state` must be `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("- `nox.speak(text: str) -> err: str`: sends user-facing plain text or markdown.\n")
-
 	b.WriteString("\n### log\n")
 	b.WriteString("Use `log` to mark script output importance for later script output truncation.\n")
 	b.WriteString("`print(...)` is equivalent to normal-importance output. Use `log.low(...)` for disposable noise, `log.normal(...)` for default progress, and `log.high(...)` for output that should survive truncation more often.\n")
@@ -40,7 +30,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 
 	b.WriteString("\n### durable\n")
 	b.WriteString("Use `durable` for long-lived memory that must survive later prompt compression and stay visible as explicit state.\n")
-	b.WriteString("Record accepted decisions, important assumptions, and unresolved threads here instead of burying them in `working_memory`.\n")
+	b.WriteString("Record accepted decisions, important assumptions, and unresolved threads here instead of burying them in transient reply text.\n")
 	b.WriteString("- `durable.set_objective(objective: str) -> err: str`: sets or replaces the current long-lived objective summary.\n")
 	b.WriteString("- `durable.add_assumption(text: str) -> (assumption_id: str, err: str)`: records a new durable assumption for later validation or invalidation.\n")
 	b.WriteString("- `durable.validate_assumption(assumption_id: str) -> err: str`: marks an existing assumption as validated.\n")
@@ -57,7 +47,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("Do not write a single-step plan. After finishing a subtask, update the plan. Do not stop at only producing a plan; keep executing real work.\n")
 	b.WriteString("Before ending the task, every plan item must be marked `Done`, `Blocked`, or `Cancelled`.\n")
 	b.WriteString("Avoid promising unexecuted refactors or tests inside plan steps; if they matter, add explicit `Next steps: ...` plan items instead of marking them as done.\n")
-	b.WriteString("When you want to show or update the plan, use only `plan.*`; do not send an extra `nox.speak(...)` message just to restate the same plan.\n")
+	b.WriteString("When you want to show or update the plan, use only `plan.*`; do not spend your optional `speak:` line just restating the same plan.\n")
 	b.WriteString("When you have to rework the plan, mark all items as `Cancelled` and then create again.\n")
 	b.WriteString("- `plan.create(items: list[str]) -> err: str`: creates a new plan. It succeeds only when there is no current plan or every existing plan item is already `Done`, `Blocked`, or `Cancelled`. New items start as `Pending`.\n")
 	b.WriteString("- `plan.update(step: int, status: str) -> err: str`: updates one existing plan item by its 1-based position. `status` must be `Pending`, `InProgress`, `Done`, `Blocked`, or `Cancelled`.\n")
@@ -141,7 +131,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("- `durable_memory`: limit `8`; shared by all `durable.*` methods\n")
 	b.WriteString("- `dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`\n")
 	b.WriteString("- `control`: limit `4`; shared by all `control.*` methods\n")
-	b.WriteString("- Unlimited: `nox.*`, `log.*`, `plan.*`, `matcher.*`, `quota.*`, plus `term.wait`, `term.tail`, `term.status`, and `term.cancel`\n")
+	b.WriteString("- Unlimited: `log.*`, `plan.*`, `matcher.*`, `quota.*`, plus `term.wait`, `term.tail`, `term.status`, and `term.cancel`\n")
 
 	b.WriteString("\n## Example\n")
 	b.WriteString("matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\"), max_matched_files=20)\n")

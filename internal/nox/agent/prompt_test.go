@@ -195,7 +195,7 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if outputMsg == "" {
 		t.Fatalf("missing final output prompt, got %#v", req.Messages)
 	}
-	if !strings.Contains(outputMsg, "You MUST output plain Starlark script only.") || !strings.Contains(outputMsg, "If you use `nox.update_status(...)` or `nox.speak(...)`, put them at the start of the script before any real work.") || !strings.Contains(outputMsg, "Do NOT put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.") || !strings.Contains(outputMsg, "Omit `nox.speak(...)` only when the user did not send a new message, you are still `working`, and there is no new progress worth reporting.") {
+	if !strings.Contains(outputMsg, "You MUST output only this plain-text protocol.") || !strings.Contains(outputMsg, "Line 1 must be `state: ...`") || !strings.Contains(outputMsg, "Line 2 must be `summary: ...`.") || !strings.Contains(outputMsg, "Only when state is `working`, you MAY append a line that is exactly `[starlark_begin]`") {
 		t.Fatalf("final developer message missing output guidance, got:\n%s", outputMsg)
 	}
 	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") || strings.Contains(outputMsg, "<reply>") {
@@ -448,14 +448,8 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "If a failed call should stop the script, call `fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("starlark runtime docs should describe command semantics, and execution guidance, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "`nox.update_status(...)` is for runtime/supervisor state only. It does not count as replying to the user.") || !strings.Contains(actions, "If the user spoke in this exchange, you must reply with `nox.speak(...)`.") {
-		t.Fatalf("nox docs should separate status from user reply semantics, got:\n%s", actions)
-	}
 	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is equivalent to normal-importance output.") || !strings.Contains(actions, "log.high(text: str) -> err: str") {
 		t.Fatalf("log docs should explain script output importance controls, got:\n%s", actions)
-	}
-	if !strings.Contains(actions, "Call `nox.update_status(...)` and `nox.speak(...)` at the start of the script, before any real work.") || !strings.Contains(actions, "Do not put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.") || !strings.Contains(actions, "While still `working`, omit `nox.speak(...)` only when the user did not send a new message and you have no new progress worth reporting.") {
-		t.Fatalf("nox docs should strongly constrain nox.* usage and speak omission, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "for path, lines in matches.items():") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "remaining = quota.remaining(name=\"fs.read_lines\")") || !strings.Contains(actions, "if remaining != None and remaining <= 0:") || !strings.Contains(actions, "line = lines[0]") || !strings.Contains(actions, "for line in lines[1:]:") || !strings.Contains(actions, "if start_line <= 0:") || !strings.Contains(actions, "err = log.normal(text=text)") || !strings.Contains(actions, "err = log.low(text=text)") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)

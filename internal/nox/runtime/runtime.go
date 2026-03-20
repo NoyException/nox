@@ -148,28 +148,21 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 
 	llmReg := llm.NewRegistry()
 	_ = llmReg.Register(llmmock.New([]string{
-		"err = nox.update_status(state=\"request_decision\", summary=\"mock response waiting for supervisor guidance\")\n" +
-			"if err:\n" +
-			"    fail(err)\n" +
-			"err = nox.speak(text=\"mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\")\n" +
-			"if err:\n" +
-			"    fail(err)",
-		"err = nox.update_status(state=\"working\", summary=\"mock response 2\")\n" +
-			"if err:\n" +
-			"    fail(err)\n" +
-			"err = nox.speak(text=\"mock provider completed the previous turn and is immediately starting the next actionable tool step\")\n" +
-			"if err:\n" +
-			"    fail(err)\n" +
+		"state: request_decision\n" +
+			"summary: mock response waiting for supervisor guidance\n" +
+			"speak: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first",
+		"state: working\n" +
+			"summary: mock response 2\n" +
+			"speak: mock provider completed the previous turn and is immediately starting the next actionable tool step\n" +
+			"[starlark_begin]\n" +
 			"pid, err = term.run(content=\"dir\", terminal_type=\"powershell.exe\")\n" +
 			"if err:\n" +
 			"    fail(err)\n" +
 			"print(\"mock pid\", pid)",
-		"err = nox.update_status(state=\"working\", summary=\"mock response 2\")\n" +
-			"if err:\n" +
-			"    fail(err)\n" +
-			"err = nox.speak(text=\"mock provider keeps progressing with the terminal session and immediately continues with the next available step\")\n" +
-			"if err:\n" +
-			"    fail(err)\n" +
+		"state: working\n" +
+			"summary: mock response 2\n" +
+			"speak: mock provider keeps progressing with the terminal session and immediately continues with the next available step\n" +
+			"[starlark_begin]\n" +
 			"err = term.write(pid=1234, content=\"dir\")\n" +
 			"if err:\n" +
 			"    fail(err)",

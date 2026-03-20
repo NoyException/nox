@@ -42,7 +42,6 @@ type scriptExecutor struct {
 	ctx          context.Context
 	logs         []scriptLogEntry
 	methodCounts map[string]int
-	nox          scriptNoxState
 	plan         scriptPlanState
 }
 
@@ -87,9 +86,6 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 			"language": "starlark",
 			"logs":     exec.logsOutput(),
 		}
-		if meta := exec.nox.outputMap(); len(meta) > 0 {
-			output["nox"] = meta
-		}
 		if plan := exec.plan.outputMap(); len(plan) > 0 {
 			output["plan"] = plan
 		}
@@ -120,9 +116,6 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 	output := map[string]any{
 		"language": "starlark",
 		"logs":     exec.logsOutput(),
-	}
-	if meta := exec.nox.outputMap(); len(meta) > 0 {
-		output["nox"] = meta
 	}
 	if plan := exec.plan.outputMap(); len(plan) > 0 {
 		output["plan"] = plan
@@ -525,7 +518,6 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 		"json":    starlarkjson.Module,
 		"fs":      &starlarkstruct.Module{Name: "fs", Members: s.fsModule()},
 		"matcher": &starlarkstruct.Module{Name: "matcher", Members: s.matchModule()},
-		"nox":     &starlarkstruct.Module{Name: "nox", Members: s.noxModule()},
 		"plan":    &starlarkstruct.Module{Name: "plan", Members: s.planModule()},
 		"log":     &starlarkstruct.Module{Name: "log", Members: s.logModule()},
 		"quota":   &starlarkstruct.Module{Name: "quota", Members: s.quotaModule()},
@@ -608,14 +600,6 @@ func (s *scriptExecutor) matchModule() starlark.StringDict {
 		"regex":      starlark.NewBuiltin("matcher.regex", s.builtinMatchRegex),
 		"matches":    starlark.NewBuiltin("matcher.matches", s.builtinMatcherMatches),
 		"replace":    starlark.NewBuiltin("matcher.replace", s.builtinMatcherReplace),
-	}
-}
-
-func (s *scriptExecutor) noxModule() starlark.StringDict {
-	return starlark.StringDict{
-		"update_status": starlark.NewBuiltin("nox.update_status", s.builtinNoxUpdateStatus),
-		"speak":         starlark.NewBuiltin("nox.speak", s.builtinNoxSpeak),
-		"cancel":        starlark.NewBuiltin("nox.cancel", s.builtinNoxCancel),
 	}
 }
 

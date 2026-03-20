@@ -54,9 +54,6 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(rendered, "## Script Rules") || !strings.Contains(rendered, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") || !strings.Contains(rendered, "If a failed call should stop the script, call `fail(err)` yourself.") {
 		t.Fatalf("expected compact script rules guidance, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "`nox.update_status(...)` is for runtime/supervisor state only.") || !strings.Contains(rendered, "If the user spoke in this exchange, you must reply with `nox.speak(...)`.") {
-		t.Fatalf("expected concise nox guidance, got:\n%s", rendered)
-	}
 	if !strings.Contains(rendered, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("expected term and budget guidance in script rules, got:\n%s", rendered)
 	}

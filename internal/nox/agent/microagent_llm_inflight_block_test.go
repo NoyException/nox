@@ -318,7 +318,7 @@ func TestAgent_Stop_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *test
 		t.Fatal("expected initial llm request")
 	}
 
-	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on stop.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")
+	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on stop.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"accepted reply\")")
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
 		Text:      replyText,

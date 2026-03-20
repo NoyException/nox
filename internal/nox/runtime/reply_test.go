@@ -1,37 +1,42 @@
 package runtime_test
 
-import (
-	"fmt"
-	"strings"
-
-	"github.com/nox/internal/nox/llmreply"
-)
+import "strings"
 
 func reply(body string) string {
-	parsed := llmreply.ParseLLMReply("<reply>\n" + body + "\n</reply>")
-	if len(parsed.ParseErrors) > 0 {
-		panic(fmt.Sprintf("invalid legacy reply fixture: %s", strings.Join(parsed.ParseErrors, "; ")))
-	}
+	state := legacyReplyBlock(body, "state")
+	summary := legacyReplyBlock(body, "summary")
+	speech := legacyReplyBlock(body, "speech")
+	script := legacyReplyScript(body)
 
-	lines := []string{
-		fmt.Sprintf("nox.update_status(state=%q, summary=%q)", string(parsed.Status.State), parsed.Status.Summary),
+	var lines []string
+	lines = append(lines, "state: "+state)
+	lines = append(lines, "summary: "+summary)
+	if strings.TrimSpace(speech) != "" {
+		lines = append(lines, "speak: "+strings.TrimSpace(speech))
 	}
-	if speech := strings.TrimSpace(parsed.Status.Speech); speech != "" {
-		lines = append(lines, fmt.Sprintf("nox.speak(text=%q)", speech))
-	}
-	switch len(parsed.CancelIDs) {
-	case 0:
-	case 1:
-		lines = append(lines, fmt.Sprintf("nox.cancel(action_id=%q)", parsed.CancelIDs[0]))
-	default:
-		quoted := make([]string, 0, len(parsed.CancelIDs))
-		for _, id := range parsed.CancelIDs {
-			quoted = append(quoted, fmt.Sprintf("%q", id))
-		}
-		lines = append(lines, "nox.cancel(action_id=["+strings.Join(quoted, ", ")+"])")
-	}
-	if script := strings.TrimSpace(parsed.Script); script != "" {
-		lines = append(lines, script)
+	if strings.TrimSpace(script) != "" {
+		lines = append(lines, "[starlark_begin]")
+		lines = append(lines, strings.TrimSpace(script))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func legacyReplyBlock(body, tag string) string {
+	startTag := "<" + tag + ">"
+	endTag := "</" + tag + ">"
+	start := strings.Index(body, startTag)
+	end := strings.Index(body, endTag)
+	if start < 0 || end < 0 || end < start {
+		return ""
+	}
+	start += len(startTag)
+	return strings.TrimSpace(body[start:end])
+}
+
+func legacyReplyScript(body string) string {
+	end := strings.Index(body, "</cancel>")
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(body[end+len("</cancel>"):])
 }

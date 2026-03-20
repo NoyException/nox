@@ -1,25 +1,40 @@
 # Action Starlark V1
 
-Current nox agent turns are plain Starlark script only.
+Current nox agent replies use a plain-text header plus an optional Starlark body.
 
-There is no XML reply wrapper, no deferred `None` command queue, and no user-visible intermediate action plan. The LLM writes one script, and the runtime executes it directly through the Starlark host libraries.
+## Reply Format
+
+```text
+state: working | idle | finished | request_decision
+summary: short runtime-visible progress summary
+speak: optional user-facing text; required for idle/finished/request_decision
+[starlark_begin]
+...raw multi-line Starlark script...
+```
+
+Rules:
+
+- `state:` must be first.
+- `summary:` must be second.
+- `speak:` is optional only while `state: working`.
+- `[starlark_begin]` is allowed only while `state: working`.
+- Everything after `[starlark_begin]` is raw Starlark source.
 
 ## Core Model
 
-- A turn reply is exactly one Starlark script.
 - Host methods execute immediately when called.
 - Methods that may fail return zero or more ordinary values followed by a trailing `err: str`.
 - `err == ""` means success.
 - `err != ""` means that call failed.
-- If the script should stop on that failure, call `nox.fail(err)`.
+- If the script should stop on that failure, call `fail(err)`.
 
 Example:
 
-```python
-err = nox.update_status(state="working", summary="editing config loader")
-if err:
-    nox.fail(err)
-
+```text
+state: working
+summary: editing config loader
+speak: config.go is being updated now.
+[starlark_begin]
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: config.go
 @@
@@ -27,25 +42,19 @@ results, err = code.apply_patch(content=r"""*** Begin Patch
 +DONE
 *** End Patch""")
 if err:
-    nox.fail(err)
+    print("apply_patch reported a partial or aggregate error; inspect results before failing")
 
-if len(results) > 0 and results[0][2]:
-    err = nox.speak(text="config.go updated")
-    if err:
-        nox.fail(err)
+applied_any = False
+for path, path_exists, applied, last_match_line, patch_err in results:
+    if applied:
+        applied_any = True
+        print(path + " updated")
+    elif patch_err:
+        print(path + " failed: " + patch_err)
+
+if err and not applied_any:
+    fail(err)
 ```
-
-## Required `nox` Calls
-
-Every reply script must end with:
-
-- `nox.update_status(state=..., summary=...)`
-
-Optional:
-
-- `nox.speak(text=...)`
-- `nox.cancel(action_id=...)`
-- `nox.fail(message)`
 
 ## Official `load(...)`
 
@@ -72,81 +81,3 @@ Examples:
 - `quota.remaining("fs.search")`
 - `quota.remaining("code.apply_patch")`
 - `quota.remaining("term.run")`
-
-`term.wait`, `term.tail`, `term.status`, `term.write`, and `term.cancel` are currently unlimited.
-
-## Terminal Model
-
-`term.run(...)` is the last resort and requires direct user approval.
-
-Current terminal API:
-
-- `term.run(content: str, terminal_type: str) -> (pid: int, err: str)`
-- `term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)`
-- `term.write(pid: int, content: str) -> err: str`
-- `term.tail(pid: int) -> (text: str, running: bool, err: str)`
-- `term.status(pid: int) -> (running: bool, summary: str, err: str)`
-- `term.cancel(pid: int) -> err: str`
-
-Typical shape:
-
-```python
-pid, err = term.run(content="go test ./...", terminal_type="powershell.exe")
-if err:
-    nox.fail(err)
-
-text, running, err = term.wait(pid, "2s")
-if err:
-    nox.fail(err)
-
-print(text)
-```
-
-## Library Summary
-
-Observation:
-
-- `fs.glob(...) -> (paths: list[str], err: str)`
-- `fs.list(...) -> (entries: list[dict], err: str)`
-- `fs.search(...) -> (matches: dict[str, list[int]], err: str)`
-- `fs.read_lines(...) -> (lines: list[dict], err: str)`
-- `fs.exists(...) -> (exists: bool, err: str)`
-
-Code writes:
-
-- `code.apply_patch(...) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)`
-- `code.transcode(...) -> (changed: bool, err: str)`
-
-Task graph:
-
-- `task.add_child(...) -> (task_id: int, err: str)`
-- `task.patch(...) -> err: str`
-- `task.delete(...) -> err: str`
-
-Durable state:
-
-- `durable.set_objective(...) -> err: str`
-- `durable.add_assumption(...) -> (assumption_id: str, err: str)`
-- `durable.validate_assumption(...) -> err: str`
-- `durable.invalidate_assumption(...) -> err: str`
-- `durable.accept_decision(...) -> (decision_id: str, err: str)`
-- `durable.reject_decision(...) -> (decision_id: str, err: str)`
-- `durable.retract_decision(...) -> err: str`
-- `durable.add_thread(...) -> (thread_id: str, err: str)`
-- `durable.resolve_thread(...) -> err: str`
-- `durable.drop_thread(...) -> err: str`
-
-Child control:
-
-- `control.say(...) -> err: str`
-- `control.stop(...) -> err: str`
-- `control.kill(...) -> err: str`
-
-## Execution Notes
-
-- Effects happen at call time, inside the script.
-- There is no hidden post-script commit queue.
-- A later call can still fail even if an earlier write already succeeded.
-- Script output and action result history are shown back to the agent on later turns through developer context.
-
-This is the intended mental model: normal scripting, explicit `err`, explicit abort, explicit terminal handles.

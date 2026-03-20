@@ -20,7 +20,7 @@ func TestFormatDiagnosticSnapshot_IsHumanReadable(t *testing.T) {
 		WakeRemainingMS:  1500,
 		LocalContext: LocalContext{
 			SelfStatus:     llmreply.Status{State: llmreply.StateIdle, Summary: "waiting for parent"},
-			LLMParseErrors: []string{"missing <next_wake>"},
+			LLMParseErrors: []string{"missing `state:` line"},
 		},
 	})
 
@@ -28,7 +28,7 @@ func TestFormatDiagnosticSnapshot_IsHumanReadable(t *testing.T) {
 		"request_id=req-1 task=7 agent=11",
 		"state: blocked=true, status_blocked=true, approval_blocked=false, llm_in_flight=true, wake_scheduled=true, wake_paused=true, wake_remaining=1500ms",
 		"self: idle - waiting for parent",
-		"llm_parse_error: missing <next_wake>",
+		"llm_parse_error: missing `state:` line",
 	}
 	for _, want := range wants {
 		if !strings.Contains(msg, want) {

@@ -16,7 +16,9 @@ import (
 )
 
 const defaultDialogTitle = "nox human llm"
-const defaultAnswerTemplate = `nox.update_status(state="working", summary="running smoke test")
+const defaultAnswerTemplate = `state: working
+summary: running smoke test
+[starlark_begin]
 `
 
 type dialogRequest struct {

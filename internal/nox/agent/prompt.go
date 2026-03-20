@@ -167,7 +167,7 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 		"- If the user asks for a \"review\", default to a code review mindset: prioritise identifying bugs, risks, behavioural regressions, and missing tests. Findings must be the primary focus of the response - keep summaries or overviews brief and only after enumerating the issues. Present findings first (ordered by severity with file/line references), follow with open questions or assumptions, and offer a change-summary only as a secondary detail. If no findings are discovered, state that explicitly and mention any residual risks or testing gaps.\n")
 
 	b.WriteString("\n# Presenting your work and final message\n\n" +
-		"You are producing plain text using `nox.speak` that will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value.\n\n" +
+		"You are producing plain text inside the `speak:` field when you need user-facing text. It will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value.\n\n" +
 		"- Default: be very concise; friendly coding teammate tone.\n" +
 		"- Format: Use the same natural language as the user with high-level headings.\n" +
 		"- Reply immediately after the user speaks.\n" +
@@ -192,15 +192,18 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 func BuildDeveloperReturnFormatPrompt() string {
 	var b strings.Builder
 	b.WriteString("# Output\n")
-	b.WriteString("You MUST output plain Starlark script only. Do NOT output natural language.\n")
-	b.WriteString("If you use `nox.update_status(...)` or `nox.speak(...)`, put them at the start of the script before any real work.\n")
-	b.WriteString("Do NOT put `nox.*` inside `if`, `for`, `while`, or any other branch/control-flow block.\n")
-	b.WriteString("You MAY call nox.update_status(state=..., summary=...) when a status update is useful. If you call it, `state` must be `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("Use `nox.speak(text=...)` for user-facing feedback: an immediate reply after a user message, meaningful new progress while `working`, or a concise summary when you stop `working`. Omit `nox.speak(...)` only when the user did not send a new message, you are still `working`, and there is no new progress worth reporting.\n")
+	b.WriteString("You MUST output only this plain-text protocol. Do NOT output XML, markdown fences, or commentary outside the protocol.\n")
+	b.WriteString("Line 1 must be `state: ...` where state is `working`, `idle`, `finished`, or `request_decision`.\n")
+	b.WriteString("Line 2 must be `summary: ...`.\n")
+	b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include `speak: ...` on the next line.\n")
+	b.WriteString("- If state is `working`, `speak: ...` is optional and should be omitted when there is no meaningful user-facing progress to report.\n")
+	b.WriteString("Only when state is `working`, you MAY append a line that is exactly `[starlark_begin]` followed by raw multi-line Starlark code.\n")
+	b.WriteString("Do not include `[starlark_begin]` for non-`working` states.\n")
 	b.WriteString("\n### Exact example\n")
-	b.WriteString("err = nox.speak(text=\"Implemented plan is now in motion.\\nI will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\")\n")
-	b.WriteString("if err:\n")
-	b.WriteString("    fail(err)\n")
+	b.WriteString("state: working\n")
+	b.WriteString("summary: implementing nonce validation in the login flow\n")
+	b.WriteString("speak: I will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\n")
+	b.WriteString("[starlark_begin]\n")
 	b.WriteString("lines, err = fs.read_lines(\"app/handler/auth.go\", end_line=80)\n")
 	b.WriteString("if err:\n")
 	b.WriteString("    fail(err)\n")
@@ -220,10 +223,16 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("+token, err := issueSessionToken(user)\n")
 	b.WriteString("*** End Patch\"\"\")\n")
 	b.WriteString("    if err:\n")
-	b.WriteString("        fail(err)\n")
+	b.WriteString("        print(\"apply_patch reported a partial or aggregate error; inspect results before deciding whether to fail\")\n")
+	b.WriteString("    applied_any = False\n")
 	b.WriteString("    for path, path_exists, applied, last_match_line, patch_err in results:\n")
 	b.WriteString("        if applied:\n")
+	b.WriteString("            applied_any = True\n")
 	b.WriteString("            print(\"updated\", path)\n")
+	b.WriteString("        elif patch_err:\n")
+	b.WriteString("            print(\"patch failed\", path, patch_err)\n")
+	b.WriteString("    if err and not applied_any:\n")
+	b.WriteString("        fail(err)\n")
 	b.WriteString("\n")
 
 	return b.String()

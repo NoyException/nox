@@ -49,10 +49,6 @@ type actionSnapshotUpdater interface {
 	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
 }
 
-type actionSnapshotController interface {
-	CancelDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
-}
-
 type speechPublisher interface {
 	EmitAgentSpeech(tid task.TaskID, speech string) error
 }
@@ -84,16 +80,16 @@ type Agent struct {
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
-	lastLLMRequestUnix      int64
-	activeLLMRequestID      string
-	nextLLMRequestSeq       uint64
-	lastSettledRequestID    string
-	lastSettledRequestSeq   uint64
-	lastPublishedStatus     llmreply.Status
-	lastPublishedBlocked    bool
-	hasPublishedStatus      bool
-	awaitingReplyScriptMeta bool
-	discardReplyScriptTurn  uint64
+	lastLLMRequestUnix        int64
+	activeLLMRequestID        string
+	nextLLMRequestSeq         uint64
+	lastSettledRequestID      string
+	lastSettledRequestSeq     uint64
+	lastPublishedStatus       llmreply.Status
+	lastPublishedBlocked      bool
+	hasPublishedStatus        bool
+	awaitingReplyScriptResult bool
+	discardReplyScriptTurn    uint64
 
 	// Local-only state.
 	local   LocalContext
@@ -699,54 +695,6 @@ func isLegacyTrackedActionKind(kind string) bool {
 	}
 }
 
-func parseTrackedActionID(ref string) (uint64, bool) {
-	ref = strings.TrimSpace(ref)
-	if len(ref) < 2 || (ref[0] != 'A' && ref[0] != 'a') {
-		return 0, false
-	}
-	var actionID uint64
-	if _, err := fmt.Sscanf(ref, "A%d", &actionID); err == nil && actionID != 0 {
-		return actionID, true
-	}
-	if _, err := fmt.Sscanf(ref, "a%d", &actionID); err == nil && actionID != 0 {
-		return actionID, true
-	}
-	return 0, false
-}
-
-func currentAttachedSnapshotActionIDs(lc LocalContext) map[uint64]struct{} {
-	if len(lc.ActionSnapshots) == 0 {
-		return nil
-	}
-	out := map[uint64]struct{}{}
-	for _, snap := range lc.ActionSnapshots {
-		if snap.ActionID == 0 {
-			continue
-		}
-		if action.ActionVisibility(strings.TrimSpace(snap.Visibility)) != action.VisibilityAttached {
-			continue
-		}
-		out[snap.ActionID] = struct{}{}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func (a *Agent) cancelTrackedActions(actionIDs map[uint64]struct{}) {
-	if a == nil || len(actionIDs) == 0 {
-		return
-	}
-	controller, _ := a.overviewProvider.(actionSnapshotController)
-	if controller == nil {
-		return
-	}
-	for actionID := range actionIDs {
-		_ = controller.CancelDetachedAction(context.Background(), actionID, nil)
-	}
-}
-
 func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
 	if lc == nil || actionID == 0 || len(lc.ActionSnapshots) == 0 {
 		return
@@ -1072,11 +1020,11 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							}
 							a.activeLLMRequestID = ""
 						}
-						if a.awaitingReplyScriptMeta && a.local.CurrentTurn != 0 {
+						if a.awaitingReplyScriptResult && a.local.CurrentTurn != 0 {
 							clearAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn)
 							a.discardReplyScriptTurn = a.local.CurrentTurn
 						}
-						a.awaitingReplyScriptMeta = false
+						a.awaitingReplyScriptResult = false
 						a.local.LLMParseErrors = nil
 						a.local.SelfStatus = llmreply.Status{
 							State:   llmreply.StateIdle,
@@ -1182,56 +1130,10 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						if item, ok := actionEventFromProgress(p); ok {
 							upsertActionEvent(&a.local, item)
 						}
-						if meta, ok, err := scriptNoxMetaFromProgress(p); ok {
-							if err != nil {
-								if isFinishedScript {
-									a.awaitingReplyScriptMeta = false
-								}
-								a.local.LLMParseErrors = []string{err.Error()}
-								setWakeMin(250 * time.Millisecond)
-								preempt = true
-							} else {
-								if isFinishedScript {
-									a.awaitingReplyScriptMeta = false
-								}
-								a.local.LLMParseErrors = nil
-								if meta.Status != nil {
-									a.local.SelfStatus = *meta.Status
-								}
-								storeAssistantSpeechInTurnBundle(&a.local, a.local.CurrentTurn, meta.Speech)
-								if len(meta.Cancel) > 0 {
-									running := currentAttachedSnapshotActionIDs(a.local)
-									cancellable := make(map[uint64]struct{}, len(meta.Cancel))
-									for _, ref := range meta.Cancel {
-										actionID, ok := parseTrackedActionID(ref)
-										if !ok {
-											continue
-										}
-										if _, ok := running[actionID]; ok {
-											cancellable[actionID] = struct{}{}
-										}
-									}
-									a.cancelTrackedActions(cancellable)
-									pruneActionUpdatedTurns(&a.local)
-								}
-								statusBlocks := a.local.SelfStatus.State == llmreply.StateIdle || a.local.SelfStatus.State == llmreply.StateFinished || a.local.SelfStatus.State == llmreply.StateRequestDecision
-								setStatusBlocked(statusBlocks)
-								a.publishStatus(a.blocked)
-								a.publishSpeech(meta.Speech)
-								a.refreshActionSet()
-								if !a.blocked {
-									a.pendingPreempt = false
-									setWakeMin(0)
-								}
-								preempt = false
-							}
-						} else if a.awaitingReplyScriptMeta && isFinishedScript {
-							a.awaitingReplyScriptMeta = false
+						if a.awaitingReplyScriptResult && isFinishedScript {
+							a.awaitingReplyScriptResult = false
 							a.local.LLMParseErrors = nil
 							if isCompletedScript {
-								a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "script completed; choosing next step"}
-								setStatusBlocked(false)
-								a.publishStatus(a.blocked)
 								if !a.blocked {
 									a.pendingPreempt = false
 									setWakeMin(0)
@@ -1245,8 +1147,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 								preempt = true
 							}
 						} else if isErroredScript {
-							if a.awaitingReplyScriptMeta {
-								a.awaitingReplyScriptMeta = false
+							if a.awaitingReplyScriptResult {
+								a.awaitingReplyScriptResult = false
 							}
 							setWakeMin(250 * time.Millisecond)
 							preempt = true
@@ -1319,8 +1221,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							a.activeLLMRequestID = ""
 						}
 					}
-					scriptSource := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
-					if scriptSource == "" {
+					replyText := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
+					if replyText == "" {
 						a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same task context."}
 						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "LLM returned empty response; retrying"}
 						setStatusBlocked(false)
@@ -1328,15 +1230,38 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						preempt = true
 						break
 					}
+					parsed := llmreply.ParseLLMReply(replyText)
 					a.local.CurrentTurn++
-					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, scriptSource, "")
+					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, replyText, parsed.Status.Speech)
+					if len(parsed.ParseErrors) > 0 {
+						a.local.LLMParseErrors = append([]string(nil), parsed.ParseErrors...)
+						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "LLM reply parse failed; retrying"}
+						setStatusBlocked(false)
+						a.publishStatus(a.blocked)
+						setWakeMin(250 * time.Millisecond)
+						preempt = true
+						break
+					}
+
 					a.local.LLMParseErrors = nil
-					a.awaitingReplyScriptMeta = true
-					a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Summary: "executing returned script"}
-					setStatusBlocked(false)
+					a.local.SelfStatus = parsed.Status
+					statusBlocks := parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished || parsed.Status.State == llmreply.StateRequestDecision
+					setStatusBlocked(statusBlocks)
 					a.publishStatus(a.blocked)
+					a.publishSpeech(parsed.Status.Speech)
 					a.refreshActionSet()
-					emit(action.NewScriptActionWithPlan(scriptSource, scriptPlanItemsFromState(a.local.PlanState)))
+
+					if strings.TrimSpace(parsed.Script) == "" {
+						if !a.blocked {
+							a.pendingPreempt = false
+							setWakeMin(0)
+						}
+						preempt = false
+						break
+					}
+
+					a.awaitingReplyScriptResult = true
+					emit(action.NewScriptActionWithPlan(parsed.Script, scriptPlanItemsFromState(a.local.PlanState)))
 
 				case event.TypeLLMFailed:
 					var p event.LLMFailedPayload

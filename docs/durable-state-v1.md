@@ -9,7 +9,7 @@ The goal is to separate:
 
 ## Core Principle
 
-`working_memory` is ephemeral scratchpad only.
+Transient reply text is ephemeral scratchpad only.
 
 Long-lived semantic state is maintained through explicit `durable` actions and materialized into one authoritative `Current Durable State`.
 

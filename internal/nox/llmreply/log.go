@@ -77,18 +77,3 @@ func PruneNumberedLogs(items []string, removable map[string]struct{}) []string {
 	}
 	return out
 }
-
-func NormalizeActionLogRef(token string) (string, bool) {
-	token = strings.ToUpper(strings.TrimSpace(token))
-	if len(token) < 2 {
-		return "", false
-	}
-	if token[0] != 'A' {
-		return "", false
-	}
-	var parsed uint64
-	if _, err := fmt.Sscanf(token[1:], "%d", &parsed); err != nil || parsed == 0 {
-		return "", false
-	}
-	return fmt.Sprintf("A%d", parsed), true
-}
