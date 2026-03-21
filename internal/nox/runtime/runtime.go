@@ -47,6 +47,7 @@ type Runtime struct {
 	llms            *llm.Registry
 	llmDefaultProv  llm.Provider
 	llmDefaultModel string
+	llmStream       bool
 
 	historyCompressionTriggerTokenBudget int
 	historyCompressionTargetTokenBudget  int
@@ -141,6 +142,7 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 
 	defProv := llm.Provider(global.LLM.Provider)
 	defModel := global.LLM.Model
+	defStream := global.LLM.Stream
 	compressionTriggerBudget := global.HistoryCompression.TriggerTokenBudget
 	compressionTargetBudget := global.HistoryCompression.TargetTokenBudget
 
@@ -161,6 +163,7 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		llms:                                 llmReg,
 		llmDefaultProv:                       defProv,
 		llmDefaultModel:                      defModel,
+		llmStream:                            defStream,
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
 		replayNoLLM:                          false,

@@ -92,6 +92,7 @@ func DefaultGlobal() Global {
 		LLM: LLM{
 			Provider: DefaultLLMProvider,
 			Model:    DefaultLLMModel,
+			Stream:   true,
 		},
 		HistoryCompression: HistoryCompression{
 			TriggerTokenBudget: DefaultHistoryCompressionTriggerTokenBudget,

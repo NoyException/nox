@@ -81,6 +81,13 @@ func (r *Runtime) DefaultLLMModel() string {
 	return r.llmDefaultModel
 }
 
+func (r *Runtime) DefaultLLMStream() bool {
+	if r == nil {
+		return false
+	}
+	return r.llmStream
+}
+
 func (r *Runtime) HistoryCompressionTriggerTokenBudget() int {
 	if r == nil {
 		return 0

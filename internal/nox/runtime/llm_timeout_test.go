@@ -13,8 +13,8 @@ func TestLLMRequestTimeout_Defaults(t *testing.T) {
 	if !hasTimeout {
 		t.Fatal("mock provider should keep a default timeout")
 	}
-	if timeout != 2*time.Minute {
-		t.Fatalf("default timeout = %s, want %s", timeout, 2*time.Minute)
+	if timeout != 4*time.Minute {
+		t.Fatalf("default timeout = %s, want %s", timeout, 4*time.Minute)
 	}
 
 	timeout, hasTimeout = llmRequestTimeoutForTest(llm.ProviderHuman, 0)
@@ -57,6 +57,42 @@ func TestLLMContextTimeout_Defaults(t *testing.T) {
 	}
 	if timeout != 10*time.Second {
 		t.Fatalf("explicit context timeout = %s, want %s", timeout, 10*time.Second)
+	}
+}
+
+func TestLLMFirstDeltaTimeout_Defaults(t *testing.T) {
+	timeout, hasTimeout := llmFirstDeltaTimeoutForTest(llm.ProviderMock, 0)
+	if !hasTimeout {
+		t.Fatal("mock provider should keep a default first-delta timeout")
+	}
+	if timeout != 45*time.Second {
+		t.Fatalf("default first-delta timeout = %s, want %s", timeout, 45*time.Second)
+	}
+
+	timeout, hasTimeout = llmFirstDeltaTimeoutForTest(llm.ProviderHuman, 0)
+	if hasTimeout {
+		t.Fatal("human provider should not have a default first-delta timeout")
+	}
+	if timeout != 0 {
+		t.Fatalf("human default first-delta timeout = %s, want 0", timeout)
+	}
+}
+
+func TestLLMDeltaIdleTimeout_Defaults(t *testing.T) {
+	timeout, hasTimeout := llmDeltaIdleTimeoutForTest(llm.ProviderMock, 0)
+	if !hasTimeout {
+		t.Fatal("mock provider should keep a default delta-idle timeout")
+	}
+	if timeout != 20*time.Second {
+		t.Fatalf("default delta-idle timeout = %s, want %s", timeout, 20*time.Second)
+	}
+
+	timeout, hasTimeout = llmDeltaIdleTimeoutForTest(llm.ProviderHuman, 0)
+	if hasTimeout {
+		t.Fatal("human provider should not have a default delta-idle timeout")
+	}
+	if timeout != 0 {
+		t.Fatalf("human default delta-idle timeout = %s, want 0", timeout)
 	}
 }
 

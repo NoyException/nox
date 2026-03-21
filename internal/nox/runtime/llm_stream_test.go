@@ -1,0 +1,335 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/agent"
+	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llm"
+	"github.com/nox/internal/nox/task"
+)
+
+func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
+	client := &recordingLLMClient{
+		provider: llm.Provider("streamtest"),
+		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
+			{delay: 10 * time.Millisecond, text: "hello "},
+			{delay: 10 * time.Millisecond, text: "world"},
+		}},
+	}
+	rt, logPath := newStreamRuntimeForTest(t, client, true)
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "stream task", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid := agent.AgentID(41)
+	mailbox := make(chan event.Event, 4)
+	rt.RegisterAgentMailbox(aid, mailbox)
+
+	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+		RequestID: "req-stream-1",
+		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+	})
+
+	select {
+	case msg := <-mailbox:
+		if msg.Type != event.TypeLLMResultReady {
+			t.Fatalf("mailbox event = %s, want %s", msg.Type, event.TypeLLMResultReady)
+		}
+		var payload event.LLMResultReadyPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal llm_result_ready: %v", err)
+		}
+		if payload.Text != "hello world" {
+			t.Fatalf("result text = %q, want %q", payload.Text, "hello world")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm_result_ready")
+	}
+
+	if client.StreamCalls() != 1 {
+		t.Fatalf("stream calls = %d, want 1", client.StreamCalls())
+	}
+	if client.CompleteCalls() != 0 {
+		t.Fatalf("complete calls = %d, want 0", client.CompleteCalls())
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var (
+		requested event.LLMRequestedPayload
+		responded event.LLMRespondedPayload
+		deltas    []event.LLMDeltaPayload
+	)
+	for _, evt := range evts {
+		switch evt.Type {
+		case event.TypeLLMRequested:
+			if err := json.Unmarshal(evt.Payload, &requested); err != nil {
+				t.Fatalf("unmarshal llm_requested: %v", err)
+			}
+		case event.TypeLLMDelta:
+			var payload event.LLMDeltaPayload
+			if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+				t.Fatalf("unmarshal llm_delta: %v", err)
+			}
+			deltas = append(deltas, payload)
+		case event.TypeLLMResponded:
+			if err := json.Unmarshal(evt.Payload, &responded); err != nil {
+				t.Fatalf("unmarshal llm_responded: %v", err)
+			}
+		}
+	}
+	if !requested.Stream {
+		t.Fatal("expected llm_requested to record stream=true")
+	}
+	if len(deltas) != 2 {
+		t.Fatalf("llm delta count = %d, want 2", len(deltas))
+	}
+	if deltas[0].Delta != "hello " || deltas[1].Delta != "world" {
+		t.Fatalf("unexpected deltas: %#v", deltas)
+	}
+	if responded.Text != "hello world" {
+		t.Fatalf("responded text = %q, want %q", responded.Text, "hello world")
+	}
+}
+
+func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
+	client := &recordingLLMClient{
+		provider: llm.Provider("streamtest"),
+		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
+			{delay: 20 * time.Millisecond, text: "a"},
+			{delay: 20 * time.Millisecond, text: "b"},
+			{delay: 20 * time.Millisecond, text: "c"},
+		}},
+	}
+	rt, _ := newStreamRuntimeForTest(t, client, true)
+	defer func() { _ = rt.Close() }()
+
+	res, err := rt.collectLLMStream(
+		context.Background(),
+		agent.AgentID(1),
+		task.TaskID(1),
+		client,
+		llm.Request{ID: "idle-ok", Provider: client.Provider(), Model: "m", Stream: true},
+		2*time.Minute,
+		true,
+		40*time.Millisecond,
+		true,
+		40*time.Millisecond,
+		true,
+	)
+	if err != nil {
+		t.Fatalf("collectLLMStream: %v", err)
+	}
+	if res.Text != "abc" {
+		t.Fatalf("response text = %q, want %q", res.Text, "abc")
+	}
+}
+
+func TestCollectLLMStream_TimesOutWhenNoDeltaArrives(t *testing.T) {
+	client := &recordingLLMClient{
+		provider: llm.Provider("streamtest"),
+		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
+			{delay: 10 * time.Millisecond, text: "a"},
+			{delay: 80 * time.Millisecond, text: "b"},
+		}},
+	}
+	rt, _ := newStreamRuntimeForTest(t, client, true)
+	defer func() { _ = rt.Close() }()
+
+	_, err := rt.collectLLMStream(
+		context.Background(),
+		agent.AgentID(1),
+		task.TaskID(1),
+		client,
+		llm.Request{ID: "idle-timeout", Provider: client.Provider(), Model: "m", Stream: true},
+		2*time.Minute,
+		true,
+		30*time.Millisecond,
+		true,
+		30*time.Millisecond,
+		true,
+	)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want deadline exceeded", err)
+	}
+}
+
+func TestCollectLLMStream_FirstDeltaTimeoutIsSeparateFromIdleTimeout(t *testing.T) {
+	client := &recordingLLMClient{
+		provider: llm.Provider("streamtest"),
+		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
+			{delay: 35 * time.Millisecond, text: "a"},
+			{delay: 10 * time.Millisecond, text: "b"},
+		}},
+	}
+	rt, _ := newStreamRuntimeForTest(t, client, true)
+	defer func() { _ = rt.Close() }()
+
+	res, err := rt.collectLLMStream(
+		context.Background(),
+		agent.AgentID(1),
+		task.TaskID(1),
+		client,
+		llm.Request{ID: "first-delta-ok", Provider: client.Provider(), Model: "m", Stream: true},
+		2*time.Minute,
+		true,
+		50*time.Millisecond,
+		true,
+		20*time.Millisecond,
+		true,
+	)
+	if err != nil {
+		t.Fatalf("collectLLMStream: %v", err)
+	}
+	if res.Text != "ab" {
+		t.Fatalf("response text = %q, want %q", res.Text, "ab")
+	}
+}
+
+func newStreamRuntimeForTest(t *testing.T, client llm.Client, stream bool) (*Runtime, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	cfg := noxconfig.DefaultRuntime()
+	cfg.Agent.WorkspaceRoot = dir
+	cfg.Global.LogPath = filepath.Join(dir, "events.jsonl")
+	cfg.Global.LLM.Provider = string(client.Provider())
+	cfg.Global.LLM.Model = "stream-model"
+	cfg.Global.LLM.Stream = stream
+
+	normalized, err := cfg.Normalize()
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+
+	reg := llm.NewRegistry()
+	if err := reg.Register(client); err != nil {
+		t.Fatalf("Register llm client: %v", err)
+	}
+
+	rt, err := NewWithConfig(normalized, Deps{
+		ToolRegistry: tool.NewRegistry(),
+		LLMRegistry:  reg,
+	})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	return rt, normalized.Global.LogPath
+}
+
+type recordingLLMClient struct {
+	provider llm.Provider
+	stream   llm.Stream
+
+	mu            sync.Mutex
+	streamCalls   int
+	completeCalls int
+}
+
+func (c *recordingLLMClient) Provider() llm.Provider {
+	return c.provider
+}
+
+func (c *recordingLLMClient) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	c.mu.Lock()
+	c.completeCalls++
+	c.mu.Unlock()
+	return llm.Response{
+		ID:       req.ID,
+		Provider: c.provider,
+		Model:    req.Model,
+		Text:     "complete fallback",
+	}, nil
+}
+
+func (c *recordingLLMClient) Stream(_ context.Context, _ llm.Request) (llm.Stream, error) {
+	c.mu.Lock()
+	c.streamCalls++
+	c.mu.Unlock()
+	return c.stream, nil
+}
+
+func (c *recordingLLMClient) StreamCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.streamCalls
+}
+
+func (c *recordingLLMClient) CompleteCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.completeCalls
+}
+
+type scriptedLLMStep struct {
+	delay time.Duration
+	text  string
+	err   error
+}
+
+type scriptedLLMStream struct {
+	mu     sync.Mutex
+	steps  []scriptedLLMStep
+	index  int
+	closed chan struct{}
+}
+
+func (s *scriptedLLMStream) Recv(ctx context.Context) (llm.Delta, error) {
+	s.mu.Lock()
+	if s.closed == nil {
+		s.closed = make(chan struct{})
+	}
+	if s.index >= len(s.steps) {
+		s.mu.Unlock()
+		return llm.Delta{}, io.EOF
+	}
+	step := s.steps[s.index]
+	s.index++
+	closed := s.closed
+	s.mu.Unlock()
+
+	if step.delay > 0 {
+		timer := time.NewTimer(step.delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return llm.Delta{}, ctx.Err()
+		case <-closed:
+			return llm.Delta{}, io.EOF
+		case <-timer.C:
+		}
+	}
+
+	if step.err != nil {
+		return llm.Delta{}, step.err
+	}
+	return llm.Delta{Text: step.text}, nil
+}
+
+func (s *scriptedLLMStream) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed == nil {
+		s.closed = make(chan struct{})
+	}
+	select {
+	case <-s.closed:
+	default:
+		close(s.closed)
+	}
+	return nil
+}

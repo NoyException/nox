@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -85,16 +86,19 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 	// Merge metadata from action + prompt system.
 	metadata := map[string]any{"task_id": uint64(tid), "agent_id": uint64(aid)}
 
-	requestTimeout, _ := llmRequestTimeout(prov, 0)
+	requestTimeout, hasRequestTimeout := llmRequestTimeout(prov, 0)
+	firstDeltaTimeout, hasFirstDeltaTimeout := llmFirstDeltaTimeout(prov, 0)
+	deltaIdleTimeout, hasDeltaIdleTimeout := llmDeltaIdleTimeout(prov, 0)
 	contextTimeout, hasContextTimeout := llmContextTimeout(prov, 0)
 	ctxLLM, cancel := llmRequestContext(ctx, contextTimeout, hasContextTimeout)
 	defer cancel()
+	useStream := r.llmStream
 
 	_, _ = r.emit(ctx, event.TypeLLMRequested, "runtime", &tid, &aid, event.LLMRequestedPayload{
 		RequestID: requestID,
 		Provider:  string(prov),
 		Model:     model,
-		Stream:    false,
+		Stream:    useStream,
 		Messages:  msgRaws,
 		Metadata:  metadata,
 	})
@@ -103,14 +107,24 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		ID:          requestID,
 		Provider:    prov,
 		Model:       model,
-		Stream:      false,
+		Stream:      useStream,
 		Messages:    msgs,
 		Temperature: 0,
 		Metadata:    metadata,
-		Timeout:     requestTimeout,
+	}
+	if !useStream && hasRequestTimeout {
+		llmReq.Timeout = requestTimeout
 	}
 
-	res, err := client.Complete(ctxLLM, llmReq)
+	var (
+		res llm.Response
+		err error
+	)
+	if useStream {
+		res, err = r.collectLLMStream(ctxLLM, aid, tid, client, llmReq, requestTimeout, hasRequestTimeout, firstDeltaTimeout, hasFirstDeltaTimeout, deltaIdleTimeout, hasDeltaIdleTimeout)
+	} else {
+		res, err = client.Complete(ctxLLM, llmReq)
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			from := ""
@@ -139,6 +153,90 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 	r.bus.Deliver(aid, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})})
 }
 
+func (r *Runtime) collectLLMStream(ctx context.Context, aid agent.AgentID, tid task.TaskID, client llm.Client, req llm.Request, requestTimeout time.Duration, hasRequestTimeout bool, firstDeltaTimeout time.Duration, hasFirstDeltaTimeout bool, deltaIdleTimeout time.Duration, hasDeltaIdleTimeout bool) (llm.Response, error) {
+	stream, err := client.Stream(ctx, req)
+	if err != nil {
+		if errors.Is(err, llm.ErrUnsupported) {
+			if hasRequestTimeout {
+				req.Timeout = requestTimeout
+			}
+			return client.Complete(ctx, req)
+		}
+		return llm.Response{}, err
+	}
+	defer stream.Close()
+
+	var (
+		text  strings.Builder
+		index int
+	)
+	for {
+		timeout := firstDeltaTimeout
+		hasTimeout := hasFirstDeltaTimeout
+		if index > 0 {
+			timeout = deltaIdleTimeout
+			hasTimeout = hasDeltaIdleTimeout
+		}
+		delta, err := recvLLMStreamDelta(ctx, stream, timeout, hasTimeout)
+		switch {
+		case err == nil:
+			if delta.Text == "" {
+				continue
+			}
+			text.WriteString(delta.Text)
+			_, _ = r.emit(ctx, event.TypeLLMDelta, "runtime", &tid, &aid, event.LLMDeltaPayload{
+				RequestID: req.ID,
+				Index:     index,
+				Delta:     delta.Text,
+			})
+			index++
+		case errors.Is(err, io.EOF):
+			model := strings.TrimSpace(req.Model)
+			if model == "" {
+				model = string(req.Provider)
+			}
+			return llm.Response{
+				ID:       req.ID,
+				Provider: req.Provider,
+				Model:    model,
+				Text:     text.String(),
+			}, nil
+		default:
+			return llm.Response{}, err
+		}
+	}
+}
+
+func recvLLMStreamDelta(ctx context.Context, stream llm.Stream, idleTimeout time.Duration, hasIdleTimeout bool) (llm.Delta, error) {
+	if !hasIdleTimeout || idleTimeout <= 0 {
+		return stream.Recv(ctx)
+	}
+
+	type recvResult struct {
+		delta llm.Delta
+		err   error
+	}
+	resultCh := make(chan recvResult, 1)
+	go func() {
+		delta, err := stream.Recv(ctx)
+		resultCh <- recvResult{delta: delta, err: err}
+	}()
+
+	timer := time.NewTimer(idleTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		_ = stream.Close()
+		return llm.Delta{}, ctx.Err()
+	case <-timer.C:
+		_ = stream.Close()
+		return llm.Delta{}, context.DeadlineExceeded
+	case result := <-resultCh:
+		return result.delta, result.err
+	}
+}
+
 func llmRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
 	if timeoutMS > 0 {
 		return time.Duration(timeoutMS) * time.Millisecond, true
@@ -146,11 +244,39 @@ func llmRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool)
 	if prov == llm.ProviderHuman {
 		return 0, false
 	}
-	return 2 * time.Minute, true
+	return 4 * time.Minute, true
 }
 
 func LLMRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
 	return llmRequestTimeout(prov, timeoutMS)
+}
+
+func llmFirstDeltaTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	if timeoutMS > 0 {
+		return time.Duration(timeoutMS) * time.Millisecond, true
+	}
+	if prov == llm.ProviderHuman {
+		return 0, false
+	}
+	return 45 * time.Second, true
+}
+
+func LLMFirstDeltaTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	return llmFirstDeltaTimeout(prov, timeoutMS)
+}
+
+func llmDeltaIdleTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	if timeoutMS > 0 {
+		return time.Duration(timeoutMS) * time.Millisecond, true
+	}
+	if prov == llm.ProviderHuman {
+		return 0, false
+	}
+	return 20 * time.Second, true
+}
+
+func LLMDeltaIdleTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+	return llmDeltaIdleTimeout(prov, timeoutMS)
 }
 
 func llmContextTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {

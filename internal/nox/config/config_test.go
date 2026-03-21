@@ -2,6 +2,13 @@ package config
 
 import "testing"
 
+func TestDefaultGlobal_EnablesLLMStreaming(t *testing.T) {
+	cfg := DefaultGlobal()
+	if !cfg.LLM.Stream {
+		t.Fatal("expected default global config to enable llm streaming")
+	}
+}
+
 func TestDefaultTerminalCommandWhitelistIncludesSafePrefixes(t *testing.T) {
 	whitelist := DefaultTerminalCommandWhitelist()
 	if whitelist == nil {
