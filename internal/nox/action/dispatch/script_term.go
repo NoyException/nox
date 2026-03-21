@@ -13,11 +13,13 @@ import (
 )
 
 const termAwaitPollInterval = 100 * time.Millisecond
+const defaultTermExecCWD = "."
+const defaultTermExecTimeout = "30s"
 
 func (s *scriptExecutor) builtinTermRun(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var content string
 	terminalType := ""
-	if err := starlark.UnpackArgs("term.run", args, kwargs, "content", &content, "terminal_type?", &terminalType); err != nil {
+	var content string
+	if err := starlark.UnpackArgs("term.run", args, kwargs, "terminal_type?", &terminalType, "content", &content); err != nil {
 		return nil, err
 	}
 	terminalType = strings.TrimSpace(terminalType)
@@ -47,19 +49,19 @@ func (s *scriptExecutor) builtinTermRun(_ *starlark.Thread, _ *starlark.Builtin,
 }
 
 func (s *scriptExecutor) builtinTermExec(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var cmd string
 	terminalType := ""
-	var cwd string
-	var timeoutText string
+	var cmd string
+	cwd := defaultTermExecCWD
+	timeoutText := defaultTermExecTimeout
 	var argsVal starlark.Value = starlark.None
 	var envAllowlistVal starlark.Value = starlark.None
 	if err := starlark.UnpackArgs("term.exec", args, kwargs,
-		"cmd", &cmd,
 		"terminal_type?", &terminalType,
+		"cmd?", &cmd,
 		"args", &argsVal,
-		"cwd", &cwd,
-		"env_allowlist", &envAllowlistVal,
-		"timeout", &timeoutText,
+		"cwd?", &cwd,
+		"env_allowlist?", &envAllowlistVal,
+		"timeout?", &timeoutText,
 	); err != nil {
 		return nil, err
 	}
@@ -75,9 +77,17 @@ func (s *scriptExecutor) builtinTermExec(_ *starlark.Thread, _ *starlark.Builtin
 	if terminalType == "" {
 		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: terminal_type is required"))
 	}
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: cmd is required"))
+	}
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		cwd = defaultTermExecCWD
+	}
 	timeoutText = strings.TrimSpace(timeoutText)
 	if timeoutText == "" {
-		return starlarkValuesAndErr([]starlark.Value{starlark.MakeInt(-1), starlark.String(""), starlark.String(""), starlark.Bool(false)}, fmt.Errorf("term.exec: timeout is required"))
+		timeoutText = defaultTermExecTimeout
 	}
 	timeout, err := time.ParseDuration(timeoutText)
 	if err != nil {

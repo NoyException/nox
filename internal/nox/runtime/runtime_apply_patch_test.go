@@ -21,7 +21,7 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestRuntime_ApplyPatch_EmitsStructuredSuccessOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root, LogPath: logPath})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root, LogPath: logPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestRuntime_ApplyPatch_EmitsFailureLocationOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root, LogPath: logPath})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root, LogPath: logPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestRuntime_ApplyPatch_PartialFailureStillReportsAppliedFiles(t *testing.T)
 		t.Fatal(err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root, LogPath: logPath})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root, LogPath: logPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	}
 
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +427,7 @@ func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(
 	}
 
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestRuntime_ApproveAll_ApprovesMixedApplyPatchAndTerminalRequests(t *testin
 		t.Fatal(err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}

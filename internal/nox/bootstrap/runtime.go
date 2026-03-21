@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nox/internal/nox/action/dispatch"
-	"github.com/nox/internal/nox/action/tool"
+	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/llm"
+	"github.com/nox/internal/nox/llm/deepseek"
+	"github.com/nox/internal/nox/llm/human"
+	llmmock "github.com/nox/internal/nox/llm/mock"
+	"github.com/nox/internal/nox/llm/openai"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
 )
@@ -79,54 +83,48 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 	return err
 }
 
-type RuntimeConfig struct {
-	LogPath string
-
-	ProjectRoot string
-
-	TerminalCommandWhitelist *tool.TerminalCommandWhitelist
-
-	LLMProvider string
-	LLMModel    string
-	LLMStream   bool
-
-	HistoryCompressionTriggerTokenBudget int
-	HistoryCompressionTargetTokenBudget  int
-
-	OpenAIAPIKey  string
-	OpenAIBaseURL string
-
-	DeepSeekAPIKey  string
-	DeepSeekBaseURL string
-}
-
-func NewRuntime(cfg RuntimeConfig) (*runtime.Runtime, error) {
-	dispatchCfg := dispatch.DefaultConfig{
-		RequiresNetwork:          dispatch.ToolRequiresNetwork,
-		TerminalCommandWhitelist: cfg.TerminalCommandWhitelist,
-	}
-	tools := dispatch.NewDefaultToolBundle(dispatchCfg)
-	rt, err := runtime.NewWithConfig(runtime.Config{
-		LogPath:                              cfg.LogPath,
-		ProjectRoot:                          cfg.ProjectRoot,
-		ToolRegistry:                         tools.Registry,
-		ToolCleanup:                          tools.Cleanup,
-		LLMProvider:                          cfg.LLMProvider,
-		LLMModel:                             cfg.LLMModel,
-		LLMStream:                            cfg.LLMStream,
-		HistoryCompressionTriggerTokenBudget: cfg.HistoryCompressionTriggerTokenBudget,
-		HistoryCompressionTargetTokenBudget:  cfg.HistoryCompressionTargetTokenBudget,
-		OpenAIAPIKey:                         cfg.OpenAIAPIKey,
-		OpenAIBaseURL:                        cfg.OpenAIBaseURL,
-		DeepSeekAPIKey:                       cfg.DeepSeekAPIKey,
-		DeepSeekBaseURL:                      cfg.DeepSeekBaseURL,
-	})
+func NewRuntime(cfg noxconfig.Runtime) (*runtime.Runtime, error) {
+	builder, err := NewRuntimeBuilder(cfg)
 	if err != nil {
-		if tools.Cleanup != nil {
-			tools.Cleanup()
-		}
 		return nil, err
 	}
-	rt.SetActionEngine(dispatch.NewDefault(rt, dispatchCfg))
-	return rt, nil
+	return builder.Build()
+}
+
+func NewDefaultLLMRegistry(globalCfg noxconfig.Global) *llm.Registry {
+	reg := llm.NewRegistry()
+	_ = reg.Register(llmmock.New([]string{
+		"state: request_decision\n" +
+			"target: mock response waiting for supervisor guidance\n" +
+			"speak: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first",
+		"state: working\n" +
+			"target: mock response 2\n" +
+			"speak: mock provider completed the previous turn and is immediately starting the next actionable tool step\n" +
+			"[starlark_begin]\n" +
+			"pid, err = term.run(\"powershell.exe\", content=\"dir\")\n" +
+			"if err:\n" +
+			"    fail(err)\n" +
+			"print(\"mock pid\", pid)",
+		"state: working\n" +
+			"target: mock response 2\n" +
+			"speak: mock provider keeps progressing with the terminal session and immediately continues with the next available step\n" +
+			"[starlark_begin]\n" +
+			"err = term.write(pid=1234, content=\"dir\")\n" +
+			"if err:\n" +
+			"    fail(err)",
+	}))
+	_ = reg.Register(human.New())
+
+	oa := openai.New(globalCfg.Providers.OpenAI.APIKey)
+	if globalCfg.Providers.OpenAI.BaseURL != "" {
+		oa.BaseURL = globalCfg.Providers.OpenAI.BaseURL
+	}
+	_ = reg.Register(oa)
+
+	ds := deepseek.New(globalCfg.Providers.DeepSeek.APIKey)
+	if globalCfg.Providers.DeepSeek.BaseURL != "" {
+		ds.SetBaseURL(globalCfg.Providers.DeepSeek.BaseURL)
+	}
+	_ = reg.Register(ds)
+	return reg
 }

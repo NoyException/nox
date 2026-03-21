@@ -12,6 +12,7 @@ import (
 	"github.com/nox/internal/nox/action/protocol"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
@@ -27,22 +28,11 @@ type DefaultEngine struct {
 	detachedActions  *protocol.DetachedActionManager
 }
 
-type DefaultConfig struct {
-	RequiresNetwork          func(string) bool
-	TerminalCommandWhitelist *tool.TerminalCommandWhitelist
+func NewDefaultToolBundle(global noxconfig.Global) toolhandler.Bundle {
+	return toolhandler.NewDefaultToolBundle(global)
 }
 
-func NewDefaultToolBundle(cfg DefaultConfig) toolhandler.Bundle {
-	return toolhandler.NewDefaultToolBundle(toolhandler.Config{
-		TerminalCommandWhitelist: cfg.TerminalCommandWhitelist,
-	})
-}
-
-func NewDefault(rt *runtime.Runtime, cfg DefaultConfig) *DefaultEngine {
-	requiresNetwork := cfg.RequiresNetwork
-	if requiresNetwork == nil {
-		requiresNetwork = ToolRequiresNetwork
-	}
+func NewDefault(rt *runtime.Runtime, _ noxconfig.Global) *DefaultEngine {
 	instant := runtimehandler.NewDefaultInstantHandlers(rt)
 	for kind, handler := range toolhandler.NewDefaultInstantHandlers(rt) {
 		instant[kind] = handler
@@ -52,7 +42,7 @@ func NewDefault(rt *runtime.Runtime, cfg DefaultConfig) *DefaultEngine {
 		nextActionID:     1,
 		registry:         action.NewDefaultRegistry(),
 		instantHandlers:  instant,
-		detachedHandlers: toolhandler.NewDefaultDetachedHandlers(rt, requiresNetwork),
+		detachedHandlers: toolhandler.NewDefaultDetachedHandlers(rt, ToolRequiresNetwork),
 		detachedActions:  protocol.NewDetachedActionManager(),
 	}
 }

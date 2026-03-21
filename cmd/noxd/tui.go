@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/nox/internal/nox/bootstrap"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/logging"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
@@ -42,14 +43,7 @@ func runTUI(args []string) int {
 	rootSummary := fs.String("root-summary", "满足用户需求", "summary for the auto-created root task when starting with an empty graph (when -connect)")
 	logLevelStr := fs.String("log-level", "info", "minimum log level shown in the TUI Log panel: debug|info|warn|error")
 	logStderr := fs.Bool("log-stderr", false, "also write zap logs to stderr (may interfere with TUI rendering)")
-	llmProvider := fs.String("llm-provider", getenvDefault("NOX_LLM_PROVIDER", "mock"), "llm provider: mock|human|openai|deepseek")
-	llmModel := fs.String("llm-model", getenvDefault("NOX_LLM_MODEL", "gpt-4o-mini"), "llm model")
-	historyCompressionTriggerTokens := fs.Int("history-compression-trigger-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TRIGGER_TOKENS", 192000), "estimated prompt token threshold that triggers old-history compression")
-	historyCompressionTargetTokens := fs.Int("history-compression-target-tokens", getenvDefaultInt("NOX_HISTORY_COMPRESSION_TARGET_TOKENS", 20000), "estimated prompt token target after old-history compression runs")
-	openaiKey := fs.String("openai-key", os.Getenv("NOX_OPENAI_API_KEY"), "openai api key (or env NOX_OPENAI_API_KEY)")
-	openaiBase := fs.String("openai-base", getenvDefault("NOX_OPENAI_BASE_URL", ""), "openai base url (optional; expected to include any required version prefix)")
-	deepseekKey := fs.String("deepseek-key", os.Getenv("NOX_DEEPSEEK_API_KEY"), "deepseek api key (or env NOX_DEEPSEEK_API_KEY)")
-	deepseekBase := fs.String("deepseek-base", getenvDefault("NOX_DEEPSEEK_BASE_URL", ""), "deepseek base url (optional)")
+	runtimeFlags := bindRuntimeConfigFlags(fs)
 
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
@@ -104,12 +98,7 @@ func runTUI(args []string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	projectRoot, err := filepath.Abs(cwd)
+	agentCfg, err := runtimeAgentConfigFromWorkingDir()
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -119,17 +108,14 @@ func runTUI(args []string) int {
 	var rt *runtime.Runtime
 	if *connect {
 		var err error
-		rt, err = bootstrap.NewRuntime(bootstrap.RuntimeConfig{
-			LogPath:                              *logPath,
-			ProjectRoot:                          projectRoot,
-			LLMProvider:                          strings.TrimSpace(*llmProvider),
-			LLMModel:                             strings.TrimSpace(*llmModel),
-			HistoryCompressionTriggerTokenBudget: *historyCompressionTriggerTokens,
-			HistoryCompressionTargetTokenBudget:  *historyCompressionTargetTokens,
-			OpenAIAPIKey:                         *openaiKey,
-			OpenAIBaseURL:                        strings.TrimSpace(*openaiBase),
-			DeepSeekAPIKey:                       *deepseekKey,
-			DeepSeekBaseURL:                      strings.TrimSpace(*deepseekBase),
+		globalCfg, err := runtimeFlags.Global(*logPath)
+		if err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		rt, err = bootstrap.NewRuntime(noxconfig.Runtime{
+			Global: globalCfg,
+			Agent:  agentCfg,
 		})
 		if err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err)

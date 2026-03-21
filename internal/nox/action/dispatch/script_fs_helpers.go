@@ -40,9 +40,9 @@ func (s *scriptExecutor) readDecodedLines(filePath string) ([]starlarkFSLine, er
 }
 
 func (s *scriptExecutor) resolveReadPath(raw string) (string, error) {
-	root := strings.TrimSpace(s.projectRoot())
+	root := strings.TrimSpace(s.workspaceRoot())
 	if root == "" {
-		return "", fmt.Errorf("project root is not configured")
+		return "", fmt.Errorf("workspace root is not configured")
 	}
 	target := raw
 	if !filepath.IsAbs(target) {
@@ -57,7 +57,7 @@ func (s *scriptExecutor) resolveReadPath(raw string) (string, error) {
 		return "", err
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path escapes project root: %s", raw)
+		return "", fmt.Errorf("path escapes workspace root: %s", raw)
 	}
 	return target, nil
 }
@@ -66,7 +66,7 @@ func (s *scriptExecutor) glob(pattern string, limit int) ([]string, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("limit must be >= 1")
 	}
-	root := filepath.Clean(s.projectRoot())
+	root := filepath.Clean(s.workspaceRoot())
 	if strings.Contains(pattern, "**") {
 		return s.globDoublestar(root, pattern, limit)
 	}
@@ -175,7 +175,7 @@ func (s *scriptExecutor) listPaths(rawPath string, recurse bool, filenameVal, ex
 	if err != nil {
 		return nil, fmt.Errorf("fs.list: invalid filename: %w", err)
 	}
-	root := s.projectRoot()
+	root := s.workspaceRoot()
 	if !info.IsDir() {
 		rel := pathutil.WorkspaceRelativePath(root, target)
 		if starlarkShouldSkipRelPath(rel, excludes) || !starlarkAnyMatcherMatches(filepath.Base(rel), filenameMatchers) {
@@ -299,7 +299,7 @@ func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal sta
 	if err != nil {
 		return nil, err
 	}
-	root := s.projectRoot()
+	root := s.workspaceRoot()
 	var results []starlarkFSSearchResult
 	addMatches := func(absPath string, info os.FileInfo) error {
 		if info.IsDir() {

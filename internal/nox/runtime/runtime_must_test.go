@@ -76,7 +76,7 @@ func TestRuntime_MUST3_DetachedFilesystemAction_IsNonBlocking(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	ctx := context.Background()
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
 	root := t.TempDir()
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	for time.Now().Before(deadline) {
 		snap, ok := rt.AgentLocalContextSnapshot(aid)
 		if ok {
-			foundResult := runtimeHasActionEventSummary(snap.FlattenActionEvents(), agent.ActionEventKindResult, "escapes project root")
+			foundResult := runtimeHasActionEventSummary(snap.FlattenActionEvents(), agent.ActionEventKindResult, "escapes workspace root")
 			if foundResult {
 				return
 			}
@@ -524,7 +524,7 @@ func runtimeHasActionEventSummary(items []agent.ActionEventEntry, kind agent.Act
 func TestRuntime_CancelDetachedTerminalStopsLongRunningProcess(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}

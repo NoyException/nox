@@ -17,40 +17,12 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	noxconfig "github.com/nox/internal/nox/config"
 )
 
 const terminalRenderMaxLines = 200
 
-// TerminalCommandWhitelist is a prefix tree for structured term.exec command tokens.
-// A leaf node means the matched prefix is considered safe and skips direct user approval.
-type TerminalCommandWhitelist struct {
-	Leaf     bool                                 `json:"leaf,omitempty"`
-	Children map[string]*TerminalCommandWhitelist `json:"children,omitempty"`
-}
-
-func (w *TerminalCommandWhitelist) Match(tokens []string) ([]string, bool) {
-	if w == nil || len(tokens) == 0 {
-		return nil, false
-	}
-	node := w
-	matched := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		token = strings.TrimSpace(token)
-		if token == "" {
-			return nil, false
-		}
-		next, ok := node.Children[token]
-		if !ok || next == nil {
-			return nil, false
-		}
-		matched = append(matched, token)
-		node = next
-		if node.Leaf {
-			return append([]string(nil), matched...), true
-		}
-	}
-	return nil, false
-}
+type TerminalCommandWhitelist = noxconfig.TerminalCommandWhitelist
 
 type terminalManager struct {
 	mu       sync.RWMutex

@@ -15,17 +15,13 @@ import (
 	"github.com/nox/internal/nox/action/protocol"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
-	"github.com/nox/internal/nox/llm/deepseek"
-	"github.com/nox/internal/nox/llm/human"
-	llmmock "github.com/nox/internal/nox/llm/mock"
-	"github.com/nox/internal/nox/llm/openai"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/state"
 	"github.com/nox/internal/nox/store"
 	"github.com/nox/internal/nox/task"
-	"github.com/nox/internal/nox/workspace"
 )
 
 type Runtime struct {
@@ -37,7 +33,7 @@ type Runtime struct {
 	state       *state.Backend
 	tools       *tool.Registry
 	toolCleanup func()
-	workspace   *workspace.Root
+	agentConfig noxconfig.Agent
 
 	actions protocol.Engine
 	nextTID task.TaskID
@@ -96,42 +92,34 @@ type permissionRequest struct {
 	ActionRequest *action.ActionRequest
 }
 
-// Config controls runtime wiring.
-//
-// This keeps construction side-effect free (no implicit env reads).
-// cmd/noxd is responsible for reading flags/env and passing them in.
-type Config struct {
-	LogPath      string
-	ActionEngine protocol.Engine
+type Config = noxconfig.Runtime
 
-	ProjectRoot  string
+// Deps carries non-config runtime collaborators so configuration stays
+// independent from protocol/tool/runtime packages.
+type Deps struct {
+	ActionEngine protocol.Engine
 	ToolRegistry *tool.Registry
 	ToolCleanup  func()
-
-	LLMProvider string
-	LLMModel    string
-	LLMStream   bool
-
-	HistoryCompressionTriggerTokenBudget int
-	HistoryCompressionTargetTokenBudget  int
-
-	OpenAIAPIKey  string
-	OpenAIBaseURL string
-
-	DeepSeekAPIKey  string
-	DeepSeekBaseURL string
+	LLMRegistry  *llm.Registry
 }
 
 func New(logPath string) (*Runtime, error) {
-	cwd, err := os.Getwd()
+	cfg, err := noxconfig.DefaultRuntimeWithLogPath(logPath).Normalize()
 	if err != nil {
 		return nil, err
 	}
-	return NewWithConfig(Config{LogPath: logPath, ProjectRoot: cwd})
+	return NewWithConfig(cfg, Deps{})
 }
 
-func NewWithConfig(cfg Config) (*Runtime, error) {
-	logPath := cfg.LogPath
+func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
+	global := cfg.Global
+	agentCfg := cfg.Agent
+
+	if strings.TrimSpace(agentCfg.WorkspaceRoot) == "" {
+		return nil, fmt.Errorf("runtime: workspace root is empty; normalize config before NewWithConfig")
+	}
+
+	logPath := global.LogPath
 	if logPath == "" {
 		logPath = os.DevNull
 	}
@@ -141,71 +129,20 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 
-	reg := cfg.ToolRegistry
-	toolCleanup := cfg.ToolCleanup
+	reg := deps.ToolRegistry
+	toolCleanup := deps.ToolCleanup
 	if reg == nil {
-		return nil, fmt.Errorf("runtime: tool registry is nil; assemble tools outside runtime and pass Config.ToolRegistry")
+		return nil, fmt.Errorf("runtime: tool registry is nil; assemble tools outside runtime and pass runtime.Deps.ToolRegistry")
+	}
+	llmReg := deps.LLMRegistry
+	if llmReg == nil {
+		return nil, fmt.Errorf("runtime: llm registry is nil; assemble llms outside runtime and pass runtime.Deps.LLMRegistry")
 	}
 
-	llmReg := llm.NewRegistry()
-	_ = llmReg.Register(llmmock.New([]string{
-		"state: request_decision\n" +
-			"target: mock response waiting for supervisor guidance\n" +
-			"speak: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first",
-		"state: working\n" +
-			"target: mock response 2\n" +
-			"speak: mock provider completed the previous turn and is immediately starting the next actionable tool step\n" +
-			"[starlark_begin]\n" +
-			"pid, err = term.run(content=\"dir\", terminal_type=\"powershell.exe\")\n" +
-			"if err:\n" +
-			"    fail(err)\n" +
-			"print(\"mock pid\", pid)",
-		"state: working\n" +
-			"target: mock response 2\n" +
-			"speak: mock provider keeps progressing with the terminal session and immediately continues with the next available step\n" +
-			"[starlark_begin]\n" +
-			"err = term.write(pid=1234, content=\"dir\")\n" +
-			"if err:\n" +
-			"    fail(err)",
-	}))
-	_ = llmReg.Register(human.New())
-
-	oa := openai.New(cfg.OpenAIAPIKey)
-	if cfg.OpenAIBaseURL != "" {
-		oa.BaseURL = cfg.OpenAIBaseURL
-	}
-	_ = llmReg.Register(oa)
-
-	ds := deepseek.New(cfg.DeepSeekAPIKey)
-	if cfg.DeepSeekBaseURL != "" {
-		ds.SetBaseURL(cfg.DeepSeekBaseURL)
-	}
-	_ = llmReg.Register(ds)
-
-	defProv := llm.ProviderMock
-	if strings.TrimSpace(cfg.LLMProvider) != "" {
-		defProv = llm.Provider(strings.TrimSpace(cfg.LLMProvider))
-	}
-	defModel := "gpt-4o-mini"
-	if strings.TrimSpace(cfg.LLMModel) != "" {
-		defModel = strings.TrimSpace(cfg.LLMModel)
-	}
-	compressionTriggerBudget := cfg.HistoryCompressionTriggerTokenBudget
-	if compressionTriggerBudget <= 0 {
-		compressionTriggerBudget = agent.DefaultHistoryCompressionTriggerTokenBudget()
-	}
-	compressionTargetBudget := cfg.HistoryCompressionTargetTokenBudget
-	if compressionTargetBudget <= 0 {
-		compressionTargetBudget = agent.DefaultHistoryCompressionTargetTokenBudget()
-	}
-	if compressionTargetBudget > compressionTriggerBudget {
-		compressionTargetBudget = compressionTriggerBudget
-	}
-
-	workspaceRoot, err := workspace.New(cfg.ProjectRoot)
-	if err != nil {
-		return nil, err
-	}
+	defProv := llm.Provider(global.LLM.Provider)
+	defModel := global.LLM.Model
+	compressionTriggerBudget := global.HistoryCompression.TriggerTokenBudget
+	compressionTargetBudget := global.HistoryCompression.TargetTokenBudget
 
 	memStore := store.NewMemStore()
 	rt := &Runtime{
@@ -215,7 +152,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		state:                                state.New(w, memStore),
 		tools:                                reg,
 		toolCleanup:                          toolCleanup,
-		workspace:                            workspaceRoot,
+		agentConfig:                          agentCfg,
 		agents:                               map[agent.AgentID]context.CancelFunc{},
 		agentObjs:                            map[agent.AgentID]agent.MicroAgent{},
 		agentStatuses:                        map[task.TaskID]llmreply.Status{},
@@ -229,7 +166,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		replayNoLLM:                          false,
 		llmReplay:                            map[string]event.LLMRespondedPayload{},
 	}
-	rt.actions = cfg.ActionEngine
+	rt.actions = deps.ActionEngine
 	return rt, nil
 }
 
@@ -243,14 +180,11 @@ func (r *Runtime) Close() error {
 	return r.state.Close()
 }
 
-func (r *Runtime) ProjectRoot() string {
+func (r *Runtime) WorkspaceRoot() string {
 	if r == nil {
 		return ""
 	}
-	if r.workspace == nil {
-		return ""
-	}
-	return r.workspace.Path()
+	return r.agentConfig.WorkspaceRoot
 }
 
 func (r *Runtime) SetActionEngine(engine protocol.Engine) {
@@ -406,7 +340,7 @@ func (r *Runtime) CreateTaskWithIDDetailed(ctx context.Context, id task.TaskID, 
 	r.mu.Unlock()
 
 	defaultScope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRW, Network: task.NetworkDeny}
-	if root := r.ProjectRoot(); root != "" {
+	if root := r.WorkspaceRoot(); root != "" {
 		defaultScope.Paths = []string{root}
 	}
 	resolvedSplittable := parent == nil

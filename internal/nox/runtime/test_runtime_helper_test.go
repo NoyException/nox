@@ -6,12 +6,31 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/bootstrap"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/llm"
 	runtimepkg "github.com/nox/internal/nox/runtime"
 )
 
 type Runtime = runtimepkg.Runtime
-type Config = runtimepkg.Config
+
+type Config struct {
+	LogPath string
+
+	WorkspaceRoot string
+
+	LLMProvider string
+	LLMModel    string
+	LLMStream   bool
+
+	HistoryCompressionTriggerTokenBudget int
+	HistoryCompressionTargetTokenBudget  int
+
+	OpenAIAPIKey  string
+	OpenAIBaseURL string
+
+	DeepSeekAPIKey  string
+	DeepSeekBaseURL string
+}
 
 func defaultRootTaskSummaryForTest() string {
 	return runtimepkg.DefaultRootTaskSummary()
@@ -30,23 +49,23 @@ func llmRequestContextForTest(ctx context.Context, timeout time.Duration, hasTim
 }
 
 func newRuntimeForTest(logPath string) (*Runtime, error) {
-	return bootstrap.NewRuntime(bootstrap.RuntimeConfig{LogPath: logPath})
+	return bootstrap.NewRuntime(noxconfig.DefaultRuntimeWithLogPath(logPath))
 }
 
 func newRuntimeWithConfigForTest(cfg Config) (*Runtime, error) {
-	return bootstrap.NewRuntime(bootstrap.RuntimeConfig{
-		LogPath:                              cfg.LogPath,
-		ProjectRoot:                          cfg.ProjectRoot,
-		LLMProvider:                          cfg.LLMProvider,
-		LLMModel:                             cfg.LLMModel,
-		LLMStream:                            cfg.LLMStream,
-		HistoryCompressionTriggerTokenBudget: cfg.HistoryCompressionTriggerTokenBudget,
-		HistoryCompressionTargetTokenBudget:  cfg.HistoryCompressionTargetTokenBudget,
-		OpenAIAPIKey:                         cfg.OpenAIAPIKey,
-		OpenAIBaseURL:                        cfg.OpenAIBaseURL,
-		DeepSeekAPIKey:                       cfg.DeepSeekAPIKey,
-		DeepSeekBaseURL:                      cfg.DeepSeekBaseURL,
-	})
+	rtCfg := noxconfig.DefaultRuntime()
+	rtCfg.Global.LogPath = cfg.LogPath
+	rtCfg.Global.LLM.Provider = cfg.LLMProvider
+	rtCfg.Global.LLM.Model = cfg.LLMModel
+	rtCfg.Global.LLM.Stream = cfg.LLMStream
+	rtCfg.Global.HistoryCompression.TriggerTokenBudget = cfg.HistoryCompressionTriggerTokenBudget
+	rtCfg.Global.HistoryCompression.TargetTokenBudget = cfg.HistoryCompressionTargetTokenBudget
+	rtCfg.Global.Providers.OpenAI.APIKey = cfg.OpenAIAPIKey
+	rtCfg.Global.Providers.OpenAI.BaseURL = cfg.OpenAIBaseURL
+	rtCfg.Global.Providers.DeepSeek.APIKey = cfg.DeepSeekAPIKey
+	rtCfg.Global.Providers.DeepSeek.BaseURL = cfg.DeepSeekBaseURL
+	rtCfg.Agent.WorkspaceRoot = cfg.WorkspaceRoot
+	return bootstrap.NewRuntime(rtCfg)
 }
 
 func requireRuntime(tb testing.TB, rt *Runtime, err error) *Runtime {

@@ -14,6 +14,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/bootstrap"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
@@ -28,7 +29,7 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -74,7 +75,7 @@ func TestHandleAction_ScriptLogImportanceEmitsStructuredLogs(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -142,7 +143,7 @@ func TestHandleAction_ScriptAllowsWhileLoopsInsideScriptBody(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -193,7 +194,7 @@ func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -260,7 +261,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFileWithDefaultWorkspaceWriteSco
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -297,7 +298,7 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -357,7 +358,7 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -372,7 +373,7 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "pid1, err1 = term.run(content=\"Write-Output first\", terminal_type=\"powershell.exe\")\nprint(\"term-1\", pid1, err1)\nerr2 = term.write(pid=pid1, content=\"Write-Output second\")\nprint(\"term-2\", err2)"
+	script := "pid1, err1 = term.run(\"powershell.exe\", content=\"Write-Output first\")\nprint(\"term-1\", pid1, err1)\nerr2 = term.write(pid=pid1, content=\"Write-Output second\")\nprint(\"term-2\", err2)"
 	scriptDone := make(chan error, 1)
 	go func() {
 		scriptDone <- rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script))
@@ -458,7 +459,7 @@ func TestHandleAction_ScriptTermRunRequiresExplicitTerminalType(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -508,7 +509,7 @@ func TestHandleAction_ScriptTermExecRequiresExplicitTerminalType(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -564,7 +565,7 @@ func TestHandleAction_ScriptTermExecReturnsStructuredTuple(t *testing.T) {
 		t.Fatalf("Setenv: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -657,18 +658,20 @@ func TestHandleAction_ScriptTermExecSafePrefixBypassesApproval(t *testing.T) {
 	logPath := filepath.Join(dir, "events.jsonl")
 
 	terminalType, allowlist := runtimeScriptGoExecFixture()
-	rt, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
-		LogPath:     logPath,
-		ProjectRoot: dir,
-		TerminalCommandWhitelist: &tool.TerminalCommandWhitelist{
-			Children: map[string]*tool.TerminalCommandWhitelist{
-				"go": {
-					Children: map[string]*tool.TerminalCommandWhitelist{
-						"version": {Leaf: true},
-					},
+	global := noxconfig.DefaultGlobal()
+	global.LogPath = logPath
+	global.Terminal.CommandWhitelist = &tool.TerminalCommandWhitelist{
+		Children: map[string]*tool.TerminalCommandWhitelist{
+			"go": {
+				Children: map[string]*tool.TerminalCommandWhitelist{
+					"version": {Leaf: true},
 				},
 			},
 		},
+	}
+	rt, err := bootstrap.NewRuntime(noxconfig.Runtime{
+		Global: global,
+		Agent:  noxconfig.Agent{WorkspaceRoot: dir},
 	})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
@@ -715,11 +718,353 @@ func TestHandleAction_ScriptTermExecSafePrefixBypassesApproval(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptTermExecRejectedApprovalReturnsErrValue(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	terminalType, cmd, args, allowlist := runtimeScriptTerminalExecFixture(`Write-Output "OUT"; exit 0`, `printf 'OUT\n'`, "")
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(cmd=%q, terminal_type=%q, args=%s, cwd=%q, env_allowlist=%s, timeout=%q)\nprint(\"exec\", exit_code, stdout, stderr, timed_out, err)", cmd, terminalType, scriptStringListLiteral(args), ".", scriptStringListLiteral(allowlist), "2s")
+	scriptDone := make(chan error, 1)
+	go func() {
+		scriptDone <- rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script))
+	}()
+
+	var approvalActionID uint64
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("ReadFile(events): %v", err)
+		}
+		for _, e := range evts {
+			if e.Type != event.TypeUserApprovalRequested {
+				continue
+			}
+			var p event.UserApprovalRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal user_approval_requested: %v", err)
+			}
+			approvalActionID = p.ActionID
+			break
+		}
+		if approvalActionID != 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if approvalActionID == 0 {
+		t.Fatal("expected term.exec to request direct user approval")
+	}
+	if err := rt.RejectUserTool(context.Background(), tid, approvalActionID, "command denied in test"); err != nil {
+		t.Fatalf("RejectUserTool: %v", err)
+	}
+	select {
+	case err := <-scriptDone:
+		if err != nil {
+			t.Fatalf("HandleAction(script): %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected script to finish after rejection")
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "user rejected dangerous tool: command denied in test") {
+		t.Fatalf("expected rejection reason in script output, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptTermExecWhitelistedMissingCommandReturnsErrValue(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	global := noxconfig.DefaultGlobal()
+	global.LogPath = logPath
+	global.Terminal.CommandWhitelist = noxconfig.TerminalCommandWhitelistFromPrefixes([]string{"go123", "test"})
+	rt, err := bootstrap.NewRuntime(noxconfig.Runtime{
+		Global: global,
+		Agent:  noxconfig.Agent{WorkspaceRoot: dir},
+	})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	terminalType, allowlist := runtimeScriptGoExecFixture()
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(cmd=%q, terminal_type=%q, args=%s, cwd=%q, env_allowlist=%s, timeout=%q)\nprint(\"exec\", exit_code, stdout == \"\", stderr == \"\", timed_out, err)", "go123", terminalType, scriptStringListLiteral([]string{"test"}), dir, scriptStringListLiteral(allowlist), "2s")
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type == event.TypeUserApprovalRequested {
+			t.Fatal("did not expect approval request for whitelisted missing command")
+		}
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "exec -1 True True False") || !strings.Contains(strings.ToLower(scriptDisplay), "go123") {
+		t.Fatalf("expected missing-command error in script output, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptTermExecWaitsForConfiguredTimeoutWindow(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	var cmd string
+	var args []string
+	var allowlist []string
+	var terminalType string
+	var whitelist *tool.TerminalCommandWhitelist
+	if runtime.GOOS == "windows" {
+		cmd = "powershell.exe"
+		args = []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 3; Write-Output done"}
+		allowlist = []string{"SystemRoot", "ComSpec", "PATH", "PATHEXT", "TMP", "TEMP"}
+		terminalType = "powershell.exe"
+		whitelist = noxconfig.TerminalCommandWhitelistFromPrefixes([]string{"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"})
+	} else {
+		cmd = "/bin/sh"
+		args = []string{"-lc", "sleep 3; printf 'done\\n'"}
+		allowlist = []string{"PATH", "HOME", "TMPDIR"}
+		terminalType = "/bin/sh"
+		whitelist = noxconfig.TerminalCommandWhitelistFromPrefixes([]string{"/bin/sh", "-lc"})
+	}
+
+	global := noxconfig.DefaultGlobal()
+	global.LogPath = logPath
+	global.Terminal.CommandWhitelist = whitelist
+	rt, err := bootstrap.NewRuntime(noxconfig.Runtime{
+		Global: global,
+		Agent:  noxconfig.Agent{WorkspaceRoot: dir},
+	})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(cmd=%q, terminal_type=%q, args=%s, cwd=%q, env_allowlist=%s, timeout=%q)\nprint(\"exec\", exit_code, stdout, stderr, timed_out, err)", cmd, terminalType, scriptStringListLiteral(args), dir, scriptStringListLiteral(allowlist), "5s")
+	start := time.Now()
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 2500*time.Millisecond {
+		t.Fatalf("expected term.exec to wait for command completion, returned after %v", elapsed)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "exec 0 done") || strings.Contains(scriptDisplay, "timed out waiting") {
+		t.Fatalf("expected term.exec to wait for real completion, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptTermExecSupportsPositionalTerminalTypeWithDefaults(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	terminalType, allowlist := runtimeScriptGoExecFixture()
+	global := noxconfig.DefaultGlobal()
+	global.LogPath = logPath
+	global.Terminal.CommandWhitelist = &tool.TerminalCommandWhitelist{
+		Children: map[string]*tool.TerminalCommandWhitelist{
+			"go": {
+				Children: map[string]*tool.TerminalCommandWhitelist{
+					"version": {Leaf: true},
+				},
+			},
+		},
+	}
+	rt, err := bootstrap.NewRuntime(noxconfig.Runtime{
+		Global: global,
+		Agent:  noxconfig.Agent{WorkspaceRoot: dir},
+	})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(%q, %q, args=%s, env_allowlist=%s)\nprint(\"exec\", exit_code, stdout != \"\", stderr == \"\", timed_out, err == \"\")", terminalType, "go", scriptStringListLiteral([]string{"version"}), scriptStringListLiteral(allowlist))
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type == event.TypeUserApprovalRequested {
+			t.Fatal("did not expect approval request for whitelisted term.exec prefix")
+		}
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "exec 0 True True False True") {
+		t.Fatalf("expected positional term.exec with default cwd/timeout to succeed, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptTermExecAllowsOmittedEnvAllowlist(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	terminalType, cmd, args, _ := runtimeScriptTerminalExecFixture(`Write-Output "OUT"; exit 0`, `printf 'OUT\n'`, "")
+	global := noxconfig.DefaultGlobal()
+	global.LogPath = logPath
+	global.Terminal.CommandWhitelist = noxconfig.TerminalCommandWhitelistFromPrefixes(append([]string{cmd}, args...))
+	rt, err := bootstrap.NewRuntime(noxconfig.Runtime{
+		Global: global,
+		Agent:  noxconfig.Agent{WorkspaceRoot: dir},
+	})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(%q, %q, args=%s)\nprint(\"exec\", exit_code, stdout == %q, stderr == \"\", timed_out, err == \"\")", terminalType, cmd, scriptStringListLiteral(args), "OUT")
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type == event.TypeUserApprovalRequested {
+			t.Fatal("did not expect approval request for whitelisted term.exec prefix")
+		}
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "exec 0 True True False True") {
+		t.Fatalf("expected omitted env_allowlist default to succeed, got %q", scriptDisplay)
+	}
+}
+
 func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -876,7 +1221,7 @@ func TestHandleAction_ScriptPlanCreateAndUpdateEmitsPlanOutput(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -941,7 +1286,7 @@ func TestHandleAction_ScriptPlanUpdateResumesExistingPlan(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1015,7 +1360,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFile(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1048,7 +1393,7 @@ func TestHandleAction_ScriptCodeApplyPatchInvalidDocumentFailsApplyPatchOnly(t *
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1104,7 +1449,7 @@ func TestHandleAction_ScriptCodeApplyPatchComposeWithinOneTurn(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1138,7 +1483,7 @@ func TestHandleAction_ScriptCodeApplyPatchComposeWithinOneTurn(t *testing.T) {
 func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *testing.T) {
 	dir := t.TempDir()
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1182,7 +1527,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1238,7 +1583,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMat
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1296,7 +1641,7 @@ func TestHandleAction_ScriptCodeApplyPatchContinuesAcrossFiles(t *testing.T) {
 		t.Fatalf("WriteFile(bad.txt): %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1356,7 +1701,7 @@ func TestHandleAction_ScriptFailDoesNotDuplicatePrintedLogs(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1414,7 +1759,7 @@ func TestHandleAction_ScriptRuntimeErrorReportsOriginalLineContent(t *testing.T)
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1464,7 +1809,7 @@ func TestHandleAction_ScriptCompileErrorReportsOriginalLineContent(t *testing.T)
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1522,7 +1867,7 @@ func TestHandleAction_ScriptCodeTranscodeReportsRelativePathForVCSDeniedWrite(t 
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1577,7 +1922,7 @@ func TestHandleAction_ScriptControlStopRejectsNonChildTarget(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1657,7 +2002,7 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 		}
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1715,7 +2060,7 @@ func TestHandleAction_ScriptGlobRequiresExplicitLimit(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1775,7 +2120,7 @@ func TestHandleAction_ScriptListReturnsStructuredEntries(t *testing.T) {
 		}
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1838,7 +2183,7 @@ func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
 		}
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1889,7 +2234,7 @@ func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *test
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1936,7 +2281,7 @@ func TestHandleAction_ScriptReadLinesMissingFileReturnsErrValue(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -1990,7 +2335,7 @@ func TestHandleAction_ScriptAllowsWhitelistedOfficialModules(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -2037,7 +2382,7 @@ func TestHandleAction_ScriptMatcherMatchesAndReplaceStrings(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -2084,7 +2429,7 @@ func TestHandleAction_ScriptRejectsNonWhitelistedLoadModule(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -2137,7 +2482,7 @@ func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -2190,7 +2535,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesGBKEncoding(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -2235,7 +2580,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesUTF16LEBOMEncoding(t *testing
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -2276,7 +2621,7 @@ func TestHandleAction_ScriptCodeTranscodeRewritesFileToRequestedEncoding(t *test
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}

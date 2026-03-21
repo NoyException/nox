@@ -62,6 +62,12 @@ $env:NOX_DEEPSEEK_API_KEY = 'your_api_key'
 $env:NOX_DEEPSEEK_BASE_URL = 'https://api.deepseek.com'
 ```
 
+Terminal whitelist YAML file:
+
+```powershell
+$env:NOX_TERMINAL_WHITELIST_FILE = '.\terminal-whitelist.yaml'
+```
+
 Then run:
 
 ```powershell
@@ -99,11 +105,22 @@ Common `noxd` flags:
 - `-llm-model`: model name
 - `-openai-key`, `-openai-base`
 - `-deepseek-key`, `-deepseek-base`
+- `-terminal-whitelist-file`: YAML file containing safe `term.exec` prefixes
 
 Example:
 
 ```powershell
 go run .\cmd\noxd -ticks 20 -tick-sleep 200ms -log .\events.jsonl
+```
+
+Example `terminal-whitelist.yaml`:
+
+```yaml
+prefixes:
+  - [go, version]
+  - [go, env]
+  - [git, status]
+  - [git, diff, --stat]
 ```
 
 ## TUI Commands
@@ -145,6 +162,7 @@ go run .\cmd\noxd -replay .\events.jsonl -continue-log .\events-continued.jsonl
 ## Notes
 
 - Use `mock` for local development when you do not need a real model.
+- By default, `term.exec` allows a small built-in safe whitelist for read-only and version-check commands such as `go version`, `go env`, and `git status`.
 - `openai` uses the Chat Completions API at `.../chat/completions`.
 - The configured OpenAI base URL should already include any required version prefix, usually `https://api.openai.com/v1`.
 - Detached tools, approvals, and agent states are all recorded through the event log and can be replayed.

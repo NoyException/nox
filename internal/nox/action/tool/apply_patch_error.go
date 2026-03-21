@@ -48,11 +48,11 @@ func ExplainApplyPatchFailure(err error) string {
 			"Inside a hunk, unchanged lines start with a space, deletions with `-`, and additions with `+`.",
 			"Escape backslashes within the triple-quoted block.",
 		}
-	case strings.Contains(detail, "absolute path"), strings.Contains(detail, "escapes project root"), strings.Contains(detail, "empty file path"):
+	case strings.Contains(detail, "absolute path"), strings.Contains(detail, "escapes workspace root"), strings.Contains(detail, "empty file path"):
 		problem = "the patch refers to an invalid file path"
 		hints = []string{
 			"Use workspace-relative paths only.",
-			"Do not use absolute paths and do not escape the project root with `..`.",
+			"Do not use absolute paths and do not escape the workspace root with `..`.",
 		}
 	case strings.Contains(detail, "already exists"):
 		problem = "the patch tries to add a file that already exists"

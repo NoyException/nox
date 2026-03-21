@@ -26,9 +26,9 @@ func TestFilesystemListReturnsSortedEntries(t *testing.T) {
 		ID:   "1",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "list",
-			"path":                 ".",
-			filesystemRootInputKey: dir,
+			"method":                        "list",
+			"path":                          ".",
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -75,10 +75,10 @@ func TestFilesystemListSupportsMultiplePathsAndExclude(t *testing.T) {
 		ID:   "1b",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "list",
-			"path":                 []string{"dir1", "top.txt", "build"},
-			"exclude":              []string{"dir1/skip.txt", "./build"},
-			filesystemRootInputKey: dir,
+			"method":                        "list",
+			"path":                          []string{"dir1", "top.txt", "build"},
+			"exclude":                       []string{"dir1/skip.txt", "./build"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -109,11 +109,11 @@ func TestFilesystemPinReturnsRequestedLines(t *testing.T) {
 		ID:   "2",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "pin",
-			"path":                 "sample.txt",
-			"start_line":           float64(2),
-			"line_count":           float64(2),
-			filesystemRootInputKey: dir,
+			"method":                        "pin",
+			"path":                          "sample.txt",
+			"start_line":                    float64(2),
+			"line_count":                    float64(2),
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -156,11 +156,11 @@ func TestFilesystemPinTruncatesRequestsOver500Lines(t *testing.T) {
 		ID:   "truncate",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "pin",
-			"path":                 "sample.txt",
-			"start_line":           float64(1),
-			"line_count":           float64(505),
-			filesystemRootInputKey: dir,
+			"method":                        "pin",
+			"path":                          "sample.txt",
+			"start_line":                    float64(1),
+			"line_count":                    float64(505),
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -187,22 +187,22 @@ func TestFilesystemPinTruncatesRequestsOver500Lines(t *testing.T) {
 	}
 }
 
-func TestFilesystemRejectsEscapingProjectRoot(t *testing.T) {
+func TestFilesystemRejectsEscapingWorkspaceRoot(t *testing.T) {
 	dir := t.TempDir()
 	res, err := (Filesystem{}).Run(context.Background(), Request{
 		ID:   "escape",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "list",
-			"path":                 "..",
-			filesystemRootInputKey: dir,
+			"method":                        "list",
+			"path":                          "..",
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if res.OK {
-		t.Fatal("expected failure for escaping project root")
+		t.Fatal("expected failure for escaping workspace root")
 	}
 }
 
@@ -218,11 +218,11 @@ func TestFilesystemPinRenderMarksStale(t *testing.T) {
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "pin",
-			"path":                 "sample.txt",
-			"start_line":           1,
-			"line_count":           2,
-			filesystemRootInputKey: dir,
+			"method":                        "pin",
+			"path":                          "sample.txt",
+			"start_line":                    1,
+			"line_count":                    2,
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	})
 	if err != nil {
@@ -263,11 +263,11 @@ func TestFilesystemPinUpdateMergesLineUnionIntoSnapshot(t *testing.T) {
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "pin",
-			"path":                 "sample.txt",
-			"start_line":           1,
-			"line_count":           20,
-			filesystemRootInputKey: dir,
+			"method":                        "pin",
+			"path":                          "sample.txt",
+			"start_line":                    1,
+			"line_count":                    20,
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	})
 	if err != nil {
@@ -311,11 +311,11 @@ func TestFilesystemPinUpdateRefreshesTotalLines(t *testing.T) {
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "pin",
-			"path":                 "sample.txt",
-			"start_line":           1,
-			"line_count":           1,
-			filesystemRootInputKey: dir,
+			"method":                        "pin",
+			"path":                          "sample.txt",
+			"start_line":                    1,
+			"line_count":                    1,
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	})
 	if err != nil {
@@ -407,11 +407,11 @@ func TestFilesystemPinUpdateRefreshesLineHashesAndPrunesMismatchedLines(t *testi
 		ActionID: 1,
 		Name:     "filesystem",
 		Input: map[string]any{
-			"method":               "pin",
-			"path":                 "sample.txt",
-			"start_line":           1,
-			"line_count":           2,
-			filesystemRootInputKey: dir,
+			"method":                        "pin",
+			"path":                          "sample.txt",
+			"start_line":                    1,
+			"line_count":                    2,
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	})
 	if err != nil {
@@ -494,11 +494,11 @@ func TestFilesystemListSupportsFilenameRegexAndRecurse(t *testing.T) {
 		ID:   "list-1",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "list",
-			"path":                 ".",
-			"filename_regex":       `\.go$`,
-			"recurse":              true,
-			filesystemRootInputKey: dir,
+			"method":                        "list",
+			"path":                          ".",
+			"filename_regex":                `\.go$`,
+			"recurse":                       true,
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -540,11 +540,11 @@ func TestFilesystemSearchMatchesContentLinesAcrossTerms(t *testing.T) {
 		ID:   "search-2",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 ".",
-			"recurse":              true,
-			"content":              []string{"needle", "fallback"},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          ".",
+			"recurse":                       true,
+			"content":                       []string{"needle", "fallback"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -579,10 +579,10 @@ func TestFilesystemSearchMatchesContentRegex(t *testing.T) {
 		ID:   "search-regex",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 "events.log",
-			"content_regex":        []string{`Action[[:space:]]+Handler`},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          "events.log",
+			"content_regex":                 []string{`Action[[:space:]]+Handler`},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -614,10 +614,10 @@ func TestFilesystemSearchRejectsInvalidContentRegex(t *testing.T) {
 		ID:   "search-invalid-regex",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 "events.log",
-			"content_regex":        []string{"["},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          "events.log",
+			"content_regex":                 []string{"["},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -647,10 +647,10 @@ func TestFilesystemSearchTruncatesResultsAfter1000MatchedLines(t *testing.T) {
 		ID:   "search-3",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 ".",
-			"content":              []string{"needle"},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          ".",
+			"content":                       []string{"needle"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -686,10 +686,10 @@ func TestFilesystemSearchSkipsLargeFilesForContentMatch(t *testing.T) {
 		ID:   "search-4",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 ".",
-			"content":              []string{"needle"},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          ".",
+			"content":                       []string{"needle"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -735,10 +735,10 @@ func TestFilesystemSearchDefaultsToRecursiveAndSkipsHiddenIgnoredAndBinaryEntrie
 		ID:   "search-5",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 ".",
-			"content":              []string{"needle"},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          ".",
+			"content":                       []string{"needle"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -774,10 +774,10 @@ func TestFilesystemSearchLimitsMatchesPerFileToPreserveDiversity(t *testing.T) {
 		ID:   "search-6",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 ".",
-			"content":              []string{"needle"},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          ".",
+			"content":                       []string{"needle"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -817,10 +817,10 @@ func TestFilesystemSearchTruncatesVeryLongMatchedLinesAroundFirstMatch(t *testin
 		ID:   "search-7",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 ".",
-			"content":              []string{"needle"},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          ".",
+			"content":                       []string{"needle"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -861,11 +861,11 @@ func TestFilesystemSearchSupportsMultiplePathsAndExclude(t *testing.T) {
 		ID:   "search-8",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 []string{"one.txt", "two.txt"},
-			"exclude":              []string{"./two.txt"},
-			"content":              []string{"needle"},
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          []string{"one.txt", "two.txt"},
+			"exclude":                       []string{"./two.txt"},
+			"content":                       []string{"needle"},
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -897,10 +897,10 @@ func TestFilesystemSearchFindsMatchesInDirectFilePath(t *testing.T) {
 		ID:   "search-direct-file",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 "AGENTS.md",
-			"content":              "Action",
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          "AGENTS.md",
+			"content":                       "Action",
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -930,10 +930,10 @@ func TestFilesystemSearchDoesNotSkipNonUTF8TextFiles(t *testing.T) {
 		ID:   "search-non-utf8",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 "legacy.txt",
-			"content":              "Action",
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          "legacy.txt",
+			"content":                       "Action",
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -965,11 +965,11 @@ func TestFilesystemPin_DecodesGBKToUTF8Display(t *testing.T) {
 		ID:   "read-gbk",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "pin",
-			"path":                 "legacy.txt",
-			"start_line":           1,
-			"line_count":           2,
-			filesystemRootInputKey: dir,
+			"method":                        "pin",
+			"path":                          "legacy.txt",
+			"start_line":                    1,
+			"line_count":                    2,
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {
@@ -1001,10 +1001,10 @@ func TestFilesystemSearch_DecodesUTF16ToUTF8Display(t *testing.T) {
 		ID:   "search-utf16",
 		Name: "filesystem",
 		Input: map[string]any{
-			"method":               "search",
-			"path":                 "utf16.txt",
-			"content":              "Action",
-			filesystemRootInputKey: dir,
+			"method":                        "search",
+			"path":                          "utf16.txt",
+			"content":                       "Action",
+			filesystemWorkspaceRootInputKey: dir,
 		},
 	}, nil)
 	if err != nil {

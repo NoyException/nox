@@ -9,13 +9,17 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	runtimepkg "github.com/nox/internal/nox/runtime"
 )
 
 func TestNewWithConfig_RequiresExternalToolRegistry(t *testing.T) {
-	_, err := runtimepkg.NewWithConfig(runtimepkg.Config{ProjectRoot: t.TempDir()})
+	_, err := runtimepkg.NewWithConfig(runtimepkg.Config{
+		Global: noxconfig.DefaultGlobal(),
+		Agent:  noxconfig.Agent{WorkspaceRoot: t.TempDir()},
+	}, runtimepkg.Deps{})
 	if err == nil {
 		t.Fatal("expected NewWithConfig to require external tool registry")
 	}
@@ -49,7 +53,7 @@ func TestNewWithConfig_RegistersFilesystemTool(t *testing.T) {
 	}
 }
 
-func TestNewWithConfig_DefaultsProjectRootToWorkingDirectory(t *testing.T) {
+func TestNewWithConfig_DefaultsWorkspaceRootToWorkingDirectory(t *testing.T) {
 	wd, err := filepath.Abs(".")
 	if err != nil {
 		t.Fatalf("Abs: %v", err)
@@ -59,8 +63,8 @@ func TestNewWithConfig_DefaultsProjectRootToWorkingDirectory(t *testing.T) {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
 	defer func() { _ = rt.Close() }()
-	if rt.ProjectRoot() != wd {
-		t.Fatalf("project root = %q, want %q", rt.ProjectRoot(), wd)
+	if rt.WorkspaceRoot() != wd {
+		t.Fatalf("workspace root = %q, want %q", rt.WorkspaceRoot(), wd)
 	}
 }
 
@@ -97,9 +101,9 @@ func TestNewWithConfig_AllowsOverridingHistoryCompressionBudgets(t *testing.T) {
 	}
 }
 
-func TestCreateTask_DefaultScopeUsesProjectRootWritable(t *testing.T) {
+func TestCreateTask_DefaultScopeUsesWorkspaceRootWritable(t *testing.T) {
 	dir := t.TempDir()
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -121,9 +125,9 @@ func TestCreateTask_DefaultScopeUsesProjectRootWritable(t *testing.T) {
 	}
 }
 
-func TestHandleAction_FilesystemListUsesConfiguredProjectRoot(t *testing.T) {
+func TestHandleAction_FilesystemListUsesConfiguredWorkspaceRoot(t *testing.T) {
 	dir := t.TempDir()
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -161,7 +165,7 @@ func TestNewWithConfig_MockReplyUsesFilesystemList(t *testing.T) {
 
 func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	dir := t.TempDir()
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -190,7 +194,7 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
-	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, ProjectRoot: dir})
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}

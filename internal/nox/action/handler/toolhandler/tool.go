@@ -12,6 +12,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/protocol"
 	"github.com/nox/internal/nox/action/tool"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/pathutil"
 	"github.com/nox/internal/nox/runtime"
@@ -21,10 +22,6 @@ import (
 type actionHandler struct {
 	rt              *runtime.Runtime
 	requiresNetwork func(string) bool
-}
-
-type Config struct {
-	TerminalCommandWhitelist *tool.TerminalCommandWhitelist
 }
 
 type Bundle struct {
@@ -47,11 +44,11 @@ type detachedStartRequest struct {
 	TimeoutMS int64
 }
 
-func NewDefaultToolBundle(cfg Config) Bundle {
+func NewDefaultToolBundle(global noxconfig.Global) Bundle {
 	reg := tool.NewRegistry()
 	terminalManager := tool.NewTerminalManagerForRuntime()
 	_ = reg.Register(tool.Filesystem{})
-	_ = reg.Register(tool.NewTerminalForRuntimeWithSafeExecPrefixes(terminalManager, cfg.TerminalCommandWhitelist))
+	_ = reg.Register(tool.NewTerminalForRuntimeWithSafeExecPrefixes(terminalManager, global.Terminal.CommandWhitelist))
 	return Bundle{
 		Registry: reg,
 		Cleanup: func() {
@@ -94,7 +91,7 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 		return nil
 	}
 	if !inv.SkipPermissionCheck() {
-		if requestedScope, reason, needs := patchPermissionRequest(h.rt.ProjectRoot(), taskState.Scope, doc.TargetPaths()); needs {
+		if requestedScope, reason, needs := patchPermissionRequest(h.rt.WorkspaceRoot(), taskState.Scope, doc.TargetPaths()); needs {
 			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
 				RequestedScope: requestedScope,
@@ -122,7 +119,7 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 			return nil
 		}
 	}
-	report, err := tool.ApplyPatch(h.rt.ProjectRoot(), doc)
+	report, err := tool.ApplyPatch(h.rt.WorkspaceRoot(), doc)
 	if err != nil {
 		output := map[string]any{}
 		if len(report.Files) > 0 {
@@ -377,24 +374,24 @@ func resolveCodeWriteTarget(rt *runtime.Runtime, tid task.TaskID, rawPath string
 	if rt == nil {
 		return "", "", 0, "", fmt.Errorf("runtime is not configured")
 	}
-	projectRoot := strings.TrimSpace(rt.ProjectRoot())
-	if projectRoot == "" {
-		return "", "", 0, "", fmt.Errorf("project root is not configured")
+	workspaceRoot := strings.TrimSpace(rt.WorkspaceRoot())
+	if workspaceRoot == "" {
+		return "", "", 0, "", fmt.Errorf("workspace root is not configured")
 	}
 	target := rawPath
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(projectRoot, filepath.FromSlash(rawPath))
+		target = filepath.Join(workspaceRoot, filepath.FromSlash(rawPath))
 	}
 	abs, err := filepath.Abs(target)
 	if err != nil {
 		return "", "", 0, "", err
 	}
-	rel, err := filepath.Rel(projectRoot, abs)
+	rel, err := filepath.Rel(workspaceRoot, abs)
 	if err != nil {
 		return "", "", 0, "", err
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", "", 0, "", fmt.Errorf("path escapes project root: %s", rawPath)
+		return "", "", 0, "", fmt.Errorf("path escapes workspace root: %s", rawPath)
 	}
 	taskState, ok := rt.TaskByID(tid)
 	if !ok {
@@ -404,10 +401,10 @@ func resolveCodeWriteTarget(rt *runtime.Runtime, tid task.TaskID, rawPath string
 	if taskState.Scope.Perms != task.ScopeRW {
 		return "", "", 0, "", fmt.Errorf("write access denied by scope: %s", displayPath)
 	}
-	if blockedRoot, blocked := pathutil.BlockedVCSRoot(abs, projectRoot); blocked && !pathutil.ScopeExplicitlyAllowsVCS(abs, projectRoot, taskState.Scope.Paths) {
+	if blockedRoot, blocked := pathutil.BlockedVCSRoot(abs, workspaceRoot); blocked && !pathutil.ScopeExplicitlyAllowsVCS(abs, workspaceRoot, taskState.Scope.Paths) {
 		return "", "", 0, "", fmt.Errorf("write access denied by scope: %s is under VCS directory %s", displayPath, blockedRoot)
 	}
-	if !pathutil.PathWithinScope(abs, projectRoot, taskState.Scope.Paths) {
+	if !pathutil.PathWithinScope(abs, workspaceRoot, taskState.Scope.Paths) {
 		return "", "", 0, "", fmt.Errorf("target path outside current scope: %s", displayPath)
 	}
 	mode := os.FileMode(0o644)
@@ -436,9 +433,9 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 	if req.Input == nil {
 		req.Input = map[string]any{}
 	}
-	if req.Name == "filesystem" && h.rt.ProjectRoot() != "" {
-		req.Input["__project_root"] = h.rt.ProjectRoot()
-		if renderKey, err := tool.FilesystemRenderKeyForInput(h.rt.ProjectRoot(), req.Input); err == nil {
+	if req.Name == "filesystem" && h.rt.WorkspaceRoot() != "" {
+		req.Input["__workspace_root"] = h.rt.WorkspaceRoot()
+		if renderKey, err := tool.FilesystemRenderKeyForInput(h.rt.WorkspaceRoot(), req.Input); err == nil {
 			if existing, ok := inv.DetachedActions.GetRendered(renderKey); ok && len(existing.Output) > 0 {
 				req.Input["__seed_render_output"] = tool.CloneMap(existing.Output)
 			}
@@ -804,28 +801,28 @@ func resolveTerminalExecCWD(rt *runtime.Runtime, tid task.TaskID, rawPath string
 	if rt == nil {
 		return "", fmt.Errorf("runtime is not configured")
 	}
-	projectRoot := strings.TrimSpace(rt.ProjectRoot())
-	if projectRoot == "" {
-		return "", fmt.Errorf("project root is not configured")
+	workspaceRoot := strings.TrimSpace(rt.WorkspaceRoot())
+	if workspaceRoot == "" {
+		return "", fmt.Errorf("workspace root is not configured")
 	}
 	target := strings.TrimSpace(rawPath)
 	if target == "" {
 		return "", fmt.Errorf("terminal cwd is required")
 	}
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(projectRoot, filepath.FromSlash(target))
+		target = filepath.Join(workspaceRoot, filepath.FromSlash(target))
 	}
 	abs, err := filepath.Abs(target)
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(projectRoot, abs)
+	rel, err := filepath.Rel(workspaceRoot, abs)
 	if err != nil {
 		return "", err
 	}
 	displayPath := filepath.ToSlash(filepath.Clean(rel))
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("cwd escapes project root: %s", rawPath)
+		return "", fmt.Errorf("cwd escapes workspace root: %s", rawPath)
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
@@ -838,7 +835,7 @@ func resolveTerminalExecCWD(rt *runtime.Runtime, tid task.TaskID, rawPath string
 	if !ok {
 		return "", fmt.Errorf("unknown task %d", tid)
 	}
-	if !pathutil.PathWithinScope(abs, projectRoot, taskState.Scope.Paths) {
+	if !pathutil.PathWithinScope(abs, workspaceRoot, taskState.Scope.Paths) {
 		return "", fmt.Errorf("cwd outside current scope: %s", displayPath)
 	}
 	return abs, nil

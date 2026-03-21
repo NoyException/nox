@@ -670,9 +670,9 @@ func (s *scriptExecutor) controlModule() starlark.StringDict {
 	}
 }
 
-func (s *scriptExecutor) projectRoot() string {
+func (s *scriptExecutor) workspaceRoot() string {
 	if s.engine == nil || s.engine.rt == nil {
 		return ""
 	}
-	return s.engine.rt.ProjectRoot()
+	return s.engine.rt.WorkspaceRoot()
 }

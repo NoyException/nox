@@ -42,7 +42,7 @@ func TestHandleAction_DetachedToolLifecycleUsesManager(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("hello\nworld\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestHandleAction_FilesystemPinAcrossActionsUsesUnionForSameFile(t *testing.
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("line1\nline2\nline3\nline4\nline5\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	rt, err := newRuntimeWithConfigForTest(Config{ProjectRoot: root})
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}

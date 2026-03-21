@@ -16,7 +16,7 @@ import (
 	"github.com/nox/internal/nox/action"
 )
 
-const filesystemRootInputKey = "__project_root"
+const filesystemWorkspaceRootInputKey = "__workspace_root"
 const filesystemSeedRenderOutputInputKey = "__seed_render_output"
 const filesystemListMaxEntries = 30
 const filesystemPinMaxLines = 500
@@ -67,7 +67,7 @@ type filesystemRenderedOutput struct {
 	Paths             []string                 `json:"paths,omitempty"`
 	ResolvedPath      string                   `json:"resolved_path"`
 	ResolvedPaths     []string                 `json:"resolved_paths,omitempty"`
-	ProjectRoot       string                   `json:"project_root"`
+	WorkspaceRoot     string                   `json:"workspace_root"`
 	Stale             bool                     `json:"stale"`
 	StartLine         int                      `json:"start_line"`
 	EndLine           int                      `json:"end_line"`
@@ -140,7 +140,7 @@ func (Filesystem) Start(ctx context.Context, req StartRequest) (State, error) {
 	return (Filesystem{}).Update(ctx, state, ControlRequest{ActionID: req.ActionID})
 }
 
-func FilesystemRenderKeyForInput(projectRoot string, input map[string]any) (string, error) {
+func FilesystemRenderKeyForInput(workspaceRoot string, input map[string]any) (string, error) {
 	if input == nil {
 		return "", fmt.Errorf("filesystem input is nil")
 	}
@@ -153,7 +153,7 @@ func FilesystemRenderKeyForInput(projectRoot string, input map[string]any) (stri
 	if isFilesystemPinMethod(method) && len(requestedPaths) != 1 {
 		return "", fmt.Errorf("filesystem.pin requires exactly one path")
 	}
-	resolvedPaths, _, err := resolveFilesystemPaths(projectRoot, requestedPaths)
+	resolvedPaths, _, err := resolveFilesystemPaths(workspaceRoot, requestedPaths)
 	if err != nil {
 		return "", err
 	}
@@ -192,8 +192,8 @@ func (Filesystem) Update(_ context.Context, state State, req ControlRequest) (St
 		return state, nil
 	}
 
-	projectRoot, _ := input[filesystemRootInputKey].(string)
-	resolvedPaths, rootForOutput, err := resolveFilesystemPaths(projectRoot, requestedPaths)
+	workspaceRoot, _ := input[filesystemWorkspaceRootInputKey].(string)
+	resolvedPaths, rootForOutput, err := resolveFilesystemPaths(workspaceRoot, requestedPaths)
 	if err != nil {
 		state.Status = StatusErrored
 		state.Error = err.Error()
@@ -211,7 +211,7 @@ func (Filesystem) Update(_ context.Context, state State, req ControlRequest) (St
 		"paths":          append([]string(nil), requestedPaths...),
 		"resolved_path":  resolvedPath,
 		"resolved_paths": append([]string(nil), resolvedPaths...),
-		"project_root":   rootForOutput,
+		"workspace_root": rootForOutput,
 		"stale":          false,
 	}
 
@@ -613,8 +613,8 @@ func mergeFilesystemPinOutputs(current, incoming filesystemRenderedOutput) (file
 	if strings.TrimSpace(merged.Path) == "" {
 		merged.Path = current.Path
 	}
-	if strings.TrimSpace(merged.ProjectRoot) == "" {
-		merged.ProjectRoot = current.ProjectRoot
+	if strings.TrimSpace(merged.WorkspaceRoot) == "" {
+		merged.WorkspaceRoot = current.WorkspaceRoot
 	}
 	if len(merged.Meta) == 0 && len(current.Meta) > 0 {
 		merged.Meta = CloneMap(current.Meta)
@@ -1039,7 +1039,7 @@ func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]an
 			return nil, fmt.Errorf("filesystem.list.filename_regex is invalid: %v", err)
 		}
 	}
-	projectRoot, _ := base["project_root"].(string)
+	workspaceRoot, _ := base["workspace_root"].(string)
 	excludes := filesystemNormalizeExcludePaths(stringSliceInput(input["exclude"]))
 	resolvedPaths := stringSliceFromAny(base["resolved_paths"])
 	if len(resolvedPaths) == 0 && strings.TrimSpace(resolvedPath) != "" {
@@ -1060,7 +1060,7 @@ func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]an
 					if path == root {
 						return nil
 					}
-					if filesystemPathExcluded(path, projectRoot, excludes) {
+					if filesystemPathExcluded(path, workspaceRoot, excludes) {
 						if info.IsDir() {
 							return filepath.SkipDir
 						}
@@ -1069,7 +1069,7 @@ func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]an
 					if compiled != nil && !compiled.MatchString(info.Name()) {
 						return nil
 					}
-					entry := filesystemListEntryPath(path, root, projectRoot, len(resolvedPaths) > 1)
+					entry := filesystemListEntryPath(path, root, workspaceRoot, len(resolvedPaths) > 1)
 					if info.IsDir() {
 						entry += "/"
 					}
@@ -1087,13 +1087,13 @@ func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]an
 			}
 			for _, entry := range entries {
 				entryPath := filepath.Join(root, entry.Name())
-				if filesystemPathExcluded(entryPath, projectRoot, excludes) {
+				if filesystemPathExcluded(entryPath, workspaceRoot, excludes) {
 					continue
 				}
 				if compiled != nil && !compiled.MatchString(entry.Name()) {
 					continue
 				}
-				name := filesystemListEntryPath(entryPath, root, projectRoot, len(resolvedPaths) > 1)
+				name := filesystemListEntryPath(entryPath, root, workspaceRoot, len(resolvedPaths) > 1)
 				if entry.IsDir() {
 					name += "/"
 				}
@@ -1101,13 +1101,13 @@ func updateFilesystemListSnapshot(resolvedPath string, input, base map[string]an
 			}
 			continue
 		}
-		if filesystemPathExcluded(root, projectRoot, excludes) {
+		if filesystemPathExcluded(root, workspaceRoot, excludes) {
 			continue
 		}
 		if compiled != nil && !compiled.MatchString(info.Name()) {
 			continue
 		}
-		items = append(items, filesystemListEntryPath(root, root, projectRoot, true))
+		items = append(items, filesystemListEntryPath(root, root, workspaceRoot, true))
 	}
 	sort.Strings(items)
 	next := CloneMap(base)
@@ -1228,7 +1228,7 @@ func updateFilesystemPinSnapshot(resolvedPath string, input, base, prev map[stri
 		Method:         filesystemPinMethod,
 		Path:           stringValue(base["path"]),
 		ResolvedPath:   resolvedPath,
-		ProjectRoot:    stringValue(base["project_root"]),
+		WorkspaceRoot:  stringValue(base["workspace_root"]),
 		Stale:          false,
 		StartLine:      start,
 		EndLine:        end,
@@ -1258,7 +1258,7 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 	if err != nil {
 		return nil, err
 	}
-	projectRoot, _ := base["project_root"].(string)
+	workspaceRoot, _ := base["workspace_root"].(string)
 	contentTerms := stringSliceInput(input["content"])
 	contentRegexTerms := stringSliceInput(input["content_regex"])
 	if len(contentTerms) == 0 && len(contentRegexTerms) == 0 {
@@ -1284,7 +1284,7 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 	skippedLargeFiles := 0
 	truncated := false
 	appendFileMatches := func(path string, info os.FileInfo) error {
-		if filesystemPathExcluded(path, projectRoot, excludes) {
+		if filesystemPathExcluded(path, workspaceRoot, excludes) {
 			return nil
 		}
 		if path != resolvedPath && filesystemSearchShouldSkipFile(path) {
@@ -1309,8 +1309,8 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 			if stringContainsAny(text, contentTerms) || stringMatchesAnyRegex(text, compiledRegexes) {
 				if fileMatchCount >= filesystemSearchMaxMatchesPerFile {
 					display := path
-					if strings.TrimSpace(projectRoot) != "" {
-						if rel, relErr := filepath.Rel(projectRoot, path); relErr == nil {
+					if strings.TrimSpace(workspaceRoot) != "" {
+						if rel, relErr := filepath.Rel(workspaceRoot, path); relErr == nil {
 							display = rel
 						}
 					}
@@ -1322,8 +1322,8 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 					break
 				}
 				display := path
-				if strings.TrimSpace(projectRoot) != "" {
-					if rel, relErr := filepath.Rel(projectRoot, path); relErr == nil {
+				if strings.TrimSpace(workspaceRoot) != "" {
+					if rel, relErr := filepath.Rel(workspaceRoot, path); relErr == nil {
 						display = rel
 					}
 				}
@@ -1353,7 +1353,7 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 					return nil
 				}
 				if info.IsDir() {
-					if path != root && filesystemPathExcluded(path, projectRoot, excludes) {
+					if path != root && filesystemPathExcluded(path, workspaceRoot, excludes) {
 						return filepath.SkipDir
 					}
 					if path != root && filesystemSearchShouldSkipDir(path) {
@@ -1376,7 +1376,7 @@ func updateFilesystemSearchSnapshot(resolvedPath string, input, base map[string]
 			}
 			for _, entry := range entries {
 				entryPath := filepath.Join(root, entry.Name())
-				if entry.IsDir() || filesystemSearchShouldSkipFile(entryPath) || filesystemPathExcluded(entryPath, projectRoot, excludes) {
+				if entry.IsDir() || filesystemSearchShouldSkipFile(entryPath) || filesystemPathExcluded(entryPath, workspaceRoot, excludes) {
 					continue
 				}
 				entryInfo, infoErr := entry.Info()
@@ -1669,7 +1669,7 @@ func resolveFilesystemPath(projectRoot, requestedPath string) (resolved string, 
 		resolved = filepath.Clean(resolved)
 	}
 	if !pathWithinRoot(normalizedRoot, resolved) {
-		return "", normalizedRoot, fmt.Errorf("filesystem: path %q escapes project root %q", requestedPath, normalizedRoot)
+		return "", normalizedRoot, fmt.Errorf("filesystem: path %q escapes workspace root %q", requestedPath, normalizedRoot)
 	}
 	return resolved, normalizedRoot, nil
 }

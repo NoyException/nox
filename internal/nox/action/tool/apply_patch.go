@@ -310,7 +310,7 @@ func (d PatchDocument) TargetPaths() []string {
 
 func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 	if strings.TrimSpace(root) == "" {
-		return ApplyPatchReport{}, fmt.Errorf("apply_patch: project root is empty")
+		return ApplyPatchReport{}, fmt.Errorf("apply_patch: workspace root is empty")
 	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
@@ -456,7 +456,7 @@ func resolvePatchPath(rootAbs, raw string) (string, error) {
 		return "", err
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("apply_patch: path %q escapes project root", raw)
+		return "", fmt.Errorf("apply_patch: path %q escapes workspace root", raw)
 	}
 	return target, nil
 }
