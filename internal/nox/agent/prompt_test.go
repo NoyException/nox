@@ -245,8 +245,49 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if !strings.Contains(outputMsg, "You MUST output exactly one XML-like `<reply>` block.") || !strings.Contains(outputMsg, "exactly one `<state>...</state>`") || !strings.Contains(outputMsg, "exactly one `<target>...</target>`") || !strings.Contains(outputMsg, "<script_xxxx lang=\"starlark\">") {
 		t.Fatalf("final developer message missing output guidance, got:\n%s", outputMsg)
 	}
+	if !strings.Contains(outputMsg, "You MUST use one `<speak_xxxx>...</speak_xxxx>` block to reply to the user.") {
+		t.Fatalf("final developer message should require speak block when the current round has user input, got:\n%s", outputMsg)
+	}
+	if strings.Contains(outputMsg, "If state is `idle`, `finished`, or `request_decision`") || strings.Contains(outputMsg, "If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional") {
+		t.Fatalf("final developer message should replace the old speak rules when the current round has user input, got:\n%s", outputMsg)
+	}
 	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") {
 		t.Fatalf("final developer message should exclude policy/runtime/legacy protocol wording, got:\n%s", outputMsg)
+	}
+}
+
+func TestBuildDeveloperReturnFormatPrompt_WithoutPendingUserMessagesKeepsDefaultSpeakRules(t *testing.T) {
+	rendered := BuildDeveloperReturnFormatPrompt(false)
+	if !strings.Contains(rendered, "If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak_xxxx>...</speak_xxxx>` block.") {
+		t.Fatalf("expected default idle/finished/request_decision speak rule, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional.") {
+		t.Fatalf("expected default working-state speak rule, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "You MUST use one `<speak_xxxx>...</speak_xxxx>` block to reply to the user.") {
+		t.Fatalf("did not expect forced user-reply speak wording without pending user messages, got:\n%s", rendered)
+	}
+}
+
+func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T) {
+	if !hasPendingUserMessages(LocalContext{
+		CurrentTurn: 2,
+		TurnBundles: []TurnBundle{
+			{Turn: 1, UserMessages: []string{"older"}, AssistantReply: "done"},
+			{Turn: 3, UserMessages: []string{"new user input"}},
+		},
+	}) {
+		t.Fatal("expected pending user messages in an unanswered future turn")
+	}
+
+	if hasPendingUserMessages(LocalContext{
+		CurrentTurn: 2,
+		TurnBundles: []TurnBundle{
+			{Turn: 2, UserMessages: []string{"already handled in current turn"}, AssistantReply: "done"},
+			{Turn: 3, UserMessages: []string{"already answered"}, AssistantReply: "reply"},
+		},
+	}) {
+		t.Fatal("did not expect answered turns to count as pending user messages")
 	}
 }
 

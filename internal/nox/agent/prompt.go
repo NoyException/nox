@@ -189,14 +189,18 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 
 // BuildDeveloperReturnFormatPrompt constructs the final developer message.
 // It should describe the required reply format and examples.
-func BuildDeveloperReturnFormatPrompt() string {
+func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	var b strings.Builder
 	b.WriteString("# Output\n")
 	b.WriteString("You MUST output exactly one XML-like `<reply>` block. Do NOT output markdown fences or commentary outside the protocol.\n")
 	b.WriteString("Inside `<reply>`, include exactly one `<state>...</state>` and exactly one `<target>...</target>` block.\n")
 	b.WriteString("- `state` must be one of `working`, `idle`, `finished`, or `request_decision`.\n")
-	b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak_xxxx>...</speak_xxxx>` block.\n")
-	b.WriteString("- If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional. Omit it only when the user did not send a new message and you have no new progress worth reporting.\n")
+	if hasNewUserMessage {
+		b.WriteString("- You MUST use one `<speak_xxxx>...</speak_xxxx>` block to reply to the user.\n")
+	} else {
+		b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak_xxxx>...</speak_xxxx>` block.\n")
+		b.WriteString("- If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional. Omit it only when the user did not send a new message and you have no new progress worth reporting.\n")
+	}
 	b.WriteString("- Only when state is `working`, you MAY include one `<script_xxxx lang=\"starlark\">...</script_xxxx>` block.\n")
 	b.WriteString("- For `speak_xxxx` and `script_xxxx`, use a short 4-character lowercase alphanumeric suffix to avoid collision.\n")
 	b.WriteString("\n## Exact example\n")
@@ -239,6 +243,22 @@ func BuildDeveloperReturnFormatPrompt() string {
 	b.WriteString("</reply>\n")
 
 	return b.String()
+}
+
+func hasPendingUserMessages(lc LocalContext) bool {
+	for _, bundle := range sortedTurnBundles(lc.TurnBundles) {
+		if bundle.Turn <= lc.CurrentTurn {
+			continue
+		}
+		if len(bundle.UserMessages) == 0 {
+			continue
+		}
+		if strings.TrimSpace(bundle.AssistantReply) != "" {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // RenderTaskTree returns a stable, readable tree view.
