@@ -50,6 +50,24 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 	if err := rt.SayTask(ctx, tid, "hello"); err != nil {
 		t.Fatalf("SayTask: %v", err)
 	}
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		evts, readErr := event.ReadFile(logPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		foundDelivered := false
+		for _, e := range evts {
+			if e.Type == event.TypeSayDelivered {
+				foundDelivered = true
+				break
+			}
+		}
+		if foundDelivered {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	t.Log("said")
 	if err := rt.StopTask(ctx, tid, "stop"); err != nil {
 		t.Fatalf("StopTask: %v", err)
@@ -150,6 +168,62 @@ func TestRuntime_SayTask_RevivesAbortedTaskWithoutRespawningAgent(t *testing.T) 
 	if !ok || aid2 != aid {
 		t.Fatalf("expected SAY revival to keep same agent binding, got aid=%d aid2=%d ok=%v", aid, aid2, ok)
 	}
+}
+
+func TestRuntime_SayDelivered_IsDeferredUntilAgentConsumesMessage(t *testing.T) {
+	ctx := context.Background()
+
+	f, err := os.CreateTemp("", "nox-events-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := f.Name()
+	_ = f.Close()
+	defer func() { _ = os.Remove(logPath) }()
+
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(ctx, "t", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.SayTask(ctx, tid, "hello delayed"); err != nil {
+		t.Fatalf("SayTask: %v", err)
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evts {
+		if e.Type == event.TypeSayDelivered {
+			t.Fatalf("unexpected early SayDelivered event: %+v", e)
+		}
+	}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		evts, err = event.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range evts {
+			if e.Type == event.TypeSayDelivered {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected SayDelivered after agent consumption, got events=%v", evts)
 }
 
 func TestRuntime_CheckTask_AfterStop_StillReachesPausedAgent(t *testing.T) {

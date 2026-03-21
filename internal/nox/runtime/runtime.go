@@ -436,8 +436,21 @@ func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) 
 		}
 	}
 	r.bus.Deliver(aid, event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(pl)})
+	return nil
+}
 
-	_, err := r.emit(ctx, event.TypeSayDelivered, "runtime", &tid, &aid, pl)
+func (r *Runtime) EmitSayDelivered(tid task.TaskID, message string) error {
+	if r == nil {
+		return nil
+	}
+	pl := event.SayRequestedPayload{TargetTaskID: uint64(tid), Message: message}
+	var aid agent.AgentID
+	r.mu.Lock()
+	if r.store != nil {
+		aid, _ = r.store.AgentForTask(tid)
+	}
+	r.mu.Unlock()
+	_, err := r.emit(context.Background(), event.TypeSayDelivered, "runtime", &tid, &aid, pl)
 	return err
 }
 

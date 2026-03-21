@@ -468,6 +468,15 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	return nil
 }
 
+func (p *Projection) PendingUserMessage(evt event.Event) string {
+	if evt.Type != event.TypeSayDelivered {
+		return ""
+	}
+	var pld event.SayRequestedPayload
+	_ = json.Unmarshal(evt.Payload, &pld)
+	return strings.TrimSpace(pld.Message)
+}
+
 func (p *Projection) SnapshotLLMCall(requestID string) LLMCallSnapshot {
 	p.mu.RLock()
 	defer p.mu.RUnlock()

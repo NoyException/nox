@@ -17,6 +17,7 @@ type CmdLogKind string
 const (
 	CmdLogHint    CmdLogKind = "hint"
 	CmdLogInput   CmdLogKind = "input"
+	CmdLogPending CmdLogKind = "pending"
 	CmdLogAction  CmdLogKind = "action"
 	CmdLogOK      CmdLogKind = "ok"
 	CmdLogError   CmdLogKind = "error"
@@ -133,6 +134,8 @@ func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 	switch e.Kind {
 	case CmdLogInput:
 		prefix = "[yellow]>"
+	case CmdLogPending:
+		prefix = "[gray]>"
 	case CmdLogAction:
 		prefix = "[yellow]A"
 	case CmdLogOK:
@@ -169,6 +172,8 @@ func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 		kind = "log/" + e.Level.String()
 	case CmdLogReply:
 		kind = "chat"
+	case CmdLogPending:
+		kind = "pending"
 	}
 
 	header := fmt.Sprintf("%s%s[-] %s [gray]t=%s[-] ", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, tid)

@@ -53,6 +53,10 @@ type speechPublisher interface {
 	EmitAgentSpeech(tid task.TaskID, speech string) error
 }
 
+type sayDeliveryPublisher interface {
+	EmitSayDelivered(tid task.TaskID, message string) error
+}
+
 // Agent is the unified MicroAgent implementation.
 //
 // It runs a cheap loop by default (reacting to events, maintaining tiny local state).
@@ -230,6 +234,11 @@ func (a *Agent) publishSpeech(speech string) {
 
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	sys, devPolicy, devContext, statusUpdate, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
+	if pub, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
+		for _, msg := range pendingUserMessages(a.local) {
+			_ = pub.EmitSayDelivered(a.taskID, msg)
+		}
+	}
 	history := BuildConversationHistoryMessages(a.overview(), a.taskID, a.local)
 	a.local.LLMParseErrors = nil
 	a.local.TaskTreePrompted = true

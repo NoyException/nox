@@ -77,6 +77,7 @@ type App struct {
 
 	cmdlogView        *tview.Table
 	cmdlog            *CmdLog
+	pendingInput      *CmdLogEntry
 	cmdlogItems       []CmdLogEntry
 	cmdlogRowToItem   []int
 	cmdlogRenderWidth int
@@ -310,6 +311,9 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 			applied := a.proj.ApplyIfNew(e)
 			a.ui.QueueUpdateDraw(func() {
 				if applied {
+					if msg := strings.TrimSpace(a.proj.PendingUserMessage(e)); msg != "" && a.pendingInput != nil && strings.TrimSpace(a.pendingInput.Text) == msg {
+						a.pendingInput = nil
+					}
 					// Append human-facing log entries derived from events.
 					for _, ce := range a.proj.EventToCmdLogEntries(e) {
 						a.appendCmdLog(ce)
@@ -439,6 +443,16 @@ func (a *App) refreshCmdLogView() {
 			row++
 		}
 	}
+	if a.pendingInput != nil {
+		lines := FormatCmdLogEntryLines(*a.pendingInput, width)
+		for _, line := range lines {
+			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
+				SetExpansion(1).
+				SetTextColor(tcell.ColorWhite))
+			a.cmdlogRowToItem = append(a.cmdlogRowToItem, -1)
+			row++
+		}
+	}
 	if len(a.cmdlogRowToItem) == 0 {
 		return
 	}
@@ -452,6 +466,32 @@ func (a *App) refreshCmdLogView() {
 	default:
 		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 	}
+}
+
+func (a *App) shouldQueuePendingInput(cmd Command) bool {
+	if a == nil || a.proj == nil || cmd.Kind != CmdSAY || cmd.TaskID == 0 {
+		return false
+	}
+	status := a.proj.SnapshotAgentStatus(cmd.TaskID)
+	return status.State == "working"
+}
+
+func (a *App) setPendingInput(cmd Command) {
+	if a == nil {
+		return
+	}
+	text := strings.TrimSpace(cmd.Text)
+	if text == "" {
+		a.pendingInput = nil
+		a.refreshCmdLogView()
+		return
+	}
+	a.pendingInput = &CmdLogEntry{
+		Kind: CmdLogPending,
+		Tid:  cmd.TaskID,
+		Text: text,
+	}
+	a.refreshCmdLogView()
 }
 
 func (a *App) openCmdLogPreview(index int) {
@@ -646,6 +686,11 @@ func (a *App) handleCommand(line string) {
 		return
 	}
 
+	queuePending := a.shouldQueuePendingInput(cmd)
+	if queuePending {
+		a.setPendingInput(cmd)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -671,6 +716,10 @@ func (a *App) handleCommand(line string) {
 		callErr = fmt.Errorf("unsupported command: %s", cmd.Kind)
 	}
 	if callErr != nil {
+		if queuePending {
+			a.pendingInput = nil
+			a.refreshCmdLogView()
+		}
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: callErr.Error()})
 		return
 	}

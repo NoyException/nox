@@ -261,6 +261,26 @@ func hasPendingUserMessages(lc LocalContext) bool {
 	return false
 }
 
+func pendingUserMessages(lc LocalContext) []string {
+	out := make([]string, 0, len(lc.TurnBundles))
+	for _, bundle := range sortedTurnBundles(lc.TurnBundles) {
+		if bundle.Turn <= lc.CurrentTurn {
+			continue
+		}
+		if strings.TrimSpace(bundle.AssistantReply) != "" {
+			continue
+		}
+		for _, msg := range bundle.UserMessages {
+			msg = strings.TrimSpace(msg)
+			if msg == "" {
+				continue
+			}
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
 // RenderTaskTree returns a stable, readable tree view.
 // For now this is a best-effort renderer over the in-memory graph.
 func RenderTaskTree(g *task.Overview, focus task.TaskID) string {
