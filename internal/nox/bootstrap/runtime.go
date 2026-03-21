@@ -94,24 +94,38 @@ func NewRuntime(cfg noxconfig.Runtime) (*runtime.Runtime, error) {
 func NewDefaultLLMRegistry(globalCfg noxconfig.Global) *llm.Registry {
 	reg := llm.NewRegistry()
 	_ = reg.Register(llmmock.New([]string{
-		"state: request_decision\n" +
-			"target: mock response waiting for supervisor guidance\n" +
-			"speak: mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first",
-		"state: working\n" +
-			"target: mock response 2\n" +
-			"speak: mock provider completed the previous turn and is immediately starting the next actionable tool step\n" +
-			"[starlark_begin]\n" +
+		"<reply>\n" +
+			"<state>request_decision</state>\n" +
+			"<target>mock response waiting for supervisor guidance</target>\n" +
+			"<speak_ab12>\n" +
+			"mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n" +
+			"</speak_ab12>\n" +
+			"</reply>",
+		"<reply>\n" +
+			"<state>working</state>\n" +
+			"<target>mock response 2</target>\n" +
+			"<speak_ab12>\n" +
+			"mock provider completed the previous turn and is immediately starting the next actionable tool step\n" +
+			"</speak_ab12>\n" +
+			"<script_cd34 lang=\"starlark\">\n" +
 			"pid, err = term.run(\"powershell.exe\", content=\"dir\")\n" +
 			"if err:\n" +
 			"    fail(err)\n" +
-			"print(\"mock pid\", pid)",
-		"state: working\n" +
-			"target: mock response 2\n" +
-			"speak: mock provider keeps progressing with the terminal session and immediately continues with the next available step\n" +
-			"[starlark_begin]\n" +
+			"print(\"mock pid\", pid)\n" +
+			"</script_cd34>\n" +
+			"</reply>",
+		"<reply>\n" +
+			"<state>working</state>\n" +
+			"<target>mock response 2</target>\n" +
+			"<speak_ab12>\n" +
+			"mock provider keeps progressing with the terminal session and immediately continues with the next available step\n" +
+			"</speak_ab12>\n" +
+			"<script_cd34 lang=\"starlark\">\n" +
 			"err = term.write(pid=1234, content=\"dir\")\n" +
 			"if err:\n" +
-			"    fail(err)",
+			"    fail(err)\n" +
+			"</script_cd34>\n" +
+			"</reply>",
 	}))
 	_ = reg.Register(human.New())
 

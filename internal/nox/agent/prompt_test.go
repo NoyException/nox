@@ -159,7 +159,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{{
 			Turn:           1,
-			AssistantReply: "state: working\ntarget: patching auth\n[starlark_begin]\nprint(\"done\")",
+			AssistantReply: "<reply>\n<state>working</state>\n<target>patching auth</target>\n<script_cd34 lang=\"starlark\">\nprint(\"done\")\n</script_cd34>\n</reply>",
 			ActionEvents: []ActionEventEntry{{
 				ActionID:  9,
 				Kind:      string(action.KindApplyPatch),
@@ -239,10 +239,10 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if outputMsg == "" {
 		t.Fatalf("missing final output prompt, got %#v", req.Messages)
 	}
-	if !strings.Contains(outputMsg, "You MUST output only this plain-text protocol.") || !strings.Contains(outputMsg, "Line 1 must be `state: ...`") || !strings.Contains(outputMsg, "Line 2 must be `target: ...`.") || !strings.Contains(outputMsg, "Only when state is `working`, you MAY append a line that is exactly `[starlark_begin]`") {
+	if !strings.Contains(outputMsg, "You MUST output exactly one XML-like `<reply>` block.") || !strings.Contains(outputMsg, "exactly one `<state>...</state>`") || !strings.Contains(outputMsg, "exactly one `<target>...</target>`") || !strings.Contains(outputMsg, "<script_xxxx lang=\"starlark\">") {
 		t.Fatalf("final developer message missing output guidance, got:\n%s", outputMsg)
 	}
-	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") || strings.Contains(outputMsg, "<reply>") {
+	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") {
 		t.Fatalf("final developer message should exclude policy/runtime/legacy protocol wording, got:\n%s", outputMsg)
 	}
 }

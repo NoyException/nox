@@ -7,20 +7,24 @@ import (
 
 func replyEnvelope(_ string, state, target, speech, _ string, _ string, script string) string {
 	var b strings.Builder
-	b.WriteString("state: ")
+	b.WriteString("<reply>\n")
+	b.WriteString("<state>")
 	b.WriteString(strings.TrimSpace(state))
-	b.WriteString("\ntarget: ")
+	b.WriteString("</state>\n")
+	b.WriteString("<target>")
 	b.WriteString(strings.TrimSpace(target))
+	b.WriteString("</target>")
 	if strings.TrimSpace(speech) != "" {
-		b.WriteString("\nspeak: ")
+		b.WriteString("\n<speak_ab12>\n")
 		b.WriteString(strings.TrimSpace(speech))
+		b.WriteString("\n</speak_ab12>")
 	}
 	if strings.TrimSpace(script) != "" {
-		b.WriteString("\n")
-		b.WriteString(starlarkBeginMarker)
-		b.WriteString("\n")
+		b.WriteString("\n<script_cd34 lang=\"starlark\">\n")
 		b.WriteString(strings.TrimSpace(script))
+		b.WriteString("\n</script_cd34>")
 	}
+	b.WriteString("\n</reply>")
 	return b.String()
 }
 

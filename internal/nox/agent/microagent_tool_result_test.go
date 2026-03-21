@@ -383,7 +383,7 @@ func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 	for time.Now().Before(deadline) {
 		if len(a.local.TurnBundles) == 1 {
 			entry := a.local.TurnBundles[0]
-			if strings.Contains(entry.AssistantReply, "state: idle") &&
+			if strings.Contains(entry.AssistantReply, "<state>idle</state>") &&
 				strings.Contains(entry.AssistantSpeech, "new filesystem result was incorporated") {
 				return
 			}

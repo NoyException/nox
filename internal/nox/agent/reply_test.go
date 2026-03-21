@@ -12,15 +12,20 @@ func reply(body string) string {
 	script := legacyReplyScript(body)
 
 	var lines []string
-	lines = append(lines, "state: "+state)
-	lines = append(lines, "target: "+target)
+	lines = append(lines, "<reply>")
+	lines = append(lines, "<state>"+state+"</state>")
+	lines = append(lines, "<target>"+target+"</target>")
 	if strings.TrimSpace(speech) != "" {
-		lines = append(lines, "speak: "+strings.TrimSpace(speech))
+		lines = append(lines, "<speak_ab12>")
+		lines = append(lines, strings.TrimSpace(speech))
+		lines = append(lines, "</speak_ab12>")
 	}
 	if strings.TrimSpace(script) != "" {
-		lines = append(lines, "[starlark_begin]")
+		lines = append(lines, "<script_cd34 lang=\"starlark\">")
 		lines = append(lines, strings.TrimSpace(script))
+		lines = append(lines, "</script_cd34>")
 	}
+	lines = append(lines, "</reply>")
 	return strings.Join(lines, "\n")
 }
 

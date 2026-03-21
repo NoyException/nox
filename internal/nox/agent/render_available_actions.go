@@ -47,7 +47,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("Do not write a single-step plan. After finishing a subtask, update the plan. Do not stop at only producing a plan; keep executing real work.\n")
 	b.WriteString("Before ending the task, every plan item must be marked `Done`, `Blocked`, or `Cancelled`.\n")
 	b.WriteString("Avoid promising unexecuted refactors or tests inside plan steps; if they matter, add explicit `Next steps: ...` plan items instead of marking them as done.\n")
-	b.WriteString("When you want to show or update the plan, use only `plan.*`; do not spend your optional `speak:` line just restating the same plan.\n")
+	b.WriteString("When you want to show or update the plan, use only `plan.*`; do not spend your optional `<speak_xxxx>` block just restating the same plan.\n")
 	b.WriteString("When you have to rework the plan, mark all items as `Cancelled` and then create again.\n")
 	b.WriteString("- `plan.create(items: list[str]) -> err: str`: creates a new plan. It succeeds only when there is no current plan or every existing plan item is already `Done`, `Blocked`, or `Cancelled`. New items start as `Pending`.\n")
 	b.WriteString("- `plan.update(step: int, status: str) -> err: str`: updates one existing plan item by its 1-based position. `status` must be `Pending`, `InProgress`, `Done`, `Blocked`, or `Cancelled`.\n")

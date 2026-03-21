@@ -5,19 +5,23 @@ All examples below use the current reply protocol. Do not wrap them in XML or ma
 ## Reply Header
 
 ```text
-state: working
-target: running smoke test
-[starlark_begin]
+<reply>
+<state>working</state>
+<target>running smoke test</target>
+<script_ab12 lang="starlark">
+</script_ab12>
+</reply>
 ```
 
-Append raw Starlark after `[starlark_begin]`.
+Append raw Starlark inside `<script_xxxx lang="starlark">...</script_xxxx>`.
 
 ## 0. Bootstrap Workspace
 
 ```text
-state: working
-target: bootstrapping smoke test workspace
-[starlark_begin]
+<reply>
+<state>working</state>
+<target>bootstrapping smoke test workspace</target>
+<script_ab12 lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Add File: test/a.txt
 +alpha
@@ -39,6 +43,8 @@ results, err = code.apply_patch(content=r"""*** Begin Patch
 *** End Patch""")
 if err:
     fail(err)
+</script_ab12>
+</reply>
 ```
 
 All manual smoke tests should stay within `test/*`.
@@ -51,9 +57,10 @@ Goal:
 - verify `fs.read_lines(...)` can read a narrow window
 
 ```text
-state: working
-target: running read-side smoke test
-[starlark_begin]
+<reply>
+<state>working</state>
+<target>running read-side smoke test</target>
+<script_ab12 lang="starlark">
 matches, err = fs.search(path="test", content="TODO", recurse=True, max_matched_files=20)
 if err:
     fail(err)
@@ -64,6 +71,8 @@ for path, lines in matches.items():
     if err:
         fail(err)
     print("window", path, len(window))
+</script_ab12>
+</reply>
 ```
 
 Expected:
@@ -79,9 +88,10 @@ Goal:
 - verify the changed file can be read back immediately
 
 ```text
-state: working
-target: running write-side success smoke test
-[starlark_begin]
+<reply>
+<state>working</state>
+<target>running write-side success smoke test</target>
+<script_ab12 lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/a.txt
 @@
@@ -102,6 +112,8 @@ if err:
     fail(err)
 for item in lines:
     print(item["line"], item["text"])
+</script_ab12>
+</reply>
 ```
 
 Expected:
@@ -118,9 +130,10 @@ Goal:
 - verify the script does not immediately fail just because final `err` is non-empty
 
 ```text
-state: working
-target: running write-side partial-failure smoke test
-[starlark_begin]
+<reply>
+<state>working</state>
+<target>running write-side partial-failure smoke test</target>
+<script_ab12 lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/c.txt
 @@
@@ -139,6 +152,8 @@ for path, path_exists, applied, last_match_line, patch_err in results:
         if read_err:
             fail(read_err)
         print("current-lines", path, len(current))
+</script_ab12>
+</reply>
 ```
 
 Expected:

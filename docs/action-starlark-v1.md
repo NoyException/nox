@@ -1,25 +1,29 @@
 # Action Starlark V1
 
-Current nox agent replies use a plain-text header plus an optional Starlark body.
+Current nox agent replies use an XML-like reply envelope plus an optional Starlark body.
 
 ## Reply Format
 
 ```text
-state: working | idle | finished | request_decision
-target: one-sentence runtime-visible target
-speak: optional user-facing text; required for idle/finished/request_decision
-[starlark_begin]
+<reply>
+<state>working | idle | finished | request_decision</state>
+<target>one-sentence runtime-visible target</target>
+<speak_ab12>optional multi-line user-facing text</speak_ab12>
+<script_cd34 lang="starlark">
 ...raw multi-line Starlark script...
+</script_cd34>
+</reply>
 ```
 
 Rules:
 
-- `state:` must be first.
-- `target:` must be second.
-- `speak:` is optional only while `state: working`.
-- While still `working`, omit `speak` only when the user did not send a new message and you have no new progress worth reporting.
-- `[starlark_begin]` is allowed only while `state: working`.
-- Everything after `[starlark_begin]` is raw Starlark source.
+- `<reply>` must wrap the entire response.
+- `<state>` and `<target>` are required exactly once.
+- `<speak_xxxx>` is optional only while `<state>working</state>`.
+- While still `working`, omit `<speak_xxxx>` only when the user did not send a new message and you have no new progress worth reporting.
+- `<script_xxxx lang="starlark">` is allowed only while `<state>working</state>`.
+- Use a short 4-character lowercase alphanumeric suffix such as `ab12` or `cd34`, and use different suffixes for `speak_*` and `script_*`.
+- The content inside `<script_xxxx ...>` is raw multi-line Starlark source.
 
 ## Core Model
 
@@ -32,10 +36,13 @@ Rules:
 Example:
 
 ```text
-state: working
-target: editing config loader
-speak: config.go is being updated now.
-[starlark_begin]
+<reply>
+<state>working</state>
+<target>editing config loader</target>
+<speak_ab12>
+config.go is being updated now.
+</speak_ab12>
+<script_cd34 lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: config.go
 @@
@@ -54,6 +61,8 @@ for path, path_exists, applied, last_match_line, patch_err in results:
 
 if err and not applied_any:
     fail(err)
+</script_cd34>
+</reply>
 ```
 
 ## Official `load(...)`

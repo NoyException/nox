@@ -5,49 +5,20 @@ import (
 	"testing"
 )
 
-func TestExtractStatus(t *testing.T) {
-	in := "state: idle\ntarget: hello\nspeak: finished current step\n[starlark_begin]\nprint(\"unused\")"
-	s, rest, err := ExtractStatus(in)
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	speech, rest, err := ExtractSpeech(rest)
-	if err != nil {
-		t.Fatalf("unexpected speech err: %v", err)
-	}
-	s.Speech = speech
-	if s.State != StateIdle {
-		t.Fatalf("state=%q", s.State)
-	}
-	if s.Target != "hello" {
-		t.Fatalf("target=%q", s.Target)
-	}
-	if s.Speech != "finished current step" {
-		t.Fatalf("speech=%q", s.Speech)
-	}
-	if !strings.Contains(rest, starlarkBeginMarker) {
-		t.Fatalf("rest=%q", rest)
+func TestParseLLMReply_InvalidState(t *testing.T) {
+	reply := ParseLLMReply("<reply>\n<state>blocked</state>\n<target>hello</target>\n<speak_ab12>\nneed help\n</speak_ab12>\n</reply>")
+	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "invalid status.state") {
+		t.Fatalf("expected invalid state error, got %#v", reply.ParseErrors)
 	}
 }
 
-func TestExtractStatus_InvalidState(t *testing.T) {
-	in := "state: blocked\ntarget: hello\nspeak: need help"
-	_, _, err := ExtractStatus(in)
-	if err == nil || !strings.Contains(err.Error(), "invalid status.state") {
-		t.Fatalf("expected invalid state error, got %v", err)
+func TestParseLLMReply_AllowsOmittedSpeakForWorking(t *testing.T) {
+	reply := mustParseReply(t, "<reply>\n<state>working</state>\n<target>hello</target>\n<script_cd34 lang=\"starlark\">\nprint(\"ok\")\n</script_cd34>\n</reply>")
+	if reply.Status.Speech != "" {
+		t.Fatalf("speech=%q, want empty", reply.Status.Speech)
 	}
-}
-
-func TestExtractSpeech_AllowsOmissionForWorking(t *testing.T) {
-	speech, rest, err := ExtractSpeech("[starlark_begin]\nprint(\"ok\")")
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if speech != "" {
-		t.Fatalf("speech=%q, want empty", speech)
-	}
-	if !strings.Contains(rest, starlarkBeginMarker) {
-		t.Fatalf("rest=%q", rest)
+	if !strings.Contains(reply.Script, "print(\"ok\")") {
+		t.Fatalf("script=%q", reply.Script)
 	}
 }
 
@@ -73,7 +44,7 @@ func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
 			Target: "mock response",
 		},
 		ParseErrors: []string{"status: some parse error"},
-	}, "state: nope", 1710000001, 1)
+	}, "<reply>\n<state>nope</state>\n</reply>", 1710000001, 1)
 	if len(mem.Entries) != 0 {
 		t.Fatalf("entries=%#v, want empty", mem.Entries)
 	}

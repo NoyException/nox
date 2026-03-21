@@ -16,10 +16,13 @@ import (
 )
 
 const defaultDialogTitle = "nox human llm"
-const defaultAnswerTemplate = `state: working
-target: running smoke test
-[starlark_begin]
-`
+const defaultAnswerTemplate = `<reply>
+<state>working</state>
+<target>running smoke test</target>
+<script_ab12 lang="starlark">
+
+</script_ab12>
+</reply>`
 
 type dialogRequest struct {
 	Title          string `json:"title"`

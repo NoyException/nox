@@ -99,7 +99,7 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		if msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered") && strings.Contains(msg.Content, "recent speech") {
 			foundSpeechReceipt = true
 		}
-		if msg.Role != "assistant" || !strings.Contains(msg.Content, "state: ") {
+		if msg.Role != "assistant" || !strings.Contains(msg.Content, "<state>") {
 			continue
 		}
 		if strings.Contains(msg.Content, "recent speech") {

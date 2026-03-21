@@ -5,29 +5,41 @@ import (
 	"testing"
 )
 
-func TestExtractStarlarkScript_ReturnsBody(t *testing.T) {
-	script, err := ExtractStarlarkScript("[starlark_begin]\nprint(\"hello\")\n")
+func TestExtractDynamicTagBlock_ReturnsBody(t *testing.T) {
+	script, rest, found, err := extractDynamicTagBlock("<script_cd34 lang=\"starlark\">\nprint(\"hello\")\n</script_cd34>", "script")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
+	}
+	if !found {
+		t.Fatal("expected script block to be found")
 	}
 	if strings.TrimSpace(script) != "print(\"hello\")" {
 		t.Fatalf("script=%q", script)
 	}
+	if rest != "" {
+		t.Fatalf("rest=%q, want empty", rest)
+	}
 }
 
-func TestExtractStarlarkScript_AllowsEmptyTail(t *testing.T) {
-	script, err := ExtractStarlarkScript("   \n")
+func TestExtractDynamicTagBlock_AllowsEmptyTail(t *testing.T) {
+	script, rest, found, err := extractDynamicTagBlock("   \n", "script")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if script != "" {
-		t.Fatalf("script=%q, want empty", script)
+	if found || script != "" || rest != "" {
+		t.Fatalf("script=%q rest=%q found=%v", script, rest, found)
 	}
 }
 
-func TestExtractStarlarkScript_RejectsContentWithoutMarker(t *testing.T) {
-	_, err := ExtractStarlarkScript("print(\"legacy\")\n")
-	if err == nil {
-		t.Fatalf("expected error")
+func TestExtractDynamicTagBlock_RejectsContentWithoutRecognizedTag(t *testing.T) {
+	_, rest, found, err := extractDynamicTagBlock("print(\"legacy\")\n", "script")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if found {
+		t.Fatal("expected block to be absent")
+	}
+	if strings.TrimSpace(rest) != "print(\"legacy\")" {
+		t.Fatalf("rest=%q", rest)
 	}
 }
