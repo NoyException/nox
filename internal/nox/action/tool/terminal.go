@@ -21,6 +21,37 @@ import (
 
 const terminalRenderMaxLines = 200
 
+// TerminalCommandWhitelist is a prefix tree for structured term.exec command tokens.
+// A leaf node means the matched prefix is considered safe and skips direct user approval.
+type TerminalCommandWhitelist struct {
+	Leaf     bool                                 `json:"leaf,omitempty"`
+	Children map[string]*TerminalCommandWhitelist `json:"children,omitempty"`
+}
+
+func (w *TerminalCommandWhitelist) Match(tokens []string) ([]string, bool) {
+	if w == nil || len(tokens) == 0 {
+		return nil, false
+	}
+	node := w
+	matched := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			return nil, false
+		}
+		next, ok := node.Children[token]
+		if !ok || next == nil {
+			return nil, false
+		}
+		matched = append(matched, token)
+		node = next
+		if node.Leaf {
+			return append([]string(nil), matched...), true
+		}
+	}
+	return nil, false
+}
+
 type terminalManager struct {
 	mu       sync.RWMutex
 	sessions map[int]*terminalSession
@@ -414,9 +445,18 @@ func CloseAllTerminalsForRuntime(manager any) {
 	}
 }
 
-type Terminal struct{ Manager *terminalManager }
+type Terminal struct {
+	Manager           *terminalManager
+	SafeExecWhitelist *TerminalCommandWhitelist
+}
 
 func (t Terminal) Spec() Spec {
+	approvalSummary := "all terminal execution requests require direct user approval"
+	execNotes := "Returns structured exit_code/stdout/stderr/timed_out data. All terminal execution requests require direct user approval."
+	if t.SafeExecWhitelist != nil {
+		approvalSummary = "terminal execution may require direct user approval; configured safe term.exec prefixes can bypass it"
+		execNotes = "Returns structured exit_code/stdout/stderr/timed_out data. Structured term.exec commands that match a configured safe prefix leaf can bypass direct user approval."
+	}
 	return Spec{
 		Name:        "terminal",
 		Description: "detached terminal capability for executing content in either a new terminal or an existing terminal pid",
@@ -425,7 +465,7 @@ func (t Terminal) Spec() Spec {
 		Approval: ApprovalSpec{
 			Required: true,
 			Target:   "user",
-			Reason:   "all terminal execution requests require direct user approval",
+			Reason:   approvalSummary,
 		},
 		Operations: []OperationSpec{
 			{
@@ -443,11 +483,11 @@ func (t Terminal) Spec() Spec {
 				Name:        "exec",
 				Description: "Run one non-interactive command once with explicit terminal_type, cmd, args, cwd, env_allowlist, and timeout.",
 				InputSchema: `{"operation":"exec","terminal_type":"powershell.exe","cmd":"go","args":["test","./..."],"cwd":".","env_allowlist":["PATH","SystemRoot"],"timeout_ms":30000}`,
-				Notes:       "Returns structured exit_code/stdout/stderr/timed_out data. All terminal execution requests require direct user approval.",
+				Notes:       execNotes,
 				Approval: ApprovalSpec{
 					Required: true,
 					Target:   "user",
-					Reason:   "all terminal execution requests require direct user approval",
+					Reason:   approvalSummary,
 				},
 			},
 		},
@@ -455,6 +495,14 @@ func (t Terminal) Spec() Spec {
 }
 
 func (t Terminal) ApprovalFor(action string, input map[string]any, _ *State) ApprovalSpec {
+	if strings.EqualFold(strings.TrimSpace(action), "exec") {
+		if prefix, ok := t.safeExecPrefix(input); ok {
+			return ApprovalSpec{
+				Required: false,
+				Reason:   "terminal exec matched safe command prefix: " + strings.Join(prefix, " "),
+			}
+		}
+	}
 	return ApprovalSpec{
 		Required: true,
 		Target:   "user",
@@ -892,8 +940,31 @@ func (t Terminal) Run(ctx context.Context, req Request, _ func(delta string)) (R
 }
 
 func NewTerminalForRuntime(manager any) Terminal {
+	return NewTerminalForRuntimeWithSafeExecPrefixes(manager, nil)
+}
+
+func NewTerminalForRuntimeWithSafeExecPrefixes(manager any, whitelist *TerminalCommandWhitelist) Terminal {
 	mgr, _ := manager.(*terminalManager)
-	return Terminal{Manager: mgr}
+	return Terminal{Manager: mgr, SafeExecWhitelist: whitelist}
+}
+
+func (t Terminal) safeExecPrefix(input map[string]any) ([]string, bool) {
+	if t.SafeExecWhitelist == nil {
+		return nil, false
+	}
+	cmdName := strings.TrimSpace(firstNonEmptyString(input["cmd"]))
+	if cmdName == "" {
+		return nil, false
+	}
+	tokens := []string{cmdName}
+	for _, arg := range stringSliceFromAny(input["args"]) {
+		arg = strings.TrimSpace(arg)
+		if arg == "" {
+			return nil, false
+		}
+		tokens = append(tokens, arg)
+	}
+	return t.SafeExecWhitelist.Match(tokens)
 }
 
 func firstNonEmptyString(values ...any) string {

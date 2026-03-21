@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/nox/internal/nox/action/dispatch"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
 )
@@ -83,6 +84,8 @@ type RuntimeConfig struct {
 
 	ProjectRoot string
 
+	TerminalCommandWhitelist *tool.TerminalCommandWhitelist
+
 	LLMProvider string
 	LLMModel    string
 	LLMStream   bool
@@ -98,9 +101,16 @@ type RuntimeConfig struct {
 }
 
 func NewRuntime(cfg RuntimeConfig) (*runtime.Runtime, error) {
+	dispatchCfg := dispatch.DefaultConfig{
+		RequiresNetwork:          dispatch.ToolRequiresNetwork,
+		TerminalCommandWhitelist: cfg.TerminalCommandWhitelist,
+	}
+	tools := dispatch.NewDefaultToolBundle(dispatchCfg)
 	rt, err := runtime.NewWithConfig(runtime.Config{
 		LogPath:                              cfg.LogPath,
 		ProjectRoot:                          cfg.ProjectRoot,
+		ToolRegistry:                         tools.Registry,
+		ToolCleanup:                          tools.Cleanup,
 		LLMProvider:                          cfg.LLMProvider,
 		LLMModel:                             cfg.LLMModel,
 		LLMStream:                            cfg.LLMStream,
@@ -112,8 +122,11 @@ func NewRuntime(cfg RuntimeConfig) (*runtime.Runtime, error) {
 		DeepSeekBaseURL:                      cfg.DeepSeekBaseURL,
 	})
 	if err != nil {
+		if tools.Cleanup != nil {
+			tools.Cleanup()
+		}
 		return nil, err
 	}
-	rt.SetActionEngine(dispatch.NewDefault(rt, dispatch.ToolRequiresNetwork))
+	rt.SetActionEngine(dispatch.NewDefault(rt, dispatchCfg))
 	return rt, nil
 }

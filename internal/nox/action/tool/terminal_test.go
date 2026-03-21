@@ -10,6 +10,54 @@ import (
 	"time"
 )
 
+func TestTerminalApprovalForExecSkipsApprovalWhenWhitelistLeafMatches(t *testing.T) {
+	term := NewTerminalForRuntimeWithSafeExecPrefixes(nil, &TerminalCommandWhitelist{
+		Children: map[string]*TerminalCommandWhitelist{
+			"go": {
+				Children: map[string]*TerminalCommandWhitelist{
+					"test": {Leaf: true},
+				},
+			},
+		},
+	})
+
+	approval := term.ApprovalFor("exec", map[string]any{
+		"operation": "exec",
+		"cmd":       "go",
+		"args":      []string{"test", "./..."},
+	}, nil)
+	if approval.Required {
+		t.Fatalf("expected safe exec prefix leaf to skip approval, got %+v", approval)
+	}
+	if !strings.Contains(approval.Reason, "go test") {
+		t.Fatalf("expected matched prefix in reason, got %+v", approval)
+	}
+}
+
+func TestTerminalApprovalForExecRequiresApprovalUntilWhitelistLeaf(t *testing.T) {
+	term := NewTerminalForRuntimeWithSafeExecPrefixes(nil, &TerminalCommandWhitelist{
+		Children: map[string]*TerminalCommandWhitelist{
+			"go": {
+				Children: map[string]*TerminalCommandWhitelist{
+					"test": {Leaf: true},
+				},
+			},
+		},
+	})
+
+	approval := term.ApprovalFor("exec", map[string]any{
+		"operation": "exec",
+		"cmd":       "go",
+		"args":      []string{"tool"},
+	}, nil)
+	if !approval.Required {
+		t.Fatalf("expected non-leaf prefix to keep approval, got %+v", approval)
+	}
+	if !strings.Contains(approval.Reason, "direct user approval") {
+		t.Fatalf("expected dangerous approval reason, got %+v", approval)
+	}
+}
+
 func TestTerminalCreatesSessionReturnsPIDWithoutCreationDelta(t *testing.T) {
 	mgr := NewTerminalManagerForRuntime()
 	defer CloseAllTerminalsForRuntime(mgr)

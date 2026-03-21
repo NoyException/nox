@@ -31,13 +31,13 @@ import (
 type Runtime struct {
 	mu sync.Mutex
 
-	store     *store.MemStore
-	bus       *EventBus
-	scheduler *Scheduler
-	state     *state.Backend
-	tools     *tool.Registry
-	terminals *toolTerminalBundle
-	workspace *workspace.Root
+	store       *store.MemStore
+	bus         *EventBus
+	scheduler   *Scheduler
+	state       *state.Backend
+	tools       *tool.Registry
+	toolCleanup func()
+	workspace   *workspace.Root
 
 	actions protocol.Engine
 	nextTID task.TaskID
@@ -104,7 +104,9 @@ type Config struct {
 	LogPath      string
 	ActionEngine protocol.Engine
 
-	ProjectRoot string
+	ProjectRoot  string
+	ToolRegistry *tool.Registry
+	ToolCleanup  func()
 
 	LLMProvider string
 	LLMModel    string
@@ -139,12 +141,11 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 
-	reg := tool.NewRegistry()
-	terminalManager := toolTerminalManagerNew()
-	//_ = reg.Register(tool.Echo{})
-	//_ = reg.Register(tool.Sleep{})
-	_ = reg.Register(tool.Filesystem{})
-	_ = reg.Register(toolTerminalNew(terminalManager))
+	reg := cfg.ToolRegistry
+	toolCleanup := cfg.ToolCleanup
+	if reg == nil {
+		return nil, fmt.Errorf("runtime: tool registry is nil; assemble tools outside runtime and pass Config.ToolRegistry")
+	}
 
 	llmReg := llm.NewRegistry()
 	_ = llmReg.Register(llmmock.New([]string{
@@ -213,7 +214,7 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 		scheduler:                            NewScheduler(8),
 		state:                                state.New(w, memStore),
 		tools:                                reg,
-		terminals:                            &toolTerminalBundle{manager: terminalManager},
+		toolCleanup:                          toolCleanup,
 		workspace:                            workspaceRoot,
 		agents:                               map[agent.AgentID]context.CancelFunc{},
 		agentObjs:                            map[agent.AgentID]agent.MicroAgent{},
@@ -233,8 +234,8 @@ func NewWithConfig(cfg Config) (*Runtime, error) {
 }
 
 func (r *Runtime) Close() error {
-	if r != nil && r.terminals != nil {
-		toolTerminalCloseAll(r.terminals.manager)
+	if r != nil && r.toolCleanup != nil {
+		r.toolCleanup()
 	}
 	if r == nil || r.state == nil {
 		return nil
@@ -1147,10 +1148,6 @@ func (r *Runtime) publishEvent(evt event.Event) {
 	}
 }
 
-type toolTerminalBundle struct {
-	manager any
-}
-
 func actionRequestActionIDOf(ar *action.ActionRequest) uint64 {
 	if ar == nil {
 		return 0
@@ -1174,10 +1171,6 @@ func actionRequestNameOf(ar *action.ActionRequest) string {
 func errorsIsDeadlineExceeded(err error) bool {
 	return err != nil && errors.Is(err, context.DeadlineExceeded)
 }
-
-func toolTerminalManagerNew() any               { return tool.NewTerminalManagerForRuntime() }
-func toolTerminalNew(manager any) tool.Executor { return tool.NewTerminalForRuntime(manager) }
-func toolTerminalCloseAll(manager any)          { tool.CloseAllTerminalsForRuntime(manager) }
 
 func (r *Runtime) Tick(ctx context.Context) error {
 	for _, t := range r.store.ReadyTasks() {

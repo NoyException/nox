@@ -11,7 +11,18 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
+	runtimepkg "github.com/nox/internal/nox/runtime"
 )
+
+func TestNewWithConfig_RequiresExternalToolRegistry(t *testing.T) {
+	_, err := runtimepkg.NewWithConfig(runtimepkg.Config{ProjectRoot: t.TempDir()})
+	if err == nil {
+		t.Fatal("expected NewWithConfig to require external tool registry")
+	}
+	if !strings.Contains(err.Error(), "tool registry is nil") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
 
 func TestNewWithConfig_RegistersFilesystemTool(t *testing.T) {
 	rt, err := newRuntimeWithConfigForTest(Config{})

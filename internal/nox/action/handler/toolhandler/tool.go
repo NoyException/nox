@@ -23,6 +23,15 @@ type actionHandler struct {
 	requiresNetwork func(string) bool
 }
 
+type Config struct {
+	TerminalCommandWhitelist *tool.TerminalCommandWhitelist
+}
+
+type Bundle struct {
+	Registry *tool.Registry
+	Cleanup  func()
+}
+
 type applyPatchActionHandler struct {
 	rt *runtime.Runtime
 }
@@ -36,6 +45,19 @@ type detachedStartRequest struct {
 	Name      string
 	Input     map[string]any
 	TimeoutMS int64
+}
+
+func NewDefaultToolBundle(cfg Config) Bundle {
+	reg := tool.NewRegistry()
+	terminalManager := tool.NewTerminalManagerForRuntime()
+	_ = reg.Register(tool.Filesystem{})
+	_ = reg.Register(tool.NewTerminalForRuntimeWithSafeExecPrefixes(terminalManager, cfg.TerminalCommandWhitelist))
+	return Bundle{
+		Registry: reg,
+		Cleanup: func() {
+			tool.CloseAllTerminalsForRuntime(terminalManager)
+		},
+	}
 }
 
 func NewDefaultDetachedHandlers(rt *runtime.Runtime, requiresNetwork func(string) bool) map[action.ActionKind]protocol.DetachedHandler {

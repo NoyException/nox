@@ -13,6 +13,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/bootstrap"
 	"github.com/nox/internal/nox/event"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
@@ -651,6 +652,69 @@ func TestHandleAction_ScriptTermExecReturnsStructuredTuple(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptTermExecSafePrefixBypassesApproval(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	terminalType, allowlist := runtimeScriptGoExecFixture()
+	rt, err := bootstrap.NewRuntime(bootstrap.RuntimeConfig{
+		LogPath:     logPath,
+		ProjectRoot: dir,
+		TerminalCommandWhitelist: &tool.TerminalCommandWhitelist{
+			Children: map[string]*tool.TerminalCommandWhitelist{
+				"go": {
+					Children: map[string]*tool.TerminalCommandWhitelist{
+						"version": {Leaf: true},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := fmt.Sprintf("exit_code, stdout, stderr, timed_out, err = term.exec(cmd=%q, terminal_type=%q, args=%s, cwd=%q, env_allowlist=%s, timeout=%q)\nprint(\"exec\", exit_code, stdout != \"\", stderr == \"\", timed_out, err == \"\")", "go", terminalType, scriptStringListLiteral([]string{"version"}), dir, scriptStringListLiteral(allowlist), "5s")
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	for _, e := range evts {
+		if e.Type == event.TypeUserApprovalRequested {
+			t.Fatal("did not expect approval request for whitelisted term.exec prefix")
+		}
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			scriptDisplay = p.Display
+		}
+	}
+	if !strings.Contains(scriptDisplay, "exec 0 True True False True") {
+		t.Fatalf("expected whitelisted term.exec to finish without approval, got %q", scriptDisplay)
+	}
+}
+
 func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -791,6 +855,13 @@ func runtimeScriptTerminalExecFixture(windowsScript, posixScript, envName string
 		allowlist = append(allowlist, envName)
 	}
 	return terminalType, cmd, args, allowlist
+}
+
+func runtimeScriptGoExecFixture() (terminalType string, allowlist []string) {
+	if runtime.GOOS == "windows" {
+		return "powershell.exe", []string{"SystemRoot", "ComSpec", "PATH", "PATHEXT", "TMP", "TEMP"}
+	}
+	return "/bin/sh", []string{"PATH", "HOME", "TMPDIR"}
 }
 
 func scriptStringListLiteral(items []string) string {

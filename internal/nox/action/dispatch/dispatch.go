@@ -27,7 +27,22 @@ type DefaultEngine struct {
 	detachedActions  *protocol.DetachedActionManager
 }
 
-func NewDefault(rt *runtime.Runtime, requiresNetwork func(string) bool) *DefaultEngine {
+type DefaultConfig struct {
+	RequiresNetwork          func(string) bool
+	TerminalCommandWhitelist *tool.TerminalCommandWhitelist
+}
+
+func NewDefaultToolBundle(cfg DefaultConfig) toolhandler.Bundle {
+	return toolhandler.NewDefaultToolBundle(toolhandler.Config{
+		TerminalCommandWhitelist: cfg.TerminalCommandWhitelist,
+	})
+}
+
+func NewDefault(rt *runtime.Runtime, cfg DefaultConfig) *DefaultEngine {
+	requiresNetwork := cfg.RequiresNetwork
+	if requiresNetwork == nil {
+		requiresNetwork = ToolRequiresNetwork
+	}
 	instant := runtimehandler.NewDefaultInstantHandlers(rt)
 	for kind, handler := range toolhandler.NewDefaultInstantHandlers(rt) {
 		instant[kind] = handler
