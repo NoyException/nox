@@ -124,7 +124,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 	b.WriteString("- `quota.groups() -> list[str]`: returns shared quota groups such as `read_only`, `edit`, `task_graph`, `durable_memory`, `dangerous`, and `control`.\n")
 	b.WriteString("Quota groups:\n")
 	b.WriteString("- When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.\n")
-	b.WriteString("- `read_only`: limit `16`; shared by `fs.glob`, `fs.list`, `fs.search`, `fs.read_lines`, `fs.exists`\n")
+	b.WriteString("- `read_only`: limit `16`; shared by `fs.read_lines` only\n")
 	b.WriteString("- `edit`: limit `8`; shared by all `code.*` methods\n")
 	b.WriteString("- `task_graph`: limit `6`; shared by all `task.*` methods\n")
 	b.WriteString("- `durable_memory`: limit `8`; shared by all `durable.*` methods\n")

@@ -168,7 +168,7 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 
 func starlarkQuotaGroupForMethod(name string) string {
 	switch strings.TrimSpace(name) {
-	case "fs.glob", "fs.list", "fs.search", "fs.read_lines", "fs.exists":
+	case "fs.read_lines":
 		return "read_only"
 	case "code.apply_patch", "code.transcode":
 		return "edit"

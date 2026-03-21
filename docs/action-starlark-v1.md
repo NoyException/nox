@@ -78,6 +78,8 @@ All `load(...)` statements must appear first at top level.
 
 Quotas are method-level, not library-level.
 
+Current shared groups are narrow by design. In particular, the `read_only` quota only applies to `fs.read_lines`; `fs.glob`, `fs.list`, `fs.search`, and `fs.exists` are not quota-limited.
+
 Use:
 
 - `quota.limit(name)`

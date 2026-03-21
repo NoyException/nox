@@ -290,7 +290,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFileWithDefaultWorkspaceWriteSco
 	}
 }
 
-func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *testing.T) {
+func TestHandleAction_ScriptReadLinesQuotaFailureDropsQueuedNoneCommands(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	filePath := filepath.Join(dir, "todo.txt")
@@ -313,7 +313,7 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "for i in range(16):\n    exists, err = fs.exists(path=\"todo.txt\")\nresults, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\nexists, err = fs.exists(path=\"todo.txt\")\nprint(\"patch\", len(results), results[0][2], err)\nprint(\"exists-final\", exists, err)"
+	script := "for i in range(16):\n    lines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nresults, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\nlines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nprint(\"patch\", len(results), results[0][2], err)\nprint(\"read-lines-final\", len(lines), err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -347,10 +347,64 @@ func TestHandleAction_ScriptImmediateQuotaFailureDropsQueuedNoneCommands(t *test
 		}
 	}
 	if scriptErrored {
-		t.Fatalf("expected fs quota exhaustion to surface through err return instead of failing the whole script, got %q", display)
+		t.Fatalf("expected fs.read_lines quota exhaustion to surface through err return instead of failing the whole script, got %q", display)
 	}
-	if !strings.Contains(display, "patch 1 True") || !strings.Contains(display, "exists-final False fs.exists: quota exceeded") {
-		t.Fatalf("expected fs quota failure in returned err plus successful immediate patch, got %q", display)
+	if !strings.Contains(display, "patch 1 True") || !strings.Contains(display, "read-lines-final 0 fs.read_lines: quota exceeded") {
+		t.Fatalf("expected fs.read_lines quota failure in returned err plus successful immediate patch, got %q", display)
+	}
+}
+
+func TestHandleAction_ScriptFSExistsDoesNotConsumeReadLinesQuota(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	filePath := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(filePath, []byte("TODO"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "for i in range(32):\n    exists, err = fs.exists(path=\"todo.txt\")\n    if err:\n        fail(err)\nprint(\"exists-ok\", quota.limit(name=\"fs.exists\"), quota.used(name=\"fs.exists\"), quota.remaining(name=\"fs.exists\"))\nprint(\"read-lines-before\", quota.limit(name=\"fs.read_lines\"), quota.used(name=\"fs.read_lines\"), quota.remaining(name=\"fs.read_lines\"))\nlines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nprint(\"read-lines-call\", len(lines), err)\nprint(\"read-lines-after\", quota.limit(name=\"fs.read_lines\"), quota.used(name=\"fs.read_lines\"), quota.remaining(name=\"fs.read_lines\"))"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "exists-ok None 0 None") {
+		t.Fatalf("expected fs.exists to be unlimited and not tracked by quota, got %q", display)
+	}
+	if !strings.Contains(display, "read-lines-before 16 0 16") || !strings.Contains(display, "read-lines-call 1") || !strings.Contains(display, "read-lines-after 16 1 15") {
+		t.Fatalf("expected fs.exists calls to leave fs.read_lines quota untouched, got %q", display)
 	}
 }
 
