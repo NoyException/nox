@@ -100,6 +100,9 @@ func (c *scriptEventCapture) capture(typ string, payload any) {
 	case event.TypeActionProgress:
 		p, ok := payload.(event.ActionProgressPayload)
 		if ok && p.ActionID == c.actionID {
+			if isUIOnlyActionProgress(p) {
+				return
+			}
 			cp := p
 			c.outcome.progress = &cp
 			updated = true
@@ -160,6 +163,17 @@ func (c *scriptEventCapture) capture(typ string, payload any) {
 		default:
 		}
 	}
+}
+
+func isUIOnlyActionProgress(p event.ActionProgressPayload) bool {
+	if !strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindTerminal)) {
+		return false
+	}
+	if len(p.Output) == 0 {
+		return false
+	}
+	previewKind, _ := p.Output["preview_kind"].(string)
+	return strings.EqualFold(strings.TrimSpace(previewKind), "terminal_request")
 }
 
 func (c *scriptEventCapture) captureEvent(evt event.Event) {

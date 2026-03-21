@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -452,6 +453,7 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		inv.EmitFailed(ctx, reqID, req.Name, "unknown tool")
 		return nil
 	}
+	emitTerminalCommandPreview(ctx, inv, req)
 	resume := action.ActionRequest{
 		Kind:     inv.Action.Kind,
 		ActionID: reqID,
@@ -794,6 +796,158 @@ func startRequestFromAction(rt *runtime.Runtime, inv protocol.Invocation) (detac
 		return detachedStartRequest{Name: "terminal", Input: input}, nil
 	default:
 		return detachedStartRequest{}, fmt.Errorf("missing start payload")
+	}
+}
+
+func emitTerminalCommandPreview(ctx context.Context, inv protocol.Invocation, req detachedStartRequest) {
+	if req.Name != "terminal" {
+		return
+	}
+	commandLine, detail := terminalCommandPreview(req)
+	if commandLine == "" {
+		return
+	}
+	payload := event.ActionProgressPayload{
+		Kind:          string(inv.Action.Kind),
+		ActionID:      req.ActionID,
+		Name:          req.Name,
+		Status:        string(tool.StatusRunning),
+		Summary:       commandLine,
+		RenderKey:     fmt.Sprintf("terminal_preview:%d", req.ActionID),
+		Display:       detail,
+		Output:        terminalCommandPreviewOutput(req, commandLine),
+		ExecutionMode: string(inv.Spec.ExecutionMode),
+		Visibility:    string(action.VisibilityEphemeral),
+		ClosePolicy:   string(inv.Spec.ClosePolicy),
+	}
+	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
+}
+
+func terminalCommandPreview(req detachedStartRequest) (string, string) {
+	if strings.EqualFold(strings.TrimSpace(firstString(req.Input["operation"])), "exec") {
+		commandLine := terminalExecCommandLine(req.Input)
+		if commandLine == "" {
+			return "", ""
+		}
+		var detail strings.Builder
+		detail.WriteString("command:\n")
+		detail.WriteString(commandLine)
+		if terminalType := strings.TrimSpace(firstString(req.Input["terminal_type"])); terminalType != "" {
+			detail.WriteString("\n\nterminal_type:\n")
+			detail.WriteString(terminalType)
+		}
+		if cwd := strings.TrimSpace(firstString(req.Input["cwd"])); cwd != "" {
+			detail.WriteString("\n\ncwd:\n")
+			detail.WriteString(cwd)
+		}
+		if allowlist := stringSliceAny(req.Input["env_allowlist"]); len(allowlist) > 0 {
+			detail.WriteString("\n\nenv_allowlist:\n")
+			detail.WriteString(strings.Join(allowlist, ", "))
+		}
+		if req.TimeoutMS > 0 {
+			detail.WriteString("\n\ntimeout_ms:\n")
+			detail.WriteString(fmt.Sprintf("%d", req.TimeoutMS))
+		}
+		return commandLine, detail.String()
+	}
+	if pid, ok := intAny(req.Input["pid"]); ok && pid > 0 {
+		content := strings.TrimSpace(firstString(req.Input["content"]))
+		if content == "" {
+			return fmt.Sprintf("term.write pid=%d", pid), fmt.Sprintf("pid=%d", pid)
+		}
+		return fmt.Sprintf("term.write pid=%d %s", pid, content), fmt.Sprintf("pid=%d\n\ncontent:\n%s", pid, content)
+	}
+	terminalType := strings.TrimSpace(firstString(req.Input["terminal_type"]))
+	content := strings.TrimSpace(firstString(req.Input["content"]))
+	if terminalType == "" && content == "" {
+		return "", ""
+	}
+	if content == "" {
+		return "term.run " + terminalType, "terminal_type:\n" + terminalType
+	}
+	return fmt.Sprintf("term.run %s %s", terminalType, content), fmt.Sprintf("terminal_type:\n%s\n\ncontent:\n%s", terminalType, content)
+}
+
+func terminalCommandPreviewOutput(req detachedStartRequest, commandLine string) map[string]any {
+	output := tool.CloneMap(req.Input)
+	if output == nil {
+		output = map[string]any{}
+	}
+	output["preview_kind"] = "terminal_request"
+	output["command_line"] = commandLine
+	return output
+}
+
+func terminalExecCommandLine(input map[string]any) string {
+	parts := make([]string, 0, 4)
+	if terminalType := strings.TrimSpace(firstString(input["terminal_type"])); terminalType != "" {
+		parts = append(parts, terminalType)
+	}
+	cmd := strings.TrimSpace(firstString(input["cmd"]))
+	if cmd == "" {
+		return ""
+	}
+	parts = append(parts, shellQuote(cmd))
+	for _, arg := range stringSliceAny(input["args"]) {
+		parts = append(parts, shellQuote(arg))
+	}
+	return strings.Join(parts, " ")
+}
+
+func shellQuote(text string) string {
+	if text == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(text, " \t\"'`") {
+		return text
+	}
+	return strconv.Quote(text)
+}
+
+func firstString(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+func stringSliceAny(value any) []string {
+	switch items := value.(type) {
+	case []string:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			item = strings.TrimSpace(item)
+			if item != "" {
+				out = append(out, item)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			text, _ := item.(string)
+			text = strings.TrimSpace(text)
+			if text != "" {
+				out = append(out, text)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func intAny(value any) (int, bool) {
+	switch n := value.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	default:
+		return 0, false
 	}
 }
 

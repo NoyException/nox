@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
@@ -371,7 +372,13 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if speech == "" {
 			return nil
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: "Agent: " + speech}}
+		return []CmdLogEntry{{
+			TS:    evt.TS,
+			Kind:  CmdLogReply,
+			Tid:   tid,
+			Text:  "Agent: " + speech,
+			Reply: speech,
+		}}
 	case event.TypeLLMResponded:
 		var pld event.LLMRespondedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -422,6 +429,9 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	case event.TypeActionProgress:
 		var pld event.ActionProgressPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
+		if entry, ok := terminalPreviewCmdLogEntry(evt.TS, tid, pld); ok {
+			return []CmdLogEntry{entry}
+		}
 		if strings.EqualFold(strings.TrimSpace(pld.Name), "apply_patch") || strings.EqualFold(strings.TrimSpace(pld.Kind), "apply_patch") {
 			if entries := summarizeApplyPatchProgressForCmdLog(evt.TS, tid, pld); len(entries) > 0 {
 				return entries
@@ -1118,6 +1128,31 @@ func formatLLMReplyForDisplay(text string) string {
 	return strings.TrimSpace(text)
 }
 
+func terminalPreviewCmdLogEntry(ts time.Time, tid task.TaskID, pld event.ActionProgressPayload) (CmdLogEntry, bool) {
+	if !strings.EqualFold(strings.TrimSpace(pld.Kind), string(action.KindTerminal)) && !strings.EqualFold(strings.TrimSpace(pld.Name), "terminal") {
+		return CmdLogEntry{}, false
+	}
+	output := pld.Output
+	if !strings.EqualFold(strings.TrimSpace(firstNonEmptyStringFromAny(output["preview_kind"])), "terminal_request") {
+		return CmdLogEntry{}, false
+	}
+	cmdline := strings.TrimSpace(firstNonEmptyStringFromAny(output["command_line"]))
+	if cmdline == "" {
+		cmdline = strings.TrimSpace(pld.Summary)
+	}
+	if cmdline == "" {
+		return CmdLogEntry{}, false
+	}
+	return CmdLogEntry{
+		TS:     ts,
+		Kind:   CmdLogAction,
+		Key:    fmt.Sprintf("terminal-preview:%d", pld.ActionID),
+		Tid:    tid,
+		Text:   cmdline,
+		Detail: strings.TrimSpace(pld.Display),
+	}, true
+}
+
 func appendRing[T any](buf []T, v T, max int) []T {
 	if max <= 0 {
 		return buf
@@ -1254,4 +1289,13 @@ func formatUint64Key(id uint64) string {
 		return ""
 	}
 	return fmt.Sprintf("%d", id)
+}
+
+func firstNonEmptyStringFromAny(values ...any) string {
+	for _, value := range values {
+		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			return text
+		}
+	}
+	return ""
 }

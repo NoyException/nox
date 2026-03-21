@@ -71,15 +71,16 @@ type App struct {
 	approvalsHeight int
 
 	tasks     *tview.Table
-	actions   *tview.TextView
 	input     *tview.InputField
 	approvals *tview.TextView
 	taskRows  []task.TaskID
 
-	cmdlogView       *tview.List
-	cmdlog           *CmdLog
-	cmdlogItems      []CmdLogEntry
-	cmdlogFollowTail bool
+	cmdlogView        *tview.Table
+	cmdlog            *CmdLog
+	cmdlogItems       []CmdLogEntry
+	cmdlogRowToItem   []int
+	cmdlogRenderWidth int
+	cmdlogFollowTail  bool
 
 	minRuntimeLevel LogLevel
 }
@@ -108,10 +109,6 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		}
 		a.refreshRight()
 	})
-
-	a.actions = tview.NewTextView().SetDynamicColors(true)
-	a.actions.SetBorder(true).SetTitle("Actions")
-	a.actions.SetScrollable(true)
 
 	a.input = tview.NewInputField().SetLabel("> ")
 	a.input.SetPlaceholderTextColor(tcell.ColorWhite)
@@ -146,13 +143,12 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		debugPrintf("handleCommand returned line=%q", line)
 	})
 
-	a.cmdlogView = tview.NewList().ShowSecondaryText(false)
+	a.cmdlogView = tview.NewTable()
 	a.cmdlogView.SetBorder(true).SetTitle("Log")
-	a.cmdlogView.SetSelectedTextColor(tcell.ColorDefault)
-	a.cmdlogView.SetSelectedBackgroundColor(tcell.ColorDefault)
-	a.cmdlogView.SetSelectedFocusOnly(true)
-	a.cmdlogView.SetSelectedFunc(func(index int, _, _ string, _ rune) {
-		a.openCmdLogPreview(index)
+	a.cmdlogView.SetSelectable(true, false)
+	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Background(tcell.Color237).Foreground(tcell.ColorWhite))
+	a.cmdlogView.SetSelectedFunc(func(row, _ int) {
+		a.openCmdLogPreview(a.cmdlogEntryIndexForRow(row))
 	})
 
 	a.approvals = tview.NewTextView().SetDynamicColors(true)
@@ -168,8 +164,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	}
 
 	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.actions, 0, 1, false).
-		AddItem(a.cmdlogView, 0, 2, false).
+		AddItem(a.cmdlogView, 0, 1, false).
 		AddItem(a.approvals, 0, 0, false).
 		AddItem(a.input, 1, 0, true)
 
@@ -179,6 +174,16 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 	a.pages.AddPage("main", root, true, true)
 	a.ui.SetRoot(a.pages, true)
+	a.ui.SetAfterDrawFunc(func(screen tcell.Screen) {
+		if a.cmdlogView == nil {
+			return
+		}
+		_, _, width, _ := a.cmdlogView.GetInnerRect()
+		if width <= 0 || width == a.cmdlogRenderWidth {
+			return
+		}
+		a.refreshCmdLogView()
+	})
 
 	// Default focus on input so keyboard works out of the box.
 	a.ui.SetFocus(a.input)
@@ -223,12 +228,14 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 				a.cmdlogFollowTail = false
 			case tcell.KeyHome:
 				a.cmdlogFollowTail = false
-				a.cmdlogView.SetCurrentItem(0)
+				if len(a.cmdlogRowToItem) > 0 {
+					a.cmdlogView.Select(0, 0)
+				}
 				return nil
 			case tcell.KeyEnd:
 				a.cmdlogFollowTail = true
-				if len(a.cmdlogItems) > 0 {
-					a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
+				if len(a.cmdlogRowToItem) > 0 {
+					a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 				}
 				return nil
 			default:
@@ -377,16 +384,6 @@ func (a *App) refreshLeft() {
 func (a *App) refreshRight() {
 	selected := a.proj.SelectedTask()
 
-	// actions
-	a.actions.Clear()
-	for _, entry := range a.actionsBuf.Snapshot() {
-		if !matchesActionTask(entry, selected) {
-			continue
-		}
-		_, _ = fmt.Fprintln(a.actions, FormatActionEntryOneLine(entry))
-	}
-	a.actions.ScrollToEnd()
-
 	a.renderPendingApprovals(selected)
 
 	// Command log is append-only; don't Clear()/rewrite it here.
@@ -404,8 +401,8 @@ func (a *App) focusNextPane() {
 	case a.cmdlogView:
 		a.ui.SetFocus(a.input)
 		a.cmdlogFollowTail = true
-		if len(a.cmdlogItems) > 0 {
-			a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
+		if len(a.cmdlogRowToItem) > 0 {
+			a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 		}
 	default:
 		a.ui.SetFocus(a.input)
@@ -416,22 +413,44 @@ func (a *App) refreshCmdLogView() {
 	if a == nil || a.cmdlog == nil || a.cmdlogView == nil {
 		return
 	}
-	prev := a.cmdlogView.GetCurrentItem()
+	prevRow, _ := a.cmdlogView.GetSelection()
+	prevItem := a.cmdlogEntryIndexForRow(prevRow)
 	a.cmdlogItems = a.cmdlog.Snapshot()
+	a.cmdlogRowToItem = a.cmdlogRowToItem[:0]
 	a.cmdlogView.Clear()
-	for _, entry := range a.cmdlogItems {
-		a.cmdlogView.AddItem(FormatCmdLogEntry(entry), "", 0, nil)
+	_, _, width, _ := a.cmdlogView.GetInnerRect()
+	if width <= 0 {
+		width = a.cmdlogRenderWidth
 	}
-	if len(a.cmdlogItems) == 0 {
+	if width <= 0 {
+		width = 120
+	}
+	a.cmdlogRenderWidth = width
+	row := 0
+	startRows := make([]int, len(a.cmdlogItems))
+	for i, entry := range a.cmdlogItems {
+		startRows[i] = row
+		lines := FormatCmdLogEntryLines(entry, width)
+		for _, line := range lines {
+			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
+				SetExpansion(1).
+				SetTextColor(tcell.ColorWhite))
+			a.cmdlogRowToItem = append(a.cmdlogRowToItem, i)
+			row++
+		}
+	}
+	if len(a.cmdlogRowToItem) == 0 {
 		return
 	}
 	switch {
 	case a.cmdlogFollowTail:
-		a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
-	case prev >= 0 && prev < len(a.cmdlogItems):
-		a.cmdlogView.SetCurrentItem(prev)
+		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
+	case prevItem >= 0 && prevItem < len(startRows):
+		a.cmdlogView.Select(startRows[prevItem], 0)
+	case prevRow >= 0 && prevRow < len(a.cmdlogRowToItem):
+		a.cmdlogView.Select(prevRow, 0)
 	default:
-		a.cmdlogView.SetCurrentItem(len(a.cmdlogItems) - 1)
+		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 	}
 }
 
@@ -450,7 +469,8 @@ func (a *App) openCmdLogPreview(index int) {
 	view.SetWordWrap(true)
 	tabs := make([]struct {
 		name    string
-		content string
+		display string
+		copy    string
 	}, 0, 3)
 	if detail := strings.TrimSpace(entry.Detail); detail != "" {
 		name := "Detail"
@@ -459,31 +479,41 @@ func (a *App) openCmdLogPreview(index int) {
 		}
 		tabs = append(tabs, struct {
 			name    string
-			content string
-		}{name: name, content: detail})
+			display string
+			copy    string
+		}{name: name, display: tview.Escape(detail), copy: detail})
 	}
 	if prompt := strings.TrimSpace(entry.Prompt); prompt != "" {
 		tabs = append(tabs, struct {
 			name    string
-			content string
-		}{name: "Prompt", content: prompt})
+			display string
+			copy    string
+		}{name: "Prompt", display: tview.Escape(prompt), copy: prompt})
 	}
 	if reply := strings.TrimSpace(entry.Reply); reply != "" {
 		tabs = append(tabs, struct {
 			name    string
-			content string
-		}{name: "Reply", content: reply})
+			display string
+			copy    string
+		}{name: "Reply", display: renderMarkdownForTUIView(reply), copy: reply})
 	}
 	tabIndex := 0
-	currentContent := func() string {
-		content := strings.TrimSpace(tabs[tabIndex].content)
+	currentDisplay := func() string {
+		content := strings.TrimSpace(tabs[tabIndex].display)
+		if content == "" {
+			return "(empty)"
+		}
+		return content
+	}
+	currentCopy := func() string {
+		content := strings.TrimSpace(tabs[tabIndex].copy)
 		if content == "" {
 			return "(empty)"
 		}
 		return content
 	}
 	render := func(note string) {
-		text := currentContent()
+		text := currentDisplay()
 		if note != "" {
 			text += "\n\n[gray]" + note + "[-]"
 		}
@@ -505,7 +535,7 @@ func (a *App) openCmdLogPreview(index int) {
 		}
 		switch ev.Rune() {
 		case 'c', 'C':
-			if err := clipboard.WriteAll(currentContent()); err != nil {
+			if err := clipboard.WriteAll(currentCopy()); err != nil {
 				render("copy failed: " + err.Error())
 			} else {
 				render(strings.ToLower(tabs[tabIndex].name) + " copied")
@@ -673,6 +703,13 @@ func approvalActionID(cmd Command) uint64 {
 // Level is the level assigned to each write (stdlib log doesn't carry levels).
 func (a *App) RuntimeLogWriter(level LogLevel) io.Writer {
 	return &appLogWriter{a: a, level: level}
+}
+
+func (a *App) cmdlogEntryIndexForRow(row int) int {
+	if a == nil || row < 0 || row >= len(a.cmdlogRowToItem) {
+		return -1
+	}
+	return a.cmdlogRowToItem[row]
 }
 
 type appLogWriter struct {

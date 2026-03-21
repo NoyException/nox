@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -162,5 +163,75 @@ func TestPatchPermissionRequestTreatsVCSPathsAsOutsideDefaultScope(t *testing.T)
 	}
 	if reason != "target path outside current scope: .git/config" {
 		t.Fatalf("reason = %q", reason)
+	}
+}
+
+func TestEmitTerminalCommandPreview_EmitsEphemeralFullCommand(t *testing.T) {
+	var emitted []event.Event
+	inv := protocol.Invocation{
+		Events: protocol.EventSink{
+			Emit: func(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
+				evt := event.Event{Type: typ, Payload: event.MustMarshalPayload(payload)}
+				emitted = append(emitted, evt)
+				return evt, nil
+			},
+			DeliverAgent: func(_ agent.AgentID, evt event.Event) {
+				emitted = append(emitted, evt)
+			},
+		},
+		AgentID:  1,
+		TaskID:   2,
+		ActionID: 3,
+		Action:   action.Action{Kind: action.KindTerminal},
+		Spec: action.Spec{
+			Kind:        action.KindTerminal,
+			Visibility:  action.VisibilityAttached,
+			ClosePolicy: action.ClosePolicyManual,
+		},
+	}
+
+	emitTerminalCommandPreview(context.Background(), inv, detachedStartRequest{
+		ActionID:  3,
+		Name:      "terminal",
+		TimeoutMS: 30000,
+		Input: map[string]any{
+			"operation":     "exec",
+			"terminal_type": "powershell.exe",
+			"cmd":           "go",
+			"args":          []string{"test", "./..."},
+			"cwd":           "D:/Projects/Go/nox",
+			"env_allowlist": []string{"PATH", "SystemRoot"},
+		},
+	})
+
+	if len(emitted) == 0 {
+		t.Fatal("expected preview event")
+	}
+	var payload event.ActionProgressPayload
+	found := false
+	for _, evt := range emitted {
+		if evt.Type != event.TypeActionProgress {
+			continue
+		}
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		found = true
+		break
+	}
+	if !found {
+		t.Fatal("expected action_progress preview event")
+	}
+	if payload.Visibility != string(action.VisibilityEphemeral) {
+		t.Fatalf("visibility=%q", payload.Visibility)
+	}
+	if payload.Output["preview_kind"] != "terminal_request" {
+		t.Fatalf("output=%v", payload.Output)
+	}
+	if !strings.Contains(payload.Summary, "powershell.exe") || !strings.Contains(payload.Summary, "go test ./...") {
+		t.Fatalf("summary=%q", payload.Summary)
+	}
+	if !strings.Contains(payload.Display, "cwd:\nD:/Projects/Go/nox") {
+		t.Fatalf("display=%q", payload.Display)
 	}
 }

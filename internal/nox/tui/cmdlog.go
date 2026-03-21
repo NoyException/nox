@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/task"
+	"github.com/rivo/tview"
 )
 
 // cmdlog.go contains a tiny, UI-friendly log model.
@@ -16,6 +17,7 @@ type CmdLogKind string
 const (
 	CmdLogHint    CmdLogKind = "hint"
 	CmdLogInput   CmdLogKind = "input"
+	CmdLogAction  CmdLogKind = "action"
 	CmdLogOK      CmdLogKind = "ok"
 	CmdLogError   CmdLogKind = "error"
 	CmdLogReply   CmdLogKind = "reply"
@@ -115,15 +117,24 @@ func (l *CmdLog) Snapshot() []CmdLogEntry {
 }
 
 func FormatCmdLogEntry(e CmdLogEntry) string {
+	return strings.Join(FormatCmdLogEntryLines(e, 120), "\n")
+}
+
+func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 	ts := e.TS
 	if ts.IsZero() {
 		ts = time.Now()
+	}
+	if width <= 0 {
+		width = 120
 	}
 
 	prefix := "[gray]."
 	switch e.Kind {
 	case CmdLogInput:
 		prefix = "[yellow]>"
+	case CmdLogAction:
+		prefix = "[yellow]A"
 	case CmdLogOK:
 		prefix = "[green]+"
 	case CmdLogError:
@@ -151,10 +162,6 @@ func FormatCmdLogEntry(e CmdLogEntry) string {
 	if e.Tid != 0 {
 		tid = fmt.Sprintf("%d", e.Tid)
 	}
-	msg := strings.TrimRight(e.Text, "\n")
-	if msg == "" {
-		msg = "(empty)"
-	}
 
 	kind := string(e.Kind)
 	switch e.Kind {
@@ -164,5 +171,98 @@ func FormatCmdLogEntry(e CmdLogEntry) string {
 		kind = "chat"
 	}
 
-	return fmt.Sprintf("%s%s[-] %s [gray]t=%s[-] %s", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, tid, msg)
+	header := fmt.Sprintf("%s%s[-] %s [gray]t=%s[-] ", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, tid)
+	body := formatCmdLogBody(e)
+	if body == "" {
+		body = tview.Escape("(empty)")
+	}
+	return wrapTaggedBody(header, body, width)
+}
+
+func formatCmdLogBody(e CmdLogEntry) string {
+	msg := strings.TrimRight(e.Text, "\n")
+	if msg == "" {
+		return ""
+	}
+	if e.Kind != CmdLogReply {
+		return tview.Escape(msg)
+	}
+	switch {
+	case strings.HasPrefix(msg, "Agent:"):
+		body := strings.TrimSpace(strings.TrimPrefix(msg, "Agent:"))
+		if body == "" {
+			return tview.Escape("Agent:")
+		}
+		return "[cyan::b]Agent:[-:-:-] " + renderMarkdownForTUIView(body)
+	case strings.HasPrefix(msg, "User:"):
+		return tview.Escape(msg)
+	default:
+		return renderMarkdownForTUIView(msg)
+	}
+}
+
+func wrapTaggedBody(header, body string, width int) []string {
+	if strings.TrimSpace(body) == "" {
+		return []string{header + tview.Escape("(empty)")}
+	}
+	if width <= 0 {
+		return []string{header + body}
+	}
+	headerWidth := tview.TaggedStringWidth(header)
+	if headerWidth >= width-4 {
+		return compactWrappedTaggedLines(tview.WordWrap(header+body, width))
+	}
+
+	indent := strings.Repeat(" ", headerWidth)
+	bodyLines := strings.Split(body, "\n")
+	out := make([]string, 0, len(bodyLines))
+	for idx, raw := range bodyLines {
+		line := raw
+		if idx == 0 {
+			wrapped := compactWrappedTaggedLines(tview.WordWrap(line, width-headerWidth))
+			if len(wrapped) == 0 {
+				out = append(out, header)
+				continue
+			}
+			for i, chunk := range wrapped {
+				if i == 0 {
+					out = append(out, header+chunk)
+				} else {
+					out = append(out, indent+chunk)
+				}
+			}
+			continue
+		}
+		if strings.TrimSpace(tview.Unescape(stripTUIViewTags(line))) == "" {
+			out = append(out, indent)
+			continue
+		}
+		wrapped := compactWrappedTaggedLines(tview.WordWrap(line, width-headerWidth))
+		for _, chunk := range wrapped {
+			out = append(out, indent+chunk)
+		}
+	}
+	if len(out) == 0 {
+		return []string{header}
+	}
+	return out
+}
+
+func compactWrappedTaggedLines(lines []string) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if visuallyEmptyTaggedLine(line) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func visuallyEmptyTaggedLine(line string) bool {
+	plain := tview.Unescape(stripTUIViewTags(line))
+	return strings.TrimSpace(plain) == ""
 }

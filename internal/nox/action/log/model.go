@@ -3,6 +3,7 @@ package log
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,18 +140,29 @@ func summarizeFilesystemAction(req action.FilesystemPayload) string {
 
 func summarizeTerminalAction(req action.TerminalPayload) string {
 	if strings.EqualFold(strings.TrimSpace(req.Method), "exec") {
-		cmd := truncateSummary(strings.TrimSpace(req.Cmd), 48)
-		cwd := truncateSummary(strings.TrimSpace(req.CWD), 32)
-		switch {
-		case cmd != "" && cwd != "":
-			return fmt.Sprintf("terminal exec %s @ %s", cmd, cwd)
-		case cmd != "":
-			return "terminal exec " + cmd
-		default:
+		parts := make([]string, 0, 4+len(req.Args))
+		if terminalType := strings.TrimSpace(req.TerminalType); terminalType != "" {
+			parts = append(parts, terminalType)
+		}
+		if cmd := strings.TrimSpace(req.Cmd); cmd != "" {
+			parts = append(parts, quoteShellToken(cmd))
+		}
+		for _, arg := range req.Args {
+			arg = strings.TrimSpace(arg)
+			if arg == "" {
+				continue
+			}
+			parts = append(parts, quoteShellToken(arg))
+		}
+		if len(parts) == 0 {
 			return "terminal exec"
 		}
+		if cwd := strings.TrimSpace(req.CWD); cwd != "" {
+			return fmt.Sprintf("terminal exec %s @ %s", strings.Join(parts, " "), cwd)
+		}
+		return "terminal exec " + strings.Join(parts, " ")
 	}
-	content := truncateSummary(strings.TrimSpace(req.Content), 32)
+	content := strings.TrimSpace(req.Content)
 	if req.PID > 0 {
 		if content != "" {
 			return fmt.Sprintf("terminal pid=%d %s", req.PID, content)
@@ -164,6 +176,16 @@ func summarizeTerminalAction(req action.TerminalPayload) string {
 		return "terminal " + terminalType
 	}
 	return "terminal"
+}
+
+func quoteShellToken(s string) string {
+	if s == "" {
+		return `""`
+	}
+	if !strings.ContainsAny(s, " \t\"'`") {
+		return s
+	}
+	return strconv.Quote(s)
 }
 
 func summarizeApplyPatchAction(req action.ApplyPatchPayload) string {

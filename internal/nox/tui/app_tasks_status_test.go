@@ -213,6 +213,28 @@ func TestApp_GlobalTabDoesNotSwallowPreviewTab(t *testing.T) {
 	}
 }
 
+func TestApp_RefreshCmdLogView_WrapsLongEntriesIntoMultipleRows(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	app.cmdlog = NewCmdLog(10)
+	app.cmdlog.Append(CmdLogEntry{
+		Kind: CmdLogAction,
+		Text: strings.Repeat("very long terminal command ", 8),
+	})
+	app.cmdlogView.SetRect(0, 0, 40, 10)
+
+	app.refreshCmdLogView()
+
+	if len(app.cmdlogRowToItem) < 2 {
+		t.Fatalf("expected wrapped rows, got %d", len(app.cmdlogRowToItem))
+	}
+	if got := app.cmdlogEntryIndexForRow(0); got != 0 {
+		t.Fatalf("row 0 maps to item %d", got)
+	}
+	if got := app.cmdlogEntryIndexForRow(1); got != 0 {
+		t.Fatalf("row 1 maps to item %d", got)
+	}
+}
+
 func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(1)
@@ -379,7 +401,7 @@ func TestApp_RenderPendingApprovalsShowsActionIDAndClearsWhenResolved(t *testing
 	if got := app.approvals.GetTitle(); !strings.Contains(got, "1") {
 		t.Fatalf("title = %q, want count", got)
 	}
-	if app.rightColumn.GetItemCount() < 4 {
+	if app.rightColumn.GetItemCount() < 3 {
 		t.Fatalf("unexpected right column item count: %d", app.rightColumn.GetItemCount())
 	}
 

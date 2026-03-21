@@ -72,7 +72,7 @@ func ParseLLMReply(text string) *LLMReply {
 	out.Status = Status{
 		State:  state,
 		Target: target,
-		Speech: strings.TrimSpace(speech),
+		Speech: normalizeReplySpeech(speech),
 	}
 	out.Script = strings.TrimSpace(script)
 
@@ -92,6 +92,13 @@ func ParseLLMReply(text string) *LLMReply {
 func normalizeReplyText(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
+	return strings.TrimSpace(text)
+}
+
+func normalizeReplySpeech(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.TrimLeft(text, "\n")
 	return strings.TrimSpace(text)
 }
 

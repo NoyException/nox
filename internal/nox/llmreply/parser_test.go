@@ -46,6 +46,13 @@ func TestParseLLMReply_ParsesMultilineSpeakAndScriptContainingLiteralClosingTagT
 	}
 }
 
+func TestParseLLMReply_StripsDirectLeadingNewlinesFromSpeak(t *testing.T) {
+	reply := mustParseReply(t, "<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak_ab12>\n\nfirst line\nsecond line\n</speak_ab12>\n</reply>")
+	if reply.Status.Speech != "first line\nsecond line" {
+		t.Fatalf("speech=%q", reply.Status.Speech)
+	}
+}
+
 func TestParseLLMReply_RejectsLegacyFormat(t *testing.T) {
 	reply := ParseLLMReply("state: working\ntarget: reading\n[starlark_begin]\nprint(\"legacy\")")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "<reply>") {

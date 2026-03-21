@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 )
@@ -246,6 +247,45 @@ func TestEventToCmdLogEntries_AgentSpokeProducesChatEntry(t *testing.T) {
 	if entries[0].Text != "Agent: need parent choice now" {
 		t.Fatalf("text=%q", entries[0].Text)
 	}
+	if entries[0].Reply != "need parent choice now" {
+		t.Fatalf("reply=%q", entries[0].Reply)
+	}
+}
+
+func TestEventToCmdLogEntries_TerminalPreviewShowsFullCommand(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(5)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeActionProgress,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 11,
+			Kind:     string(action.KindTerminal),
+			Name:     "terminal",
+			Status:   "running",
+			Summary:  `powershell.exe go test ./...`,
+			Display:  "command:\npowershell.exe go test ./...\n\ncwd:\nD:/Projects/Go/nox",
+			Output: map[string]any{
+				"preview_kind": "terminal_request",
+				"command_line": `powershell.exe go test ./...`,
+			},
+		}),
+	}
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogAction {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogAction)
+	}
+	if entries[0].Text != `powershell.exe go test ./...` {
+		t.Fatalf("text=%q", entries[0].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "cwd:") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
 }
 
 func TestEventToCmdLogEntries_ActionProgressErrorUsesFirstLineAndKeepsDetail(t *testing.T) {
@@ -407,6 +447,73 @@ func TestFormatCmdLogEntry_RuntimeLevel(t *testing.T) {
 	s := FormatCmdLogEntry(e)
 	if want := "log/warn"; !contains(s, want) {
 		t.Fatalf("expected %q in %q", want, s)
+	}
+}
+
+func TestFormatCmdLogEntryLines_RendersAgentMarkdown(t *testing.T) {
+	e := CmdLogEntry{
+		TS:   time.Unix(10, 0),
+		Kind: CmdLogReply,
+		Text: "Agent: # Title\n- item\n`code`",
+	}
+	lines := FormatCmdLogEntryLines(e, 80)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "Agent") {
+		t.Fatalf("joined=%q", joined)
+	}
+	if !strings.Contains(joined, "[yellow::b]Title") {
+		t.Fatalf("joined=%q", joined)
+	}
+	if !strings.Contains(joined, "[teal]-[-] item") {
+		t.Fatalf("joined=%q", joined)
+	}
+	if !strings.Contains(joined, "[green::b]code") {
+		t.Fatalf("joined=%q", joined)
+	}
+}
+
+func TestFormatCmdLogEntryLines_AgentReplyStartsInline(t *testing.T) {
+	e := CmdLogEntry{
+		TS:   time.Unix(10, 0),
+		Kind: CmdLogReply,
+		Text: "Agent: first line\nsecond line",
+	}
+	lines := FormatCmdLogEntryLines(e, 120)
+	if len(lines) == 0 {
+		t.Fatal("expected rendered lines")
+	}
+	if !strings.Contains(lines[0], "Agent:") || !strings.Contains(lines[0], "first line") {
+		t.Fatalf("first line=%q", lines[0])
+	}
+}
+
+func TestFormatCmdLogEntryLines_EscapesBracketText(t *testing.T) {
+	e := CmdLogEntry{
+		TS:   time.Unix(10, 0),
+		Kind: CmdLogAction,
+		Text: `powershell.exe Write-Host "[ok]"`,
+	}
+	lines := FormatCmdLogEntryLines(e, 80)
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "[ok]") {
+		t.Fatalf("joined=%q should escape bracket tags", joined)
+	}
+	if !strings.Contains(joined, "[ok[]") {
+		t.Fatalf("joined=%q should contain escaped brackets", joined)
+	}
+}
+
+func TestFormatCmdLogEntryLines_DoesNotEmitVisualBlankLinesForEscapedHint(t *testing.T) {
+	e := CmdLogEntry{
+		TS:   time.Unix(10, 0),
+		Kind: CmdLogHint,
+		Text: "Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
+	}
+	lines := FormatCmdLogEntryLines(e, 40)
+	for i, line := range lines {
+		if visuallyEmptyTaggedLine(line) {
+			t.Fatalf("line %d is unexpectedly blank: %#v", i, lines)
+		}
 	}
 }
 
