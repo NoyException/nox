@@ -21,7 +21,6 @@ type LLMReply struct {
 }
 
 func ParseLLMReply(text string) *LLMReply {
-	text = normalizeReplyText(text)
 	var out LLMReply
 
 	body, err := extractReplyBody(text)
@@ -95,6 +94,21 @@ func normalizeReplyText(text string) string {
 	return strings.TrimSpace(text)
 }
 
+func AcceptedReplyText(text string) (string, error) {
+	text = normalizeReplyText(text)
+	start := strings.Index(text, replyOpenTag)
+	if start < 0 {
+		return "", fmt.Errorf("missing %s", replyOpenTag)
+	}
+	text = text[start:]
+	end := strings.Index(text, replyCloseTag)
+	if end < 0 {
+		return "", fmt.Errorf("missing %s", replyCloseTag)
+	}
+	end += len(replyCloseTag)
+	return strings.TrimSpace(text[:end]), nil
+}
+
 func normalizeReplySpeech(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
@@ -111,14 +125,11 @@ func splitReplyLines(text string) []string {
 }
 
 func extractReplyBody(text string) (string, error) {
-	text = normalizeReplyText(text)
-	if !strings.HasPrefix(text, replyOpenTag) {
-		return "", fmt.Errorf("missing %s", replyOpenTag)
+	accepted, err := AcceptedReplyText(text)
+	if err != nil {
+		return "", err
 	}
-	if !strings.HasSuffix(text, replyCloseTag) {
-		return "", fmt.Errorf("missing %s", replyCloseTag)
-	}
-	body := strings.TrimSpace(text[len(replyOpenTag) : len(text)-len(replyCloseTag)])
+	body := strings.TrimSpace(accepted[len(replyOpenTag) : len(accepted)-len(replyCloseTag)])
 	return body, nil
 }
 

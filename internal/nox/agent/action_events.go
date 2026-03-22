@@ -87,6 +87,17 @@ func storeAssistantReplyInTurnBundle(lc *LocalContext, turn uint64, acceptedRepl
 	lc.TurnBundles[idx].AssistantSpeech = strings.TrimSpace(speech)
 }
 
+func storeTurnParseErrors(lc *LocalContext, turn uint64, parseErrors []string) {
+	if lc == nil || turn == 0 {
+		return
+	}
+	idx := ensureTurnBundleIndex(lc, turn)
+	if idx < 0 {
+		return
+	}
+	lc.TurnBundles[idx].ParseErrors = append([]string(nil), filterNonEmpty(parseErrors)...)
+}
+
 func storeAssistantSpeechInTurnBundle(lc *LocalContext, turn uint64, speech string) {
 	if lc == nil || turn == 0 {
 		return
@@ -108,6 +119,7 @@ func clearAssistantReplyInTurnBundle(lc *LocalContext, turn uint64) {
 	}
 	lc.TurnBundles[idx].AssistantReply = ""
 	lc.TurnBundles[idx].AssistantSpeech = ""
+	lc.TurnBundles[idx].ParseErrors = nil
 }
 
 func allActionEvents(lc LocalContext) []ActionEventEntry {

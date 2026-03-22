@@ -49,6 +49,10 @@ type actionSnapshotUpdater interface {
 	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
 }
 
+type detachedActionCanceler interface {
+	CancelDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
+}
+
 type speechPublisher interface {
 	EmitAgentSpeech(tid task.TaskID, speech string) error
 }
@@ -950,6 +954,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 
 		case e := <-a.mb:
 			shouldContinue := false
+			var cancelActionIDs []uint64
 			func() {
 				a.localMu.Lock()
 				defer a.localMu.Unlock()
@@ -1035,6 +1040,21 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						}
 						a.awaitingReplyScriptResult = false
 						a.local.LLMParseErrors = nil
+						for actionID := range a.pendingActionIDs {
+							cancelActionIDs = append(cancelActionIDs, actionID)
+							delete(a.pendingActionIDs, actionID)
+							delete(a.local.ActionStartedTurns, actionID)
+							removeActionSnapshotsByActionID(&a.local, actionID)
+						}
+						for _, snap := range a.local.ActionSnapshots {
+							if snap.ActionID == 0 {
+								continue
+							}
+							cancelActionIDs = append(cancelActionIDs, snap.ActionID)
+							delete(a.pendingActionIDs, snap.ActionID)
+							delete(a.local.ActionStartedTurns, snap.ActionID)
+							removeActionSnapshotsByActionID(&a.local, snap.ActionID)
+						}
 						a.local.SelfStatus = llmreply.Status{
 							State:  llmreply.StateIdle,
 							Target: reason,
@@ -1241,9 +1261,14 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 					parsed := llmreply.ParseLLMReply(replyText)
 					a.local.CurrentTurn++
-					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, replyText, parsed.Status.Speech)
+					acceptedReplyText, acceptedReplyErr := llmreply.AcceptedReplyText(replyText)
+					if acceptedReplyErr != nil {
+						acceptedReplyText = replyText
+					}
+					storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReplyText, parsed.Status.Speech)
 					if len(parsed.ParseErrors) > 0 {
 						a.local.LLMParseErrors = append([]string(nil), parsed.ParseErrors...)
+						storeTurnParseErrors(&a.local, a.local.CurrentTurn, parsed.ParseErrors)
 						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"}
 						setStatusBlocked(false)
 						a.publishStatus(a.blocked)
@@ -1253,6 +1278,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 
 					a.local.LLMParseErrors = nil
+					storeTurnParseErrors(&a.local, a.local.CurrentTurn, nil)
 					a.local.SelfStatus = parsed.Status
 					statusBlocks := parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished || parsed.Status.State == llmreply.StateRequestDecision
 					setStatusBlocked(statusBlocks)
@@ -1325,6 +1351,21 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				}
 				schedulePendingPreempt()
 			}()
+			if len(cancelActionIDs) > 0 {
+				if canceler, ok := a.overviewProvider.(detachedActionCanceler); ok {
+					seen := map[uint64]struct{}{}
+					for _, actionID := range cancelActionIDs {
+						if actionID == 0 {
+							continue
+						}
+						if _, ok := seen[actionID]; ok {
+							continue
+						}
+						seen[actionID] = struct{}{}
+						_ = canceler.CancelDetachedAction(ctx, actionID, nil)
+					}
+				}
+			}
 			if shouldContinue {
 				continue
 			}

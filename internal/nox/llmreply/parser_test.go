@@ -36,6 +36,19 @@ func TestParseLLMReply_RejectsUnexpectedTrailingContent(t *testing.T) {
 	}
 }
 
+func TestParseLLMReply_AcceptsLeadingPreambleAndIgnoresTrailingTail(t *testing.T) {
+	reply := mustParseReply(t, "preamble\n<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak_ab12>\nwaiting on user\n</speak_ab12>\n</reply>\nthis tail should be ignored")
+	if reply.Status.State != StateIdle {
+		t.Fatalf("state=%q", reply.Status.State)
+	}
+	if reply.Status.Target != "waiting" {
+		t.Fatalf("target=%q", reply.Status.Target)
+	}
+	if reply.Status.Speech != "waiting on user" {
+		t.Fatalf("speech=%q", reply.Status.Speech)
+	}
+}
+
 func TestParseLLMReply_ParsesMultilineSpeakAndScriptContainingLiteralClosingTagText(t *testing.T) {
 	reply := mustParseReply(t, "<reply>\n<state>working</state>\n<target>updating parser</target>\n<speak_ab12>\nline one\nline two\n</speak_ab12>\n<script_cd34 lang=\"starlark\">\ntext = r\"\"\"</script>\nkeep parsing\n\"\"\"\nprint(text)\n</script_cd34>\n</reply>")
 	if reply.Status.Speech != "line one\nline two" {
@@ -57,5 +70,15 @@ func TestParseLLMReply_RejectsLegacyFormat(t *testing.T) {
 	reply := ParseLLMReply("state: working\ntarget: reading\n[starlark_begin]\nprint(\"legacy\")")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "<reply>") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
+	}
+}
+
+func TestAcceptedReplyText_TruncatesAtFirstClosingReply(t *testing.T) {
+	accepted, err := AcceptedReplyText("prefix\n<reply>\n<state>working</state>\n<target>ok</target>\n</reply>\n<reply>\nignored\n</reply>")
+	if err != nil {
+		t.Fatalf("AcceptedReplyText: %v", err)
+	}
+	if accepted != "<reply>\n<state>working</state>\n<target>ok</target>\n</reply>" {
+		t.Fatalf("accepted=%q", accepted)
 	}
 }

@@ -68,7 +68,7 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 			RequestID:   "r1",
 			Provider:    "mock",
 			Model:       "m",
-			Text:        "hello world",
+			Text:        "<reply>\n<state>idle</state>\n<target>done</target>\n<speak_ab12>\nhello world\n</speak_ab12>\n</reply>",
 			TotalTokens: 42,
 		}),
 	}
@@ -92,6 +92,9 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	}
 	if !strings.Contains(entries[0].Prompt, "[system]") || !strings.Contains(entries[0].Reply, "hello world") {
 		t.Fatalf("prompt/reply not populated: %#v", entries[0])
+	}
+	if strings.Contains(entries[0].Text, "abnormal") {
+		t.Fatalf("unexpected abnormal marker: %#v", entries[0])
 	}
 }
 
@@ -149,6 +152,93 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 	}
 	if !strings.Contains(entries[0].Reply, "<summary>bad</summary>") {
 		t.Fatalf("reply=%q", entries[0].Reply)
+	}
+}
+
+func TestEventToCmdLogEntries_LLMResponded_MarksAbnormalReply(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(3)
+	reqEvt := event.Event{
+		TS:     time.Unix(9, 0),
+		Type:   event.TypeLLMRequested,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
+			RequestID: "r3",
+			Provider:  "mock",
+			Model:     "m",
+			Messages: []json.RawMessage{
+				json.RawMessage(`{"role":"user","content":"hello"}`),
+			},
+		}),
+	}
+	proj.Apply(reqEvt)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeLLMResponded,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID: "r3",
+			Provider:  "mock",
+			Model:     "m",
+			Text:      "<reply>\n<state>idle</state>\n</reply>",
+		}),
+	}
+	proj.Apply(evt)
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if !strings.Contains(entries[0].Text, "abnormal") {
+		t.Fatalf("text=%q", entries[0].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "reply_status: abnormal") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+	if !strings.Contains(entries[0].Detail, "missing `<target>` block") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+}
+
+func TestEventToCmdLogEntries_LLMResponded_MarksIgnoredOuterContent(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(3)
+	reqEvt := event.Event{
+		TS:     time.Unix(9, 0),
+		Type:   event.TypeLLMRequested,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
+			RequestID: "r4",
+			Provider:  "mock",
+			Model:     "m",
+			Messages: []json.RawMessage{
+				json.RawMessage(`{"role":"user","content":"hello"}`),
+			},
+		}),
+	}
+	proj.Apply(reqEvt)
+	evt := event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeLLMResponded,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID: "r4",
+			Provider:  "mock",
+			Model:     "m",
+			Text:      "preamble\n<reply>\n<state>idle</state>\n<target>ok</target>\n<speak_ab12>\nhi\n</speak_ab12>\n</reply>\ntail",
+		}),
+	}
+	proj.Apply(evt)
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if !strings.Contains(entries[0].Text, "abnormal") {
+		t.Fatalf("text=%q", entries[0].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "extra content outside the first <reply>...</reply> block was ignored") {
+		t.Fatalf("detail=%q", entries[0].Detail)
 	}
 }
 
@@ -534,6 +624,35 @@ func TestFormatCmdLogEntryLines_DoesNotEmitVisualBlankLinesForEscapedHint(t *tes
 		if visuallyEmptyTaggedLine(line) {
 			t.Fatalf("line %d is unexpectedly blank: %#v", i, lines)
 		}
+	}
+}
+
+func TestBuildCmdLogPreviewTabs_LLMKeepsPromptTabAndPlainReplyTab(t *testing.T) {
+	entry := CmdLogEntry{
+		Kind:   CmdLogLLM,
+		Detail: "task_id: 7",
+		Prompt: "[system]\nfirst prompt block",
+		Reply:  "# heading\n<reply>\n<body>raw</body>\n</reply>",
+	}
+
+	tabs := buildCmdLogPreviewTabs(entry)
+	if len(tabs) != 3 {
+		t.Fatalf("tabs=%#v", tabs)
+	}
+	if tabs[0].name != "Meta" || tabs[1].name != "Prompt" || tabs[2].name != "Reply" {
+		t.Fatalf("tab order=%#v", tabs)
+	}
+	if !strings.Contains(tabs[1].display, "first prompt block") {
+		t.Fatalf("prompt tab display=%q", tabs[1].display)
+	}
+	if strings.Contains(tabs[2].display, "[yellow::b]") {
+		t.Fatalf("reply tab should be plain escaped text, got=%q", tabs[2].display)
+	}
+	if tabs[2].display != entry.Reply {
+		t.Fatalf("reply tab should keep raw reply text, got=%q", tabs[2].display)
+	}
+	if strings.Contains(tabs[2].display, "first prompt block") {
+		t.Fatalf("reply tab should not include prompt content, got=%q", tabs[2].display)
 	}
 }
 

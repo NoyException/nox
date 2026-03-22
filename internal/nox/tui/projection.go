@@ -44,6 +44,7 @@ type LLMCallSnapshot struct {
 	ResponseSize int
 	Raw          string
 	FailedReason string
+	ReplyAnomaly []string
 }
 
 // Projection is a UI-focused read model built purely from events.
@@ -312,6 +313,7 @@ func (p *Projection) Apply(evt event.Event) {
 		call.TotalTokens = pl.TotalTokens
 		call.ResponseSize = len(pl.Text)
 		call.Raw = strings.TrimSpace(string(pl.Raw))
+		call.ReplyAnomaly = analyzeLLMReplyAnomalies(pl.Text)
 		p.llmCalls[call.RequestID] = call
 	case event.TypeLLMFailed:
 		var pl event.LLMFailedPayload
@@ -386,12 +388,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if call.RequestID == "" {
 			return nil
 		}
-		text := ""
-		if call.TotalTokens > 0 {
-			text += fmt.Sprintf("tokens=%d", call.TotalTokens)
-		} else {
-			text += fmt.Sprintf("size=%fKB", float32(call.PromptSize+call.ResponseSize)/1024)
-		}
+		text := formatLLMCallSummary(call)
 		return []CmdLogEntry{{
 			TS:     evt.TS,
 			Kind:   CmdLogLLM,
@@ -853,7 +850,32 @@ func formatLLMCallMeta(call LLMCallSnapshot) string {
 		b.WriteString("\nfailed_reason: ")
 		b.WriteString(strings.TrimSpace(call.FailedReason))
 	}
+	if len(call.ReplyAnomaly) > 0 {
+		b.WriteString("\nreply_status: abnormal")
+		b.WriteString("\nreply_anomalies:")
+		for _, item := range call.ReplyAnomaly {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			b.WriteString("\n- ")
+			b.WriteString(item)
+		}
+	}
 	return b.String()
+}
+
+func formatLLMCallSummary(call LLMCallSnapshot) string {
+	text := ""
+	if call.TotalTokens > 0 {
+		text = fmt.Sprintf("tokens=%d", call.TotalTokens)
+	} else {
+		text = fmt.Sprintf("size=%fKB", float32(call.PromptSize+call.ResponseSize)/1024)
+	}
+	if len(call.ReplyAnomaly) > 0 {
+		return "abnormal | " + text
+	}
+	return text
 }
 
 func firstNonEmptyLine(text string) string {
@@ -1135,6 +1157,31 @@ func stringSliceFromAny(raw any) []string {
 
 func formatLLMReplyForDisplay(text string) string {
 	return strings.TrimSpace(text)
+}
+
+func analyzeLLMReplyAnomalies(text string) []string {
+	normalized := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	if normalized == "" {
+		return []string{"empty LLM response"}
+	}
+
+	anomalies := make([]string, 0, 4)
+	accepted, err := llmreply.AcceptedReplyText(normalized)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	if accepted != normalized {
+		anomalies = append(anomalies, "extra content outside the first <reply>...</reply> block was ignored")
+	}
+	parsed := llmreply.ParseLLMReply(accepted)
+	for _, item := range parsed.ParseErrors {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		anomalies = append(anomalies, item)
+	}
+	return anomalies
 }
 
 func terminalPreviewCmdLogEntry(ts time.Time, tid task.TaskID, pld event.ActionProgressPayload) (CmdLogEntry, bool) {

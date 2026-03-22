@@ -202,6 +202,44 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 	}
 }
 
+func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScriptOutput(t *testing.T) {
+	lc := LocalContext{
+		CurrentTurn: 2,
+		TurnBundles: []TurnBundle{{
+			Turn:           1,
+			AssistantReply: "<reply>\n<state>broken</state>\n</reply>",
+			ParseErrors: []string{
+				"status: invalid status.state \"broken\"",
+				"status: missing `<target>` block",
+			},
+		},
+		},
+	}
+
+	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}, 1, lc)
+	foundParseErrors := false
+	for _, msg := range msgs {
+		if msg.Role != "developer" {
+			continue
+		}
+		if strings.Contains(msg.Content, "# Reply Parse Errors") {
+			foundParseErrors = true
+			if !strings.Contains(msg.Content, "exactly one `<reply>...</reply>` block") {
+				t.Fatalf("missing correction guidance in:\n%s", msg.Content)
+			}
+			if !strings.Contains(msg.Content, "invalid status.state") {
+				t.Fatalf("missing parser error details in:\n%s", msg.Content)
+			}
+		}
+		if strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "(empty)") {
+			t.Fatalf("unexpected empty script output fallback in:\n%s", msg.Content)
+		}
+	}
+	if !foundParseErrors {
+		t.Fatalf("expected parse error developer message, got %#v", msgs)
+	}
+}
+
 func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
 	var statusUpdate, currentState string

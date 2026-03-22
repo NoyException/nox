@@ -53,6 +53,7 @@ type TurnBundle struct {
 	UserMessages          []string            `json:"user_messages,omitempty"`
 	AssistantReply        string              `json:"assistant_reply,omitempty"`
 	AssistantSpeech       string              `json:"assistant_speech,omitempty"`
+	ParseErrors           []string            `json:"parse_errors,omitempty"`
 	ActionEvents          []ActionEventEntry  `json:"action_events,omitempty"`
 	DurableDeltas         []DurableDeltaEntry `json:"durable_deltas,omitempty"`
 	Compressed            bool                `json:"compressed,omitempty"`
@@ -171,6 +172,7 @@ func cloneTurnBundles(in []TurnBundle) []TurnBundle {
 	copy(out, in)
 	for i := range out {
 		out[i].UserMessages = append([]string(nil), in[i].UserMessages...)
+		out[i].ParseErrors = append([]string(nil), in[i].ParseErrors...)
 		out[i].ActionEvents = cloneActionEvents(in[i].ActionEvents)
 		out[i].DurableDeltas = cloneDurableDeltas(in[i].DurableDeltas)
 		out[i].CompressedSystemFacts = append([]string(nil), in[i].CompressedSystemFacts...)

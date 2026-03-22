@@ -86,6 +86,12 @@ type App struct {
 	minRuntimeLevel LogLevel
 }
 
+type cmdLogPreviewTab struct {
+	name    string
+	display string
+	copy    string
+}
+
 func NewApp(ctrl Controller, proj *Projection) *App {
 	if proj == nil {
 		proj = NewProjection(300, 0)
@@ -507,36 +513,7 @@ func (a *App) openCmdLogPreview(index int) {
 	view.SetScrollable(true)
 	view.SetWrap(true)
 	view.SetWordWrap(true)
-	tabs := make([]struct {
-		name    string
-		display string
-		copy    string
-	}, 0, 3)
-	if detail := strings.TrimSpace(entry.Detail); detail != "" {
-		name := "Detail"
-		if entry.Kind == CmdLogLLM {
-			name = "Meta"
-		}
-		tabs = append(tabs, struct {
-			name    string
-			display string
-			copy    string
-		}{name: name, display: tview.Escape(detail), copy: detail})
-	}
-	if prompt := strings.TrimSpace(entry.Prompt); prompt != "" {
-		tabs = append(tabs, struct {
-			name    string
-			display string
-			copy    string
-		}{name: "Prompt", display: tview.Escape(prompt), copy: prompt})
-	}
-	if reply := strings.TrimSpace(entry.Reply); reply != "" {
-		tabs = append(tabs, struct {
-			name    string
-			display string
-			copy    string
-		}{name: "Reply", display: renderMarkdownForTUIView(reply), copy: reply})
-	}
+	tabs := buildCmdLogPreviewTabs(entry)
 	tabIndex := 0
 	currentDisplay := func() string {
 		content := strings.TrimSpace(tabs[tabIndex].display)
@@ -588,6 +565,40 @@ func (a *App) openCmdLogPreview(index int) {
 	modal := centeredPrimitive(view, 110, 28)
 	a.pages.AddPage("cmdlog-preview", modal, true, true)
 	a.ui.SetFocus(view)
+}
+
+func buildCmdLogPreviewTabs(entry CmdLogEntry) []cmdLogPreviewTab {
+	tabs := make([]cmdLogPreviewTab, 0, 3)
+	if detail := strings.TrimSpace(entry.Detail); detail != "" {
+		name := "Detail"
+		if entry.Kind == CmdLogLLM {
+			name = "Meta"
+		}
+		tabs = append(tabs, cmdLogPreviewTab{
+			name:    name,
+			display: tview.Escape(detail),
+			copy:    detail,
+		})
+	}
+	if prompt := strings.TrimSpace(entry.Prompt); prompt != "" {
+		tabs = append(tabs, cmdLogPreviewTab{
+			name:    "Prompt",
+			display: tview.Escape(prompt),
+			copy:    prompt,
+		})
+	}
+	if reply := strings.TrimSpace(entry.Reply); reply != "" {
+		display := renderMarkdownForTUIView(reply)
+		if entry.Kind == CmdLogLLM {
+			display = tview.Escape(reply)
+		}
+		tabs = append(tabs, cmdLogPreviewTab{
+			name:    "Reply",
+			display: display,
+			copy:    reply,
+		})
+	}
+	return tabs
 }
 
 func (a *App) renderPendingApprovals(selected task.TaskID) {

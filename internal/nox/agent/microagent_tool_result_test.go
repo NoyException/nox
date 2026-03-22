@@ -76,6 +76,62 @@ func TestAgent_ActionProgress_StoresDetachedSnapshotIntoLocalContext(t *testing.
 	t.Fatalf("expected action snapshot in local context, got %#v", a.local.ActionSnapshots)
 }
 
+func TestAgent_Stop_CancelsPendingAttachedActionsImmediately(t *testing.T) {
+	provider := &detachedUpdateOverviewProvider{}
+	a := NewAgentWithTools(1, 1, provider)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(event.ActionStartPayload{
+		ActionID:      11,
+		Kind:          string(action.KindTerminal),
+		Name:          "terminal",
+		ExecutionMode: string(action.ExecutionAsync),
+		Visibility:    string(action.VisibilityAttached),
+		ClosePolicy:   string(action.ClosePolicyManual),
+	})}
+	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:          string(action.KindTerminal),
+		Name:          "terminal",
+		ActionID:      11,
+		Status:        string(tool.StatusRunning),
+		RenderKey:     "terminal:11",
+		Summary:       "terminal pid=11 running",
+		Display:       "[received] < (no output yet)\n[status] still running",
+		ExecutionMode: string(action.ExecutionAsync),
+		Visibility:    string(action.VisibilityAttached),
+		ClosePolicy:   string(action.ClosePolicyManual),
+		Output: map[string]any{
+			"pid": 11,
+		},
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if snap, ok := a.local.ActionSnapshots["terminal:11"]; ok && snap.ActionID == 11 && snap.Status == string(tool.StatusRunning) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if snap, ok := a.local.ActionSnapshots["terminal:11"]; !ok || snap.ActionID != 11 || snap.Status != string(tool.StatusRunning) {
+		t.Fatalf("expected running attached action snapshot before stop, snapshots=%#v", a.local.ActionSnapshots)
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
+
+	deadline = time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(provider.cancelCalls) == 1 && provider.cancelCalls[0] == 11 && !a.actionBlocked && len(a.pendingActionIDs) == 0 && len(a.local.ActionSnapshots) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("expected stop to cancel pending action immediately, cancelCalls=%v blocked=%v pending=%v snapshots=%#v", provider.cancelCalls, a.actionBlocked, a.pendingActionIDs, a.local.ActionSnapshots)
+}
+
 func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *testing.T) {
 	a := NewAgent(1, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -391,6 +447,36 @@ func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("expected accepted assistant reply to be stored, got %#v", a.local.TurnBundles)
+}
+
+func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t *testing.T) {
+	a := NewAgent(1, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		Text: "<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak_ab12>\nwaiting\n</speak_ab12>\n</reply>\ntrailing tail should be dropped",
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(a.local.TurnBundles) == 1 {
+			entry := a.local.TurnBundles[0]
+			if strings.TrimSpace(entry.AssistantReply) != "" {
+				if strings.Contains(entry.AssistantReply, "trailing tail") {
+					t.Fatalf("assistant reply kept trailing tail: %q", entry.AssistantReply)
+				}
+				if !strings.HasSuffix(strings.TrimSpace(entry.AssistantReply), "</reply>") {
+					t.Fatalf("assistant reply=%q", entry.AssistantReply)
+				}
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected canonical assistant reply to be stored, got %#v", a.local.TurnBundles)
 }
 
 func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *testing.T) {

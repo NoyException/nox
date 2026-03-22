@@ -773,13 +773,23 @@ func renderTurnTranscript(bundle TurnBundle) (string, string) {
 }
 
 func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
+	parseErrorsBlock := renderTurnParseErrors(bundle.ParseErrors)
+	windows := renderScriptHistoryWindows(bundle.ActionEvents)
+	patches := summarizeTurnPatchUpdates(bundle.ActionEvents)
+	if parseErrorsBlock != "" && len(windows) == 0 && len(patches) == 0 {
+		return parseErrorsBlock
+	}
+
 	var b strings.Builder
+	if parseErrorsBlock != "" {
+		b.WriteString(parseErrorsBlock)
+		b.WriteString("\n\n")
+	}
 	title := "# Script Output"
 	if hasScriptCompileError(bundle.ActionEvents) {
 		title = "# Script Compile Error"
 	}
 	b.WriteString(title)
-	windows := renderScriptHistoryWindows(bundle.ActionEvents)
 	_ = lc
 	if len(windows) == 0 {
 		b.WriteString("\n(empty)")
@@ -790,12 +800,34 @@ func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
 			b.WriteString("\n```\n")
 		}
 	}
-	if patches := summarizeTurnPatchUpdates(bundle.ActionEvents); len(patches) > 0 {
+	if len(patches) > 0 {
 		b.WriteString("\n## Patch Updates")
 		for _, line := range patches {
 			b.WriteString("\n- ")
 			b.WriteString(line)
 		}
+	}
+	return b.String()
+}
+
+func renderTurnParseErrors(items []string) string {
+	items = filterNonEmpty(items)
+	if len(items) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("# Reply Parse Errors")
+	b.WriteString("\nYour last LLM reply was rejected. Fix the next reply by:")
+	b.WriteString("\n- outputting exactly one `<reply>...</reply>` block")
+	b.WriteString("\n- including exactly one `<state>...</state>` block and exactly one `<target>...</target>` block")
+	b.WriteString("\n- replying with `<speak_xxxx>...</speak_xxxx>` whenever the prompt requires it")
+	b.WriteString("\n- using `<script_xxxx lang=\"starlark\">...</script_xxxx>` only when `state=working`")
+	b.WriteString("\n- emitting only the corrected reply, with no extra text outside `<reply>`")
+	b.WriteString("\n\nSpecific parser errors:")
+	for _, item := range items {
+		b.WriteString("\n- ")
+		b.WriteString(oneLine(item))
 	}
 	return b.String()
 }
