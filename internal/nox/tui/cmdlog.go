@@ -89,6 +89,12 @@ type CmdLog struct {
 	buf []CmdLogEntry
 }
 
+type CmdLogAppendResult struct {
+	Index    int
+	Replaced bool
+	Evicted  bool
+}
+
 func NewCmdLog(max int) *CmdLog {
 	if max <= 0 {
 		max = 500
@@ -97,6 +103,10 @@ func NewCmdLog(max int) *CmdLog {
 }
 
 func (l *CmdLog) Append(e CmdLogEntry) {
+	l.AppendTracked(e)
+}
+
+func (l *CmdLog) AppendTracked(e CmdLogEntry) CmdLogAppendResult {
 	if e.TS.IsZero() {
 		e.TS = time.Now()
 	}
@@ -104,11 +114,17 @@ func (l *CmdLog) Append(e CmdLogEntry) {
 		for i := range l.buf {
 			if strings.TrimSpace(l.buf[i].Key) == key {
 				l.buf[i] = e
-				return
+				return CmdLogAppendResult{Index: i, Replaced: true}
 			}
 		}
 	}
+	evicted := len(l.buf) >= l.max && l.max > 0
 	l.buf = appendRing(l.buf, e, l.max)
+	index := len(l.buf) - 1
+	if evicted {
+		index = len(l.buf) - 1
+	}
+	return CmdLogAppendResult{Index: index, Evicted: evicted}
 }
 
 func (l *CmdLog) Snapshot() []CmdLogEntry {

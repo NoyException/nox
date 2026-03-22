@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rivo/tview"
 )
@@ -106,54 +108,88 @@ func renderMarkdownListItem(line string) (string, bool) {
 
 func renderMarkdownInline(text string) string {
 	var b strings.Builder
-	for len(text) > 0 {
+	for i := 0; i < len(text); {
 		switch {
-		case strings.HasPrefix(text, "`"):
-			if rendered, rest, ok := renderWrappedInline(text, "`", "`", "[green::b]", "[-:-:-]"); ok {
+		case strings.HasPrefix(text[i:], "`"):
+			if rendered, next, ok := renderCodeInlineAt(text, i); ok {
 				b.WriteString(rendered)
-				text = rest
+				i = next
 				continue
 			}
-		case strings.HasPrefix(text, "**"):
-			if rendered, rest, ok := renderWrappedInline(text, "**", "**", "[::b]", "[-:-:-]"); ok {
+		case strings.HasPrefix(text[i:], "**"):
+			if rendered, next, ok := renderEmphasisInlineAt(text, i, "**", "[::b]", "[-:-:-]"); ok {
 				b.WriteString(rendered)
-				text = rest
+				i = next
 				continue
 			}
-		case strings.HasPrefix(text, "__"):
-			if rendered, rest, ok := renderWrappedInline(text, "__", "__", "[::b]", "[-:-:-]"); ok {
+		case strings.HasPrefix(text[i:], "__"):
+			if rendered, next, ok := renderEmphasisInlineAt(text, i, "__", "[::b]", "[-:-:-]"); ok {
 				b.WriteString(rendered)
-				text = rest
+				i = next
 				continue
 			}
-		case strings.HasPrefix(text, "*"):
-			if rendered, rest, ok := renderWrappedInline(text, "*", "*", "[::i]", "[-:-:-]"); ok {
+		case strings.HasPrefix(text[i:], "*"):
+			if rendered, next, ok := renderEmphasisInlineAt(text, i, "*", "[::i]", "[-:-:-]"); ok {
 				b.WriteString(rendered)
-				text = rest
+				i = next
 				continue
 			}
-		case strings.HasPrefix(text, "_"):
-			if rendered, rest, ok := renderWrappedInline(text, "_", "_", "[::i]", "[-:-:-]"); ok {
+		case strings.HasPrefix(text[i:], "_"):
+			if rendered, next, ok := renderEmphasisInlineAt(text, i, "_", "[::i]", "[-:-:-]"); ok {
 				b.WriteString(rendered)
-				text = rest
+				i = next
 				continue
 			}
-		case strings.HasPrefix(text, "["):
-			if rendered, rest, ok := renderMarkdownLink(text); ok {
+		case strings.HasPrefix(text[i:], "["):
+			if rendered, next, ok := renderMarkdownLinkAt(text, i); ok {
 				b.WriteString(rendered)
-				text = rest
+				i = next
 				continue
 			}
 		}
-
-		next := nextMarkdownTokenIndex(text)
-		if next <= 0 {
-			next = len(text)
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == utf8.RuneError || size <= 0 {
+			size = 1
 		}
-		b.WriteString(tview.Escape(text[:next]))
-		text = text[next:]
+		b.WriteString(tview.Escape(text[i : i+size]))
+		i += size
 	}
 	return b.String()
+}
+
+func renderCodeInlineAt(text string, start int) (string, int, bool) {
+	if !strings.HasPrefix(text[start:], "`") {
+		return "", start, false
+	}
+	rest := text[start+1:]
+	idx := strings.Index(rest, "`")
+	if idx <= 0 {
+		return "", start, false
+	}
+	content := rest[:idx]
+	return "[green::b]" + tview.Escape(content) + "[-:-:-]", start + idx + 2, true
+}
+
+func renderEmphasisInlineAt(text string, start int, delim, startTag, endTag string) (string, int, bool) {
+	if !strings.HasPrefix(text[start:], delim) || !markdownDelimiterCanOpen(text, start, delim) {
+		return "", start, false
+	}
+	searchFrom := start + len(delim)
+	for {
+		idx := strings.Index(text[searchFrom:], delim)
+		if idx < 0 {
+			return "", start, false
+		}
+		idx += searchFrom
+		if markdownDelimiterCanClose(text, idx, delim) {
+			content := text[start+len(delim) : idx]
+			if strings.TrimSpace(content) == "" {
+				return "", start, false
+			}
+			return startTag + renderMarkdownInline(content) + endTag, idx + len(delim), true
+		}
+		searchFrom = idx + len(delim)
+	}
 }
 
 func renderWrappedInline(text, open, close, startTag, endTag string) (string, string, bool) {
@@ -167,6 +203,60 @@ func renderWrappedInline(text, open, close, startTag, endTag string) (string, st
 	}
 	content := rest[:idx]
 	return startTag + renderMarkdownInline(content) + endTag, rest[idx+len(close):], true
+}
+
+func markdownDelimiterCanOpen(text string, idx int, delim string) bool {
+	next, hasNext := firstRuneAfter(text, idx+len(delim))
+	if !hasNext || unicode.IsSpace(next) {
+		return false
+	}
+	if strings.Contains(delim, "_") {
+		prev, hasPrev := lastRuneBefore(text, idx)
+		if hasPrev && isMarkdownWordRune(prev) && isMarkdownWordRune(next) {
+			return false
+		}
+	}
+	return true
+}
+
+func markdownDelimiterCanClose(text string, idx int, delim string) bool {
+	prev, hasPrev := lastRuneBefore(text, idx)
+	if !hasPrev || unicode.IsSpace(prev) {
+		return false
+	}
+	if strings.Contains(delim, "_") {
+		next, hasNext := firstRuneAfter(text, idx+len(delim))
+		if hasNext && isMarkdownWordRune(prev) && isMarkdownWordRune(next) {
+			return false
+		}
+	}
+	return true
+}
+
+func lastRuneBefore(text string, idx int) (rune, bool) {
+	if idx <= 0 || idx > len(text) {
+		return 0, false
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:idx])
+	if r == utf8.RuneError {
+		return 0, false
+	}
+	return r, true
+}
+
+func firstRuneAfter(text string, idx int) (rune, bool) {
+	if idx < 0 || idx >= len(text) {
+		return 0, false
+	}
+	r, _ := utf8.DecodeRuneInString(text[idx:])
+	if r == utf8.RuneError {
+		return 0, false
+	}
+	return r, true
+}
+
+func isMarkdownWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func renderMarkdownLink(text string) (string, string, bool) {
@@ -189,6 +279,14 @@ func renderMarkdownLink(text string) (string, string, bool) {
 		rendered += " [gray](" + tview.Escape(strings.TrimSpace(url)) + ")[-]"
 	}
 	return rendered, rest[urlEnd+1:], true
+}
+
+func renderMarkdownLinkAt(text string, start int) (string, int, bool) {
+	rendered, rest, ok := renderMarkdownLink(text[start:])
+	if !ok {
+		return "", start, false
+	}
+	return rendered, len(text) - len(rest), true
 }
 
 func nextMarkdownTokenIndex(text string) int {

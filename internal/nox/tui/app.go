@@ -58,12 +58,52 @@ func (b *runtimeLogBuffer) Drain() []CmdLogEntry {
 	return out
 }
 
+type uiUpdateBatch struct {
+	cmdEntries        []CmdLogEntry
+	clearPendingTexts []string
+	refreshLeft       bool
+	refreshRight      bool
+}
+
+type uiUpdateBuffer struct {
+	mu    sync.Mutex
+	batch uiUpdateBatch
+}
+
+func (b *uiUpdateBuffer) Enqueue(cmdEntries []CmdLogEntry, clearPendingText string, refreshLeft, refreshRight bool) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(cmdEntries) > 0 {
+		b.batch.cmdEntries = append(b.batch.cmdEntries, cmdEntries...)
+	}
+	if text := strings.TrimSpace(clearPendingText); text != "" {
+		b.batch.clearPendingTexts = append(b.batch.clearPendingTexts, text)
+	}
+	b.batch.refreshLeft = b.batch.refreshLeft || refreshLeft
+	b.batch.refreshRight = b.batch.refreshRight || refreshRight
+}
+
+func (b *uiUpdateBuffer) Drain() uiUpdateBatch {
+	if b == nil {
+		return uiUpdateBatch{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := b.batch
+	b.batch = uiUpdateBatch{}
+	return out
+}
+
 type App struct {
 	ctrl Controller
 	proj *Projection
 
 	actionsBuf *ActionBuffer
 	runtimeLog *runtimeLogBuffer
+	uiUpdates  *uiUpdateBuffer
 
 	pages           *tview.Pages
 	ui              *tview.Application
@@ -97,7 +137,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		proj = NewProjection(300, 0)
 	}
 
-	a := &App{ctrl: ctrl, proj: proj, actionsBuf: NewActionBuffer(300), runtimeLog: newRuntimeLogBuffer(800)}
+	a := &App{ctrl: ctrl, proj: proj, actionsBuf: NewActionBuffer(300), runtimeLog: newRuntimeLogBuffer(800), uiUpdates: &uiUpdateBuffer{}}
 	a.ui = tview.NewApplication()
 	a.pages = tview.NewPages()
 
@@ -262,8 +302,31 @@ func (a *App) appendCmdLog(e CmdLogEntry) {
 	if a.cmdlog == nil {
 		a.cmdlog = NewCmdLog(800)
 	}
-	a.cmdlog.Append(e)
+	a.cmdlog.AppendTracked(e)
 	a.refreshCmdLogView()
+}
+
+func (a *App) appendCmdLogNoRefresh(e CmdLogEntry) bool {
+	if a.cmdlog == nil {
+		a.cmdlog = NewCmdLog(800)
+	}
+	result := a.cmdlog.AppendTracked(e)
+	return a.tryAppendCmdLogViewEntry(e, result)
+}
+
+func (a *App) appendCmdLogs(entries []CmdLogEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	incremental := true
+	for _, entry := range entries {
+		if !a.appendCmdLogNoRefresh(entry) {
+			incremental = false
+		}
+	}
+	if !incremental {
+		a.refreshCmdLogView()
+	}
 }
 
 func (a *App) Run(ctx context.Context, eventLogPath string) error {
@@ -279,13 +342,39 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				entries := a.runtimeLog.Drain()
-				if len(entries) == 0 {
+				runtimeEntries := a.runtimeLog.Drain()
+				uiBatch := a.uiUpdates.Drain()
+				if len(runtimeEntries) == 0 && len(uiBatch.cmdEntries) == 0 && !uiBatch.refreshLeft && !uiBatch.refreshRight && len(uiBatch.clearPendingTexts) == 0 {
 					continue
 				}
 				a.ui.QueueUpdateDraw(func() {
-					for _, entry := range entries {
-						a.appendCmdLog(entry)
+					logDirty := false
+					for _, msg := range uiBatch.clearPendingTexts {
+						if msg != "" && a.pendingInput != nil && strings.TrimSpace(a.pendingInput.Text) == msg {
+							a.pendingInput = nil
+							logDirty = true
+						}
+					}
+					if len(runtimeEntries) > 0 {
+						for _, entry := range runtimeEntries {
+							a.appendCmdLogNoRefresh(entry)
+						}
+						logDirty = true
+					}
+					if len(uiBatch.cmdEntries) > 0 {
+						for _, entry := range uiBatch.cmdEntries {
+							a.appendCmdLogNoRefresh(entry)
+						}
+						logDirty = true
+					}
+					if logDirty {
+						a.refreshCmdLogView()
+					}
+					if uiBatch.refreshLeft {
+						a.refreshLeft()
+					}
+					if uiBatch.refreshRight {
+						a.refreshRight()
 					}
 				})
 			}
@@ -299,9 +388,7 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 			for entry := range actionCh {
 				e := entry
 				a.actionsBuf.Append(e)
-				a.ui.QueueUpdateDraw(func() {
-					a.refreshRight()
-				})
+				a.uiUpdates.Enqueue(nil, "", false, true)
 			}
 		}()
 	}
@@ -315,20 +402,10 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 		for evt := range eventCh {
 			e := evt
 			applied := a.proj.ApplyIfNew(e)
-			a.ui.QueueUpdateDraw(func() {
-				if applied {
-					if msg := strings.TrimSpace(a.proj.PendingUserMessage(e)); msg != "" && a.pendingInput != nil && strings.TrimSpace(a.pendingInput.Text) == msg {
-						a.pendingInput = nil
-					}
-					// Append human-facing log entries derived from events.
-					for _, ce := range a.proj.EventToCmdLogEntries(e) {
-						a.appendCmdLog(ce)
-					}
-
-					a.refreshLeft()
-					a.refreshRight()
-				}
-			})
+			if !applied {
+				continue
+			}
+			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(e), a.proj.PendingUserMessage(e), true, true)
 		}
 	}()
 
@@ -472,6 +549,39 @@ func (a *App) refreshCmdLogView() {
 	default:
 		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 	}
+}
+
+func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendResult) bool {
+	if a == nil || a.cmdlogView == nil {
+		return false
+	}
+	if result.Replaced || result.Evicted || a.pendingInput != nil {
+		return false
+	}
+	if result.Index != len(a.cmdlogItems) {
+		return false
+	}
+	_, _, width, _ := a.cmdlogView.GetInnerRect()
+	if width <= 0 {
+		width = a.cmdlogRenderWidth
+	}
+	if width <= 0 {
+		return false
+	}
+	lines := FormatCmdLogEntryLines(entry, width)
+	row := len(a.cmdlogRowToItem)
+	for _, line := range lines {
+		a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
+			SetExpansion(1).
+			SetTextColor(tcell.ColorWhite))
+		a.cmdlogRowToItem = append(a.cmdlogRowToItem, result.Index)
+		row++
+	}
+	a.cmdlogItems = append(a.cmdlogItems, entry)
+	if a.cmdlogFollowTail && len(a.cmdlogRowToItem) > 0 {
+		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
+	}
+	return true
 }
 
 func (a *App) shouldQueuePendingInput(cmd Command) bool {

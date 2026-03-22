@@ -235,6 +235,36 @@ func TestApp_RefreshCmdLogView_WrapsLongEntriesIntoMultipleRows(t *testing.T) {
 	}
 }
 
+func TestApp_AppendCmdLogNoRefresh_AppendsTailRowsWithoutFullRebuild(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	app.cmdlog = NewCmdLog(10)
+	app.cmdlog.Append(CmdLogEntry{
+		Kind: CmdLogAction,
+		Text: "first entry",
+	})
+	app.cmdlogView.SetRect(0, 0, 80, 10)
+	app.refreshCmdLogView()
+
+	beforeRows := len(app.cmdlogRowToItem)
+	beforeItems := len(app.cmdlogItems)
+	ok := app.appendCmdLogNoRefresh(CmdLogEntry{
+		Kind: CmdLogAction,
+		Text: "second entry",
+	})
+	if !ok {
+		t.Fatal("expected incremental append to succeed")
+	}
+	if len(app.cmdlogItems) != beforeItems+1 {
+		t.Fatalf("cmdlogItems len=%d want %d", len(app.cmdlogItems), beforeItems+1)
+	}
+	if len(app.cmdlogRowToItem) <= beforeRows {
+		t.Fatalf("row count=%d want > %d", len(app.cmdlogRowToItem), beforeRows)
+	}
+	if got := app.cmdlogEntryIndexForRow(len(app.cmdlogRowToItem) - 1); got != beforeItems {
+		t.Fatalf("last row maps to item %d want %d", got, beforeItems)
+	}
+}
+
 func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(1)

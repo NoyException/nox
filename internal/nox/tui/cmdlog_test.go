@@ -597,6 +597,29 @@ func TestFormatCmdLogEntryLines_AgentReplyStartsInline(t *testing.T) {
 	}
 }
 
+func TestFormatCmdLogEntryLines_AgentCodeSpanDoesNotParseUnderscoreInsideCode(t *testing.T) {
+	e := CmdLogEntry{
+		TS:   time.Unix(10, 0),
+		Kind: CmdLogReply,
+		Text: "Agent: `a_b`",
+	}
+	lines := FormatCmdLogEntryLines(e, 120)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "[green::b]a_b") {
+		t.Fatalf("joined=%q", joined)
+	}
+	if strings.Contains(joined, "[::i]") {
+		t.Fatalf("underscore inside code span should not create emphasis, joined=%q", joined)
+	}
+}
+
+func TestRenderMarkdownForTUIView_DoesNotItalicizeUnderscoreInsideWord(t *testing.T) {
+	rendered := renderMarkdownForTUIView("a_b")
+	if rendered != "a_b" {
+		t.Fatalf("rendered=%q", rendered)
+	}
+}
+
 func TestFormatCmdLogEntryLines_EscapesBracketText(t *testing.T) {
 	e := CmdLogEntry{
 		TS:   time.Unix(10, 0),
