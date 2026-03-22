@@ -35,6 +35,24 @@ func starlarkLineSliceValue(lines []starlarkFSLine) starlark.Value {
 	return starlark.NewList(values)
 }
 
+func starlarkSearchContextValue(matches []starlarkFSSearchContextMatch) (starlark.Value, error) {
+	values := make([]starlark.Value, 0, len(matches))
+	for _, match := range matches {
+		contextValues := make([]starlark.Value, 0, len(match.Context))
+		for _, line := range match.Context {
+			contextValues = append(contextValues, starlark.Tuple{
+				starlark.MakeInt(line.Line),
+				starlark.String(line.Text),
+			})
+		}
+		values = append(values, starlark.Tuple{
+			starlark.MakeInt(match.Line),
+			starlark.NewList(contextValues),
+		})
+	}
+	return starlark.NewList(values), nil
+}
+
 func (s *scriptExecutor) builtinFSGlob(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var pattern string
 	limit := starlarkFSGlobMaxEntries
@@ -143,6 +161,28 @@ func (s *scriptExecutor) builtinFSReadLines(_ *starlark.Thread, _ *starlark.Buil
 	}
 	lines, err := s.readLinesSelection(filePath, startLine, endLine)
 	return starlarkValueAndErr(starlarkLineSliceValue(lines), wrapStarlarkMethodError("fs.read_lines", err))
+}
+
+func (s *scriptExecutor) builtinFSSearchContext(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var filePath string
+	var contentVal starlark.Value
+	before := 0
+	after := 0
+	if err := starlark.UnpackArgs("fs.search_context", args, kwargs, "path", &filePath, "content", &contentVal, "before", &before, "after", &after); err != nil {
+		return nil, err
+	}
+	if err := s.consumeMethodQuota("fs.search_context"); err != nil {
+		return starlarkValueAndErr(starlark.NewList(nil), err)
+	}
+	matches, err := s.searchContext(filePath, contentVal, before, after)
+	if err != nil {
+		return starlarkValueAndErr(starlark.NewList(nil), wrapStarlarkMethodError("fs.search_context", err))
+	}
+	value, valueErr := starlarkSearchContextValue(matches)
+	if valueErr != nil {
+		return nil, valueErr
+	}
+	return starlarkValueAndErr(value, nil)
 }
 
 func (s *scriptExecutor) builtinFSExists(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

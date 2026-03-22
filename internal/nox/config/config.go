@@ -182,6 +182,7 @@ func DefaultTerminalCommandWhitelist() *TerminalCommandWhitelist {
 		[]string{"go", "version"},
 		[]string{"go", "env"},
 		[]string{"go", "test"},
+		[]string{"go", "fmt"},
 		[]string{"git", "status"},
 		[]string{"git", "diff", "--stat"},
 		[]string{"git", "diff", "--name-only"},

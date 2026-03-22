@@ -269,6 +269,51 @@ func (s *scriptExecutor) readLinesSelection(filePath string, startLine, endLine 
 	return append([]starlarkFSLine(nil), lines[startIdx:lastLine]...), nil
 }
 
+type starlarkFSSearchContextMatch struct {
+	Line    int
+	Context []starlarkFSLine
+}
+
+func (s *scriptExecutor) searchContext(filePath string, contentVal starlark.Value, before, after int) ([]starlarkFSSearchContextMatch, error) {
+	if before < 0 {
+		return nil, fmt.Errorf("fs.search_context: before must be >= 0")
+	}
+	if after < 0 {
+		return nil, fmt.Errorf("fs.search_context: after must be >= 0")
+	}
+	contentMatchers, err := starlarkMatchersFromValue(contentVal)
+	if err != nil {
+		return nil, fmt.Errorf("fs.search_context: invalid content: %w", err)
+	}
+	if len(contentMatchers) == 0 {
+		return nil, fmt.Errorf("fs.search_context: content is required")
+	}
+	lines, err := s.readDecodedLines(filePath)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]starlarkFSSearchContextMatch, 0)
+	for _, line := range lines {
+		if !starlarkAnyMatcherMatches(line.Text, contentMatchers) {
+			continue
+		}
+		startLine := line.Line - before
+		if startLine < 1 {
+			startLine = 1
+		}
+		endLine := line.Line + after
+		if endLine > len(lines) {
+			endLine = len(lines)
+		}
+		context := append([]starlarkFSLine(nil), lines[startLine-1:endLine]...)
+		results = append(results, starlarkFSSearchContextMatch{
+			Line:    line.Line,
+			Context: context,
+		})
+	}
+	return results, nil
+}
+
 func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal starlark.Value, recurse bool, excludesVal starlark.Value, maxMatchedFiles int) ([]starlarkFSSearchResult, error) {
 	if maxMatchedFiles <= 0 {
 		return nil, fmt.Errorf("fs.search: max_matched_files must be > 0")

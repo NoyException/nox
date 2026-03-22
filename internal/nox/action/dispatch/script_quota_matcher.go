@@ -10,7 +10,7 @@ import (
 
 func starlarkQuotaMethodNames() []string {
 	return []string{
-		"fs.glob", "fs.list", "fs.search", "fs.read_lines", "fs.exists",
+		"fs.glob", "fs.list", "fs.search", "fs.search_context", "fs.read_lines", "fs.exists",
 		"code.apply_patch", "code.transcode",
 		"task.add_child", "task.patch", "task.delete",
 		"durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread",
