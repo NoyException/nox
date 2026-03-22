@@ -617,6 +617,14 @@ func locatePatchHunk(path string, original []string, cursor int, hunkIndex int, 
 	if bestMatched > 0 {
 		lastMatchLine = bestAnchor + 1
 	}
+	if bestMatched == 0 {
+		return 0, newApplyPatchStructuredError(
+			fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nno lines in this hunk matched the current file content",
+				path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1),
+			path,
+			lastMatchLine,
+		)
+	}
 	return 0, newApplyPatchStructuredError(
 		fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nmatch failed at file line %d\nnearby lines:\n%s",
 			path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1, failedAt+1, formatPatchNearbyLines(original, anchor, failedAt)),

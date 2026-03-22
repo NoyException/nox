@@ -731,8 +731,8 @@ func renderPlanUpdate(state PlanState) string {
 	return "# Plan Update\n" + block
 }
 
-func BuildConversationHistoryMessages(_ *task.Overview, _ task.TaskID, lc LocalContext) []LLMMessage {
-	return buildHistoryMessagesFromBundles(lc)
+func BuildConversationHistoryMessages(overview *task.Overview, tid task.TaskID, lc LocalContext) []LLMMessage {
+	return buildHistoryMessagesFromBundles(overview, tid, lc)
 }
 
 func latestAssistantBundleTurn(bundles []TurnBundle) uint64 {
@@ -772,42 +772,150 @@ func renderTurnTranscript(bundle TurnBundle) (string, string) {
 	return "Assistant transcript: " + speech, "developer"
 }
 
-func renderTurnHistoryUpdates(bundle TurnBundle, lc LocalContext) string {
+func renderTurnHistoryUpdates(overview *task.Overview, tid task.TaskID, bundle TurnBundle, lc LocalContext) string {
 	parseErrorsBlock := renderTurnParseErrors(bundle.ParseErrors)
 	windows := renderScriptHistoryWindows(bundle.ActionEvents)
 	patches := summarizeTurnPatchUpdates(bundle.ActionEvents)
-	if parseErrorsBlock != "" && len(windows) == 0 && len(patches) == 0 {
+	statusUpdates := renderTurnHistoryStatusUpdates(overview, tid, bundle, lc)
+	if parseErrorsBlock != "" && len(windows) == 0 && len(patches) == 0 && statusUpdates == "" {
 		return parseErrorsBlock
 	}
 
-	var b strings.Builder
-	if parseErrorsBlock != "" {
-		b.WriteString(parseErrorsBlock)
-		b.WriteString("\n\n")
+	sections := make([]string, 0, 3)
+	sections = append(sections, renderTurnScriptOutputBlock(bundle.ActionEvents, windows))
+	if block := renderPatchUpdateBlock(patches); block != "" {
+		sections = append(sections, block)
 	}
+	if statusUpdates != "" {
+		sections = append(sections, statusUpdates)
+	}
+
+	if parseErrorsBlock != "" {
+		return parseErrorsBlock + "\n\n" + strings.Join(sections, "\n\n")
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func renderTurnHistoryStatusUpdates(overview *task.Overview, tid task.TaskID, bundle TurnBundle, lc LocalContext) string {
+	sections := storedTurnHistoryStatusUpdates(bundle)
+	if bundle.Turn != 0 && bundle.Turn == lc.CurrentTurn {
+		if bundle.TaskTreeUpdate == "" && lc.StatusUpdates.TaskTree {
+			if block := renderTaskTreeHistoryUpdate(overview, tid); block != "" {
+				sections = append(sections, block)
+			}
+		}
+		if bundle.DurableUpdate == "" && lc.StatusUpdates.Durable {
+			if block := renderDurableHistoryUpdate(lc.DurableState); block != "" {
+				sections = append(sections, block)
+			}
+		}
+		if bundle.PlanUpdate == "" && lc.StatusUpdates.Plan {
+			if block := renderPlanHistoryUpdate(lc.PlanState); block != "" {
+				sections = append(sections, block)
+			}
+		}
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func renderHistoryStatusUpdateSection(title, block, trimHeading string) string {
+	block = strings.TrimSpace(block)
+	if block == "" {
+		return ""
+	}
+	if trimHeading != "" {
+		block = strings.TrimPrefix(block, trimHeading)
+		block = strings.TrimLeft(block, "\n")
+	}
+	block = strings.TrimSpace(block)
+	if block == "" {
+		return ""
+	}
+	return title + "\n" + block
+}
+
+func renderTaskTreeHistoryUpdate(overview *task.Overview, tid task.TaskID) string {
+	block := strings.TrimSpace(renderTaskTreeStatusUpdateBlock(overview, tid))
+	if block == "" {
+		return ""
+	}
+	return "## Task Tree Update\n" + block
+}
+
+func renderDurableHistoryUpdate(state DurableState) string {
+	return renderHistoryStatusUpdateSection("## Durable Update", renderCurrentDurableState(state), "# Current Durable State")
+}
+
+func renderPlanHistoryUpdate(state PlanState) string {
+	return renderHistoryStatusUpdateSection("## Plan Update", renderCurrentPlanState(state), "# Current Plan")
+}
+
+func storedTurnHistoryStatusUpdates(bundle TurnBundle) []string {
+	sections := make([]string, 0, 4)
+	for _, block := range []string{bundle.PatchUpdate, bundle.TaskTreeUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
+		if block = strings.TrimSpace(block); block != "" {
+			sections = append(sections, block)
+		}
+	}
+	return sections
+}
+
+func renderTurnScriptOutputBlock(actionEvents []ActionEventEntry, windows []string) string {
 	title := "# Script Output"
-	if hasScriptCompileError(bundle.ActionEvents) {
+	if hasScriptCompileError(actionEvents) {
 		title = "# Script Compile Error"
 	}
+	var b strings.Builder
 	b.WriteString(title)
-	_ = lc
 	if len(windows) == 0 {
 		b.WriteString("\n(empty)")
-	} else {
-		for _, window := range windows {
-			b.WriteString("\n```text\n")
-			b.WriteString(window)
-			b.WriteString("\n```\n")
-		}
+		return b.String()
 	}
-	if len(patches) > 0 {
-		b.WriteString("\n## Patch Updates")
-		for _, line := range patches {
-			b.WriteString("\n- ")
-			b.WriteString(line)
-		}
+	for _, window := range windows {
+		b.WriteString("\n```text\n")
+		b.WriteString(window)
+		b.WriteString("\n```")
 	}
 	return b.String()
+}
+
+func renderPatchUpdateBlock(patches []string) string {
+	if len(patches) == 0 {
+		return ""
+	}
+	title := "## Patch Update"
+	if len(patches) > 1 {
+		title = "## Patch Updates"
+	}
+	var b strings.Builder
+	b.WriteString(title)
+	for _, line := range patches {
+		b.WriteString("\n- ")
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+func captureCurrentTurnHistoryStatusUpdates(overview *task.Overview, tid task.TaskID, lc *LocalContext) {
+	if lc == nil || lc.CurrentTurn == 0 || !lc.TaskTreePrompted {
+		return
+	}
+	idx := ensureTurnBundleIndex(lc, lc.CurrentTurn)
+	if idx < 0 {
+		return
+	}
+	if lc.StatusUpdates.TaskTree {
+		lc.TurnBundles[idx].TaskTreeUpdate = renderTaskTreeHistoryUpdate(overview, tid)
+	}
+	if lc.StatusUpdates.Durable {
+		lc.TurnBundles[idx].DurableUpdate = renderDurableHistoryUpdate(lc.DurableState)
+	}
+	if lc.StatusUpdates.Plan {
+		lc.TurnBundles[idx].PlanUpdate = renderPlanHistoryUpdate(lc.PlanState)
+	}
 }
 
 func renderTurnParseErrors(items []string) string {
@@ -1559,7 +1667,7 @@ func durableLabel(id, kind string) string {
 }
 
 func renderTurnActionUpdates(bundle TurnBundle, lc LocalContext) string {
-	return renderTurnHistoryUpdates(bundle, lc)
+	return renderTurnHistoryUpdates(nil, 0, bundle, lc)
 }
 
 func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) string {

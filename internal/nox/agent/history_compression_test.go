@@ -46,7 +46,7 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 
 	compressTurnBundleHistoryWithThresholds(&lc, 200, 120)
 
-	if !lc.TurnBundles[0].Compressed || len(lc.TurnBundles[0].CompressedSystemFacts) == 0 {
+	if !lc.TurnBundles[0].Compressed {
 		t.Fatalf("expected oldest bundle to be compressed, got %#v", lc.TurnBundles[0])
 	}
 	if strings.TrimSpace(lc.TurnBundles[0].AssistantReply) != "" || len(lc.TurnBundles[0].ActionEvents) != 0 {
@@ -62,9 +62,10 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		CurrentTurn: 4,
 		TurnBundles: []TurnBundle{
 			{
-				Turn:                  1,
-				Compressed:            true,
-				CompressedSystemFacts: []string{"old result"},
+				Turn:          1,
+				Compressed:    true,
+				PatchUpdate:   "## Patch Update\n- app/handler/auth.go: +2 -1",
+				DurableUpdate: "## Durable Update\nAccepted Decisions:\n- DEC-1: keep old patch context",
 			},
 			{
 				Turn:            3,
@@ -85,8 +86,11 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}
-	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History 1") || !strings.Contains(msgs[0].Content, "System facts:") {
+	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History 1") || !strings.Contains(msgs[0].Content, "## Patch Update") || !strings.Contains(msgs[0].Content, "## Durable Update") {
 		t.Fatalf("expected compressed developer message first, got %#v", msgs)
+	}
+	if strings.Contains(msgs[0].Content, "System facts:") || strings.Contains(msgs[0].Content, "old result") {
+		t.Fatalf("compressed history should now show only update blocks, got %#v", msgs[0])
 	}
 	foundEmptyResults := false
 	foundSpeechReceipt := false
@@ -111,6 +115,13 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 	}
 	if !foundEmptyResults || !foundSpeechReceipt || !foundRecentAssistant || !foundCurrentAssistant {
 		t.Fatalf("expected all uncompressed assistant replies to stay raw, got %#v", msgs)
+	}
+}
+
+func TestRenderCompressedTurnBundle_OmitsCompressedTurnWithoutUpdates(t *testing.T) {
+	rendered := renderCompressedTurnBundle(TurnBundle{Turn: 3, Compressed: true})
+	if strings.TrimSpace(rendered) != "" {
+		t.Fatalf("expected compressed bundle without updates to disappear from prompt, got %q", rendered)
 	}
 }
 
@@ -161,6 +172,7 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 				UserMessages:    []string{"first user " + large},
 				AssistantReply:  reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
 				AssistantSpeech: "one speech",
+				PatchUpdate:     "## Patch Update\n- app/handler/auth.go: +2 -1",
 			},
 			{
 				Turn:            2,

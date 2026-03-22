@@ -77,8 +77,8 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 
 func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
-	if len(req.Messages) != 14 {
-		t.Fatalf("expected 14 messages, got %d: %#v", len(req.Messages), req.Messages)
+	if len(req.Messages) != 13 {
+		t.Fatalf("expected 13 messages, got %d: %#v", len(req.Messages), req.Messages)
 	}
 	if req.Messages[0].Role != "system" {
 		t.Fatalf("message 0 role=%q", req.Messages[0].Role)
@@ -190,7 +190,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}, 1, lc)
 	foundCombined := false
 	for _, msg := range msgs {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Updates") {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Update") {
 			foundCombined = true
 			if !strings.Contains(msg.Content, "app/handler/auth.go: +2 -1") {
 				t.Fatalf("unexpected patch summary:\n%s", msg.Content)
@@ -247,7 +247,7 @@ func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "# Task Tree Update") {
+		if strings.Contains(msg.Content, "## Task Tree Update") {
 			statusUpdate = msg.Content
 		}
 		if strings.Contains(msg.Content, "# Current Durable State") {
@@ -257,14 +257,134 @@ func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.
 	if statusUpdate == "" || currentState == "" {
 		t.Fatalf("missing status update or current state, got %#v", req.Messages)
 	}
+	if !strings.Contains(statusUpdate, "# Script Output") {
+		t.Fatalf("status updates should render inside script-output history, got:\n%s", statusUpdate)
+	}
 	if !strings.Contains(statusUpdate, "### Task Tree Status") || !strings.Contains(statusUpdate, "### Current Child Status") {
 		t.Fatalf("status update should include task tree and child status, got:\n%s", statusUpdate)
 	}
-	if strings.Contains(statusUpdate, "# Durable Update") || strings.Contains(statusUpdate, "# Plan Update") {
+	if strings.Contains(statusUpdate, "# Current Durable State") || strings.Contains(statusUpdate, "# Current Plan") {
 		t.Fatalf("status update should stay separate from current active state, got:\n%s", statusUpdate)
 	}
-	if strings.Contains(currentState, "# Task Tree Update") || strings.Contains(currentState, "### Current Child Status") {
+	if strings.Contains(currentState, "## Task Tree Update") || strings.Contains(currentState, "## Durable Update") || strings.Contains(currentState, "## Plan Update") || strings.Contains(currentState, "### Current Child Status") {
 		t.Fatalf("current active state should only render durable and plan state, got:\n%s", currentState)
+	}
+}
+
+func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+
+	tReg := tool.NewRegistry()
+	_ = tReg.Register(tool.Filesystem{})
+	as := NewActionSetDefault(tReg)
+
+	a := &Agent{
+		taskID:    1,
+		tools:     tReg,
+		actionSet: as,
+		local: LocalContext{
+			CurrentTurn:      1,
+			TaskTreePrompted: true,
+			TurnBundles: []TurnBundle{
+				{
+					Turn:           1,
+					UserMessages:   []string{"continue"},
+					AssistantReply: reply("<working_memory>\nkeep going\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")"),
+				},
+			},
+		},
+		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+			Graph:         g,
+			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		}},
+	}
+
+	a.local.DurableState = DurableState{
+		Decisions: []DurableDecisionState{
+			{ID: "DEC-1", Status: "accepted", Text: "keep history-local status updates", Basis: "prompt cache locality"},
+		},
+	}
+	a.local.StatusUpdates = StatusUpdateState{Durable: true}
+
+	req := a.buildLLMRequest(t.Context())
+
+	foundHistoryStatus := false
+	for _, msg := range req.Messages {
+		if msg.Role != "developer" {
+			continue
+		}
+		if strings.Contains(msg.Content, "## Durable Update") {
+			foundHistoryStatus = true
+			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "## Durable Update") || !strings.Contains(msg.Content, "Accepted Decisions:") {
+				t.Fatalf("expected durable status update inside script-output history, got:\n%s", msg.Content)
+			}
+		}
+		if strings.HasPrefix(msg.Content, "# Durable Update") || strings.HasPrefix(msg.Content, "# Plan Update") || strings.HasPrefix(msg.Content, "# Task Tree Update") {
+			t.Fatalf("status updates should not render as standalone developer messages anymore, got:\n%s", msg.Content)
+		}
+	}
+	if !foundHistoryStatus {
+		t.Fatalf("expected status updates to render inside history, got %#v", req.Messages)
+	}
+}
+
+func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t *testing.T) {
+	g := task.NewGraph()
+	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+
+	tReg := tool.NewRegistry()
+	_ = tReg.Register(tool.Filesystem{})
+	as := NewActionSetDefault(tReg)
+
+	a := &Agent{
+		taskID:    1,
+		tools:     tReg,
+		actionSet: as,
+		local: LocalContext{
+			CurrentTurn:      1,
+			TaskTreePrompted: true,
+			TurnBundles: []TurnBundle{{
+				Turn:           1,
+				AssistantReply: reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")"),
+			}},
+		},
+		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+			Graph:         g,
+			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		}},
+	}
+
+	a.local.DurableState = DurableState{
+		Decisions: []DurableDecisionState{
+			{ID: "DEC-1", Status: "accepted", Text: "persist durable update history", Basis: "later requests still need this context"},
+		},
+	}
+	a.local.StatusUpdates = StatusUpdateState{Durable: true}
+
+	req1 := a.buildLLMRequest(t.Context())
+	if !messagesContain(req1.Messages, "## Durable Update", "persist durable update history") {
+		t.Fatalf("expected first request to include durable update history, got %#v", req1.Messages)
+	}
+
+	a.local.CurrentTurn = 2
+	a.local.TurnBundles = append(a.local.TurnBundles, TurnBundle{
+		Turn:           2,
+		AssistantReply: reply("<working_memory>\nturn two\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"two\")"),
+	})
+	req2 := a.buildLLMRequest(t.Context())
+	if !messagesContain(req2.Messages, "## Durable Update", "persist durable update history") {
+		t.Fatalf("expected second request to keep first-turn durable update history, got %#v", req2.Messages)
+	}
+
+	a.local.CurrentTurn = 3
+	a.local.TurnBundles = append(a.local.TurnBundles, TurnBundle{
+		Turn:           3,
+		AssistantReply: reply("<working_memory>\nturn three\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"three\")"),
+	})
+	req3 := a.buildLLMRequest(t.Context())
+	if !messagesContain(req3.Messages, "## Durable Update", "persist durable update history") {
+		t.Fatalf("expected third request to keep first-turn durable update history, got %#v", req3.Messages)
 	}
 }
 
@@ -292,6 +412,22 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") {
 		t.Fatalf("final developer message should exclude policy/runtime/legacy protocol wording, got:\n%s", outputMsg)
 	}
+}
+
+func messagesContain(messages []LLMMessage, needles ...string) bool {
+	for _, msg := range messages {
+		match := true
+		for _, needle := range needles {
+			if !strings.Contains(msg.Content, needle) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 func TestBuildDeveloperReturnFormatPrompt_WithoutPendingUserMessagesKeepsDefaultSpeakRules(t *testing.T) {
@@ -354,7 +490,7 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "# Task Tree Update") || strings.Contains(msg.Content, "# Durable Update") || strings.Contains(msg.Content, "# Plan Update") || strings.Contains(msg.Content, "### Task Tree Status") || strings.Contains(msg.Content, "### Current Child Status") {
+		if strings.Contains(msg.Content, "## Task Tree Update") || strings.Contains(msg.Content, "## Durable Update") || strings.Contains(msg.Content, "## Plan Update") || strings.Contains(msg.Content, "### Task Tree Status") || strings.Contains(msg.Content, "### Current Child Status") {
 			t.Fatalf("first request should not add a redundant status update block, got:\n%s", msg.Content)
 		}
 	}
@@ -363,7 +499,7 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 	}
 }
 
-func TestBuildPromptMessages_AfterInitialTaskTreeAllowsStatusUpdatesWithoutAssistantHistory(t *testing.T) {
+func TestBuildPromptMessages_AfterInitialTaskTreePutsStatusUpdatesIntoHistory(t *testing.T) {
 	g := task.NewGraph()
 	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Children: []task.TaskID{2}})
 	_ = g.Add(&task.Task{ID: 2, Status: task.StatusPending, Summary: "child", Parent: ptrTaskID(1)})
@@ -376,7 +512,15 @@ func TestBuildPromptMessages_AfterInitialTaskTreeAllowsStatusUpdatesWithoutAssis
 		taskID:    1,
 		tools:     tReg,
 		actionSet: as,
-		local:     LocalContext{TaskTreePrompted: true, StatusUpdates: StatusUpdateState{TaskTree: true}},
+		local: LocalContext{
+			CurrentTurn:      1,
+			TaskTreePrompted: true,
+			StatusUpdates:    StatusUpdateState{TaskTree: true},
+			TurnBundles: []TurnBundle{{
+				Turn:           1,
+				AssistantReply: reply("<working_memory>\nprevious turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")"),
+			}},
+		},
 		overviewProvider: staticOverviewProvider{overview: &task.Overview{
 			Graph:         g,
 			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
@@ -386,13 +530,16 @@ func TestBuildPromptMessages_AfterInitialTaskTreeAllowsStatusUpdatesWithoutAssis
 	req := a.buildLLMRequest(t.Context())
 	found := false
 	for _, msg := range req.Messages {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Task Tree Update") {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "## Task Tree Update") {
 			found = true
+			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "### Task Tree Status") {
+				t.Fatalf("expected task-tree status update inside history developer message, got:\n%s", msg.Content)
+			}
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected status update block after the initial task tree prompt has already been sent, got %#v", req.Messages)
+		t.Fatalf("expected status update history block after the initial task tree prompt has already been sent, got %#v", req.Messages)
 	}
 }
 
@@ -878,7 +1025,7 @@ func TestRenderTurnHistoryUpdates_DurableDeltaShowsSemanticChanges(t *testing.T)
 		},
 	}
 
-	rendered := renderTurnHistoryUpdates(lc.TurnBundles[1], lc)
+	rendered := renderTurnHistoryUpdates(nil, 0, lc.TurnBundles[1], lc)
 	if !strings.Contains(rendered, "# Script Output") {
 		t.Fatalf("expected script output header, got:\n%s", rendered)
 	}

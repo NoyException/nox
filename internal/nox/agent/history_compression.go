@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/task"
 )
 
 const (
@@ -103,35 +103,14 @@ func turnBundleEligibleForCompression(bundle TurnBundle, latestAssistantTurn uin
 
 func compressTurnBundle(bundle TurnBundle) TurnBundle {
 	return TurnBundle{
-		Turn:                  bundle.Turn,
-		DurableDeltas:         cloneDurableDeltas(bundle.DurableDeltas),
-		Compressed:            true,
-		CompressedSystemFacts: compressSystemFacts(bundle.ActionEvents),
+		Turn:           bundle.Turn,
+		PatchUpdate:    compressedTurnPatchUpdate(bundle),
+		TaskTreeUpdate: strings.TrimSpace(bundle.TaskTreeUpdate),
+		DurableUpdate:  strings.TrimSpace(bundle.DurableUpdate),
+		PlanUpdate:     strings.TrimSpace(bundle.PlanUpdate),
+		DurableDeltas:  cloneDurableDeltas(bundle.DurableDeltas),
+		Compressed:     true,
 	}
-}
-
-func compressSystemFacts(items []ActionEventEntry) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if strings.EqualFold(strings.TrimSpace(item.Kind), string(action.KindDurable)) {
-			continue
-		}
-		summary := compactActionEventSummary(item.Summary)
-		if summary == "" {
-			summary = strings.TrimSpace(item.Kind)
-		}
-		if summary == "" {
-			continue
-		}
-		if item.Stale {
-			summary += " (stale)"
-		}
-		out = append(out, summary)
-	}
-	return out
 }
 
 func estimatePromptTokenUsage(fixedMessages []LLMMessage, bundles []TurnBundle) int {
@@ -141,7 +120,7 @@ func estimatePromptTokenUsage(fixedMessages []LLMMessage, bundles []TurnBundle) 
 		totalChars += len(msg.Role) + len(msg.Content)
 		totalMsgs++
 	}
-	for _, msg := range buildHistoryMessagesFromBundles(LocalContext{TurnBundles: bundles}) {
+	for _, msg := range buildHistoryMessagesFromBundles(nil, 0, LocalContext{TurnBundles: bundles}) {
 		totalChars += len(msg.Role) + len(msg.Content)
 		totalMsgs++
 	}
@@ -150,7 +129,7 @@ func estimatePromptTokenUsage(fixedMessages []LLMMessage, bundles []TurnBundle) 
 	return estimated
 }
 
-func buildHistoryMessagesFromBundles(lc LocalContext) []LLMMessage {
+func buildHistoryMessagesFromBundles(overview *task.Overview, tid task.TaskID, lc LocalContext) []LLMMessage {
 	if len(lc.TurnBundles) == 0 {
 		return nil
 	}
@@ -173,7 +152,7 @@ func buildHistoryMessagesFromBundles(lc LocalContext) []LLMMessage {
 		}
 		historyLC := lc
 		historyLC.TurnBundles = sorted
-		if updates := renderTurnHistoryUpdates(bundle, historyLC); updates != "" {
+		if updates := renderTurnHistoryUpdates(overview, tid, bundle, historyLC); updates != "" {
 			msgs = append(msgs, LLMMessage{Role: "developer", Content: updates})
 		}
 		if receipt := renderTurnSpeechReceipt(bundle); receipt != "" {
@@ -184,21 +163,20 @@ func buildHistoryMessagesFromBundles(lc LocalContext) []LLMMessage {
 }
 
 func renderCompressedTurnBundle(bundle TurnBundle) string {
+	sections := storedTurnHistoryStatusUpdates(bundle)
+	if len(sections) == 0 {
+		return ""
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Compressed History %d\n", bundle.Turn)
-	if rendered := renderDurableDeltasBlock(bundle.DurableDeltas); rendered != "" {
-		b.WriteString("\n")
-		b.WriteString(rendered)
-	}
-	if len(bundle.CompressedSystemFacts) > 0 {
-		b.WriteString("\n\nSystem facts:")
-		for _, fact := range bundle.CompressedSystemFacts {
-			if strings.TrimSpace(fact) == "" {
-				continue
-			}
-			b.WriteString("\n- ")
-			b.WriteString(oneLine(fact))
-		}
-	}
+	b.WriteString("\n\n")
+	b.WriteString(strings.Join(sections, "\n\n"))
 	return strings.TrimSpace(b.String())
+}
+
+func compressedTurnPatchUpdate(bundle TurnBundle) string {
+	if existing := strings.TrimSpace(bundle.PatchUpdate); existing != "" {
+		return existing
+	}
+	return renderPatchUpdateBlock(summarizeTurnPatchUpdates(bundle.ActionEvents))
 }

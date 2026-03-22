@@ -237,12 +237,13 @@ func (a *Agent) publishSpeech(speech string) {
 }
 
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
-	sys, devPolicy, devContext, statusUpdate, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
+	sys, devPolicy, devContext, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
 	if pub, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
 		for _, msg := range pendingUserMessages(a.local) {
 			_ = pub.EmitSayDelivered(a.taskID, msg)
 		}
 	}
+	captureCurrentTurnHistoryStatusUpdates(a.overview(), a.taskID, &a.local)
 	history := BuildConversationHistoryMessages(a.overview(), a.taskID, a.local)
 	a.local.LLMParseErrors = nil
 	a.local.TaskTreePrompted = true
@@ -260,9 +261,6 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: devContext})
 	}
 	msgs = append(msgs, history...)
-	if strings.TrimSpace(statusUpdate) != "" {
-		msgs = append(msgs, LLMMessage{Role: "developer", Content: statusUpdate})
-	}
 	if strings.TrimSpace(currentState) != "" {
 		msgs = append(msgs, LLMMessage{Role: "developer", Content: currentState})
 	}
@@ -272,20 +270,18 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	return LLMRequest{Messages: msgs}
 }
 
-func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string, string) {
+func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
 	a.refreshActionSet()
 	a.refreshActionSnapshots(ctx)
 	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
 	devPolicy := BuildDeveloperPolicyPrompt(a.actionSet)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
-	statusUpdate := BuildDeveloperStatusUpdatePrompt(a.overview(), a.taskID, a.local)
 	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
 	devReturn := BuildDeveloperReturnFormatPrompt(hasPendingUserMessages(a.local))
 	fixed := nonEmptyPromptMessages(
 		LLMMessage{Role: "system", Content: sys},
 		LLMMessage{Role: "developer", Content: devPolicy},
 		LLMMessage{Role: "developer", Content: devContext},
-		LLMMessage{Role: "developer", Content: statusUpdate},
 		LLMMessage{Role: "developer", Content: currentState},
 		LLMMessage{Role: "developer", Content: devReturn},
 	)
@@ -294,7 +290,7 @@ func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) 
 	} else {
 		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget(), fixed...)
 	}
-	return sys, devPolicy, devContext, statusUpdate, currentState, devReturn
+	return sys, devPolicy, devContext, currentState, devReturn
 }
 
 func (a *Agent) historyCompressionTriggerBudget() int {

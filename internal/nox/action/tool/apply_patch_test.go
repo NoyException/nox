@@ -185,6 +185,48 @@ func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
 	}
 }
 
+func TestApplyPatch_HunkFailureWithoutMatchedLinesSkipsNearbyPreview(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("intro\nalpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := ParseApplyPatchDocument(strings.TrimSpace(`
+*** Begin Patch
+*** Update File: foo.txt
+@@
+-zeta
++theta
+*** End Patch
+`))
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+	_, err = ApplyPatch(root, doc)
+	if err == nil {
+		t.Fatal("expected ApplyPatch to fail")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "failed to locate hunk 1") {
+		t.Fatalf("error=%q", msg)
+	}
+	if !strings.Contains(msg, "no lines in this hunk matched the current file content") {
+		t.Fatalf("error=%q", msg)
+	}
+	if strings.Contains(msg, "nearby lines:") {
+		t.Fatalf("error=%q", msg)
+	}
+	if strings.Contains(msg, ">1|intro") {
+		t.Fatalf("error=%q", msg)
+	}
+	info, ok := ApplyPatchFailureInfoFromError(err)
+	if !ok {
+		t.Fatalf("expected structured failure info, got err=%v", err)
+	}
+	if info.LastMatchPath != "foo.txt" || info.LastMatchLine != 0 {
+		t.Fatalf("failure info=%+v, want path=foo.txt line=0", info)
+	}
+}
+
 func TestParseApplyPatchDocument_SyntaxFailureIncludesPatchLine(t *testing.T) {
 	_, err := ParseApplyPatchDocument(strings.TrimSpace(`
 *** Begin Patch
