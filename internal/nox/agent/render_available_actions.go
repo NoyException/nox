@@ -16,10 +16,9 @@ func RenderAvailableActions(_ *ActionSet) string {
 
 	b.WriteString("\n## Libraries \n")
 	b.WriteString("- Built in by default: `math` for numeric helpers such as `math.ceil`, `math.floor`, `math.sqrt`, `math.pi`; `json` for `json.encode`, `json.decode`, `json.indent`. Use them directly as `math.*` and `json.*`; no `load(...)` is needed.\n")
-	b.WriteString("- Nox libraries are enabled by default and can be used directly without a `load`.\n")
 	b.WriteString("- Other libraries and direct external access are disabled.\n")
 
-	b.WriteString("\n## Nox Libraries\n")
+	b.WriteString("\n## Nox Built-in Libraries\n")
 
 	b.WriteString("\n### log\n")
 	b.WriteString("Use `log` to mark script output importance for later script output truncation.\n")

@@ -619,15 +619,15 @@ func locatePatchHunk(path string, original []string, cursor int, hunkIndex int, 
 	}
 	if bestMatched == 0 {
 		return 0, newApplyPatchStructuredError(
-			fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nno lines in this hunk matched the current file content",
-				path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1),
+			fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nsearch started near file line %d\nlast matched: %s\nexpected line: %s\nno lines in this hunk matched the current file content",
+				path, hunkIndex+1, searchStart+1, formatExpectedHunkLastMatchedLine(hunk, bestMatched), formatExpectedHunkFailureLine(hunk, bestMatched)),
 			path,
 			lastMatchLine,
 		)
 	}
 	return 0, newApplyPatchStructuredError(
-		fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nexpected context:\n%s\nsearch started near file line %d\nmatch failed at file line %d\nnearby lines:\n%s",
-			path, hunkIndex+1, formatExpectedHunkContext(hunk), searchStart+1, failedAt+1, formatPatchNearbyLines(original, anchor, failedAt)),
+		fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nsearch started near file line %d\nlast matched: %s\nmatch failed at file line %d\nexpected line: %s\nnearby lines:\n%s",
+			path, hunkIndex+1, searchStart+1, formatExpectedHunkLastMatchedLine(hunk, bestMatched), failedAt+1, formatExpectedHunkFailureLine(hunk, bestMatched), formatPatchNearbyLines(original, anchor, failedAt)),
 		path,
 		lastMatchLine,
 	)
@@ -737,19 +737,34 @@ func mergeApplyPatchPins(ranges []ApplyPatchPin) []ApplyPatchPin {
 	return merged
 }
 
-func formatExpectedHunkContext(hunk PatchHunk) string {
-	var b strings.Builder
-	for i, line := range hunk.Lines {
+func formatExpectedHunkFailureLine(hunk PatchHunk, matchedCount int) string {
+	if matchedCount < 0 {
+		matchedCount = 0
+	}
+	seen := 0
+	for _, line := range hunk.Lines {
 		if line.Kind == '+' {
 			continue
 		}
-		b.WriteByte(line.Kind)
-		b.WriteString(line.Text)
-		if i != len(hunk.Lines)-1 {
-			b.WriteString("\n")
+		if seen == matchedCount {
+			return line.Text
 		}
+		seen++
 	}
-	return strings.TrimRight(b.String(), "\n")
+	for _, line := range hunk.Lines {
+		if line.Kind == '+' {
+			continue
+		}
+		return line.Text
+	}
+	return ""
+}
+
+func formatExpectedHunkLastMatchedLine(hunk PatchHunk, matchedCount int) string {
+	if matchedCount <= 0 {
+		return "(none)"
+	}
+	return formatExpectedHunkFailureLine(hunk, matchedCount-1)
 }
 
 func SummarizeApplyPatch(report ApplyPatchReport) string {

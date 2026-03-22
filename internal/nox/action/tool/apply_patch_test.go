@@ -164,8 +164,11 @@ func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
 	if !strings.Contains(msg, "failed to locate hunk 1") {
 		t.Fatalf("error=%q", msg)
 	}
-	if !strings.Contains(msg, "expected context:") && !strings.Contains(msg, "expected context\n") {
+	if !strings.Contains(msg, "last matched: beta") || !strings.Contains(msg, "expected line: delta") {
 		t.Fatalf("error=%q", msg)
+	}
+	if strings.Contains(msg, "expected context:") {
+		t.Fatalf("expected compact expected-line format, got %q", msg)
 	}
 	if !strings.Contains(msg, "match failed at file line 4") {
 		t.Fatalf("error=%q", msg)
@@ -212,6 +215,9 @@ func TestApplyPatch_HunkFailureWithoutMatchedLinesSkipsNearbyPreview(t *testing.
 	if !strings.Contains(msg, "no lines in this hunk matched the current file content") {
 		t.Fatalf("error=%q", msg)
 	}
+	if !strings.Contains(msg, "last matched: (none)") || !strings.Contains(msg, "expected line: zeta") {
+		t.Fatalf("error=%q", msg)
+	}
 	if strings.Contains(msg, "nearby lines:") {
 		t.Fatalf("error=%q", msg)
 	}
@@ -247,7 +253,7 @@ hello
 }
 
 func TestExplainApplyPatchFailure_LocateHunkIncludesActionableHints(t *testing.T) {
-	msg := ExplainApplyPatchFailure(assertStaticError("apply_patch: foo.txt: failed to locate hunk 1\nexpected context:\n-old\nnearby lines:\n>1|new"))
+	msg := ExplainApplyPatchFailure(assertStaticError("apply_patch: foo.txt: failed to locate hunk 1\nlast matched: (none)\nexpected line: old\nnearby lines:\n>1|new"))
 	if !strings.Contains(msg, "Problem:\na patch hunk could not be located in the current file content") {
 		t.Fatalf("msg=%q", msg)
 	}
