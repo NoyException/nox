@@ -3,6 +3,7 @@ package toolhandler
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,7 +14,11 @@ import (
 	"github.com/nox/internal/nox/action/protocol"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llm"
+	llmmock "github.com/nox/internal/nox/llm/mock"
+	nruntime "github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/task"
 )
 
@@ -163,6 +168,93 @@ func TestPatchPermissionRequestTreatsVCSPathsAsOutsideDefaultScope(t *testing.T)
 	}
 	if reason != "target path outside current scope: .git/config" {
 		t.Fatalf("reason = %q", reason)
+	}
+}
+
+func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
+	root := filepath.Clean(t.TempDir())
+	var emitted []event.Event
+	cfg, err := noxconfig.DefaultRuntimeWithLogPath(filepath.Join(root, "events.jsonl")).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Agent.WorkspaceRoot = root
+	llms := llm.NewRegistry()
+	_ = llms.Register(llmmock.New(nil))
+	bundle := NewDefaultToolBundle(cfg.Global)
+	rt, err := nruntime.NewWithConfig(cfg, nruntime.Deps{
+		ToolRegistry: bundle.Registry,
+		ToolCleanup:  bundle.Cleanup,
+		LLMRegistry:  llms,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if err := os.MkdirAll(filepath.Join(root, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tid, err := rt.CreateTask(context.Background(), "move test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.PatchTask(context.Background(), tid, task.Patch{Scope: &task.Scope{
+		Paths:   []string{"subdir"},
+		Perms:   task.ScopeRW,
+		Network: task.NetworkDeny,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := codeMoveActionHandler{rt: rt}
+	inv := protocol.Invocation{
+		Events: protocol.EventSink{
+			Emit: func(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
+				evt := event.Event{Type: typ, Payload: event.MustMarshalPayload(payload)}
+				emitted = append(emitted, evt)
+				return evt, nil
+			},
+			DeliverAgent: func(_ agent.AgentID, evt event.Event) {
+				emitted = append(emitted, evt)
+			},
+		},
+		AgentID:  1,
+		TaskID:   tid,
+		ActionID: 7,
+		Action:   action.NewCodeMoveAction("subdir/from.txt", "other/out.txt"),
+		Spec: action.Spec{
+			Kind:        action.KindCodeMove,
+			Visibility:  action.VisibilityEphemeral,
+			ClosePolicy: action.ClosePolicyManual,
+		},
+	}
+
+	if err := h.Handle(context.Background(), inv); err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+	for _, evt := range emitted {
+		if evt.Type != event.TypePermissionRequested {
+			continue
+		}
+		var payload event.PermissionRequestedPayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal permission_requested: %v", err)
+		}
+		if payload.Tool != "code_move" {
+			t.Fatalf("tool = %q", payload.Tool)
+		}
+		if !strings.Contains(payload.Reason, "target path outside current scope: other/out.txt") {
+			t.Fatalf("reason = %q", payload.Reason)
+		}
+		found = true
+		break
+	}
+	if !found {
+		t.Fatal("expected permission request event")
 	}
 }
 

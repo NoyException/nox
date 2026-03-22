@@ -80,6 +80,7 @@ func RenderAvailableActions(_ *ActionSet) string {
 		"Each tuple reports the block's source `path`, whether that path existed before that block ran, whether it applied, the last matched file line before a miss, and that block's own `err`. " +
 		"If the file was found but zero lines matched, `last_match_line` is `None`. The final `err` is still used for whole-document failures and aggregated partial-failure signaling. " +
 		"Before each patch, make sure the file content you read is still current. You may split one edit across multiple `code.apply_patch(...)` calls. Do not immediately `fail(err)` on the returned final error. First inspect `results`, re-read the failed patch paths, and use `log.high(...)` to record the relevant current file content before deciding whether to `fail(err)`.\n")
+	b.WriteString("- `code.move(from_path: str, to_path: str) -> err: str`: moves or renames a file.\n")
 	b.WriteString("- `code.transcode(path: str, encoding: str) -> (changed: bool, err: str)`: rewrites the file using one of the supported encodings without changing its decoded text content. Available encodings: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.\n")
 
 	b.WriteString("\n### task\n")

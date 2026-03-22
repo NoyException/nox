@@ -228,22 +228,38 @@ func (c *scriptEventCapture) snapshot() scriptActionOutcome {
 }
 
 func (c *scriptEventCapture) wait(ctx context.Context, executionMode action.ActionExecutionMode, waitTimeout time.Duration, events <-chan event.Event) (scriptActionOutcome, error) {
-	if executionMode == action.ExecutionInline {
-		return c.snapshot(), nil
-	}
 	if waitTimeout <= 0 {
 		waitTimeout = scriptActionWaitTimeout
 	}
 
+	waitForInline := executionMode == action.ExecutionAsync
 	deadline := time.NewTimer(waitTimeout)
 	defer deadline.Stop()
-	deadlineCh := deadline.C
+	var deadlineCh <-chan time.Time
+	if waitForInline {
+		deadlineCh = deadline.C
+	} else {
+		if !deadline.Stop() {
+			select {
+			case <-deadline.C:
+			default:
+			}
+		}
+	}
 	waitingForDecision := false
 	waitingAfterGrant := false
 	for {
 		outcome := c.snapshot()
 		if outcome.progress != nil || outcome.userApprovalRejected != nil || outcome.permissionRejected != nil {
 			return outcome, nil
+		}
+		if !waitForInline {
+			if outcome.permissionRequested == nil && outcome.userApprovalRequested == nil && outcome.permissionGranted == nil && outcome.userApprovalGranted == nil {
+				return outcome, nil
+			}
+			waitForInline = true
+			deadline.Reset(waitTimeout)
+			deadlineCh = deadline.C
 		}
 		if !waitingForDecision && !waitingAfterGrant && (outcome.permissionRequested != nil || outcome.userApprovalRequested != nil) {
 			waitingForDecision = true

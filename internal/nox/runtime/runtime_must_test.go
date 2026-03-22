@@ -468,6 +468,136 @@ func TestRuntime_ApprovalBlocking_PropagatesToAncestors(t *testing.T) {
 	}
 }
 
+func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	logPath := filepath.Join(root, "events.jsonl")
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if err := os.MkdirAll(filepath.Join(root, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "subdir", "from.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tid, err := rt.CreateTask(ctx, "code move approval", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.PatchTask(ctx, tid, task.Patch{Scope: &task.Scope{
+		Paths:   []string{"subdir"},
+		Perms:   task.ScopeRW,
+		Network: task.NetworkDeny,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, aid, tid, action.NewCodeMoveAction("subdir/from.txt", "other/out.txt")); err != nil {
+		t.Fatalf("code.move action: %v", err)
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		evts, readErr := event.ReadFile(logPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		found := false
+		for _, e := range evts {
+			if e.Type != event.TypePermissionRequested {
+				continue
+			}
+			var p event.PermissionRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("decode permission request: %v", err)
+			}
+			if p.ActionID == 1 && p.Tool == "code_move" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := rt.GrantPermission(ctx, tid, aid, "allow move", task.Scope{
+		Paths:   []string{"subdir", "other/out.txt"},
+		Perms:   task.ScopeRW,
+		Network: task.NetworkDeny,
+	}); err != nil {
+		t.Fatalf("GrantPermission: %v", err)
+	}
+
+	deadline = time.Now().Add(1000 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(filepath.Join(root, "other", "out.txt")); statErr == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(root, "other", "out.txt")); err != nil {
+		t.Fatalf("expected moved file after approval: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "subdir", "from.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected source removed after move, err=%v", err)
+	}
+
+	deadline = time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if tt, _ := rt.TaskByID(tid); tt.Status == task.StatusRunning {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	st, _ := rt.TaskByID(tid)
+	if st.Status != task.StatusRunning {
+		t.Fatalf("expected running after code.move approval resume, got %s", st.Status)
+	}
+
+	_ = rt.Close()
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasReq, hasGrant, hasUnblock bool
+	for _, e := range evts {
+		switch e.Type {
+		case event.TypePermissionRequested:
+			var p event.PermissionRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("decode permission requested: %v", err)
+			}
+			if p.Tool == "code_move" {
+				hasReq = true
+			}
+		case event.TypePermissionGranted:
+			var p event.PermissionGrantedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("decode permission granted: %v", err)
+			}
+			if p.Tool == "code_move" {
+				hasGrant = true
+			}
+		case event.TypeTaskApprovalUnblocked:
+			hasUnblock = true
+		}
+	}
+	if !hasReq || !hasGrant || !hasUnblock {
+		t.Fatalf("expected code.move permission request+grant+unblock events, got req=%v grant=%v unblock=%v", hasReq, hasGrant, hasUnblock)
+	}
+}
+
 func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T) {
 	ctx := context.Background()
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")

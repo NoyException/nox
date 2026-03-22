@@ -41,6 +41,21 @@ func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Bu
 	return starlarkValueAndErr(starlark.Bool(outcome.errString() == ""), errStringAsError(outcome.errString()))
 }
 
+func (s *scriptExecutor) builtinCodeMove(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var fromPath, toPath string
+	if err := starlark.UnpackArgs("code.move", args, kwargs, "from_path", &fromPath, "to_path", &toPath); err != nil {
+		return nil, err
+	}
+	if err := s.consumeMethodQuota("code.move"); err != nil {
+		return starlarkErrOnly(err)
+	}
+	outcome, err := s.executeActionNow(action.NewCodeMoveAction(fromPath, toPath))
+	if err != nil {
+		return starlarkErrOnly(err)
+	}
+	return starlarkErrOnly(errStringAsError(outcome.errString()))
+}
+
 func starlarkApplyPatchResult(rawResults any, err error) (starlark.Value, error) {
 	values := make([]starlark.Value, 0)
 	switch items := rawResults.(type) {

@@ -49,6 +49,7 @@ func NewDefaultToolBundle(global noxconfig.Global) Bundle {
 	reg := tool.NewRegistry()
 	terminalManager := tool.NewTerminalManagerForRuntime()
 	_ = reg.Register(tool.Filesystem{})
+	_ = reg.Register(tool.NewCodeMoveForRuntime())
 	_ = reg.Register(tool.NewTerminalForRuntimeWithSafeExecPrefixes(terminalManager, global.Terminal.CommandWhitelist))
 	return Bundle{
 		Registry: reg,
@@ -70,7 +71,12 @@ func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protoc
 	return map[action.ActionKind]protocol.InstantHandler{
 		action.KindApplyPatch: applyPatchActionHandler{rt: rt},
 		action.KindCodeWrite:  codeWriteActionHandler{rt: rt},
+		action.KindCodeMove:   codeMoveActionHandler{rt: rt},
 	}
+}
+
+type codeMoveActionHandler struct {
+	rt *runtime.Runtime
 }
 
 func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
@@ -210,6 +216,102 @@ func (h codeWriteActionHandler) Handle(ctx context.Context, inv protocol.Invocat
 		summary = "code." + method + " " + displayPath
 	}
 	inv.FinishResult(ctx, summary)
+	return nil
+}
+
+func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
+	inv.EmitRequested(ctx, inv.ActionID, "")
+	if inv.Action.CodeMove == nil {
+		inv.EmitFailed(ctx, inv.ActionID, "code_move", "code_move payload is required")
+		return nil
+	}
+	input := map[string]any{
+		"from_path": inv.Action.CodeMove.FromPath,
+		"to_path":   inv.Action.CodeMove.ToPath,
+	}
+	input["__workspace_root"] = h.rt.WorkspaceRoot()
+	taskState, ok := h.rt.TaskByID(inv.TaskID)
+	if !ok {
+		inv.EmitFailed(ctx, inv.ActionID, "code_move", fmt.Sprintf("unknown task %d", inv.TaskID))
+		return nil
+	}
+	if !inv.SkipPermissionCheck() {
+		targets := []string{inv.Action.CodeMove.FromPath, inv.Action.CodeMove.ToPath}
+		if requestedScope, reason, needs := patchPermissionRequest(h.rt.WorkspaceRoot(), taskState.Scope, targets); needs {
+			requestPayload := event.PermissionRequestedPayload{
+				Reason:         reason,
+				RequestedScope: requestedScope,
+				Target:         string(protocol.PermissionTargetSupervisor),
+				ActionID:       inv.ActionID,
+				Tool:           "code_move",
+				Input:          input,
+			}
+			_, _ = inv.Events.Emit(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
+			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
+			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
+				TaskID:  inv.TaskID,
+				AgentID: inv.AgentID,
+				Reason:  reason,
+				Scope:   requestedScope,
+				Target:  protocol.PermissionTargetSupervisor,
+				ActionRequest: &action.ActionRequest{
+					Kind:                action.KindCodeMove,
+					ActionID:            inv.ActionID,
+					Action:              inv.Action,
+					SkipPermissionCheck: true,
+				},
+			})
+			return nil
+		}
+	}
+	entry, ok := h.rt.LookupTool("code_move")
+	if !ok {
+		inv.EmitFailed(ctx, inv.ActionID, "code_move", "tool code_move is not registered")
+		return nil
+	}
+	if !inv.SkipUserApproval() {
+		if approvalTool, ok := entry.(tool.ApprovalAware); ok {
+			approval := approvalTool.ApprovalFor("move", input, nil)
+			if approval.Required {
+				requestPayload := event.UserApprovalRequestedPayload{
+					ActionID: inv.ActionID,
+					Tool:     "code_move",
+					Reason:   approval.Reason,
+				}
+				_, _ = inv.Events.Emit(ctx, event.TypeUserApprovalRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
+				inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
+				_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for user approval", SourceTaskID: uint64(inv.TaskID)})
+				h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
+					TaskID:  inv.TaskID,
+					AgentID: inv.AgentID,
+					Target:  protocol.PermissionTargetUser,
+					Reason:  approval.Reason,
+					ActionRequest: &action.ActionRequest{
+						Kind:             action.KindCodeMove,
+						ActionID:         inv.ActionID,
+						Action:           inv.Action,
+						SkipUserApproval: true,
+					},
+				})
+				return nil
+			}
+		}
+	}
+	result, err := tool.RunDetached(entry, ctx, tool.Request{
+		ID:    protocol.FormatActionIDKey(inv.ActionID),
+		Name:  "code_move",
+		Input: input,
+	})
+	if err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "code_move", err.Error())
+		return nil
+	}
+	if !result.OK {
+		inv.EmitFailedWithOutput(ctx, inv.ActionID, "code_move", result.Error, result.Output)
+		return nil
+	}
+	inv.FinishResultWithOutput(ctx, result.Summary, result.Output)
 	return nil
 }
 

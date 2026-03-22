@@ -42,6 +42,7 @@ const (
 	KindDurable    ActionKind = "durable"
 	KindApplyPatch ActionKind = "apply_patch"
 	KindCodeWrite  ActionKind = "code_write"
+	KindCodeMove   ActionKind = "code_move"
 	KindFilesystem ActionKind = "filesystem"
 	KindTerminal   ActionKind = "terminal"
 )
@@ -174,6 +175,11 @@ type CodeWritePayload struct {
 	Encoding     string `json:"encoding,omitempty"`
 }
 
+type CodeMovePayload struct {
+	FromPath string `json:"from_path"`
+	ToPath   string `json:"to_path"`
+}
+
 type DurableMethod string
 
 const (
@@ -214,6 +220,7 @@ type Action struct {
 	Durable    *DurablePayload    `json:"durable,omitempty"`
 	ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 	CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
+	CodeMove   *CodeMovePayload   `json:"code_move,omitempty"`
 	Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 	Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 }
@@ -230,6 +237,7 @@ func (a Action) Audit() any {
 		Durable    *DurablePayload    `json:"durable,omitempty"`
 		ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 		CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
+		CodeMove   *CodeMovePayload   `json:"code_move,omitempty"`
 		Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
 		Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 	}{
@@ -243,6 +251,7 @@ func (a Action) Audit() any {
 		Durable:    a.Durable,
 		ApplyPatch: a.ApplyPatch,
 		CodeWrite:  a.CodeWrite,
+		CodeMove:   a.CodeMove,
 		Filesystem: a.Filesystem,
 		Terminal:   a.Terminal,
 	}
@@ -256,6 +265,16 @@ func NewScriptAction(source string) Action {
 func NewScriptActionWithPlan(source string, plan []ScriptPlanItem) Action {
 	cp := append([]ScriptPlanItem(nil), plan...)
 	return Action{Kind: KindScript, Script: &ScriptPayload{Source: source, Plan: cp}}
+}
+
+func NewCodeMoveAction(fromPath, toPath string) Action {
+	return Action{
+		Kind: KindCodeMove,
+		CodeMove: &CodeMovePayload{
+			FromPath: fromPath,
+			ToPath:   toPath,
+		},
+	}
 }
 
 func NewSayAction(targetTaskID uint64, message string) Action {

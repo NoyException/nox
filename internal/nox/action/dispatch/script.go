@@ -624,6 +624,7 @@ func (s *scriptExecutor) planModule() starlark.StringDict {
 func (s *scriptExecutor) codeModule() starlark.StringDict {
 	return starlark.StringDict{
 		"apply_patch": starlark.NewBuiltin("code.apply_patch", s.builtinCodeApplyPatch),
+		"move":        starlark.NewBuiltin("code.move", s.builtinCodeMove),
 		"transcode":   starlark.NewBuiltin("code.transcode", s.builtinCodeTranscode),
 	}
 }

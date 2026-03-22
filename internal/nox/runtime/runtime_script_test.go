@@ -16,6 +16,7 @@ import (
 	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/task"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
@@ -769,6 +770,160 @@ func TestHandleAction_ScriptTermExecSafePrefixBypassesApproval(t *testing.T) {
 	}
 	if !strings.Contains(scriptDisplay, "exec 0 True True False True") {
 		t.Fatalf("expected whitelisted term.exec to finish without approval, got %q", scriptDisplay)
+	}
+}
+
+func TestHandleAction_ScriptCodeMoveSupervisorApprovalCanResumeAndContinue(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if err := os.MkdirAll(filepath.Join(dir, "subdir"), 0o755); err != nil {
+		t.Fatalf("MkdirAll(subdir): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "subdir", "from.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(from): %v", err)
+	}
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if err := rt.PatchTask(context.Background(), tid, task.Patch{Scope: &task.Scope{
+		Paths:   []string{"subdir/from.txt"},
+		Perms:   task.ScopeRW,
+		Network: task.NetworkDeny,
+	}}); err != nil {
+		t.Fatalf("PatchTask(scope): %v", err)
+	}
+
+	script := "err = plan.create(items=[\"move file\", \"check result\"])\n" +
+		"if err:\n" +
+		"    fail(err)\n" +
+		"err = plan.update(step=1, status=\"InProgress\")\n" +
+		"if err:\n" +
+		"    fail(err)\n" +
+		"err = code.move(from_path=\"subdir/from.txt\", to_path=\"other/out.txt\")\n" +
+		"if err:\n" +
+		"    fail(err)\n" +
+		"err = plan.update(step=1, status=\"Done\")\n" +
+		"if err:\n" +
+		"    fail(err)\n" +
+		"exists, err = fs.exists(path=\"other/out.txt\")\n" +
+		"if err:\n" +
+		"    fail(err)\n" +
+		"print(\"moved\", exists)\n" +
+		"err = plan.update(step=2, status=\"Done\")\n" +
+		"if err:\n" +
+		"    fail(err)\n"
+
+	scriptDone := make(chan error, 1)
+	go func() {
+		scriptDone <- rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script))
+	}()
+
+	var approvalActionID uint64
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("ReadFile(events): %v", err)
+		}
+		for _, e := range evts {
+			if e.Type != event.TypePermissionRequested {
+				continue
+			}
+			var p event.PermissionRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal permission_requested: %v", err)
+			}
+			if p.Tool == "code_move" {
+				approvalActionID = p.ActionID
+				break
+			}
+		}
+		if approvalActionID != 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if approvalActionID == 0 {
+		t.Fatal("expected code.move to request supervisor permission")
+	}
+
+	select {
+	case err := <-scriptDone:
+		t.Fatalf("expected script to remain blocked before approval, got %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := rt.GrantPermission(context.Background(), tid, aid, "approved for move", task.Scope{
+		Paths:   []string{"subdir", "other/out.txt"},
+		Perms:   task.ScopeRW,
+		Network: task.NetworkDeny,
+	}); err != nil {
+		t.Fatalf("GrantPermission: %v", err)
+	}
+
+	select {
+	case err := <-scriptDone:
+		if err != nil {
+			t.Fatalf("HandleAction(script): %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected script to finish after permission grant")
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "other", "out.txt")); err != nil {
+		t.Fatalf("expected moved file after approval: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "subdir", "from.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected source removed after move, err=%v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var scriptDisplay string
+	var hasGrant, hasUnblock bool
+	for _, e := range evts {
+		switch e.Type {
+		case event.TypePermissionGranted:
+			var p event.PermissionGrantedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal permission_granted: %v", err)
+			}
+			if p.Tool == "code_move" {
+				hasGrant = true
+			}
+		case event.TypeTaskApprovalUnblocked:
+			hasUnblock = true
+		case event.TypeActionProgress:
+			var p event.ActionProgressPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal action_progress: %v", err)
+			}
+			if p.Kind == string(action.KindScript) {
+				scriptDisplay = p.Display
+			}
+		}
+	}
+	if !hasGrant || !hasUnblock {
+		t.Fatalf("expected permission grant and unblock after code.move approval, got grant=%v unblock=%v", hasGrant, hasUnblock)
+	}
+	if !strings.Contains(scriptDisplay, "moved True") {
+		t.Fatalf("expected script to continue after approval, got %q", scriptDisplay)
 	}
 }
 

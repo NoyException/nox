@@ -677,41 +677,64 @@ func (r *Runtime) isDescendantTask(candidate, ancestor task.TaskID) bool {
 }
 
 // GrantPermission is the minimal control-plane hook to resolve a blocked task.
-// MVP semantics: approve the oldest pending request for (task,agent) and update scope + unblock.
+// MVP semantics: approve pending supervisor requests for (task,agent), update scope, and resume.
 func (r *Runtime) GrantPermission(ctx context.Context, tid task.TaskID, aid agent.AgentID, reason string, scope task.Scope) error {
-	// Patch scope first (validated by DAG/scope checks in PatchTask path).
-	p := task.Patch{Scope: &scope}
-	if err := r.PatchTask(ctx, tid, p); err != nil {
-		return err
-	}
-
 	before := r.approvalAncestorBlockState(tid)
-	var resume *action.ActionRequest
-	var idx = -1
+	type approvedRequest struct {
+		req permissionRequest
+	}
+	approved := make([]approvedRequest, 0, 4)
 	r.permMu.Lock()
+	kept := make([]permissionRequest, 0, len(r.permQueue))
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
 		if q.Target != protocol.PermissionTargetSupervisor {
+			kept = append(kept, q)
 			continue
 		}
-		if q.TaskID == tid && (aid == 0 || q.AgentID == aid) {
-			resume = q.ActionRequest
-			idx = i
-			break
+		if q.TaskID != tid {
+			kept = append(kept, q)
+			continue
 		}
+		if aid != 0 && q.AgentID != aid {
+			kept = append(kept, q)
+			continue
+		}
+		approved = append(approved, approvedRequest{req: q})
 	}
-	if idx >= 0 {
-		r.permQueue = append(r.permQueue[:idx], r.permQueue[idx+1:]...)
-	}
+	r.permQueue = kept
 	r.permMu.Unlock()
 	r.updateAncestorApprovalBlockState(ctx, tid, before)
+	if len(approved) == 0 {
+		return fmt.Errorf("no pending supervisor permission for task %d", tid)
+	}
 
-	_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &tid, &aid, event.PermissionGrantedPayload{Reason: reason, GrantedScope: scope, ActionID: actionRequestActionIDOf(resume), Tool: actionRequestNameOf(resume)})
-	_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, event.TaskApprovalUnblockedPayload{Reason: "permission granted", SourceTaskID: uint64(tid)})
-	r.bus.Deliver(aid, event.Event{Type: event.TypePermissionGranted, Payload: event.MustMarshalPayload(event.PermissionGrantedPayload{Reason: reason, GrantedScope: scope, ActionID: actionRequestActionIDOf(resume), Tool: actionRequestNameOf(resume)})})
-	r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(event.TaskApprovalUnblockedPayload{Reason: "permission granted", SourceTaskID: uint64(tid)})})
-	if resume != nil {
-		go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+	scopeReason := strings.TrimSpace(reason)
+	if scopeReason == "" {
+		scopeReason = "supervisor permission granted"
+	}
+	if err := r.PatchTask(ctx, tid, task.Patch{Scope: &scope}); err != nil {
+		return err
+	}
+
+	for _, item := range approved {
+		resume := item.req.ActionRequest
+		grantPayload := event.PermissionGrantedPayload{
+			Reason:       scopeReason,
+			GrantedScope: scope,
+			ActionID:     actionRequestActionIDOf(resume),
+			Tool:         actionRequestNameOf(resume),
+		}
+		_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &tid, &aid, grantPayload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypePermissionGranted, Payload: event.MustMarshalPayload(grantPayload)})
+		if resume != nil {
+			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+		}
+	}
+	if !r.subtreeHasPendingApprovals(tid) {
+		payload := event.TaskApprovalUnblockedPayload{Reason: scopeReason, SourceTaskID: uint64(tid)}
+		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
 	}
 	return nil
 }
@@ -1114,6 +1137,8 @@ func actionRequestNameOf(ar *action.ActionRequest) string {
 		return "filesystem"
 	case action.KindTerminal:
 		return "terminal"
+	case action.KindCodeMove:
+		return "code_move"
 	}
 	return string(ar.Kind)
 }

@@ -80,6 +80,8 @@ Quotas are method-level, not library-level.
 
 Current shared groups are narrow by design. In particular, the `read_only` quota only applies to `fs.read_lines`; `fs.glob`, `fs.list`, `fs.search`, and `fs.exists` are not quota-limited.
 
+`code.move(from=..., to=...)` is available for moving or renaming files. It consumes the `edit` quota like other code-writing operations. If either the source or destination resolves outside the workspace root, the runtime requests approval before executing it.
+
 Use:
 
 - `quota.limit(name)`

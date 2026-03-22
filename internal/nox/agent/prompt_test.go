@@ -122,8 +122,8 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "### quota") || !strings.Contains(req.Messages[1].Content, "quota.remaining(name: str) -> int | None") {
 		t.Fatalf("policy message should document the quota inspection library, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "`read_only`: limit `16`; shared by `fs.read_lines` only") {
-		t.Fatalf("policy message should describe fs.read_lines as the only read_only-quota method, got:\n%s", req.Messages[1].Content)
+	if !strings.Contains(req.Messages[1].Content, "`read_only`: limit `16`; shared by `fs.read_lines`, and `fs.search_context`.") {
+		t.Fatalf("policy message should describe the current read_only-quota methods, got:\n%s", req.Messages[1].Content)
 	}
 }
 
@@ -736,8 +736,8 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`") {
 		t.Fatalf("quota docs should describe the shared dangerous group, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read_lines` only") {
-		t.Fatalf("quota docs should describe fs.read_lines as the only read_only-quota method, got:\n%s", actions)
+	if !strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read_lines`, and `fs.search_context`.") {
+		t.Fatalf("quota docs should describe the current read_only-quota methods, got:\n%s", actions)
 	}
 	if strings.Contains(actions, "Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.") || strings.Contains(actions, "waits for approval if needed") {
 		t.Fatalf("terminal docs should not mention approval requirement, got:\n%s", actions)
