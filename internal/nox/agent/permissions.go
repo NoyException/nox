@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/task"
 )
 
 type PermissionGroup string
@@ -32,6 +33,21 @@ const (
 
 type PermissionGroups struct {
 	allowed map[PermissionGroup]struct{}
+}
+
+func defaultPermissionGroupForTaskRole(role task.Role) DefaultPermissionGroup {
+	switch role.Normalize() {
+	case task.RoleReviewer:
+		return DefaultPermissionGroupReviewer
+	case task.RoleSupervisor:
+		return DefaultPermissionGroupSupervisor
+	default:
+		return DefaultPermissionGroupWorker
+	}
+}
+
+func NewPermissionGroupsForTaskRole(role task.Role, tools *tool.Registry) *PermissionGroups {
+	return NewPermissionGroupsForRole(defaultPermissionGroupForTaskRole(role), tools)
 }
 
 func NewPermissionGroupsForRole(role DefaultPermissionGroup, tools *tool.Registry) *PermissionGroups {

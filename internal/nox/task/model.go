@@ -49,6 +49,7 @@ type Scope struct {
 
 type Task struct {
 	ID         TaskID   `json:"id"`
+	Role       Role     `json:"role,omitempty"`
 	Priority   Priority `json:"priority"`
 	Status     Status   `json:"status"`
 	Summary    string   `json:"summary"`

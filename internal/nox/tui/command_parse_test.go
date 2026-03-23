@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,9 +28,9 @@ func TestParseCommand_HelpAndExit(t *testing.T) {
 	}{
 		{in: "?", kind: CmdHELP},
 		{in: "help", kind: CmdHELP},
-		{in: ":help", kind: CmdHELP},
+		{in: "/help", kind: CmdHELP},
 		{in: "exit", kind: CmdEXIT},
-		{in: ":exit", kind: CmdEXIT},
+		{in: "/exit", kind: CmdEXIT},
 		{in: "quit", kind: CmdEXIT},
 	} {
 		cmd, err := ParseCommand(tc.in)
@@ -103,5 +104,66 @@ func TestParseCommand_SayAllowsEmptyMessage(t *testing.T) {
 	}
 	if cmd.Text != "" {
 		t.Fatalf("text=%q want empty", cmd.Text)
+	}
+}
+
+func TestParseCommandInContext_SayUsesSelectedTask(t *testing.T) {
+	cmd, err := ParseCommandInContext("hello there", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(SAY) error: %v", err)
+	}
+	if cmd.Kind != CmdSAY {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdSAY)
+	}
+	if cmd.TaskID != 7 {
+		t.Fatalf("taskID=%d want 7", cmd.TaskID)
+	}
+	if cmd.Text != "hello there" {
+		t.Fatalf("text=%q want hello there", cmd.Text)
+	}
+}
+
+func TestParseCommandInContext_ApproveUsesSelectedTask(t *testing.T) {
+	cmd, err := ParseCommandInContext("/approve 123 ok", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(APPROVE) error: %v", err)
+	}
+	if cmd.Kind != CmdAPPROVE {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdAPPROVE)
+	}
+	if cmd.TaskID != 7 {
+		t.Fatalf("taskID=%d want 7", cmd.TaskID)
+	}
+	if cmd.ActionID != 123 {
+		t.Fatalf("actionID=%d want 123", cmd.ActionID)
+	}
+	if cmd.Text != "ok" {
+		t.Fatalf("text=%q want ok", cmd.Text)
+	}
+}
+
+func TestParseCommandInContext_WithoutSelectedTaskKeepsOriginalError(t *testing.T) {
+	_, err := ParseCommandInContext("hello there", 0)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "no selected task") {
+		t.Fatalf("err=%q", err)
+	}
+}
+
+func TestParseCommandInContext_CommandRequiresSlashPrefix(t *testing.T) {
+	cmd, err := ParseCommandInContext("approve 123 ok", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(default SAY) error: %v", err)
+	}
+	if cmd.Kind != CmdSAY {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdSAY)
+	}
+	if cmd.TaskID != 7 {
+		t.Fatalf("taskID=%d want 7", cmd.TaskID)
+	}
+	if cmd.Text != "approve 123 ok" {
+		t.Fatalf("text=%q want %q", cmd.Text, "approve 123 ok")
 	}
 }

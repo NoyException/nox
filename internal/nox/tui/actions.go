@@ -64,5 +64,5 @@ func (b *ActionBuffer) Snapshot() []log.Entry {
 }
 
 func matchesActionTask(e log.Entry, selected task.TaskID) bool {
-	return selected == 0 || e.TaskID == selected
+	return selected != 0 && e.TaskID == selected
 }

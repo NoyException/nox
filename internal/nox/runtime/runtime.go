@@ -310,23 +310,35 @@ func (r *Runtime) clearAgentStatus(tid task.TaskID) {
 }
 
 func (r *Runtime) CreateTask(ctx context.Context, summary string, deps []task.TaskID) (task.TaskID, error) {
-	return r.CreateTaskDetailed(ctx, summary, deps, nil, nil)
+	return r.CreateTaskAs(ctx, summary, deps, nil, nil, task.RoleWorker)
+}
+
+func (r *Runtime) CreateSession(ctx context.Context, summary string, role task.Role) (task.TaskID, error) {
+	return r.CreateTaskAs(ctx, summary, nil, nil, nil, role)
 }
 
 func (r *Runtime) CreateTaskDetailed(ctx context.Context, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool) (task.TaskID, error) {
+	return r.CreateTaskAs(ctx, summary, deps, parent, splittable, task.RoleWorker)
+}
+
+func (r *Runtime) CreateTaskAs(ctx context.Context, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool, role task.Role) (task.TaskID, error) {
 	r.mu.Lock()
 	id := r.nextTID
 	r.nextTID++
 	r.mu.Unlock()
-	return r.CreateTaskWithIDDetailed(ctx, id, summary, deps, parent, splittable)
+	return r.CreateTaskWithIDDetailedAs(ctx, id, summary, deps, parent, splittable, role)
 }
 
 // It updates nextTID to avoid future collisions.
 func (r *Runtime) CreateTaskWithID(ctx context.Context, id task.TaskID, summary string, deps []task.TaskID) (task.TaskID, error) {
-	return r.CreateTaskWithIDDetailed(ctx, id, summary, deps, nil, nil)
+	return r.CreateTaskWithIDDetailedAs(ctx, id, summary, deps, nil, nil, task.RoleWorker)
 }
 
 func (r *Runtime) CreateTaskWithIDDetailed(ctx context.Context, id task.TaskID, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool) (task.TaskID, error) {
+	return r.CreateTaskWithIDDetailedAs(ctx, id, summary, deps, parent, splittable, task.RoleWorker)
+}
+
+func (r *Runtime) CreateTaskWithIDDetailedAs(ctx context.Context, id task.TaskID, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool, role task.Role) (task.TaskID, error) {
 	if id == 0 {
 		return 0, fmt.Errorf("task id is 0")
 	}
@@ -352,6 +364,7 @@ func (r *Runtime) CreateTaskWithIDDetailed(ctx context.Context, id task.TaskID, 
 	}
 	t := task.Task{
 		ID:         id,
+		Role:       role.Normalize(),
 		Priority:   task.P2,
 		Status:     task.StatusPending,
 		Summary:    summary,
@@ -1217,5 +1230,5 @@ func (r *Runtime) CreateChildTask(ctx context.Context, parentID task.TaskID, sum
 	if !parent.Splittable {
 		return 0, fmt.Errorf("task %d is not splittable", parentID)
 	}
-	return r.CreateTaskDetailed(ctx, summary, deps, &parentID, &splittable)
+	return r.CreateTaskAs(ctx, summary, deps, &parentID, &splittable, parent.Role.Normalize())
 }

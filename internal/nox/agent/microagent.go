@@ -159,7 +159,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		taskID:           taskID,
 		mb:               make(chan event.Event, 64),
 		tools:            tools,
-		permissionGroups: NewPermissionGroupsWorker(tools),
+		permissionGroups: NewPermissionGroupsForTaskRole(task.RoleWorker, tools),
 		blocked:          true,
 		statusBlocked:    true,
 		overviewProvider: provider,
@@ -720,7 +720,11 @@ func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
 
 func (a *Agent) refreshPermissionGroups() {
 	o := a.overview()
-	base := NewPermissionGroupsWorker(a.tools)
+	role := task.RoleWorker
+	base := NewPermissionGroupsForTaskRole(role, a.tools)
+	if t, ok := o.Graph.Get(a.taskID); ok {
+		base = NewPermissionGroupsForTaskRole(t.Role.Normalize(), a.tools)
+	}
 	if t, ok := o.Graph.Get(a.taskID); ok && !t.Splittable {
 		base.Deny(PermissionGroupTask)
 		base.Deny(PermissionGroupControl)

@@ -16,6 +16,7 @@ import (
 
 type GraphTaskSpec struct {
 	ID         task.TaskID
+	Role       task.Role
 	Summary    string
 	Deps       []task.TaskID
 	Priority   task.Priority
@@ -34,11 +35,10 @@ type BootstrapSpec struct {
 	GraphTasks []GraphTaskSpec
 }
 
-// BootstrapRuntime ensures the runtime starts with at least one task.
+// BootstrapRuntime imports any preconfigured graph tasks.
 //
-// If GraphTasks is non-empty, it creates those tasks first (with stable IDs) and
-// applies optional patches (priority/acceptance/scope/notes). Otherwise, it
-// creates a single default root task.
+// It intentionally does not create a default root session when the graph is
+// empty; the TUI now exposes an explicit "+ new session" entry for that flow.
 func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSpec) error {
 	if rt == nil {
 		return fmt.Errorf("bootstrap: runtime is nil")
@@ -46,7 +46,7 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 
 	if len(spec.GraphTasks) > 0 {
 		for _, t := range spec.GraphTasks {
-			createdID, err := rt.CreateTaskWithIDDetailed(ctx, t.ID, t.Summary, t.Deps, t.Parent, t.Splittable)
+			createdID, err := rt.CreateTaskWithIDDetailedAs(ctx, t.ID, t.Summary, t.Deps, t.Parent, t.Splittable, t.Role)
 			if err != nil {
 				return err
 			}
@@ -79,8 +79,7 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 		return nil
 	}
 
-	_, _, err := rt.EnsureRootTask(ctx, spec.RootSummary)
-	return err
+	return nil
 }
 
 func NewRuntime(cfg noxconfig.Runtime) (*runtime.Runtime, error) {

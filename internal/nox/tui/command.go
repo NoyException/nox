@@ -36,14 +36,150 @@ type Command struct {
 	AllActions   bool
 }
 
+func ParseCommandInContext(input string, defaultTaskID task.TaskID) (Command, error) {
+	in := strings.TrimSpace(input)
+	if in == "" {
+		return Command{}, fmt.Errorf("empty command")
+	}
+	if !strings.HasPrefix(in, "/") {
+		if defaultTaskID == 0 {
+			return Command{}, fmt.Errorf("no selected task for SAY input")
+		}
+		return Command{Kind: CmdSAY, TaskID: defaultTaskID, Text: in}, nil
+	}
+	in = strings.TrimSpace(in[1:])
+	if in == "" {
+		return Command{}, fmt.Errorf("empty command")
+	}
+
+	parts := splitFirstN(in, 3)
+	if len(parts) == 0 {
+		return Command{}, fmt.Errorf("empty command")
+	}
+	kind := CommandKind(strings.ToUpper(strings.TrimSpace(parts[0])))
+	if defaultTaskID != 0 {
+		if cmd, ok, parseErr := parseCommandUsingSelectedTask(kind, parts, defaultTaskID); ok {
+			return cmd, parseErr
+		}
+	}
+	return ParseCommand(in)
+}
+
+func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTaskID task.TaskID) (Command, bool, error) {
+	cmd := Command{Kind: kind, TaskID: defaultTaskID}
+	rest := ""
+	if len(parts) >= 2 {
+		rest = strings.TrimSpace(parts[1])
+	}
+	more := ""
+	if len(parts) >= 3 {
+		more = strings.TrimSpace(parts[2])
+	}
+	joinedRest := strings.TrimSpace(strings.Join(parts[1:], " "))
+
+	switch kind {
+	case CmdHELP:
+		if len(parts) == 1 {
+			return Command{Kind: CmdHELP}, true, nil
+		}
+		return Command{}, true, fmt.Errorf("HELP does not accept arguments")
+	case CmdEXIT:
+		if len(parts) == 1 {
+			return Command{Kind: CmdEXIT}, true, nil
+		}
+		return Command{}, true, fmt.Errorf("EXIT does not accept arguments")
+	case CmdSAY:
+		if len(parts) >= 3 && isDecimalToken(rest) {
+			return Command{}, false, nil
+		}
+		cmd.Text = joinedRest
+		return cmd, true, nil
+	case CmdPATCH:
+		if len(parts) >= 3 && isDecimalToken(rest) {
+			return Command{}, false, nil
+		}
+		if rest == "" {
+			return Command{}, true, fmt.Errorf("PATCH requires json payload for task.Patch")
+		}
+		if len(rest) > 256*1024 {
+			return Command{}, true, fmt.Errorf("patch json too large (%d bytes)", len(rest))
+		}
+		var p task.Patch
+		if err := json.Unmarshal([]byte(rest), &p); err != nil {
+			return Command{}, true, fmt.Errorf("invalid patch json: %w", err)
+		}
+		cmd.Patch = &p
+		return cmd, true, nil
+	case CmdSTOP, CmdKILL:
+		if len(parts) >= 3 && isDecimalToken(rest) {
+			return Command{}, false, nil
+		}
+		cmd.Text = joinedRest
+		return cmd, true, nil
+	case CmdCHECK:
+		if len(parts) >= 3 && isDecimalToken(rest) {
+			return Command{}, false, nil
+		}
+		if len(parts) > 1 && rest != "" {
+			return Command{}, true, fmt.Errorf("CHECK does not accept extra arguments")
+		}
+		return cmd, true, nil
+	case CmdCOMPRESS:
+		if len(parts) >= 3 && isDecimalToken(rest) {
+			return Command{}, false, nil
+		}
+		if rest == "" {
+			return cmd, true, nil
+		}
+		target, err := strconv.Atoi(rest)
+		if err != nil || target <= 0 {
+			return Command{}, true, fmt.Errorf("invalid compression target: %s", rest)
+		}
+		cmd.TargetTokens = target
+		return cmd, true, nil
+	case CmdAPPROVE, CmdREJECT:
+		if len(parts) >= 3 && isDecimalToken(rest) && approvalToken(more) {
+			return Command{}, false, nil
+		}
+		actionID, allActions, text, err := parseApprovalArgs(joinedRest)
+		if err != nil {
+			return Command{}, true, err
+		}
+		cmd.ActionID = actionID
+		cmd.AllActions = allActions
+		cmd.Text = text
+		return cmd, true, nil
+	default:
+		return Command{}, false, nil
+	}
+}
+
+func approvalToken(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && (strings.EqualFold(s, "ALL") || isDecimalToken(s))
+}
+
+func isDecimalToken(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func ParseCommand(input string) (Command, error) {
 	in := strings.TrimSpace(input)
 	if in == "" {
 		return Command{}, fmt.Errorf("empty command")
 	}
 
-	// Support both `SAY ...` and `:say ...`
-	if strings.HasPrefix(in, ":") {
+	// Support slash-prefixed commands in the TUI.
+	if strings.HasPrefix(in, "/") {
 		in = strings.TrimSpace(in[1:])
 	}
 

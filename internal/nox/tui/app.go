@@ -116,6 +116,7 @@ type App struct {
 	taskRows  []task.TaskID
 
 	cmdlogView        *tview.Table
+	logInputArea      *tview.Flex
 	cmdlog            *CmdLog
 	pendingInput      *CmdLogEntry
 	cmdlogItems       []CmdLogEntry
@@ -123,7 +124,9 @@ type App struct {
 	cmdlogRenderWidth int
 	cmdlogFollowTail  bool
 
-	minRuntimeLevel LogLevel
+	minRuntimeLevel         LogLevel
+	pendingSelectedTask     task.TaskID
+	refreshingLeftSelection bool
 }
 
 type cmdLogPreviewTab struct {
@@ -145,20 +148,72 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.cmdlogFollowTail = true
 
 	a.tasks = tview.NewTable()
-	a.tasks.SetBorder(true).SetTitle("Tasks")
+	a.tasks.SetBorder(true).SetTitle("Sessions")
 	a.tasks.SetSelectable(true, false)
 	a.tasks.SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorDefault).Foreground(tcell.ColorDefault))
 	a.tasks.SetSelectionChangedFunc(func(row, _ int) {
-		if row >= 0 && row < len(a.taskRows) {
-			a.proj.SelectTask(a.taskRows[row])
+		if a.refreshingLeftSelection {
+			return
+		}
+		if row == 0 {
+			a.proj.SelectTask(0)
+		} else if row > 0 && row-1 < len(a.taskRows) {
+			a.proj.SelectTask(a.taskRows[row-1])
 		} else {
 			a.proj.SelectTask(0)
 		}
+		a.refreshCmdLogView()
 		a.refreshRight()
+	})
+	a.tasks.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev.Key() == tcell.KeyEnter {
+			row, _ := a.tasks.GetSelection()
+			if row == 0 {
+				a.openCreateSessionDialog()
+				return nil
+			}
+			if row > 0 && row-1 < len(a.taskRows) {
+				a.proj.SelectTask(a.taskRows[row-1])
+			} else {
+				a.proj.SelectTask(0)
+			}
+			a.refreshCmdLogView()
+			a.refreshRight()
+			return nil
+		}
+		return ev
 	})
 
 	a.input = tview.NewInputField().SetLabel("> ")
 	a.input.SetPlaceholderTextColor(tcell.ColorWhite)
+	a.input.SetBorder(false)
+	a.input.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		switch ev.Key() {
+		case tcell.KeyUp, tcell.KeyPgUp:
+			a.focusLogFromInput()
+			return nil
+		case tcell.KeyTAB:
+			a.focusNextPane()
+			return nil
+		default:
+			return ev
+		}
+	})
+	a.input.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
+		if ev == nil {
+			return action, ev
+		}
+		switch action {
+		case tview.MouseScrollUp:
+			a.focusLogFromInput()
+			return action, nil
+		default:
+			return action, ev
+		}
+	})
 	a.input.SetDoneFunc(func(key tcell.Key) {
 		debugPrintf("input.done key=%v text=%q", key, a.input.GetText())
 		if key != tcell.KeyEnter {
@@ -193,9 +248,62 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.cmdlogView = tview.NewTable()
 	a.cmdlogView.SetBorder(true).SetTitle("Log")
 	a.cmdlogView.SetSelectable(true, false)
-	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Background(tcell.Color237).Foreground(tcell.ColorWhite))
+	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
 	a.cmdlogView.SetSelectedFunc(func(row, _ int) {
 		a.openCmdLogPreview(a.cmdlogEntryIndexForRow(row))
+	})
+	a.cmdlogView.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		switch ev.Key() {
+		case tcell.KeyTAB:
+			a.focusNextPane()
+			return nil
+		case tcell.KeyPgUp, tcell.KeyUp:
+			a.cmdlogFollowTail = false
+		case tcell.KeyPgDn, tcell.KeyDown:
+			if a.cmdlogAtBottom() {
+				a.focusInputFromLog()
+				return nil
+			}
+			a.cmdlogFollowTail = false
+		case tcell.KeyHome:
+			a.cmdlogFollowTail = false
+			if len(a.cmdlogRowToItem) > 0 {
+				a.cmdlogView.Select(0, 0)
+			}
+			return nil
+		case tcell.KeyEnd:
+			a.focusInputFromLog()
+			return nil
+		default:
+			return ev
+		}
+		return ev
+	})
+	a.cmdlogView.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
+		if ev == nil {
+			return action, ev
+		}
+		switch action {
+		case tview.MouseScrollUp:
+			a.cmdlogFollowTail = false
+			a.ui.SetFocus(a.cmdlogView)
+			a.moveCmdlogSelection(-1)
+			return action, nil
+		case tview.MouseScrollDown:
+			a.ui.SetFocus(a.cmdlogView)
+			if a.cmdlogAtBottom() {
+				a.focusInputFromLog()
+				return action, nil
+			}
+			a.cmdlogFollowTail = false
+			a.moveCmdlogSelection(1)
+			return action, nil
+		default:
+			return action, ev
+		}
 	})
 
 	a.approvals = tview.NewTextView().SetDynamicColors(true)
@@ -210,10 +318,14 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: line})
 	}
 
-	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
+	a.logInputArea = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(a.cmdlogView, 0, 1, false).
-		AddItem(a.approvals, 0, 0, false).
 		AddItem(a.input, 1, 0, true)
+
+	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(a.logInputArea, 0, 1, false).
+		AddItem(a.approvals, 0, 0, false).
+		AddItem(nil, 0, 0, false)
 
 	root := tview.NewFlex().
 		AddItem(a.tasks, 0, 1, false).
@@ -232,14 +344,14 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		a.refreshCmdLogView()
 	})
 
-	// Default focus on input so keyboard works out of the box.
-	a.ui.SetFocus(a.input)
+	// Default focus on sessions so the current selection is visible immediately.
+	a.ui.SetFocus(a.tasks)
 
 	// Global key bindings.
 	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		// Preview pages own their local key handling. Do not let global focus
+		// Overlay pages own their local key handling. Do not let global focus
 		// switching swallow their Tab/Ctrl bindings.
-		if a.pages != nil && a.pages.HasPage("cmdlog-preview") {
+		if a.frontPageIsOverlay() {
 			switch ev.Key() {
 			case tcell.KeyTAB, tcell.KeyCtrlL:
 				return ev
@@ -257,7 +369,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			return nil
 		}
 
-		// Tab cycles between input and command log.
+		// Tab first returns from non-input panes to the merged log/input area.
 		if ev.Key() == tcell.KeyTAB {
 			a.focusNextPane()
 			return nil
@@ -266,34 +378,37 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		// Ctrl+L focuses the command log.
 		if ev.Key() == tcell.KeyCtrlL {
 			a.ui.SetFocus(a.cmdlogView)
+			a.cmdlogFollowTail = false
 			return nil
-		}
-		// When command log is focused, switch between follow-tail and manual selection.
-		if a.ui.GetFocus() == a.cmdlogView {
-			switch ev.Key() {
-			case tcell.KeyPgUp, tcell.KeyPgDn, tcell.KeyUp, tcell.KeyDown:
-				a.cmdlogFollowTail = false
-			case tcell.KeyHome:
-				a.cmdlogFollowTail = false
-				if len(a.cmdlogRowToItem) > 0 {
-					a.cmdlogView.Select(0, 0)
-				}
-				return nil
-			case tcell.KeyEnd:
-				a.cmdlogFollowTail = true
-				if len(a.cmdlogRowToItem) > 0 {
-					a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
-				}
-				return nil
-			default:
-				// no-op
-			}
 		}
 
 		return ev
 	})
+	a.ui.SetMouseCapture(func(ev *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
+		if ev == nil || a.frontPageIsOverlay() {
+			return ev, action
+		}
+		// Wheel events can be swallowed before primitive-local handlers fully
+		// express the desired focus handoff. Mirror the right-pane navigation
+		// here so the behavior is consistent in the live application.
+		switch action {
+		case tview.MouseScrollUp:
+			if a.ui.GetFocus() == a.input {
+				a.focusLogFromInput()
+				return nil, action
+			}
+		case tview.MouseScrollDown:
+			if a.ui.GetFocus() == a.cmdlogView && a.cmdlogAtBottom() {
+				a.focusInputFromLog()
+				return nil, action
+			}
+		}
+		return ev, action
+	})
 
 	a.minRuntimeLevel = LogInfo
+	a.refreshLeft()
+	a.refreshRight()
 
 	return a
 }
@@ -433,10 +548,24 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 func (a *App) refreshLeft() {
 	lines := a.proj.SnapshotTasksTreeLines()
 	selected := a.proj.SelectedTask()
+	if a.pendingSelectedTask != 0 && selected == 0 {
+		selected = a.pendingSelectedTask
+	}
 	prevRow, _ := a.tasks.GetSelection()
+	a.refreshingLeftSelection = true
+	defer func() {
+		a.refreshingLeftSelection = false
+	}()
 	a.taskRows = a.taskRows[:0]
 	a.tasks.Clear()
-	for row, line := range lines {
+	a.tasks.SetCell(0, 0, tview.NewTableCell("+ new session").
+		SetExpansion(1).
+		SetTextColor(tcell.ColorWhite))
+	a.tasks.SetCell(0, 1, tview.NewTableCell("worker / reviewer / supervisor").
+		SetExpansion(2).
+		SetTextColor(tcell.ColorGray))
+	for idx, line := range lines {
+		row := idx + 1
 		tid := parseTaskIDFromMain(line)
 		a.taskRows = append(a.taskRows, tid)
 		cell := tview.NewTableCell(stripTUIViewTags(line)).
@@ -455,17 +584,20 @@ func (a *App) refreshLeft() {
 	case selected != 0:
 		for row, tid := range a.taskRows {
 			if tid == selected {
-				a.tasks.Select(row, 0)
+				if a.pendingSelectedTask == tid {
+					a.pendingSelectedTask = 0
+				}
+				a.tasks.Select(row+1, 0)
+				a.refreshCmdLogView()
+				a.refreshRight()
 				return
 			}
 		}
-	case prevRow >= 0 && prevRow < len(a.taskRows):
+	case prevRow >= 0 && prevRow <= len(a.taskRows):
 		a.tasks.Select(prevRow, 0)
 		return
 	}
-	if len(a.taskRows) > 0 {
-		a.tasks.Select(0, 0)
-	}
+	a.tasks.Select(0, 0)
 }
 
 func (a *App) refreshRight() {
@@ -484,16 +616,125 @@ func (a *App) refreshRight() {
 func (a *App) focusNextPane() {
 	switch a.ui.GetFocus() {
 	case a.input:
-		a.ui.SetFocus(a.cmdlogView)
+		a.ui.SetFocus(a.tasks)
+	case a.tasks:
+		a.focusInputFromLog()
 	case a.cmdlogView:
-		a.ui.SetFocus(a.input)
-		a.cmdlogFollowTail = true
-		if len(a.cmdlogRowToItem) > 0 {
-			a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
-		}
+		a.focusInputFromLog()
 	default:
-		a.ui.SetFocus(a.input)
+		a.focusInputFromLog()
 	}
+}
+
+func (a *App) focusLogFromInput() {
+	if a == nil || a.ui == nil {
+		return
+	}
+	a.ui.SetFocus(a.cmdlogView)
+	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Background(tcell.Color237).Foreground(tcell.ColorWhite))
+	a.cmdlogFollowTail = false
+	if len(a.cmdlogRowToItem) == 0 {
+		return
+	}
+	row, _ := a.cmdlogView.GetSelection()
+	if row < 0 || row >= len(a.cmdlogRowToItem) {
+		row = len(a.cmdlogRowToItem) - 1
+	}
+	a.cmdlogView.Select(row, 0)
+}
+
+func (a *App) focusInputFromLog() {
+	if a == nil || a.ui == nil {
+		return
+	}
+	a.ui.SetFocus(a.input)
+	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
+	a.cmdlogFollowTail = true
+	if len(a.cmdlogRowToItem) > 0 {
+		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
+	}
+}
+
+func (a *App) cmdlogAtBottom() bool {
+	if a == nil || len(a.cmdlogRowToItem) == 0 {
+		return true
+	}
+	row, _ := a.cmdlogView.GetSelection()
+	return row >= len(a.cmdlogRowToItem)-1
+}
+
+func (a *App) moveCmdlogSelection(delta int) {
+	if a == nil || a.cmdlogView == nil || len(a.cmdlogRowToItem) == 0 || delta == 0 {
+		return
+	}
+	row, _ := a.cmdlogView.GetSelection()
+	if row < 0 {
+		row = len(a.cmdlogRowToItem) - 1
+	}
+	row += delta
+	if row < 0 {
+		row = 0
+	}
+	last := len(a.cmdlogRowToItem) - 1
+	if row > last {
+		row = last
+	}
+	a.cmdlogView.Select(row, 0)
+}
+
+func (a *App) openCreateSessionDialog() {
+	if a == nil || a.ctrl == nil {
+		return
+	}
+	closeDialog := func() {
+		a.pages.RemovePage("create-session")
+		if a.proj != nil && a.proj.SelectedTask() != 0 {
+			a.focusInputFromLog()
+			return
+		}
+		a.ui.SetFocus(a.tasks)
+	}
+	roleDrop := tview.NewDropDown().
+		SetLabel("Role: ").
+		SetOptions([]string{task.RoleWorker.String(), task.RoleReviewer.String(), task.RoleSupervisor.String()}, nil)
+	roleDrop.SetCurrentOption(0)
+	form := tview.NewForm().
+		AddFormItem(roleDrop)
+	form.AddButton("Create", func() {
+		roleIndex, _ := roleDrop.GetCurrentOption()
+		role := []task.Role{task.RoleWorker, task.RoleReviewer, task.RoleSupervisor}[roleIndex]
+		if a.createSessionAndSelect(context.Background(), role) != nil {
+			return
+		}
+		closeDialog()
+	})
+	form.AddButton("Cancel", func() {
+		closeDialog()
+	})
+	form.SetBorder(true).SetTitle("Create session").SetTitleAlign(tview.AlignLeft)
+	form.SetCancelFunc(closeDialog)
+	form.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		return mapDialogArrowKeyToFocusCycle(ev)
+	})
+	form.SetFocus(0)
+	modal := centeredPrimitive(form, 60, 8)
+	a.pages.AddPage("create-session", modal, true, true)
+	a.ui.SetFocus(form)
+}
+
+func (a *App) createSessionAndSelect(ctx context.Context, role task.Role) error {
+	tid, err := a.ctrl.CreateSession(ctx, "", role)
+	if err != nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: " + err.Error()})
+		return err
+	}
+	a.pendingSelectedTask = tid
+	a.proj.SelectTask(tid)
+	a.refreshLeft()
+	a.refreshCmdLogView()
+	a.refreshRight()
+	a.focusInputFromLog()
+	return nil
 }
 
 func (a *App) refreshCmdLogView() {
@@ -502,7 +743,11 @@ func (a *App) refreshCmdLogView() {
 	}
 	prevRow, _ := a.cmdlogView.GetSelection()
 	prevItem := a.cmdlogEntryIndexForRow(prevRow)
-	a.cmdlogItems = a.cmdlog.Snapshot()
+	selected := task.TaskID(0)
+	if a.proj != nil {
+		selected = a.proj.SelectedTask()
+	}
+	a.cmdlogItems = filterCmdLogEntriesForTask(a.cmdlog.Snapshot(), selected)
 	a.cmdlogRowToItem = a.cmdlogRowToItem[:0]
 	a.cmdlogView.Clear()
 	_, _, width, _ := a.cmdlogView.GetInnerRect()
@@ -526,7 +771,7 @@ func (a *App) refreshCmdLogView() {
 			row++
 		}
 	}
-	if a.pendingInput != nil {
+	if a.pendingInput != nil && cmdLogEntryMatchesTask(*a.pendingInput, selected) {
 		lines := FormatCmdLogEntryLines(*a.pendingInput, width)
 		for _, line := range lines {
 			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
@@ -555,7 +800,14 @@ func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendRes
 	if a == nil || a.cmdlogView == nil {
 		return false
 	}
-	if result.Replaced || result.Evicted || a.pendingInput != nil {
+	selected := task.TaskID(0)
+	if a.proj != nil {
+		selected = a.proj.SelectedTask()
+	}
+	if !cmdLogEntryMatchesTask(entry, selected) {
+		return false
+	}
+	if result.Replaced || result.Evicted || (a.pendingInput != nil && cmdLogEntryMatchesTask(*a.pendingInput, selected)) {
 		return false
 	}
 	if result.Index != len(a.cmdlogItems) {
@@ -608,6 +860,26 @@ func (a *App) setPendingInput(cmd Command) {
 		Text: text,
 	}
 	a.refreshCmdLogView()
+}
+
+func filterCmdLogEntriesForTask(entries []CmdLogEntry, selected task.TaskID) []CmdLogEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]CmdLogEntry, 0, len(entries))
+	for _, entry := range entries {
+		if cmdLogEntryMatchesTask(entry, selected) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func cmdLogEntryMatchesTask(entry CmdLogEntry, selected task.TaskID) bool {
+	if selected == 0 {
+		return entry.Tid == 0
+	}
+	return entry.Tid == selected && entry.Tid != 0
 }
 
 func (a *App) openCmdLogPreview(index int) {
@@ -780,10 +1052,14 @@ func (a *App) setApprovalsHeight(height int) {
 
 func (a *App) handleCommand(line string) {
 	debugPrintf("parseCommand begin line=%q", line)
-	cmd, err := ParseCommand(line)
+	selected := task.TaskID(0)
+	if a.proj != nil {
+		selected = a.proj.SelectedTask()
+	}
+	cmd, err := ParseCommandInContext(line, selected)
 	if err != nil {
 		debugPrintf("parseCommand end line=%q err=%v", line, err)
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: fmt.Sprintf("parse error: %v (type '?' or 'help')", err)})
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: selected, Text: fmt.Sprintf("parse error: %v (type '?' or 'help')", err)})
 		return
 	}
 	debugPrintf("parseCommand end line=%q err=nil kind=%s tid=%d", line, cmd.Kind, cmd.TaskID)
@@ -792,7 +1068,7 @@ func (a *App) handleCommand(line string) {
 	switch cmd.Kind {
 	case CmdHELP:
 		for _, line := range tuiHelpLines() {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: line})
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Tid: selected, Text: line})
 		}
 		return
 	case CmdEXIT:
@@ -803,7 +1079,11 @@ func (a *App) handleCommand(line string) {
 	}
 
 	if a.ctrl == nil {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "no controller connected"})
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: selected, Text: "no controller connected"})
+		return
+	}
+	if cmd.TaskID == 0 {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: selected, Text: "no session selected"})
 		return
 	}
 
@@ -841,7 +1121,7 @@ func (a *App) handleCommand(line string) {
 			a.pendingInput = nil
 			a.refreshCmdLogView()
 		}
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: callErr.Error()})
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: cmd.TaskID, Text: callErr.Error()})
 		return
 	}
 }
@@ -852,13 +1132,19 @@ func (a *App) SetRuntimeLogLevel(min LogLevel) {
 
 func tuiHelpLines() []string {
 	return []string{
-		"Commands: ? | help | exit",
-		"Commands (task): SAY <tid> <msg> | PATCH <tid> <json> | STOP <tid> [reason] | KILL <tid> [reason] | CHECK <tid> | COMPRESS <tid> [target_tokens]",
-		"Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
-		"Tip: child status is shown via Status; use :say <tid> <msg> to reply and unblock.",
-		"CHECK writes agent diagnostics to the runtime log pane (or stderr if enabled). COMPRESS asks that task's agent to compact old history once, optionally down to target_tokens.",
-		"Keys: Tab=input/log, Ctrl+L=log, Enter on log=preview",
-		"Keys: Up/Down/PgUp/PgDn browse log, End=follow tail",
+		"Input:",
+		"  <message>                 send SAY to the selected session",
+		"  /help                     show this help",
+		"  /exit                     quit the TUI",
+		"  /patch <json>             patch the selected session",
+		"  /stop [reason]            request graceful stop for the selected session",
+		"  /kill [reason]            force stop the selected session",
+		"  /check                    run a readiness/status check for the selected session",
+		"  /compress [target_tokens] compact the selected session context",
+		"  /approve <action_id|ALL> [reason]",
+		"  /reject <action_id|ALL> [reason]",
+		"Keys: Tab returns to input, then switches to Sessions; Ctrl+L=log",
+		"Keys: Up/Down/PgUp/PgDn browse log, End or scroll-bottom=back to input",
 	}
 }
 
@@ -965,4 +1251,26 @@ func centeredPrimitive(p tview.Primitive, width, height int) tview.Primitive {
 			width, 1, true,
 		).
 		AddItem(nil, 0, 1, false)
+}
+
+func mapDialogArrowKeyToFocusCycle(ev *tcell.EventKey) *tcell.EventKey {
+	if ev == nil {
+		return nil
+	}
+	switch ev.Key() {
+	case tcell.KeyRight, tcell.KeyDown:
+		return tcell.NewEventKey(tcell.KeyTab, 0, ev.Modifiers())
+	case tcell.KeyLeft, tcell.KeyUp:
+		return tcell.NewEventKey(tcell.KeyBacktab, 0, ev.Modifiers())
+	default:
+		return ev
+	}
+}
+
+func (a *App) frontPageIsOverlay() bool {
+	if a == nil || a.pages == nil {
+		return false
+	}
+	name, _ := a.pages.GetFrontPage()
+	return name != "" && name != "main"
 }

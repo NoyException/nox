@@ -192,7 +192,7 @@ func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 		kind = "pending"
 	}
 
-	header := fmt.Sprintf("%s%s[-] %s [gray]t=%s[-] ", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, tid)
+	header := fmt.Sprintf("%s%s[-] %s [gray]s=%s[-] ", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, tid)
 	body := formatCmdLogBody(e)
 	if body == "" {
 		body = tview.Escape("(empty)")

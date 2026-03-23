@@ -10,6 +10,7 @@ import (
 // It lets us keep UI decoupled from runtime.
 type Controller interface {
 	SayTask(ctx context.Context, tid task.TaskID, message string) error
+	CreateSession(ctx context.Context, summary string, role task.Role) (task.TaskID, error)
 	PatchTask(ctx context.Context, tid task.TaskID, patch task.Patch) error
 	StopTask(ctx context.Context, tid task.TaskID, reason string) error
 	KillTask(ctx context.Context, tid task.TaskID, reason string) error

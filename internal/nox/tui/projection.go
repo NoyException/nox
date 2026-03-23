@@ -545,7 +545,7 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 		sort.Slice(children[pid], func(i, j int) bool { return children[pid][i] < children[pid][j] })
 	}
 
-	// Roots are tasks with nil Parent (semantic tree roots). If nothing is rooted, fall back to sorted IDs.
+	// Render a session forest: each root task is a session root.
 	var roots []task.TaskID
 	for id, t := range p.graph.Tasks {
 		if t.Parent == nil {
@@ -582,7 +582,10 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 		case "pending":
 			color = "[white]"
 		}
-		return fmt.Sprintf("%d %s(%s)[-] %s", t.ID, color, status, t.Summary)
+		if t.Parent == nil {
+			return fmt.Sprintf("%d %s(%s)[-] [gray]%s[-]", t.ID, color, status, t.Role.Normalize())
+		}
+		return fmt.Sprintf("%d %s(%s)[-]", t.ID, color, status)
 	}
 	var walk func(id task.TaskID, prefix string, isLast bool, isRoot bool)
 	walk = func(id task.TaskID, prefix string, isLast bool, isRoot bool) {

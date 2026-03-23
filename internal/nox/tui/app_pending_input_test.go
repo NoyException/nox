@@ -5,14 +5,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
+	"github.com/rivo/tview"
 )
 
 func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
 	proj.Apply(event.Event{
 		TS:     time.Unix(10, 0),
 		Type:   event.TypeStatusUpdated,
@@ -24,7 +28,7 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 
 	ctrl := &stubController{}
 	app := NewApp(ctrl, proj)
-	app.handleCommand("SAY 7 hello queued")
+	app.handleCommand("hello queued")
 
 	if app.pendingInput == nil {
 		t.Fatal("expected pending input")
@@ -85,6 +89,8 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 func TestApp_HandleCommand_SayWhileIdleDoesNotShowPending(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
 	proj.Apply(event.Event{
 		TS:     time.Unix(10, 0),
 		Type:   event.TypeStatusUpdated,
@@ -96,7 +102,7 @@ func TestApp_HandleCommand_SayWhileIdleDoesNotShowPending(t *testing.T) {
 
 	ctrl := &stubController{}
 	app := NewApp(ctrl, proj)
-	app.handleCommand("SAY 7 hello immediate")
+	app.handleCommand("hello immediate")
 
 	if app.pendingInput != nil {
 		t.Fatalf("pendingInput=%#v want nil", app.pendingInput)
@@ -106,12 +112,191 @@ func TestApp_HandleCommand_SayWhileIdleDoesNotShowPending(t *testing.T) {
 	}
 }
 
+func TestApp_HandleCommand_UsesSelectedTaskForSayWithoutExplicitID(t *testing.T) {
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
+
+	ctrl := &stubController{}
+	app := NewApp(ctrl, proj)
+	app.proj.SelectTask(7)
+	app.handleCommand("hello selected")
+
+	if got := ctrl.sayCalls; got != 1 {
+		t.Fatalf("sayCalls=%d want=1", got)
+	}
+	if ctrl.lastSayTaskID != 7 {
+		t.Fatalf("lastSayTaskID=%d want 7", ctrl.lastSayTaskID)
+	}
+	if ctrl.lastSayText != "hello selected" {
+		t.Fatalf("lastSayText=%q want hello selected", ctrl.lastSayText)
+	}
+}
+
+func TestApp_FocusNextPane_ReturnsToInputBeforeSessions(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.cmdlogView)
+	app.focusNextPane()
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus after log tab = %T want input", got)
+	}
+	if !app.cmdlogFollowTail {
+		t.Fatal("expected follow-tail after returning to input")
+	}
+
+	app.focusNextPane()
+	if got := app.ui.GetFocus(); got != app.tasks {
+		t.Fatalf("focus after second tab = %T want tasks", got)
+	}
+}
+
+func TestApp_FocusLogFromInput_DisablesFollowTail(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	app.focusLogFromInput()
+
+	if got := app.ui.GetFocus(); got != app.cmdlogView {
+		t.Fatalf("focus = %T want cmdlogView", got)
+	}
+	if app.cmdlogFollowTail {
+		t.Fatal("expected follow-tail disabled while browsing log")
+	}
+}
+
+func TestApp_CmdlogViewTabReturnsToInput(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.cmdlogView)
+	handler := app.cmdlogView.InputHandler()
+	if handler == nil {
+		t.Fatal("expected cmdlog input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone), func(p tview.Primitive) {})
+
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+}
+
+func TestApp_InputScrollUpMovesFocusToCmdlog(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	handler := app.input.MouseHandler()
+	if handler == nil {
+		t.Fatal("expected input mouse handler")
+	}
+	_, _ = handler(tview.MouseScrollUp, tcell.NewEventMouse(0, 0, tcell.WheelUp, 0), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+	if got := app.ui.GetFocus(); got != app.cmdlogView {
+		t.Fatalf("focus = %T want cmdlogView", got)
+	}
+	if app.cmdlogFollowTail {
+		t.Fatal("expected follow-tail disabled after scrolling up from input")
+	}
+}
+
+func TestApp_InputUpMovesFocusToCmdlog(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := app.ui.GetFocus(); got != app.cmdlogView {
+		t.Fatalf("focus = %T want cmdlogView", got)
+	}
+	if app.cmdlogFollowTail {
+		t.Fatal("expected follow-tail disabled after moving from input to log")
+	}
+}
+
+func TestApp_InputDownStaysInInput(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+}
+
+func TestApp_CmdlogScrollDownAtBottomReturnsToInput(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.cmdlogRowToItem = []int{0, 1, 2, 3, 4}
+	app.ui.SetFocus(app.cmdlogView)
+	app.cmdlogView.Select(4, 0)
+	handler := app.cmdlogView.MouseHandler()
+	if handler == nil {
+		t.Fatal("expected cmdlog mouse handler")
+	}
+	_, _ = handler(tview.MouseScrollDown, tcell.NewEventMouse(0, 0, tcell.WheelDown, 0), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+}
+
+func TestApp_CmdlogDownAtBottomReturnsToInput(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.cmdlogRowToItem = []int{0, 1, 2}
+	app.ui.SetFocus(app.cmdlogView)
+	app.cmdlogView.Select(2, 0)
+
+	handler := app.cmdlogView.InputHandler()
+	if handler == nil {
+		t.Fatal("expected cmdlog input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+}
+
 type stubController struct {
-	sayCalls int
+	sayCalls      int
+	lastSayTaskID task.TaskID
+	lastSayText   string
+}
+
+func (s *stubController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+	return 0, nil
 }
 
 func (s *stubController) SayTask(ctx context.Context, tid task.TaskID, text string) error {
 	s.sayCalls++
+	s.lastSayTaskID = tid
+	s.lastSayText = text
 	return nil
 }
 

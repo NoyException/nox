@@ -140,6 +140,7 @@ func main() {
 		for _, t := range tasks {
 			specs = append(specs, bootstrap.GraphTaskSpec{
 				ID:         t.ID,
+				Role:       t.Role,
 				Summary:    t.Summary,
 				Deps:       t.Deps,
 				Priority:   t.Priority,

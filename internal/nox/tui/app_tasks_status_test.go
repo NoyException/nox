@@ -15,7 +15,10 @@ import (
 
 type noopController struct{}
 
-func (noopController) SayTask(_ context.Context, _ task.TaskID, _ string) error       { return nil }
+func (noopController) SayTask(_ context.Context, _ task.TaskID, _ string) error { return nil }
+func (noopController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+	return 0, nil
+}
 func (noopController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error { return nil }
 func (noopController) StopTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
 func (noopController) KillTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
@@ -30,6 +33,36 @@ func (noopController) CompressTask(_ context.Context, _ task.TaskID, _ int) erro
 	return nil
 }
 
+type createSessionController struct {
+	createdID task.TaskID
+}
+
+func (c createSessionController) SayTask(_ context.Context, _ task.TaskID, _ string) error {
+	return nil
+}
+func (c createSessionController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+	return c.createdID, nil
+}
+func (c createSessionController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error {
+	return nil
+}
+func (c createSessionController) StopTask(_ context.Context, _ task.TaskID, _ string) error {
+	return nil
+}
+func (c createSessionController) KillTask(_ context.Context, _ task.TaskID, _ string) error {
+	return nil
+}
+func (c createSessionController) ApproveUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+	return nil
+}
+func (c createSessionController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+	return nil
+}
+func (c createSessionController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
+func (c createSessionController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
+	return nil
+}
+
 func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 	proj := NewProjection(10, 10)
 	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusAborted})
@@ -37,7 +70,7 @@ func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 
 	app.refreshLeft()
 
-	cell := app.tasks.GetCell(0, 0)
+	cell := app.tasks.GetCell(1, 0)
 	if cell == nil {
 		t.Fatal("expected task cell")
 	}
@@ -45,8 +78,11 @@ func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 	if main == "" {
 		t.Fatal("expected task main text")
 	}
-	if !strings.Contains(main, "1 (aborted) root") {
+	if !strings.Contains(main, "1 (aborted)") {
 		t.Fatalf("main text = %q, want inline status", main)
+	}
+	if strings.Contains(main, "root") {
+		t.Fatalf("main text = %q, should not include summary", main)
 	}
 }
 
@@ -61,7 +97,7 @@ func TestApp_RefreshLeftShowsProjectedSummaryInSecondColumn(t *testing.T) {
 
 	app.refreshLeft()
 
-	cell := app.tasks.GetCell(0, 1)
+	cell := app.tasks.GetCell(1, 1)
 	if cell == nil {
 		t.Fatal("expected summary cell")
 	}
@@ -70,10 +106,40 @@ func TestApp_RefreshLeftShowsProjectedSummaryInSecondColumn(t *testing.T) {
 	}
 }
 
+func TestApp_NewAppRendersNewSessionEntryAtTop(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	cell := app.tasks.GetCell(0, 0)
+	if cell == nil {
+		t.Fatal("expected new session cell")
+	}
+	if got := cell.Text; got != "+ new session" {
+		t.Fatalf("top cell = %q", got)
+	}
+}
+
+func TestApp_NewAppFocusesSessionsTable(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	if app.ui.GetFocus() != app.tasks {
+		t.Fatal("expected sessions table focus on startup")
+	}
+}
+
+func TestApp_CreateSessionDialog_TabDoesNotCloseDialog(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	app.openCreateSessionDialog()
+	if !app.pages.HasPage("create-session") {
+		t.Fatal("expected create-session page")
+	}
+	page, _ := app.pages.GetFrontPage()
+	if page != "create-session" {
+		t.Fatalf("front page = %q", page)
+	}
+}
+
 func TestApp_HandleCommand_CheckDoesNotAppendSuccessLog(t *testing.T) {
 	app := NewApp(noopController{}, NewProjection(10, 10))
 	before := len(app.cmdlog.Snapshot())
-	app.handleCommand("CHECK 1")
+	app.handleCommand("/check 1")
 
 	entries := app.cmdlog.Snapshot()
 	if len(entries) != before {
@@ -84,11 +150,34 @@ func TestApp_HandleCommand_CheckDoesNotAppendSuccessLog(t *testing.T) {
 func TestApp_HandleCommand_CompressDoesNotAppendSuccessLog(t *testing.T) {
 	app := NewApp(noopController{}, NewProjection(10, 10))
 	before := len(app.cmdlog.Snapshot())
-	app.handleCommand("COMPRESS 1")
+	app.handleCommand("/compress 1")
 
 	entries := app.cmdlog.Snapshot()
 	if len(entries) != before {
 		t.Fatalf("COMPRESS should not append a success log; before=%d after=%d", before, len(entries))
+	}
+}
+
+func TestApp_RefreshCmdLogView_FiltersEntriesBySelectedSession(t *testing.T) {
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "one"})
+	_ = proj.graph.Add(&task.Task{ID: 2, Summary: "two"})
+	proj.SelectTask(1)
+	app := NewApp(noopController{}, proj)
+	app.proj.SelectTask(1)
+
+	app.cmdlog = NewCmdLog(20)
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 2, Text: "session two"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogRuntime, Tid: 0, Text: "global"})
+
+	app.refreshCmdLogView()
+
+	if len(app.cmdlogItems) != 1 {
+		t.Fatalf("visible items=%d want 1; items=%#v", len(app.cmdlogItems), app.cmdlogItems)
+	}
+	if app.cmdlogItems[0].Tid != 1 || app.cmdlogItems[0].Text != "session one" {
+		t.Fatalf("visible item=%#v", app.cmdlogItems[0])
 	}
 }
 
@@ -109,10 +198,10 @@ func TestProjection_SnapshotTasksTreeLines_UsesTreeStyleBranches(t *testing.T) {
 
 	lines := proj.SnapshotTasksTreeLines()
 	want := []string{
-		"1 [white](running)[-] root",
-		"├── 2 [white](pending)[-] child-a",
-		"└── 3 [white](pending)[-] child-b",
-		"    └── 4 [green](finished)[-] grandchild",
+		"1 [white](running)[-] [gray]worker[-]",
+		"├── 2 [white](pending)[-]",
+		"└── 3 [white](pending)[-]",
+		"    └── 4 [green](finished)[-]",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("len(lines)=%d want %d; lines=%v", len(lines), len(want), lines)
@@ -124,11 +213,87 @@ func TestProjection_SnapshotTasksTreeLines_UsesTreeStyleBranches(t *testing.T) {
 	}
 }
 
+func TestApp_GlobalTabReturnsToInputBeforeSessions(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	app.ui.SetFocus(app.tasks)
+	app.focusNextPane()
+	if app.ui.GetFocus() != app.input {
+		t.Fatal("expected input focus after sessions")
+	}
+	app.focusNextPane()
+	if app.ui.GetFocus() != app.tasks {
+		t.Fatal("expected sessions focus after input")
+	}
+}
+
+func TestApp_CreateSessionDialogSelectsCreatedSession(t *testing.T) {
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&task.Task{ID: 42, Role: task.RoleWorker, Summary: "created", Status: task.StatusPending})
+	app := NewApp(createSessionController{createdID: 42}, proj)
+	app.cmdlog = NewCmdLog(20)
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 42, Text: "session forty-two"})
+
+	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker); err != nil {
+		t.Fatalf("createSessionAndSelect() error = %v", err)
+	}
+
+	if got := proj.SelectedTask(); got != 42 {
+		t.Fatalf("selected task=%d want 42", got)
+	}
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+	row, _ := app.tasks.GetSelection()
+	if row != 1 {
+		t.Fatalf("selected row=%d want 1", row)
+	}
+	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].Tid != 42 {
+		t.Fatalf("visible cmdlog items=%#v want only task 42", app.cmdlogItems)
+	}
+}
+
+func TestApp_CreateSessionDialogSelectsCreatedSessionAfterTaskAppears(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(createSessionController{createdID: 42}, proj)
+	app.cmdlog = NewCmdLog(20)
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 42, Text: "session forty-two"})
+
+	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker); err != nil {
+		t.Fatalf("createSessionAndSelect() error = %v", err)
+	}
+	if got := proj.SelectedTask(); got != 42 {
+		t.Fatalf("selected task=%d want 42", got)
+	}
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+	row, _ := app.tasks.GetSelection()
+	if row != 0 {
+		t.Fatalf("selected row before task appears=%d want 0", row)
+	}
+
+	_ = proj.graph.Add(&task.Task{ID: 42, Role: task.RoleWorker, Summary: "created", Status: task.StatusPending})
+	app.refreshLeft()
+
+	row, _ = app.tasks.GetSelection()
+	if row != 1 {
+		t.Fatalf("selected row after task appears=%d want 1", row)
+	}
+	if got := app.pendingSelectedTask; got != 0 {
+		t.Fatalf("pendingSelectedTask=%d want 0", got)
+	}
+	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].Tid != 42 {
+		t.Fatalf("visible cmdlog items after task appears=%#v want only task 42", app.cmdlogItems)
+	}
+}
+
 func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *testing.T) {
 	proj := NewProjection(10, 10)
 	rootID := uint64(1)
 	childID := uint64(2)
-	_ = proj.graph.Add(&task.Task{ID: task.TaskID(rootID), Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{task.TaskID(childID)}})
+	_ = proj.graph.Add(&task.Task{ID: task.TaskID(rootID), Role: task.RoleWorker, Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{task.TaskID(childID)}})
 	_ = proj.graph.Add(&task.Task{ID: task.TaskID(childID), Parent: uint64TaskIDPtr(rootID), Summary: "child", Status: task.StatusRunning})
 
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &rootID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}})})
@@ -136,8 +301,8 @@ func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *tes
 
 	lines := proj.SnapshotTasksTreeLines()
 	want := []string{
-		"1 [blue](idle)[-] root",
-		"└── 2 [magenta](request_decision)[-] child",
+		"1 [blue](idle)[-] [gray]worker[-]",
+		"└── 2 [magenta](request_decision)[-]",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("len(lines)=%d want %d; lines=%v", len(lines), len(want), lines)
@@ -152,14 +317,14 @@ func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *tes
 func TestProjection_SnapshotTasksTreeLines_WorkingAgentStateDisplaysWorking(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(1)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+	_ = proj.graph.Add(&task.Task{ID: 1, Role: task.RoleWorker, Summary: "root", Status: task.StatusRunning})
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateWorking, Target: "actively progressing"}})})
 
 	lines := proj.SnapshotTasksTreeLines()
 	if len(lines) != 1 {
 		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
 	}
-	if lines[0] != "1 [yellow](working)[-] root" {
+	if lines[0] != "1 [yellow](working)[-] [gray]worker[-]" {
 		t.Fatalf("line=%q want working display", lines[0])
 	}
 }
@@ -167,7 +332,7 @@ func TestProjection_SnapshotTasksTreeLines_WorkingAgentStateDisplaysWorking(t *t
 func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(1)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+	_ = proj.graph.Add(&task.Task{ID: 1, Role: task.RoleWorker, Summary: "root", Status: task.StatusRunning})
 
 	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 		Status: llmreply.Status{State: llmreply.StateWorking, Target: "actively progressing"},
@@ -188,7 +353,7 @@ func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
 	}
-	if lines[0] != "1 [yellow](working)[-] root" {
+	if lines[0] != "1 [yellow](working)[-] [gray]worker[-]" {
 		t.Fatalf("line=%q want working display to survive non-status actions", lines[0])
 	}
 }
@@ -210,6 +375,51 @@ func TestApp_GlobalTabDoesNotSwallowPreviewTab(t *testing.T) {
 
 	if got := capture(tab); got == nil || got.Key() != tcell.KeyTAB {
 		t.Fatalf("tab with preview should pass through to preview, got %#v", got)
+	}
+}
+
+func TestApp_GlobalTabDoesNotSwallowCreateSessionDialogTab(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	capture := app.ui.GetInputCapture()
+	if capture == nil {
+		t.Fatal("expected global input capture")
+	}
+	tab := tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone)
+
+	app.openCreateSessionDialog()
+	defer app.pages.RemovePage("create-session")
+
+	if got := capture(tab); got == nil || got.Key() != tcell.KeyTAB {
+		t.Fatalf("tab with create-session should pass through to dialog, got %#v", got)
+	}
+}
+
+func TestMapDialogArrowKeyToFocusCycle(t *testing.T) {
+	tests := []struct {
+		name string
+		key  tcell.Key
+		want tcell.Key
+	}{
+		{name: "right to tab", key: tcell.KeyRight, want: tcell.KeyTab},
+		{name: "down to tab", key: tcell.KeyDown, want: tcell.KeyTab},
+		{name: "left to backtab", key: tcell.KeyLeft, want: tcell.KeyBacktab},
+		{name: "up to backtab", key: tcell.KeyUp, want: tcell.KeyBacktab},
+		{name: "enter unchanged", key: tcell.KeyEnter, want: tcell.KeyEnter},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ev := tcell.NewEventKey(tt.key, 0, tcell.ModAlt)
+			got := mapDialogArrowKeyToFocusCycle(ev)
+			if got == nil {
+				t.Fatal("expected event")
+			}
+			if got.Key() != tt.want {
+				t.Fatalf("key=%v want %v", got.Key(), tt.want)
+			}
+			if got.Modifiers() != tcell.ModAlt {
+				t.Fatalf("modifiers=%v want %v", got.Modifiers(), tcell.ModAlt)
+			}
+		})
 	}
 }
 
@@ -282,7 +492,7 @@ func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
 	}
-	if lines[0] != "1 [white](running)[-] root" {
+	if lines[0] != "1 [white](running)[-] [gray]worker[-]" {
 		t.Fatalf("line=%q want running after agent exit clears projected status", lines[0])
 	}
 }
