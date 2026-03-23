@@ -681,6 +681,170 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	}
 }
 
+func TestSummarizeTurnPatchUpdates_IncludesFailedApplyPatchResults(t *testing.T) {
+	items := []ActionEventEntry{
+		{
+			ActionID:  1,
+			EventKind: ActionEventKindResult,
+			Kind:      string(action.KindApplyPatch),
+			Output: map[string]any{
+				"results": []map[string]any{
+					{"path": "good.txt", "applied": true, "err": ""},
+					{"path": "bad.txt", "applied": false, "err": "apply_patch failed: context mismatch"},
+				},
+				"diff": strings.Join([]string{
+					"*** Begin Patch",
+					"*** Update File: good.txt",
+					"@@",
+					"-old",
+					"+new",
+					"*** End Patch",
+				}, "\n"),
+			},
+		},
+	}
+
+	got := summarizeTurnPatchUpdates(items)
+	want := []string{
+		"good.txt: +1 -1",
+		"bad.txt: context mismatch",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("unexpected patch summaries: got %v want %v", got, want)
+	}
+}
+
+func TestSummarizeTurnPatchUpdates_KeepsSuccessfulEntriesAlongsideFailures(t *testing.T) {
+	items := []ActionEventEntry{
+		{
+			ActionID:  1,
+			EventKind: ActionEventKindResult,
+			Kind:      string(action.KindApplyPatch),
+			Output: map[string]any{
+				"results": []map[string]any{
+					{"path": "ok.txt", "applied": true, "err": ""},
+					{"path": "bad.txt", "applied": false, "err": `apply_patch: bad.txt: open D:\Projects\Go`},
+				},
+				"diff": strings.Join([]string{
+					"*** Begin Patch",
+					"*** Update File: ok.txt",
+					"@@",
+					"-old",
+					"+new",
+					"*** End Patch",
+				}, "\n"),
+			},
+		},
+	}
+
+	got := summarizeTurnPatchUpdates(items)
+	want := []string{
+		"ok.txt: +1 -1",
+		"bad.txt: path not found",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("unexpected patch summaries: got %v want %v", got, want)
+	}
+}
+
+func TestSummarizeTurnPatchUpdates_KeepsDuplicatePathsAsSeparateEntries(t *testing.T) {
+	items := []ActionEventEntry{
+		{
+			ActionID:  1,
+			EventKind: ActionEventKindResult,
+			Kind:      string(action.KindApplyPatch),
+			Output: map[string]any{
+				"results": []map[string]any{
+					{"path": "tes1t/a.txt", "applied": false, "err": "apply_patch: tes1t/a.txt: failed to locate hunk 1"},
+					{"path": "test/a.txt", "applied": true, "err": ""},
+					{"path": "test/a.txt", "applied": true, "err": ""},
+					{"path": "test", "applied": false, "err": `apply_patch: test: read D:\Projects\Go`},
+				},
+				"diff": strings.Join([]string{
+					"*** Begin Patch",
+					"*** Update File: tes1t/a.txt",
+					"@@",
+					"-TODO filesystem alpha",
+					"+DONE filesystem alpha",
+					"*** Update File: test/a.txt",
+					"@@",
+					"-TODO filesystem alpha",
+					"+DONE filesystem alpha",
+					"*** Update File: test/a.txt",
+					"@@",
+					"-DONE filesystem alpha",
+					"+TODO filesystem alpha",
+					"*** Update File: test",
+					"@@",
+					"-TODO filesystem alpha",
+					"+DONE filesystem alpha",
+					"*** End Patch",
+				}, "\n"),
+			},
+		},
+	}
+
+	got := summarizeTurnPatchUpdates(items)
+	want := []string{
+		"tes1t/a.txt: failed to locate hunk",
+		"test/a.txt: +1 -1",
+		"test/a.txt: +1 -1",
+		"test: path not found",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("unexpected patch summaries: got %v want %v", got, want)
+	}
+}
+
+func TestApplyPatchTurnFailureSummary_KeepsOnlyShortProblem(t *testing.T) {
+	got := applyPatchTurnFailureSummary("apply_patch: test/a.txt: failed to locate hunk 1\\nsearch started near file line 1\\nlast matched: (none)\\nexpected line: TODO filesystem alpha\\nno lines in this hunk matched the current file content")
+	if got != "failed to locate hunk" {
+		t.Fatalf("unexpected failure summary: %q", got)
+	}
+}
+
+func TestApplyPatchTurnFailureSummary_PreservesWindowsPathError(t *testing.T) {
+	got := applyPatchTurnFailureSummary(`apply_patch: test21/a.txt: open D:\Projects\Go: The system cannot find the path specified.`)
+	if got != "path not found" {
+		t.Fatalf("unexpected failure summary: %q", got)
+	}
+}
+
+func TestApplyPatchTurnFailureSummary_StripsOpenWindowsPathPrefixWithoutSystemSuffix(t *testing.T) {
+	got := applyPatchTurnFailureSummary(`apply_patch: tes1t/a.txt: open D:\Projects\Go`)
+	if got != "path not found" {
+		t.Fatalf("unexpected failure summary: %q", got)
+	}
+}
+
+func TestApplyPatchTurnFailureSummary_StripsReadWindowsPathPrefix(t *testing.T) {
+	got := applyPatchTurnFailureSummary(`apply_patch: test: read D:\Projects\Go`)
+	if got != "path not found" {
+		t.Fatalf("unexpected failure summary: %q", got)
+	}
+}
+
+func TestSummarizeTurnPatchUpdates_FallsBackToFailedForUnknownReason(t *testing.T) {
+	items := []ActionEventEntry{
+		{
+			ActionID:  1,
+			EventKind: ActionEventKindResult,
+			Kind:      string(action.KindApplyPatch),
+			Output: map[string]any{
+				"results": []map[string]any{
+					{"path": "mystery.txt", "applied": false, "err": ""},
+				},
+			},
+		},
+	}
+
+	got := summarizeTurnPatchUpdates(items)
+	want := []string{"mystery.txt: failed"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("unexpected patch summaries: got %v want %v", got, want)
+	}
+}
+
 func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.T) {
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})

@@ -952,12 +952,16 @@ func renderTurnSpeechReceipt(bundle TurnBundle) string {
 type applyPatchTurnResult struct {
 	Path    string
 	Applied bool
+	Err     string
 }
 
 type applyPatchTurnDelta struct {
+	Path    string
 	Added   int
 	Removed int
 	Deleted bool
+	Failed  bool
+	Failure string
 }
 
 func summarizeTurnPatchUpdates(items []ActionEventEntry) []string {
@@ -972,9 +976,7 @@ func summarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 		return events[i].Seq < events[j].Seq
 	})
 
-	order := make([]string, 0)
-	seen := map[string]struct{}{}
-	merged := map[string]applyPatchTurnDelta{}
+	var out []string
 	for _, item := range events {
 		if item.Stale || item.EventKind != ActionEventKindResult {
 			continue
@@ -983,41 +985,55 @@ func summarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 			continue
 		}
 		diffDeltas := applyPatchTurnDeltasFromDiff(item.Output["diff"])
+		diffIndex := 0
 		for _, result := range applyPatchTurnResultsFromAny(item.Output["results"]) {
-			if !result.Applied {
-				continue
-			}
 			path := strings.TrimSpace(result.Path)
 			if path == "" {
 				continue
 			}
-			if _, ok := seen[path]; !ok {
-				seen[path] = struct{}{}
-				order = append(order, path)
+			if result.Applied {
+				matched := false
+				for diffIndex < len(diffDeltas) {
+					delta := diffDeltas[diffIndex]
+					diffIndex++
+					if strings.TrimSpace(delta.Path) != path {
+						continue
+					}
+					out = append(out, renderApplyPatchTurnDelta(path, delta))
+					matched = true
+					break
+				}
+				if !matched {
+					out = append(out, fmt.Sprintf("%s: +0 -0", path))
+				}
+			} else if result.Err != "" {
+				out = append(out, renderApplyPatchTurnFailure(path, result.Err))
+			} else {
+				out = append(out, path+": failed")
 			}
-			current := merged[path]
-			if delta, ok := diffDeltas[path]; ok {
-				current.Added += delta.Added
-				current.Removed += delta.Removed
-				current.Deleted = current.Deleted || delta.Deleted
-			}
-			merged[path] = current
 		}
 	}
-	if len(order) == 0 {
+	if len(out) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(order))
-	for _, path := range order {
-		delta := merged[path]
-		switch {
-		case delta.Deleted && delta.Added == 0 && delta.Removed == 0:
-			out = append(out, path+": deleted file")
-		default:
-			out = append(out, fmt.Sprintf("%s: +%d -%d", path, delta.Added, delta.Removed))
-		}
-	}
 	return out
+}
+
+func renderApplyPatchTurnFailure(path, failure string) string {
+	failure = strings.TrimSpace(failure)
+	if failure == "" || strings.EqualFold(failure, "unknown error") {
+		return path + ": failed"
+	}
+	return fmt.Sprintf("%s: %s", path, failure)
+}
+
+func renderApplyPatchTurnDelta(path string, delta applyPatchTurnDelta) string {
+	switch {
+	case delta.Deleted && delta.Added == 0 && delta.Removed == 0:
+		return path + ": deleted file"
+	default:
+		return fmt.Sprintf("%s: +%d -%d", path, delta.Added, delta.Removed)
+	}
 }
 
 func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
@@ -1028,6 +1044,7 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 			out = append(out, applyPatchTurnResult{
 				Path:    strings.TrimSpace(anyStringValue(item["path"])),
 				Applied: anyBoolValue(item["applied"]),
+				Err:     applyPatchTurnFailureSummary(anyStringValue(item["err"])),
 			})
 		}
 		return out
@@ -1041,6 +1058,7 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 			out = append(out, applyPatchTurnResult{
 				Path:    strings.TrimSpace(anyStringValue(m["path"])),
 				Applied: anyBoolValue(m["applied"]),
+				Err:     applyPatchTurnFailureSummary(anyStringValue(m["err"])),
 			})
 		}
 		return out
@@ -1049,7 +1067,91 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 	}
 }
 
-func applyPatchTurnDeltasFromDiff(raw any) map[string]applyPatchTurnDelta {
+func applyPatchTurnFailureSummary(errText string) string {
+	errText = oneLine(errText)
+	if errText == "" {
+		return "unknown error"
+	}
+	if strings.HasPrefix(strings.ToLower(errText), "apply_patch failed:") {
+		errText = strings.TrimSpace(errText[len("apply_patch failed:"):])
+	} else if strings.HasPrefix(strings.ToLower(errText), "apply_patch:") {
+		errText = strings.TrimSpace(errText[len("apply_patch:"):])
+	}
+	lower := strings.ToLower(errText)
+	for _, marker := range []string{`\n`, "search started near file line", "last matched:", "expected line:", "nearby lines:", "no lines in this hunk matched the current file content"} {
+		if idx := strings.Index(lower, strings.ToLower(marker)); idx >= 0 {
+			errText = strings.TrimSpace(errText[:idx])
+			lower = strings.ToLower(errText)
+		}
+	}
+	for {
+		idx := strings.Index(errText, ": ")
+		if idx < 0 {
+			break
+		}
+		prefix := strings.TrimSpace(errText[:idx])
+		suffix := strings.TrimSpace(errText[idx+2:])
+		if prefix == "" || suffix == "" {
+			break
+		}
+		if strings.HasPrefix(strings.ToLower(prefix), "open ") {
+			openTarget := strings.TrimSpace(prefix[len("open "):])
+			if strings.Contains(openTarget, `:\`) || strings.Contains(openTarget, ":/") {
+				errText = suffix
+				lower = strings.ToLower(errText)
+				continue
+			}
+		}
+		if strings.Contains(prefix, "/") || strings.Contains(prefix, `\`) || strings.Contains(prefix, ".") {
+			errText = suffix
+			lower = strings.ToLower(errText)
+			continue
+		}
+		break
+	}
+	if strings.HasPrefix(lower, "read ") && (strings.Contains(lower, `:\`) || strings.Contains(lower, ":/")) {
+		return "path not found"
+	}
+	if strings.HasPrefix(lower, "open ") && (strings.Contains(lower, `:\`) || strings.Contains(lower, ":/")) {
+		return "path not found"
+	}
+	if idx := strings.Index(lower, ": read "); idx >= 0 {
+		target := lower[idx+len(": read "):]
+		if strings.Contains(target, `:\`) || strings.Contains(target, ":/") {
+			return "path not found"
+		}
+	}
+	if idx := strings.Index(lower, ": open "); idx >= 0 {
+		target := lower[idx+len(": open "):]
+		if strings.Contains(target, `:\`) || strings.Contains(target, ":/") {
+			return "path not found"
+		}
+	}
+	if strings.Contains(lower, "failed to locate hunk") {
+		return "failed to locate hunk"
+	}
+	if strings.Contains(lower, "context mismatch") {
+		return "context mismatch"
+	}
+	if strings.Contains(lower, "delete mismatch") {
+		return "delete mismatch"
+	}
+	if strings.Contains(lower, "already exists") {
+		return "file already exists"
+	}
+	if strings.Contains(lower, "does not exist") {
+		return "file does not exist"
+	}
+	if strings.Contains(lower, "cannot find the path specified") {
+		return "path not found"
+	}
+	if errText == "" {
+		return "unknown error"
+	}
+	return errText
+}
+
+func applyPatchTurnDeltasFromDiff(raw any) []applyPatchTurnDelta {
 	diff, _ := raw.(string)
 	diff = strings.TrimSpace(diff)
 	if diff == "" {
@@ -1059,7 +1161,7 @@ func applyPatchTurnDeltasFromDiff(raw any) map[string]applyPatchTurnDelta {
 	if err != nil {
 		return nil
 	}
-	out := map[string]applyPatchTurnDelta{}
+	out := make([]applyPatchTurnDelta, 0, len(doc.Ops))
 	for _, op := range doc.Ops {
 		path := strings.TrimSpace(op.Path)
 		if moveTo := strings.TrimSpace(op.MoveTo); moveTo != "" {
@@ -1068,7 +1170,7 @@ func applyPatchTurnDeltasFromDiff(raw any) map[string]applyPatchTurnDelta {
 		if path == "" {
 			continue
 		}
-		delta := out[path]
+		delta := applyPatchTurnDelta{Path: path}
 		switch op.Kind {
 		case tool.PatchOpAdd:
 			delta.Added += len(op.Add)
@@ -1086,7 +1188,7 @@ func applyPatchTurnDeltasFromDiff(raw any) map[string]applyPatchTurnDelta {
 				}
 			}
 		}
-		out[path] = delta
+		out = append(out, delta)
 	}
 	return out
 }
