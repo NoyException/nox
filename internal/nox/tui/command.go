@@ -13,6 +13,7 @@ type CommandKind string
 
 const (
 	CmdSAY      CommandKind = "SAY"
+	CmdCONTINUE CommandKind = "CONTINUE"
 	CmdPATCH    CommandKind = "PATCH"
 	CmdSTOP     CommandKind = "STOP"
 	CmdKILL     CommandKind = "KILL"
@@ -88,6 +89,11 @@ func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTask
 			return Command{Kind: CmdEXIT}, true, nil
 		}
 		return Command{}, true, fmt.Errorf("EXIT does not accept arguments")
+	case CmdCONTINUE:
+		if len(parts) != 1 {
+			return Command{}, true, fmt.Errorf("CONTINUE does not accept arguments")
+		}
+		return Command{Kind: CmdCONTINUE, TaskID: defaultTaskID}, true, nil
 	case CmdSAY:
 		if len(parts) >= 3 && isDecimalToken(rest) {
 			return Command{}, false, nil
@@ -216,6 +222,11 @@ func ParseCommand(input string) (Command, error) {
 	switch cmd.Kind {
 	case CmdSAY:
 		cmd.Text = rest
+		return cmd, nil
+	case CmdCONTINUE:
+		if rest != "" {
+			return Command{}, fmt.Errorf("CONTINUE does not accept extra arguments")
+		}
 		return cmd, nil
 	case CmdSTOP, CmdKILL, CmdCHECK:
 		cmd.Text = rest

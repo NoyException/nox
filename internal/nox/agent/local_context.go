@@ -50,7 +50,7 @@ type ActionEventEntry struct {
 
 type TurnBundle struct {
 	Turn                  uint64              `json:"turn,omitempty"`
-	UserMessages          []string            `json:"user_messages,omitempty"`
+	UserMessages          []TurnUserMessage   `json:"user_messages,omitempty"`
 	AssistantReply        string              `json:"assistant_reply,omitempty"`
 	AssistantSpeech       string              `json:"assistant_speech,omitempty"`
 	ParseErrors           []string            `json:"parse_errors,omitempty"`
@@ -62,6 +62,11 @@ type TurnBundle struct {
 	DurableDeltas         []DurableDeltaEntry `json:"durable_deltas,omitempty"`
 	Compressed            bool                `json:"compressed,omitempty"`
 	CompressedSystemFacts []string            `json:"compressed_system_facts,omitempty"`
+}
+
+type TurnUserMessage struct {
+	Text      string `json:"text,omitempty"`
+	Delivered bool   `json:"delivered,omitempty"`
 }
 
 type DurableAssumptionState struct {
@@ -175,7 +180,7 @@ func cloneTurnBundles(in []TurnBundle) []TurnBundle {
 	out := make([]TurnBundle, len(in))
 	copy(out, in)
 	for i := range out {
-		out[i].UserMessages = append([]string(nil), in[i].UserMessages...)
+		out[i].UserMessages = append([]TurnUserMessage(nil), in[i].UserMessages...)
 		out[i].ParseErrors = append([]string(nil), in[i].ParseErrors...)
 		out[i].ActionEvents = cloneActionEvents(in[i].ActionEvents)
 		out[i].PatchUpdate = in[i].PatchUpdate

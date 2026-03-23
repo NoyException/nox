@@ -91,19 +91,16 @@ func TestParseCommand_CompressWithTarget(t *testing.T) {
 	}
 }
 
-func TestParseCommand_SayAllowsEmptyMessage(t *testing.T) {
-	cmd, err := ParseCommand("SAY 42")
+func TestParseCommand_ContinueAllowsExplicitTask(t *testing.T) {
+	cmd, err := ParseCommand("/continue 42")
 	if err != nil {
-		t.Fatalf("ParseCommand(SAY) error: %v", err)
+		t.Fatalf("ParseCommand(/continue) error: %v", err)
 	}
-	if cmd.Kind != CmdSAY {
-		t.Fatalf("kind=%s want %s", cmd.Kind, CmdSAY)
+	if cmd.Kind != CmdCONTINUE {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCONTINUE)
 	}
 	if cmd.TaskID != 42 {
 		t.Fatalf("taskID=%d want 42", cmd.TaskID)
-	}
-	if cmd.Text != "" {
-		t.Fatalf("text=%q want empty", cmd.Text)
 	}
 }
 
@@ -120,6 +117,19 @@ func TestParseCommandInContext_SayUsesSelectedTask(t *testing.T) {
 	}
 	if cmd.Text != "hello there" {
 		t.Fatalf("text=%q want hello there", cmd.Text)
+	}
+}
+
+func TestParseCommandInContext_ContinueUsesSelectedTask(t *testing.T) {
+	cmd, err := ParseCommandInContext("/continue", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(/continue) error: %v", err)
+	}
+	if cmd.Kind != CmdCONTINUE {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCONTINUE)
+	}
+	if cmd.TaskID != 7 {
+		t.Fatalf("taskID=%d want 7", cmd.TaskID)
 	}
 }
 

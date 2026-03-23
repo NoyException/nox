@@ -55,8 +55,10 @@ const (
 	TypePatchRejected    = "patch_rejected"
 	TypePermissionDenied = "permission_denied"
 
-	TypeSayRequested = "say_requested"
-	TypeSayDelivered = "say_delivered"
+	TypeSayRequested      = "say_requested"
+	TypeSayDelivered      = "say_delivered"
+	TypeContinueRequested = "continue_requested"
+	TypeContinueDelivered = "continue_delivered"
 
 	TypeStopRequested = "stop_requested"
 	TypeStopApplied   = "stop_applied"
@@ -184,6 +186,10 @@ type AskRequestedPayload struct {
 type SayRequestedPayload struct {
 	TargetTaskID uint64 `json:"target_task_id,omitempty"`
 	Message      string `json:"message"`
+}
+
+type ContinueRequestedPayload struct {
+	TargetTaskID uint64 `json:"target_task_id,omitempty"`
 }
 
 type StopRequestedPayload struct {

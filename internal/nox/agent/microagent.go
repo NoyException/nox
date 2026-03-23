@@ -59,6 +59,7 @@ type speechPublisher interface {
 
 type sayDeliveryPublisher interface {
 	EmitSayDelivered(tid task.TaskID, message string) error
+	EmitContinueDelivered(tid task.TaskID) error
 }
 
 // Agent is the unified MicroAgent implementation.
@@ -98,6 +99,7 @@ type Agent struct {
 	hasPublishedStatus        bool
 	awaitingReplyScriptResult bool
 	discardReplyScriptTurn    uint64
+	pendingContinueDelivery   bool
 
 	// Local-only state.
 	local   LocalContext
@@ -170,6 +172,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		lastPublishedStatus:                  llmreply.Status{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
 		lastPublishedBlocked:                 true,
 		hasPublishedStatus:                   true,
+		pendingContinueDelivery:              false,
 		pendingApprovalActionIDs:             map[uint64]struct{}{},
 		pendingDescendantBlockers:            map[task.TaskID]struct{}{},
 		pendingActionIDs:                     map[uint64]struct{}{},
@@ -239,7 +242,11 @@ func (a *Agent) publishSpeech(speech string) {
 func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	sys, devPolicy, devContext, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
 	if pub, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
-		for _, msg := range pendingUserMessages(a.local) {
+		if a.pendingContinueDelivery {
+			_ = pub.EmitContinueDelivered(a.taskID)
+			a.pendingContinueDelivery = false
+		}
+		for _, msg := range consumePendingUserMessages(&a.local) {
 			_ = pub.EmitSayDelivered(a.taskID, msg)
 		}
 	}
@@ -346,7 +353,17 @@ func (a *Agent) nextLLMRequestID() string {
 func (a *Agent) reasoningTurnForIncomingUserSay() uint64 {
 	turn := a.local.CurrentTurn + 1
 	if a.llmInFlight || strings.TrimSpace(a.activeLLMRequestID) != "" {
-		return turn + 1
+		turn++
+	}
+	// Preserve FIFO when multiple user messages queue up before the next request:
+	// newer input must land after the latest pending user turn, not before it.
+	for _, bundle := range a.local.TurnBundles {
+		if len(bundle.UserMessages) == 0 {
+			continue
+		}
+		if bundle.Turn >= turn {
+			turn = bundle.Turn + 1
+		}
 	}
 	return turn
 }
@@ -1014,6 +1031,17 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						setStatusBlocked(false)
 						a.publishStatus(a.blocked)
 						preempt = true
+					}
+				case event.TypeContinueRequested:
+					if a.statusBlocked {
+						a.local.SelfStatus.State = llmreply.StateWorking
+						if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Target) == "" {
+							a.local.SelfStatus.Target = "resuming after continue"
+						}
+						setStatusBlocked(false)
+						a.publishStatus(a.blocked)
+						preempt = true
+						a.pendingContinueDelivery = true
 					}
 
 				case event.TypeStopRequested:

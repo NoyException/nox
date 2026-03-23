@@ -119,7 +119,7 @@ type App struct {
 	cmdlogView        *tview.Table
 	logInputArea      *tview.Flex
 	cmdlog            *CmdLog
-	pendingInput      *CmdLogEntry
+	pendingInputs     []CmdLogEntry
 	cmdlogItems       []CmdLogEntry
 	cmdlogRowToItem   []int
 	cmdlogRenderWidth int
@@ -485,8 +485,7 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 				a.ui.QueueUpdateDraw(func() {
 					logDirty := false
 					for _, msg := range uiBatch.clearPendingTexts {
-						if msg != "" && a.pendingInput != nil && strings.TrimSpace(a.pendingInput.Text) == msg {
-							a.pendingInput = nil
+						if a.clearPendingInputByText(msg) {
 							logDirty = true
 						}
 					}
@@ -841,8 +840,11 @@ func (a *App) refreshCmdLogView() {
 			row++
 		}
 	}
-	if a.pendingInput != nil && cmdLogEntryMatchesTask(*a.pendingInput, selected) {
-		lines := FormatCmdLogEntryLines(*a.pendingInput, width)
+	for _, pending := range a.pendingInputs {
+		if !cmdLogEntryMatchesTask(pending, selected) {
+			continue
+		}
+		lines := FormatCmdLogEntryLines(pending, width)
 		for _, line := range lines {
 			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
 				SetExpansion(1).
@@ -877,8 +879,13 @@ func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendRes
 	if !cmdLogEntryMatchesTask(entry, selected) {
 		return false
 	}
-	if result.Replaced || result.Evicted || (a.pendingInput != nil && cmdLogEntryMatchesTask(*a.pendingInput, selected)) {
+	if result.Replaced || result.Evicted {
 		return false
+	}
+	for _, pending := range a.pendingInputs {
+		if cmdLogEntryMatchesTask(pending, selected) {
+			return false
+		}
 	}
 	if result.Index != len(a.cmdlogItems) {
 		return false
@@ -920,16 +927,30 @@ func (a *App) setPendingInput(cmd Command) {
 	}
 	text := strings.TrimSpace(cmd.Text)
 	if text == "" {
-		a.pendingInput = nil
 		a.refreshCmdLogView()
 		return
 	}
-	a.pendingInput = &CmdLogEntry{
+	a.pendingInputs = append(a.pendingInputs, CmdLogEntry{
 		Kind: CmdLogPending,
 		Tid:  cmd.TaskID,
 		Text: text,
-	}
+	})
 	a.refreshCmdLogView()
+}
+
+func (a *App) clearPendingInputByText(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" || len(a.pendingInputs) == 0 {
+		return false
+	}
+	for i, entry := range a.pendingInputs {
+		if strings.TrimSpace(entry.Text) != text {
+			continue
+		}
+		a.pendingInputs = append(a.pendingInputs[:i], a.pendingInputs[i+1:]...)
+		return true
+	}
+	return false
 }
 
 func filterCmdLogEntriesForTask(entries []CmdLogEntry, selected task.TaskID) []CmdLogEntry {
@@ -1169,6 +1190,8 @@ func (a *App) handleCommand(line string) {
 	switch cmd.Kind {
 	case CmdSAY:
 		callErr = a.ctrl.SayTask(ctx, cmd.TaskID, cmd.Text)
+	case CmdCONTINUE:
+		callErr = a.ctrl.ContinueTask(ctx, cmd.TaskID)
 	case CmdPATCH:
 		callErr = a.ctrl.PatchTask(ctx, cmd.TaskID, *cmd.Patch)
 	case CmdSTOP:
@@ -1188,7 +1211,9 @@ func (a *App) handleCommand(line string) {
 	}
 	if callErr != nil {
 		if queuePending {
-			a.pendingInput = nil
+			if text := strings.TrimSpace(cmd.Text); text != "" {
+				_ = a.clearPendingInputByText(text)
+			}
 			a.refreshCmdLogView()
 		}
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: cmd.TaskID, Text: callErr.Error()})
@@ -1233,7 +1258,8 @@ func (a *App) SetRuntimeLogLevel(min LogLevel) {
 func tuiHelpLines() []string {
 	return []string{
 		"Input:",
-		"  <message>                 compose a SAY for the selected session",
+		"  <message>                 send a message to the selected session",
+		"  /continue                 continue the selected session without a new message",
 		"  /help                     show this help",
 		"  /exit                     quit the TUI",
 		"  /patch <json>             patch the selected session",
@@ -1256,6 +1282,7 @@ type slashCommandHint struct {
 
 func availableSlashCommandHints() []slashCommandHint {
 	return []slashCommandHint{
+		{command: "/continue", usage: "/continue", detail: "continue the selected session"},
 		{command: "/help", usage: "/help", detail: "show this help"},
 		{command: "/exit", usage: "/exit", detail: "quit the TUI"},
 		{command: "/patch", usage: "/patch ", detail: "patch the selected session with JSON"},

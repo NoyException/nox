@@ -433,6 +433,9 @@ func (r *Runtime) DeleteTask(ctx context.Context, tid task.TaskID) error {
 }
 
 func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) error {
+	if strings.TrimSpace(message) == "" {
+		return fmt.Errorf("say message is empty")
+	}
 	pl := event.SayRequestedPayload{TargetTaskID: uint64(tid), Message: message}
 	_, _ = r.emit(ctx, event.TypeSayRequested, "runtime", &tid, nil, pl)
 
@@ -452,6 +455,26 @@ func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) 
 	return nil
 }
 
+func (r *Runtime) ContinueTask(ctx context.Context, tid task.TaskID) error {
+	pl := event.ContinueRequestedPayload{TargetTaskID: uint64(tid)}
+	_, _ = r.emit(ctx, event.TypeContinueRequested, "runtime", &tid, nil, pl)
+
+	aid, ok := r.store.AgentForTask(tid)
+	if !ok {
+		return fmt.Errorf("no agent bound to task %d", tid)
+	}
+	if t, ok := r.store.Graph.Get(tid); ok && t != nil && t.Status == task.StatusAborted {
+		if _, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
+			From: string(task.StatusAborted),
+			To:   string(task.StatusRunning),
+		}); err != nil {
+			return err
+		}
+	}
+	r.bus.Deliver(aid, event.Event{Type: event.TypeContinueRequested, Payload: event.MustMarshalPayload(pl)})
+	return nil
+}
+
 func (r *Runtime) EmitSayDelivered(tid task.TaskID, message string) error {
 	if r == nil {
 		return nil
@@ -464,6 +487,21 @@ func (r *Runtime) EmitSayDelivered(tid task.TaskID, message string) error {
 	}
 	r.mu.Unlock()
 	_, err := r.emit(context.Background(), event.TypeSayDelivered, "runtime", &tid, &aid, pl)
+	return err
+}
+
+func (r *Runtime) EmitContinueDelivered(tid task.TaskID) error {
+	if r == nil {
+		return nil
+	}
+	pl := event.ContinueRequestedPayload{TargetTaskID: uint64(tid)}
+	var aid agent.AgentID
+	r.mu.Lock()
+	if r.store != nil {
+		aid, _ = r.store.AgentForTask(tid)
+	}
+	r.mu.Unlock()
+	_, err := r.emit(context.Background(), event.TypeContinueDelivered, "runtime", &tid, &aid, pl)
 	return err
 }
 

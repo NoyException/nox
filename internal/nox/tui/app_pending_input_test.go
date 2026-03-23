@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,14 +31,14 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 	app := NewApp(ctrl, proj)
 	app.handleCommand("hello queued")
 
-	if app.pendingInput == nil {
-		t.Fatal("expected pending input")
+	if len(app.pendingInputs) != 1 {
+		t.Fatalf("pendingInputs=%#v want 1 item", app.pendingInputs)
 	}
-	if app.pendingInput.Kind != CmdLogPending {
-		t.Fatalf("kind=%s", app.pendingInput.Kind)
+	if app.pendingInputs[0].Kind != CmdLogPending {
+		t.Fatalf("kind=%s", app.pendingInputs[0].Kind)
 	}
-	if app.pendingInput.Tid != 7 || app.pendingInput.Text != "hello queued" {
-		t.Fatalf("pending=%#v", app.pendingInput)
+	if app.pendingInputs[0].Tid != 7 || app.pendingInputs[0].Text != "hello queued" {
+		t.Fatalf("pending=%#v", app.pendingInputs)
 	}
 	if got := ctrl.sayCalls; got != 1 {
 		t.Fatalf("sayCalls=%d want=1", got)
@@ -60,18 +61,18 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 	if msg := proj.PendingUserMessage(event.Event{Type: event.TypeTaskCreated}); msg != "" {
 		t.Fatalf("unexpected msg=%q", msg)
 	}
-	if app.pendingInput == nil {
+	if len(app.pendingInputs) != 1 {
 		t.Fatal("pending input unexpectedly cleared before event processing")
 	}
-	if msg := proj.PendingUserMessage(ev); msg != "" && app.pendingInput != nil && app.pendingInput.Text == msg {
-		app.pendingInput = nil
+	if msg := proj.PendingUserMessage(ev); msg != "" {
+		_ = app.clearPendingInputByText(msg)
 	}
 	for _, ce := range proj.EventToCmdLogEntries(ev) {
 		app.appendCmdLog(ce)
 	}
 
-	if app.pendingInput != nil {
-		t.Fatalf("pendingInput=%#v want nil", app.pendingInput)
+	if len(app.pendingInputs) != 0 {
+		t.Fatalf("pendingInputs=%#v want nil", app.pendingInputs)
 	}
 	snap := app.cmdlog.Snapshot()
 	found := false
@@ -104,11 +105,168 @@ func TestApp_HandleCommand_SayWhileIdleDoesNotShowPending(t *testing.T) {
 	app := NewApp(ctrl, proj)
 	app.handleCommand("hello immediate")
 
-	if app.pendingInput != nil {
-		t.Fatalf("pendingInput=%#v want nil", app.pendingInput)
+	if len(app.pendingInputs) != 0 {
+		t.Fatalf("pendingInputs=%#v want nil", app.pendingInputs)
 	}
 	if got := ctrl.sayCalls; got != 1 {
 		t.Fatalf("sayCalls=%d want=1", got)
+	}
+}
+
+func TestApp_HandleCommand_ContinueUsesEmptyMessageWithoutPendingEcho(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
+	proj.Apply(event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeStatusUpdated,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+			Status: llmreply.Status{State: llmreply.StateWorking, Target: "llm in flight"},
+		}),
+	})
+
+	ctrl := &stubController{}
+	app := NewApp(ctrl, proj)
+	app.handleCommand("/continue")
+
+	if got := ctrl.sayCalls; got != 0 {
+		t.Fatalf("sayCalls=%d want=0", got)
+	}
+	if got := ctrl.continueCalls; got != 1 {
+		t.Fatalf("continueCalls=%d want=1", got)
+	}
+	if len(app.pendingInputs) != 0 {
+		t.Fatalf("pendingInputs=%#v want nil", app.pendingInputs)
+	}
+}
+
+func TestApp_HandleCommand_MultiplePendingSayMessagesStayVisibleUntilEachDelivered(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
+	proj.Apply(event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeStatusUpdated,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+			Status: llmreply.Status{State: llmreply.StateWorking, Target: "llm in flight"},
+		}),
+	})
+
+	ctrl := &stubController{}
+	app := NewApp(ctrl, proj)
+	app.handleCommand("first queued")
+	app.handleCommand("second queued")
+
+	if got := len(app.pendingInputs); got != 2 {
+		t.Fatalf("pendingInputs=%#v want 2 items", app.pendingInputs)
+	}
+
+	app.refreshCmdLogView()
+	foundFirst := false
+	foundSecond := false
+	for row := 0; row < app.cmdlogView.GetRowCount(); row++ {
+		cell := app.cmdlogView.GetCell(row, 0)
+		if cell == nil {
+			continue
+		}
+		text := stripTUIViewTags(cell.Text)
+		if strings.Contains(text, "first queued") {
+			foundFirst = true
+		}
+		if strings.Contains(text, "second queued") {
+			foundSecond = true
+		}
+	}
+	if !foundFirst || !foundSecond {
+		t.Fatalf("expected both pending entries in rendered cmdlog")
+	}
+
+	ev := event.Event{
+		TS:     time.Unix(11, 0),
+		Type:   event.TypeSayDelivered,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
+			Message: "first queued",
+		}),
+	}
+	if !proj.ApplyIfNew(ev) {
+		t.Fatal("expected say delivered to apply")
+	}
+	if msg := proj.PendingUserMessage(ev); msg != "" {
+		_ = app.clearPendingInputByText(msg)
+	}
+	for _, ce := range proj.EventToCmdLogEntries(ev) {
+		app.appendCmdLog(ce)
+	}
+
+	if got := len(app.pendingInputs); got != 1 {
+		t.Fatalf("pendingInputs=%#v want 1 item after first delivery", app.pendingInputs)
+	}
+	if app.pendingInputs[0].Text != "second queued" {
+		t.Fatalf("remaining pending=%#v want second queued", app.pendingInputs)
+	}
+}
+
+func TestApp_HandleCommand_ContinueAfterTimeoutDoesNotDuplicateLastUserLog(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
+
+	app := NewApp(&stubController{}, proj)
+
+	first := event.Event{
+		TS:     time.Unix(11, 0),
+		Type:   event.TypeSayDelivered,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
+			Message: "A",
+		}),
+	}
+	if !proj.ApplyIfNew(first) {
+		t.Fatal("expected first say delivered to apply")
+	}
+	for _, ce := range proj.EventToCmdLogEntries(first) {
+		app.appendCmdLog(ce)
+	}
+
+	continueEvt := event.Event{
+		TS:      time.Unix(12, 0),
+		Type:    event.TypeContinueRequested,
+		TaskID:  &tid,
+		Payload: event.MustMarshalPayload(event.ContinueRequestedPayload{}),
+	}
+	if !proj.ApplyIfNew(continueEvt) {
+		t.Fatal("expected continue request to apply")
+	}
+
+	replayed := event.Event{
+		TS:     time.Unix(13, 0),
+		Type:   event.TypeSayDelivered,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
+			Message: "A",
+		}),
+	}
+	if !proj.ApplyIfNew(replayed) {
+		t.Fatal("expected replayed say delivered to apply")
+	}
+	for _, ce := range proj.EventToCmdLogEntries(replayed) {
+		app.appendCmdLog(ce)
+	}
+
+	count := 0
+	for _, item := range app.cmdlog.Snapshot() {
+		if item.Text == "User: A" {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("user log count=%d want 2; snapshot=%#v", count, app.cmdlog.Snapshot())
 	}
 }
 
@@ -270,8 +428,8 @@ func TestApp_SlashInputTabAppliesSelectedCommand(t *testing.T) {
 		app.ui.SetFocus(p)
 	})
 
-	if got := app.input.GetText(); got != "/help" {
-		t.Fatalf("input text = %q want /help", got)
+	if got := app.input.GetText(); got != "/continue" {
+		t.Fatalf("input text = %q want /continue", got)
 	}
 	if got := len(app.inputHintActive); got == 0 {
 		t.Fatal("expected hint list to remain visible after tab")
@@ -307,8 +465,8 @@ func TestApp_GlobalTabDoesNotStealSlashHintSelection(t *testing.T) {
 		app.ui.SetFocus(p)
 	})
 
-	if got := app.input.GetText(); got != "/help" {
-		t.Fatalf("input text = %q want /help", got)
+	if got := app.input.GetText(); got != "/continue" {
+		t.Fatalf("input text = %q want /continue", got)
 	}
 	if got := app.ui.GetFocus(); got != app.input {
 		t.Fatalf("focus = %T want input", got)
@@ -329,8 +487,8 @@ func TestApp_SlashInputEnterAppliesAndHidesHints(t *testing.T) {
 		app.ui.SetFocus(p)
 	})
 
-	if got := app.input.GetText(); got != "/help" {
-		t.Fatalf("input text = %q want /help", got)
+	if got := app.input.GetText(); got != "/continue" {
+		t.Fatalf("input text = %q want /continue", got)
 	}
 	if got := len(app.inputHintActive); got != 0 {
 		t.Fatalf("hint count = %d want 0", got)
@@ -418,6 +576,7 @@ func TestApp_CmdlogDownAtBottomReturnsToInput(t *testing.T) {
 
 type stubController struct {
 	sayCalls      int
+	continueCalls int
 	lastSayTaskID task.TaskID
 	lastSayText   string
 }
@@ -430,6 +589,12 @@ func (s *stubController) SayTask(ctx context.Context, tid task.TaskID, text stri
 	s.sayCalls++
 	s.lastSayTaskID = tid
 	s.lastSayText = text
+	return nil
+}
+
+func (s *stubController) ContinueTask(ctx context.Context, tid task.TaskID) error {
+	s.continueCalls++
+	s.lastSayTaskID = tid
 	return nil
 }
 

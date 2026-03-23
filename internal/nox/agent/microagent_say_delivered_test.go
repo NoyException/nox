@@ -77,6 +77,25 @@ func (p *recordingOverviewProvider) EmitSayDelivered(_ task.TaskID, message stri
 	return nil
 }
 
+func (p *recordingOverviewProvider) EmitContinueDelivered(_ task.TaskID) error {
+	p.delivered = append(p.delivered, "__continue__")
+	return nil
+}
+
+func (p *recordingOverviewProvider) deliveredCount(message string) int {
+	count := 0
+	for _, item := range p.delivered {
+		if item == message {
+			count++
+		}
+	}
+	return count
+}
+
+func (p *recordingOverviewProvider) continueDeliveredCount() int {
+	return p.deliveredCount("__continue__")
+}
+
 func (p *recordingOverviewProvider) hasDelivered(message string) bool {
 	for _, item := range p.delivered {
 		if item == message {

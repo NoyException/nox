@@ -16,6 +16,7 @@ import (
 type noopController struct{}
 
 func (noopController) SayTask(_ context.Context, _ task.TaskID, _ string) error { return nil }
+func (noopController) ContinueTask(_ context.Context, _ task.TaskID) error      { return nil }
 func (noopController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
 	return 0, nil
 }
@@ -45,6 +46,7 @@ type sayController struct {
 func (c createSessionController) SayTask(_ context.Context, _ task.TaskID, _ string) error {
 	return nil
 }
+func (c createSessionController) ContinueTask(_ context.Context, _ task.TaskID) error { return nil }
 func (c createSessionController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
 	return c.createdID, nil
 }
@@ -73,6 +75,7 @@ func (c *sayController) SayTask(_ context.Context, tid task.TaskID, message stri
 	c.message = message
 	return nil
 }
+func (*sayController) ContinueTask(_ context.Context, _ task.TaskID) error { return nil }
 func (*sayController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
 	return 0, nil
 }

@@ -72,7 +72,10 @@ func appendTurnUserMessage(lc *LocalContext, turn uint64, msg string) {
 	if idx < 0 {
 		return
 	}
-	lc.TurnBundles[idx].UserMessages = append(lc.TurnBundles[idx].UserMessages, msg)
+	lc.TurnBundles[idx].UserMessages = append(lc.TurnBundles[idx].UserMessages, TurnUserMessage{
+		Text:      msg,
+		Delivered: false,
+	})
 }
 
 func storeAssistantReplyInTurnBundle(lc *LocalContext, turn uint64, acceptedReply, speech string) {

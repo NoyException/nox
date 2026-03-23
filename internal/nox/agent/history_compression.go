@@ -142,9 +142,10 @@ func buildHistoryMessagesFromBundles(overview *task.Overview, tid task.TaskID, l
 			}
 			continue
 		}
-		for _, content := range bundle.UserMessages {
-			if strings.TrimSpace(content) != "" {
-				msgs = append(msgs, LLMMessage{Role: "user", Content: strings.TrimSpace(content)})
+		for _, userMsg := range bundle.UserMessages {
+			content := strings.TrimSpace(userMsg.Text)
+			if content != "" {
+				msgs = append(msgs, LLMMessage{Role: "user", Content: content})
 			}
 		}
 		if transcript, role := renderTurnTranscript(bundle); transcript != "" {

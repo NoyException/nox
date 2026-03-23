@@ -271,8 +271,32 @@ func pendingUserMessages(lc LocalContext) []string {
 		if strings.TrimSpace(bundle.AssistantReply) != "" {
 			continue
 		}
-		for _, msg := range bundle.UserMessages {
-			msg = strings.TrimSpace(msg)
+		for _, userMsg := range bundle.UserMessages {
+			if userMsg.Delivered {
+				continue
+			}
+			msg := strings.TrimSpace(userMsg.Text)
+			if msg == "" {
+				continue
+			}
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+func consumePendingUserMessages(lc *LocalContext) []string {
+	if lc == nil || len(lc.TurnBundles) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(lc.TurnBundles))
+	for i := range lc.TurnBundles {
+		for j := range lc.TurnBundles[i].UserMessages {
+			if lc.TurnBundles[i].UserMessages[j].Delivered {
+				continue
+			}
+			msg := strings.TrimSpace(lc.TurnBundles[i].UserMessages[j].Text)
+			lc.TurnBundles[i].UserMessages[j].Delivered = true
 			if msg == "" {
 				continue
 			}

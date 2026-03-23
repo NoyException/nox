@@ -9,6 +9,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/task"
 )
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
@@ -247,6 +248,224 @@ func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
 	if len(a.local.TurnBundles) != before {
 		t.Fatalf("expected empty SAY not to append dialogue history, got before=%d after=%d", before, len(a.local.TurnBundles))
 	}
+}
+
+func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	a := NewAgentWithTools(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(event.LLMFailedPayload{
+		RequestID: requester.Calls()[0].req.RequestID,
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Reason:    "context deadline exceeded",
+		Retryable: true,
+	})}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !a.llmInFlight && a.blocked && a.local.SelfStatus.State == llmreply.StateIdle {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.llmInFlight || !a.blocked {
+		t.Fatalf("expected timeout to leave agent blocked, got blocked=%v llmInFlight=%v", a.blocked, a.llmInFlight)
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending first"})}
+	a.Mailbox() <- event.Event{Type: event.TypeContinueRequested, Payload: event.MustMarshalPayload(event.ContinueRequestedPayload{})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending second"})}
+
+	deadline = time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.local.SelfStatus.State == llmreply.StateWorking && len(a.local.TurnBundles) >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var got []string
+	for _, bundle := range a.local.TurnBundles {
+		for _, msg := range bundle.UserMessages {
+			got = append(got, msg.Text)
+		}
+	}
+	want := []string{"first", "pending first", "pending second"}
+	if len(got) != len(want) {
+		t.Fatalf("user message count=%d want=%d bundles=%#v", len(got), len(want), a.local.TurnBundles)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("user message order=%#v want=%#v bundles=%#v", got, want, a.local.TurnBundles)
+		}
+	}
+}
+
+func TestAgent_ContinueWhileRunning_IsIgnored(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	a := NewAgentWithTools(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeContinueRequested, Payload: event.MustMarshalPayload(event.ContinueRequestedPayload{})}
+	time.Sleep(100 * time.Millisecond)
+
+	if a.pendingContinueDelivery {
+		t.Fatal("expected continue while running to be ignored")
+	}
+	if !a.llmInFlight {
+		t.Fatal("expected original llm request to remain in flight")
+	}
+}
+
+func TestAgent_AbortedRecovery_DoesNotRedeliverEarlierPendingSay(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	provider := &recordingOverviewProvider{
+		overview: &task.Overview{
+			Graph:         task.NewGraph(),
+			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		},
+	}
+	_ = provider.overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgentWithTools(1, 1, provider, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if provider.deliveredCount("first") == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(event.LLMFailedPayload{
+		RequestID: requester.Calls()[0].req.RequestID,
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Reason:    "context deadline exceeded",
+		Retryable: true,
+	})}
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !a.llmInFlight && a.blocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "second"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected recovery llm request")
+	}
+
+	deadline = time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if provider.deliveredCount("second") == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if got := provider.deliveredCount("first"); got != 1 {
+		t.Fatalf("first delivered count=%d want 1, delivered=%#v", got, provider.delivered)
+	}
+	if got := provider.deliveredCount("second"); got != 1 {
+		t.Fatalf("second delivered count=%d want 1, delivered=%#v", got, provider.delivered)
+	}
+}
+
+func TestAgent_ContinueBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	provider := &recordingOverviewProvider{
+		overview: &task.Overview{
+			Graph:         task.NewGraph(),
+			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		},
+	}
+	_ = provider.overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	a := NewAgentWithTools(1, 1, provider, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(event.LLMFailedPayload{
+		RequestID: requester.Calls()[0].req.RequestID,
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		Reason:    "context deadline exceeded",
+		Retryable: true,
+	})}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !a.llmInFlight && a.blocked && a.statusBlocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	a.localMu.Lock()
+	a.local.TurnBundles = append(a.local.TurnBundles, TurnBundle{
+		Turn:         a.local.CurrentTurn + 1,
+		UserMessages: []TurnUserMessage{{Text: "second"}},
+	})
+	a.localMu.Unlock()
+	a.Mailbox() <- event.Event{Type: event.TypeContinueRequested, Payload: event.MustMarshalPayload(event.ContinueRequestedPayload{})}
+
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected recovery llm request")
+	}
+
+	deadline = time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if provider.continueDeliveredCount() == 1 && provider.deliveredCount("second") == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected continue plus queued say delivery, continues=%d delivered=%#v", provider.continueDeliveredCount(), provider.delivered)
 }
 
 func TestAgent_Stop_DiscardsMatchingInflightLLMResponse(t *testing.T) {

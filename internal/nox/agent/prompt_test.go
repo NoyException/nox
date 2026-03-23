@@ -51,7 +51,7 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 			},
 			{
 				Turn:         3,
-				UserMessages: []string{"please continue"},
+				UserMessages: []TurnUserMessage{{Text: "please continue"}},
 			},
 		},
 		NextHistorySeq: 1,
@@ -289,7 +289,7 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 			TurnBundles: []TurnBundle{
 				{
 					Turn:           1,
-					UserMessages:   []string{"continue"},
+					UserMessages:   []TurnUserMessage{{Text: "continue"}},
 					AssistantReply: reply("<working_memory>\nkeep going\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")"),
 				},
 			},
@@ -447,8 +447,8 @@ func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T
 	if !hasPendingUserMessages(LocalContext{
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{
-			{Turn: 1, UserMessages: []string{"older"}, AssistantReply: "done"},
-			{Turn: 3, UserMessages: []string{"new user input"}},
+			{Turn: 1, UserMessages: []TurnUserMessage{{Text: "older"}}, AssistantReply: "done"},
+			{Turn: 3, UserMessages: []TurnUserMessage{{Text: "new user input"}}},
 		},
 	}) {
 		t.Fatal("expected pending user messages in an unanswered future turn")
@@ -457,8 +457,8 @@ func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T
 	if hasPendingUserMessages(LocalContext{
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{
-			{Turn: 2, UserMessages: []string{"already handled in current turn"}, AssistantReply: "done"},
-			{Turn: 3, UserMessages: []string{"already answered"}, AssistantReply: "reply"},
+			{Turn: 2, UserMessages: []TurnUserMessage{{Text: "already handled in current turn"}}, AssistantReply: "done"},
+			{Turn: 3, UserMessages: []TurnUserMessage{{Text: "already answered"}}, AssistantReply: "reply"},
 		},
 	}) {
 		t.Fatal("did not expect answered turns to count as pending user messages")
