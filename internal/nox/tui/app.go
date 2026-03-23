@@ -110,10 +110,11 @@ type App struct {
 	rightColumn     *tview.Flex
 	approvalsHeight int
 
-	tasks     *tview.Table
-	input     *tview.TextArea
-	approvals *tview.TextView
-	taskRows  []task.TaskID
+	tasks      *tview.Table
+	input      *tview.TextArea
+	inputHints *tview.List
+	approvals  *tview.TextView
+	taskRows   []task.TaskID
 
 	cmdlogView        *tview.Table
 	logInputArea      *tview.Flex
@@ -127,6 +128,7 @@ type App struct {
 	minRuntimeLevel         LogLevel
 	pendingSelectedTask     task.TaskID
 	refreshingLeftSelection bool
+	inputHintActive         []slashCommandHint
 }
 
 type cmdLogPreviewTab struct {
@@ -192,9 +194,11 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.input.SetBorder(false)
 	a.input.SetChangedFunc(func() {
 		a.refreshInputHeight()
+		a.refreshInputHints()
 	})
 	a.input.SetMovedFunc(func() {
 		a.refreshInputHeight()
+		a.refreshInputHints()
 	})
 	a.input.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		if ev == nil {
@@ -205,17 +209,31 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			if ev.Modifiers()&tcell.ModAlt != 0 {
 				return tcell.NewEventKey(tcell.KeyEnter, 0, 0)
 			}
+			if a.applyInputHintOnEnter() {
+				return nil
+			}
 			a.submitInput()
 			return nil
+		case tcell.KeyTAB:
+			if a.applyInputHintOnTab() {
+				return nil
+			}
+			a.focusNextPane()
+			return nil
 		case tcell.KeyUp, tcell.KeyPgUp:
+			if a.moveInputHintSelection(-1) {
+				return nil
+			}
 			if a.inputCursorPastTopLine() {
 				return ev
 			}
 			a.focusLogFromInput()
 			return nil
-		case tcell.KeyTAB:
-			a.focusNextPane()
-			return nil
+		case tcell.KeyDown, tcell.KeyPgDn:
+			if a.moveInputHintSelection(1) {
+				return nil
+			}
+			return ev
 		default:
 			return ev
 		}
@@ -231,6 +249,15 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		default:
 			return action, ev
 		}
+	})
+	a.inputHints = tview.NewList()
+	a.inputHints.ShowSecondaryText(false)
+	a.inputHints.SetBorder(true).SetTitle("Commands")
+	a.inputHints.SetMainTextStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
+	a.inputHints.SetSelectedTextColor(tcell.ColorWhite)
+	a.inputHints.SetSelectedBackgroundColor(tcell.Color237)
+	a.inputHints.SetSelectedFunc(func(index int, _, _ string, _ rune) {
+		a.applyInputHint(index)
 	})
 	a.cmdlogView = tview.NewTable()
 	a.cmdlogView.SetBorder(true).SetTitle("Log")
@@ -307,6 +334,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 	a.logInputArea = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(a.cmdlogView, 0, 1, false).
+		AddItem(a.inputHints, 0, 0, false).
 		AddItem(a.input, 1, 0, true)
 
 	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
@@ -359,6 +387,9 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 
 		// Tab first returns from non-input panes to the merged log/input area.
 		if ev.Key() == tcell.KeyTAB {
+			if a.ui.GetFocus() == a.input && a.inputHintsVisible() {
+				return ev
+			}
 			a.focusNextPane()
 			return nil
 		}
@@ -655,6 +686,7 @@ func (a *App) focusInputFromLog() {
 	if len(a.cmdlogRowToItem) > 0 {
 		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 	}
+	a.refreshInputHints()
 }
 
 func (a *App) refreshInputHeight() {
@@ -690,7 +722,7 @@ func (a *App) refreshInputHeight() {
 		rowOffset = cursorRow - height + 1
 	}
 	a.input.SetOffset(rowOffset, colOffset)
-	a.logInputArea.ResizeItem(a.input, height, 0)
+	a.resizeInputArea(height)
 }
 
 func (a *App) cmdlogAtBottom() bool {
@@ -1180,6 +1212,7 @@ func (a *App) submitInput() {
 	// Always clear to avoid repeated Enter triggers on whitespace-only input.
 	lineRaw := a.input.GetText()
 	a.input.SetText("", true)
+	a.hideInputHints()
 	a.refreshInputHeight()
 	debugPrintf("input.enter raw=%q", lineRaw)
 
@@ -1213,6 +1246,192 @@ func tuiHelpLines() []string {
 		"Keys: Enter sends; Alt+Enter inserts newline; Tab returns to input, then switches to Sessions; Ctrl+L=log",
 		"Keys: Up/Down/PgUp/PgDn browse log, End or scroll-bottom=back to input",
 	}
+}
+
+type slashCommandHint struct {
+	command string
+	usage   string
+	detail  string
+}
+
+func availableSlashCommandHints() []slashCommandHint {
+	return []slashCommandHint{
+		{command: "/help", usage: "/help", detail: "show this help"},
+		{command: "/exit", usage: "/exit", detail: "quit the TUI"},
+		{command: "/patch", usage: "/patch ", detail: "patch the selected session with JSON"},
+		{command: "/stop", usage: "/stop ", detail: "request graceful stop for the selected session"},
+		{command: "/kill", usage: "/kill ", detail: "force stop the selected session"},
+		{command: "/check", usage: "/check", detail: "run a readiness/status check"},
+		{command: "/compress", usage: "/compress ", detail: "compact the selected session context"},
+		{command: "/approve", usage: "/approve ", detail: "approve an action id or ALL"},
+		{command: "/reject", usage: "/reject ", detail: "reject an action id or ALL"},
+	}
+}
+
+func (a *App) inputHintsVisible() bool {
+	return a != nil && len(a.inputHintActive) > 0
+}
+
+func (a *App) refreshInputHints() {
+	if a == nil || a.input == nil || a.inputHints == nil {
+		return
+	}
+	text := a.input.GetText()
+	hints := matchSlashCommandHints(text)
+	a.inputHintActive = hints
+	a.inputHints.Clear()
+	for _, hint := range hints {
+		a.inputHints.AddItem(fmt.Sprintf("%-12s %s", hint.command, hint.detail), "", 0, nil)
+	}
+	if len(hints) == 0 {
+		a.resizeInputArea(currentInputHeight(a.input))
+		return
+	}
+	current := a.inputHints.GetCurrentItem()
+	if current < 0 || current >= len(hints) {
+		current = 0
+	}
+	a.inputHints.SetCurrentItem(current)
+	a.resizeInputArea(currentInputHeight(a.input))
+}
+
+func (a *App) hideInputHints() {
+	if a == nil {
+		return
+	}
+	a.inputHintActive = nil
+	if a.inputHints != nil {
+		a.inputHints.Clear()
+	}
+	a.resizeInputArea(currentInputHeight(a.input))
+}
+
+func (a *App) moveInputHintSelection(delta int) bool {
+	if a == nil || len(a.inputHintActive) == 0 || a.inputHints == nil || delta == 0 {
+		return false
+	}
+	index := a.inputHints.GetCurrentItem()
+	if index < 0 {
+		index = 0
+	}
+	index += delta
+	last := len(a.inputHintActive) - 1
+	if last < 0 {
+		return false
+	}
+	if index < 0 {
+		index = last
+	}
+	if index > last {
+		index = 0
+	}
+	a.inputHints.SetCurrentItem(index)
+	return true
+}
+
+func (a *App) applyInputHint(index int) {
+	if a == nil || a.input == nil || index < 0 || index >= len(a.inputHintActive) {
+		return
+	}
+	a.input.SetText(a.inputHintActive[index].usage, true)
+	a.hideInputHints()
+	a.refreshInputHeight()
+}
+
+func (a *App) applyInputHintOnEnter() bool {
+	if a == nil || !a.inputHintsVisible() || a.inputHints == nil {
+		return false
+	}
+	a.applyInputHint(a.inputHints.GetCurrentItem())
+	return true
+}
+
+func (a *App) applyInputHintOnTab() bool {
+	if a == nil || !a.inputHintsVisible() || a.input == nil || a.inputHints == nil {
+		return false
+	}
+	index := a.inputHints.GetCurrentItem()
+	if index < 0 || index >= len(a.inputHintActive) {
+		index = 0
+	}
+	usage := a.inputHintActive[index].usage
+	next := index + 1
+	if next >= len(a.inputHintActive) {
+		next = 0
+	}
+	hints := append([]slashCommandHint(nil), a.inputHintActive...)
+	a.input.SetText(usage, true)
+	a.refreshInputHeight()
+	a.inputHintActive = hints
+	a.inputHints.Clear()
+	for _, hint := range hints {
+		a.inputHints.AddItem(fmt.Sprintf("%-12s %s", hint.command, hint.detail), "", 0, nil)
+	}
+	a.resizeInputArea(currentInputHeight(a.input))
+	a.inputHints.SetCurrentItem(next)
+	return true
+}
+
+func (a *App) resizeInputArea(inputHeight int) {
+	if a == nil || a.logInputArea == nil {
+		return
+	}
+	hintHeight := 0
+	if len(a.inputHintActive) > 0 {
+		hintHeight = len(a.inputHintActive)
+		if hintHeight > 6 {
+			hintHeight = 6
+		}
+		hintHeight += 2
+	}
+	if a.inputHints != nil {
+		a.logInputArea.ResizeItem(a.inputHints, hintHeight, 0)
+	}
+	if a.input != nil {
+		a.logInputArea.ResizeItem(a.input, inputHeight, 0)
+	}
+}
+
+func currentInputHeight(input *tview.TextArea) int {
+	if input == nil {
+		return 1
+	}
+	text := input.GetText()
+	height := strings.Count(text, "\n") + 1
+	if height < 1 {
+		return 1
+	}
+	if height > 8 {
+		return 8
+	}
+	return height
+}
+
+func matchSlashCommandHints(text string) []slashCommandHint {
+	trimmedLeft := strings.TrimLeft(text, " \t")
+	if !strings.HasPrefix(trimmedLeft, "/") {
+		return nil
+	}
+	trimmed := strings.TrimSpace(trimmedLeft)
+	if trimmed == "" || trimmed == "/" {
+		return availableSlashCommandHints()
+	}
+	if strings.Contains(trimmed[1:], " ") {
+		return nil
+	}
+	for _, hint := range availableSlashCommandHints() {
+		if strings.EqualFold(hint.command, trimmed) {
+			return nil
+		}
+	}
+	query := strings.ToLower(trimmed)
+	var hints []slashCommandHint
+	for _, hint := range availableSlashCommandHints() {
+		if strings.HasPrefix(strings.ToLower(hint.command), query) {
+			hints = append(hints, hint)
+		}
+	}
+	return hints
 }
 
 func approvalActionID(cmd Command) uint64 {

@@ -242,6 +242,139 @@ func TestApp_InputDownStaysInInput(t *testing.T) {
 	}
 }
 
+func TestApp_SlashInputShowsCommandHints(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.input.SetText("/", true)
+
+	if got := len(app.inputHintActive); got == 0 {
+		t.Fatal("expected slash command hints")
+	}
+	if got := app.inputHints.GetCurrentItem(); got != 0 {
+		t.Fatalf("current hint = %d want 0", got)
+	}
+}
+
+func TestApp_SlashInputTabAppliesSelectedCommand(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	app.input.SetText("/", true)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := app.input.GetText(); got != "/help" {
+		t.Fatalf("input text = %q want /help", got)
+	}
+	if got := len(app.inputHintActive); got == 0 {
+		t.Fatal("expected hint list to remain visible after tab")
+	}
+	if got := app.inputHints.GetCurrentItem(); got != 1 {
+		t.Fatalf("current hint = %d want 1", got)
+	}
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+}
+
+func TestApp_GlobalTabDoesNotStealSlashHintSelection(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	app.input.SetText("/", true)
+	capture := app.ui.GetInputCapture()
+	if capture == nil {
+		t.Fatal("expected global input capture")
+	}
+	ev := capture(tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone))
+	if ev == nil {
+		t.Fatal("expected tab event to reach input handler when hints are visible")
+	}
+
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	handler(ev, func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := app.input.GetText(); got != "/help" {
+		t.Fatalf("input text = %q want /help", got)
+	}
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+}
+
+func TestApp_SlashInputEnterAppliesAndHidesHints(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	app.input.SetText("/", true)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := app.input.GetText(); got != "/help" {
+		t.Fatalf("input text = %q want /help", got)
+	}
+	if got := len(app.inputHintActive); got != 0 {
+		t.Fatalf("hint count = %d want 0", got)
+	}
+}
+
+func TestApp_SlashInputArrowKeysMoveHintSelection(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	app.input.SetText("/", true)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyDown, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+	if got := app.inputHints.GetCurrentItem(); got != 1 {
+		t.Fatalf("current hint after down = %d want 1", got)
+	}
+	handler(tcell.NewEventKey(tcell.KeyUp, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+	if got := app.inputHints.GetCurrentItem(); got != 0 {
+		t.Fatalf("current hint after up = %d want 0", got)
+	}
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+}
+
+func TestApp_FullSlashCommandHidesHints(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.input.SetText("/help", true)
+
+	if got := len(app.inputHintActive); got != 0 {
+		t.Fatalf("hint count = %d want 0", got)
+	}
+}
+
 func TestApp_CmdlogScrollDownAtBottomReturnsToInput(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(&stubController{}, proj)
