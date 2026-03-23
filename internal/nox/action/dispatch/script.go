@@ -30,8 +30,7 @@ const (
 	starlarkQuotaControl  = 4
 
 	starlarkFSListMaxEntries               = 200
-	starlarkFSGlobMaxEntries               = 200
-	starlarkFSReadLinesMaxLines            = 2000
+	starlarkFSReadMaxLines                 = 2000
 	starlarkFSSearchMaxMatchedFiles        = 100
 	starlarkFSSearchMaxFileSizeBytes int64 = 1 << 20
 )
@@ -168,7 +167,7 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 
 func starlarkQuotaGroupForMethod(name string) string {
 	switch strings.TrimSpace(name) {
-	case "fs.read_lines", "fs.search_context":
+	case "fs.read", "fs.match_context":
 		return "read_only"
 	case "code.apply_patch", "code.transcode":
 		return "edit"
@@ -583,12 +582,12 @@ func (s *scriptExecutor) logsOutput() []map[string]any {
 
 func (s *scriptExecutor) fsModule() starlark.StringDict {
 	return starlark.StringDict{
-		"glob":           starlark.NewBuiltin("fs.glob", s.builtinFSGlob),
-		"list":           starlark.NewBuiltin("fs.list", s.builtinFSList),
-		"search":         starlark.NewBuiltin("fs.search", s.builtinFSSearch),
-		"search_context": starlark.NewBuiltin("fs.search_context", s.builtinFSSearchContext),
-		"read_lines":     starlark.NewBuiltin("fs.read_lines", s.builtinFSReadLines),
-		"exists":         starlark.NewBuiltin("fs.exists", s.builtinFSExists),
+		"find":          starlark.NewBuiltin("fs.find", s.builtinFSFind),
+		"stat":          starlark.NewBuiltin("fs.stat", s.builtinFSStat),
+		"grep":          starlark.NewBuiltin("fs.grep", s.builtinFSGrep),
+		"read":          starlark.NewBuiltin("fs.read", s.builtinFSRead),
+		"match_context": starlark.NewBuiltin("fs.match_context", s.builtinFSMatchContext),
+		"exists":        starlark.NewBuiltin("fs.exists", s.builtinFSExists),
 	}
 }
 

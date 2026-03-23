@@ -132,29 +132,29 @@ func starlarkTextToLines(text string) []starlarkFSLine {
 	return lines
 }
 
-func starlarkShouldSkipRelPath(rel string, excludes []string) bool {
+func starlarkShouldSkipRelPath(rel string, excludes []*starlarkStringMatcher) bool {
 	rel = strings.Trim(filepath.ToSlash(rel), "/")
 	if rel == "" {
 		return false
 	}
 	for _, exclude := range excludes {
-		if rel == exclude || strings.HasPrefix(rel, exclude+"/") {
+		if exclude != nil && exclude.Match(rel) {
 			return true
 		}
 	}
 	return false
 }
 
-func starlarkShouldSkipDir(baseName, rel string, excludes []string) bool {
+func starlarkShouldSkipDir(baseName, rel string, excludes []*starlarkStringMatcher) bool {
 	if _, ignored := starlarkFSIgnoredDirNames[baseName]; ignored {
 		return true
 	}
 	return starlarkShouldSkipRelPath(rel, excludes)
 }
 
-func (s *scriptExecutor) listPaths(rawPath string, recurse bool, filenameVal, excludesVal starlark.Value, limit int) ([]starlarkFSListEntry, error) {
+func (s *scriptExecutor) findPaths(rawPath string, recurse bool, filenameVal, excludesVal starlark.Value, limit int) ([]starlarkFSListEntry, error) {
 	if limit <= 0 {
-		return nil, fmt.Errorf("fs.list: limit must be > 0")
+		return nil, fmt.Errorf("fs.find: limit must be > 0")
 	}
 	if limit > starlarkFSListMaxEntries {
 		limit = starlarkFSListMaxEntries
@@ -167,13 +167,13 @@ func (s *scriptExecutor) listPaths(rawPath string, recurse bool, filenameVal, ex
 	if err != nil {
 		return nil, err
 	}
-	excludes, err := starlarkExcludesFromValue(excludesVal)
+	excludes, err := starlarkPathMatchersFromValue(excludesVal)
 	if err != nil {
-		return nil, fmt.Errorf("fs.list: %w", err)
+		return nil, fmt.Errorf("fs.find: invalid excludes: %w", err)
 	}
 	filenameMatchers, err := starlarkMatchersFromValue(filenameVal)
 	if err != nil {
-		return nil, fmt.Errorf("fs.list: invalid filename: %w", err)
+		return nil, fmt.Errorf("fs.find: invalid filename: %w", err)
 	}
 	root := s.workspaceRoot()
 	if !info.IsDir() {
@@ -234,67 +234,104 @@ func (s *scriptExecutor) listPaths(rawPath string, recurse bool, filenameVal, ex
 	return entries, nil
 }
 
-func (s *scriptExecutor) readLinesSelection(filePath string, startLine, endLine *int) ([]starlarkFSLine, error) {
+func (s *scriptExecutor) statPath(rawPath string) (starlarkFSListEntry, error) {
+	target, err := s.resolveReadPath(rawPath)
+	if err != nil {
+		return starlarkFSListEntry{}, err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return starlarkFSListEntry{}, err
+	}
+	rel := pathutil.WorkspaceRelativePath(s.workspaceRoot(), target)
+	entry := starlarkFSListEntry{
+		Path: rel,
+		Kind: "file",
+		Size: info.Size(),
+		Ext:  filepath.Ext(rel),
+	}
+	if info.IsDir() {
+		entry.Kind = "dir"
+		entry.Size = -1
+		entry.Ext = ""
+	}
+	return entry, nil
+}
+
+func normalizeReadLineNumber(raw, total int) int {
+	if raw > 0 {
+		return raw
+	}
+	return total + raw + 1
+}
+
+func (s *scriptExecutor) readPathRanges(filePath string, ranges []starlarkFSReadRange) ([]starlarkFSReadChunk, error) {
 	lines, err := s.readDecodedLines(filePath)
 	if err != nil {
 		return nil, err
 	}
-	if len(lines) == 0 {
-		return nil, nil
-	}
-	firstLine := 1
-	lastLine := len(lines)
-	if startLine != nil {
-		firstLine = *startLine
-	}
-	if endLine != nil {
-		lastLine = *endLine
-	}
-	if lastLine < firstLine {
-		return nil, fmt.Errorf("fs.read_lines: end_line must be >= start_line")
-	}
-	if firstLine > len(lines) {
-		return nil, nil
-	}
-	if lastLine > len(lines) {
-		lastLine = len(lines)
-	}
-	if lastLine-firstLine+1 > starlarkFSReadLinesMaxLines {
-		lastLine = firstLine + starlarkFSReadLinesMaxLines - 1
-		if lastLine > len(lines) {
-			lastLine = len(lines)
+	totalLines := len(lines)
+	remaining := starlarkFSReadMaxLines
+	chunks := make([]starlarkFSReadChunk, 0, len(ranges))
+	for _, requested := range ranges {
+		startLine := normalizeReadLineNumber(requested.StartLine, totalLines)
+		endLine := normalizeReadLineNumber(requested.EndLine, totalLines)
+		if startLine <= 0 || endLine <= 0 {
+			return nil, fmt.Errorf("fs.read: range (%d, %d) resolves before the start of file", requested.StartLine, requested.EndLine)
 		}
+		if endLine < startLine {
+			return nil, fmt.Errorf("fs.read: end_line must be >= start_line")
+		}
+
+		chunk := starlarkFSReadChunk{StartLine: startLine, EndLine: endLine}
+		if totalLines == 0 || remaining <= 0 || startLine > totalLines || endLine < 1 {
+			chunks = append(chunks, chunk)
+			continue
+		}
+
+		clippedStart := startLine
+		if clippedStart < 1 {
+			clippedStart = 1
+		}
+		clippedEnd := endLine
+		if clippedEnd > totalLines {
+			clippedEnd = totalLines
+		}
+
+		segment := append([]starlarkFSLine(nil), lines[clippedStart-1:clippedEnd]...)
+		if len(segment) > remaining {
+			segment = segment[:remaining]
+		}
+		chunk.Lines = segment
+		remaining -= len(segment)
+		chunks = append(chunks, chunk)
 	}
-	startIdx := firstLine - 1
-	return append([]starlarkFSLine(nil), lines[startIdx:lastLine]...), nil
+	return chunks, nil
 }
 
-type starlarkFSSearchContextMatch struct {
-	Line    int
-	Context []starlarkFSLine
-}
-
-func (s *scriptExecutor) searchContext(filePath string, contentVal starlark.Value, before, after int) ([]starlarkFSSearchContextMatch, error) {
+func (s *scriptExecutor) matchContext(filePath string, contentVal starlark.Value, before, after, maxMatches int) ([]starlarkFSMatchContextMatch, error) {
 	if before < 0 {
-		return nil, fmt.Errorf("fs.search_context: before must be >= 0")
+		return nil, fmt.Errorf("fs.match_context: before must be >= 0")
 	}
 	if after < 0 {
-		return nil, fmt.Errorf("fs.search_context: after must be >= 0")
+		return nil, fmt.Errorf("fs.match_context: after must be >= 0")
 	}
-	contentMatchers, err := starlarkMatchersFromValue(contentVal)
+	if maxMatches <= 0 {
+		return nil, fmt.Errorf("fs.match_context: max_matches must be > 0")
+	}
+	contentMatcher, err := starlarkMatcherFromValue(contentVal)
 	if err != nil {
-		return nil, fmt.Errorf("fs.search_context: invalid content: %w", err)
-	}
-	if len(contentMatchers) == 0 {
-		return nil, fmt.Errorf("fs.search_context: content is required")
+		return nil, fmt.Errorf("fs.match_context: invalid content: %w", err)
 	}
 	lines, err := s.readDecodedLines(filePath)
 	if err != nil {
 		return nil, err
 	}
-	results := make([]starlarkFSSearchContextMatch, 0)
+	totalLines := len(lines)
+	remaining := starlarkFSReadMaxLines
+	results := make([]starlarkFSMatchContextMatch, 0)
 	for _, line := range lines {
-		if !starlarkAnyMatcherMatches(line.Text, contentMatchers) {
+		if contentMatcher == nil || !contentMatcher.Match(line.Text) {
 			continue
 		}
 		startLine := line.Line - before
@@ -302,39 +339,50 @@ func (s *scriptExecutor) searchContext(filePath string, contentVal starlark.Valu
 			startLine = 1
 		}
 		endLine := line.Line + after
-		if endLine > len(lines) {
-			endLine = len(lines)
+		if endLine > totalLines {
+			endLine = totalLines
 		}
-		context := append([]starlarkFSLine(nil), lines[startLine-1:endLine]...)
-		results = append(results, starlarkFSSearchContextMatch{
-			Line:    line.Line,
-			Context: context,
+		chunk := starlarkFSReadChunk{StartLine: startLine, EndLine: endLine}
+		if remaining > 0 && startLine <= endLine {
+			segment := append([]starlarkFSLine(nil), lines[startLine-1:endLine]...)
+			if len(segment) > remaining {
+				segment = segment[:remaining]
+			}
+			chunk.Lines = segment
+			remaining -= len(segment)
+		}
+		results = append(results, starlarkFSMatchContextMatch{
+			MatchLine: line.Line,
+			Chunk:     chunk,
 		})
+		if len(results) >= maxMatches {
+			break
+		}
 	}
 	return results, nil
 }
 
-func (s *scriptExecutor) searchPaths(rawPath string, contentVal, filenameVal starlark.Value, recurse bool, excludesVal starlark.Value, maxMatchedFiles int) ([]starlarkFSSearchResult, error) {
+func (s *scriptExecutor) grepPaths(rawPath string, contentVal, filenameVal starlark.Value, recurse bool, excludesVal starlark.Value, maxMatchedFiles int) ([]starlarkFSSearchResult, error) {
 	if maxMatchedFiles <= 0 {
-		return nil, fmt.Errorf("fs.search: max_matched_files must be > 0")
+		return nil, fmt.Errorf("fs.grep: max_matched_files must be > 0")
 	}
 	if maxMatchedFiles > starlarkFSSearchMaxMatchedFiles {
 		maxMatchedFiles = starlarkFSSearchMaxMatchedFiles
 	}
 	contentMatchers, err := starlarkMatchersFromValue(contentVal)
 	if err != nil {
-		return nil, fmt.Errorf("fs.search: invalid content: %w", err)
+		return nil, fmt.Errorf("fs.grep: invalid content: %w", err)
 	}
 	if len(contentMatchers) == 0 {
-		return nil, fmt.Errorf("fs.search: content is required")
+		return nil, fmt.Errorf("fs.grep: content is required")
 	}
 	filenameMatchers, err := starlarkMatchersFromValue(filenameVal)
 	if err != nil {
-		return nil, fmt.Errorf("fs.search: invalid filename: %w", err)
+		return nil, fmt.Errorf("fs.grep: invalid filename: %w", err)
 	}
-	excludes, err := starlarkExcludesFromValue(excludesVal)
+	excludes, err := starlarkPathMatchersFromValue(excludesVal)
 	if err != nil {
-		return nil, fmt.Errorf("fs.search: %w", err)
+		return nil, fmt.Errorf("fs.grep: invalid excludes: %w", err)
 	}
 	target, err := s.resolveReadPath(rawPath)
 	if err != nil {

@@ -107,10 +107,10 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[2].Content, "## Task Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
 		t.Fatalf("second developer message should contain only stable task context, got:\n%s", req.Messages[2].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)") {
+	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.grep(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "fs.read_lines(path: str, start_line: int | None = None, end_line: int | None = None) -> (lines: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.search(path: str, content: str | pattern | list[str | pattern] | None = None") || !strings.Contains(req.Messages[1].Content, "max_matched_files: int = 100") || !strings.Contains(req.Messages[1].Content, "matches: dict[str, list[int]]") {
+	if !strings.Contains(req.Messages[1].Content, "fs.read(path: str, ranges: list[(int, int)]) -> (chunks: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.match_context(path: str, content: str | pattern, before: int = 3, after: int = 3, max_matches: int = 20)") || !strings.Contains(req.Messages[1].Content, "fs.grep(path: str, content: str | pattern | list[str | pattern]") || !strings.Contains(req.Messages[1].Content, "max_matched_files: int = 100") || !strings.Contains(req.Messages[1].Content, "matches: dict[str, list[int]]") {
 		t.Fatalf("policy message should document the new fs read/search APIs, got:\n%s", req.Messages[1].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "### matcher") || !strings.Contains(req.Messages[1].Content, "matcher.regex(value: str) -> pattern") || !strings.Contains(req.Messages[1].Content, "matcher.matches(pattern: str | pattern, text: str) -> bool") || !strings.Contains(req.Messages[1].Content, "matcher.replace(pattern: str | pattern, text: str, repl: str, count: int = -1) -> str") {
@@ -122,7 +122,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "### quota") || !strings.Contains(req.Messages[1].Content, "quota.remaining(name: str) -> int | None") {
 		t.Fatalf("policy message should document the quota inspection library, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "`read_only`: limit `16`; shared by `fs.read_lines`, and `fs.search_context`.") {
+	if !strings.Contains(req.Messages[1].Content, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") {
 		t.Fatalf("policy message should describe the current read_only-quota methods, got:\n%s", req.Messages[1].Content)
 	}
 }
@@ -691,7 +691,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Script Rules") {
 		t.Fatalf("runtime docs should expose the current top-level sections, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "start_line: int | None = None, end_line: int | None = None") {
+	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "ranges: list[(int, int)]") {
 		t.Fatalf("library docs should describe parameter types, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "### quota") || !strings.Contains(actions, "`quota.*` calls do not consume any quota.") {
@@ -700,8 +700,11 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "### plan") || !strings.Contains(actions, "plan.create(items: list[str]) -> err: str") || !strings.Contains(actions, "plan.update(step: int, status: str) -> err: str") {
 		t.Fatalf("plan library docs should describe create/update, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "returns up to `limit` workspace-relative paths matching the glob pattern") {
+	if !strings.Contains(actions, "Common chain for fast code search: `fs.grep(...) -> fs.read(...) -> code.apply_patch(...)`.") {
 		t.Fatalf("library docs should describe method meaning, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "Common chain for understanding repeated matches inside one known file: `fs.match_context(...)`.") {
+		t.Fatalf("library docs should describe single-file match-context flow, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)") {
 		t.Fatalf("code library docs should expose apply_patch, got:\n%s", actions)
@@ -724,7 +727,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is equivalent to normal-importance output.") || !strings.Contains(actions, "log.high(text: str) -> err: str") {
 		t.Fatalf("log docs should explain script output importance controls, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "matches, err = fs.search(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "for path, lines in matches.items():") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "remaining = quota.remaining(name=\"fs.read_lines\")") || !strings.Contains(actions, "if remaining != None and remaining <= 0:") || !strings.Contains(actions, "line = lines[0]") || !strings.Contains(actions, "for line in lines[1:]:") || !strings.Contains(actions, "if start_line <= 0:") || !strings.Contains(actions, "err = log.normal(text=text)") || !strings.Contains(actions, "err = log.low(text=text)") {
+	if !strings.Contains(actions, "matches, err = fs.grep(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "for path, lines in matches.items():") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "remaining = quota.remaining(name=\"fs.read\")") || !strings.Contains(actions, "ranges.append((line - 4, line + 5))") || !strings.Contains(actions, "chunks, err = fs.read(path=path, ranges=ranges)") || !strings.Contains(actions, "for chunk in chunks:") || !strings.Contains(actions, "for line_no, text in chunk[\"lines\"]:") || !strings.Contains(actions, "err = log.normal(text=block)") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "term.exec(terminal_type: str, cmd: str, args: list[str], cwd: str = \".\", env_allowlist: list[str] = [], timeout: str = \"30s\") -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)") || !strings.Contains(actions, "term.run(terminal_type: str, content: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
@@ -736,7 +739,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`") {
 		t.Fatalf("quota docs should describe the shared dangerous group, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read_lines`, and `fs.search_context`.") {
+	if !strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") {
 		t.Fatalf("quota docs should describe the current read_only-quota methods, got:\n%s", actions)
 	}
 	if strings.Contains(actions, "Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.") || strings.Contains(actions, "waits for approval if needed") {

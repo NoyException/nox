@@ -24,99 +24,146 @@ type starlarkFSSearchResult struct {
 	Lines []int
 }
 
-func starlarkLineSliceValue(lines []starlarkFSLine) starlark.Value {
+type starlarkFSReadRange struct {
+	StartLine int
+	EndLine   int
+}
+
+type starlarkFSReadChunk struct {
+	StartLine int
+	EndLine   int
+	Lines     []starlarkFSLine
+}
+
+type starlarkFSMatchContextMatch struct {
+	MatchLine int
+	Chunk     starlarkFSReadChunk
+}
+
+func starlarkFSInfoValue(entry starlarkFSListEntry) (starlark.Value, error) {
+	item := starlark.NewDict(4)
+	if err := item.SetKey(starlark.String("path"), starlark.String(entry.Path)); err != nil {
+		return nil, err
+	}
+	if err := item.SetKey(starlark.String("kind"), starlark.String(entry.Kind)); err != nil {
+		return nil, err
+	}
+	if entry.Size >= 0 {
+		if err := item.SetKey(starlark.String("size"), starlark.MakeInt64(entry.Size)); err != nil {
+			return nil, err
+		}
+	} else if err := item.SetKey(starlark.String("size"), starlark.None); err != nil {
+		return nil, err
+	}
+	if err := item.SetKey(starlark.String("ext"), starlark.String(entry.Ext)); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+func starlarkLineTupleSliceValue(lines []starlarkFSLine) starlark.Value {
 	values := make([]starlark.Value, 0, len(lines))
 	for _, line := range lines {
-		item := starlark.NewDict(2)
-		_ = item.SetKey(starlark.String("line"), starlark.MakeInt(line.Line))
-		_ = item.SetKey(starlark.String("text"), starlark.String(line.Text))
-		values = append(values, item)
+		values = append(values, starlark.Tuple{
+			starlark.MakeInt(line.Line),
+			starlark.String(line.Text),
+		})
 	}
 	return starlark.NewList(values)
 }
 
-func starlarkSearchContextValue(matches []starlarkFSSearchContextMatch) (starlark.Value, error) {
-	values := make([]starlark.Value, 0, len(matches))
-	for _, match := range matches {
-		contextValues := make([]starlark.Value, 0, len(match.Context))
-		for _, line := range match.Context {
-			contextValues = append(contextValues, starlark.Tuple{
-				starlark.MakeInt(line.Line),
-				starlark.String(line.Text),
-			})
+func starlarkReadChunkSliceValue(chunks []starlarkFSReadChunk) (starlark.Value, error) {
+	values := make([]starlark.Value, 0, len(chunks))
+	for _, chunk := range chunks {
+		item := starlark.NewDict(3)
+		if err := item.SetKey(starlark.String("start_line"), starlark.MakeInt(chunk.StartLine)); err != nil {
+			return nil, err
 		}
-		values = append(values, starlark.Tuple{
-			starlark.MakeInt(match.Line),
-			starlark.NewList(contextValues),
-		})
+		if err := item.SetKey(starlark.String("end_line"), starlark.MakeInt(chunk.EndLine)); err != nil {
+			return nil, err
+		}
+		if err := item.SetKey(starlark.String("lines"), starlarkLineTupleSliceValue(chunk.Lines)); err != nil {
+			return nil, err
+		}
+		values = append(values, item)
 	}
 	return starlark.NewList(values), nil
 }
 
-func (s *scriptExecutor) builtinFSGlob(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var pattern string
-	limit := starlarkFSGlobMaxEntries
-	if err := starlark.UnpackArgs("fs.glob", args, kwargs, "pattern", &pattern, "limit", &limit); err != nil {
-		return nil, err
-	}
-	if err := s.consumeMethodQuota("fs.glob"); err != nil {
-		return starlarkValueAndErr(starlark.NewList(nil), err)
-	}
-	matches, err := s.glob(pattern, limit)
+func starlarkMatchContextSliceValue(matches []starlarkFSMatchContextMatch) (starlark.Value, error) {
 	values := make([]starlark.Value, 0, len(matches))
-	for _, item := range matches {
-		values = append(values, starlark.String(item))
+	for _, match := range matches {
+		item := starlark.NewDict(4)
+		if err := item.SetKey(starlark.String("match_line"), starlark.MakeInt(match.MatchLine)); err != nil {
+			return nil, err
+		}
+		if err := item.SetKey(starlark.String("start_line"), starlark.MakeInt(match.Chunk.StartLine)); err != nil {
+			return nil, err
+		}
+		if err := item.SetKey(starlark.String("end_line"), starlark.MakeInt(match.Chunk.EndLine)); err != nil {
+			return nil, err
+		}
+		if err := item.SetKey(starlark.String("lines"), starlarkLineTupleSliceValue(match.Chunk.Lines)); err != nil {
+			return nil, err
+		}
+		values = append(values, item)
 	}
-	return starlarkValueAndErr(starlark.NewList(values), wrapStarlarkMethodError("fs.glob", err))
+	return starlark.NewList(values), nil
 }
 
-func (s *scriptExecutor) builtinFSList(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *scriptExecutor) builtinFSFind(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var rawPath string
 	recurse := false
 	limit := starlarkFSListMaxEntries
 	var filenameVal starlark.Value = starlark.None
 	var excludesVal starlark.Value = starlark.None
-	if err := starlark.UnpackArgs("fs.list", args, kwargs, "path", &rawPath, "recurse?", &recurse, "filename?", &filenameVal, "excludes?", &excludesVal, "limit?", &limit); err != nil {
+	if err := starlark.UnpackArgs("fs.find", args, kwargs, "path", &rawPath, "recurse?", &recurse, "filename?", &filenameVal, "excludes?", &excludesVal, "limit?", &limit); err != nil {
 		return nil, err
 	}
-	if err := s.consumeMethodQuota("fs.list"); err != nil {
+	if err := s.consumeMethodQuota("fs.find"); err != nil {
 		return starlarkValueAndErr(starlark.NewList(nil), err)
 	}
-	entries, err := s.listPaths(rawPath, recurse, filenameVal, excludesVal, limit)
+	entries, err := s.findPaths(rawPath, recurse, filenameVal, excludesVal, limit)
 	values := make([]starlark.Value, 0, len(entries))
 	for _, entry := range entries {
-		item := starlark.NewDict(4)
-		if err := item.SetKey(starlark.String("path"), starlark.String(entry.Path)); err != nil {
-			return nil, err
-		}
-		if err := item.SetKey(starlark.String("kind"), starlark.String(entry.Kind)); err != nil {
-			return nil, err
-		}
-		if entry.Size >= 0 {
-			if err := item.SetKey(starlark.String("size"), starlark.MakeInt64(entry.Size)); err != nil {
-				return nil, err
-			}
-		} else if err := item.SetKey(starlark.String("size"), starlark.None); err != nil {
-			return nil, err
-		}
-		if err := item.SetKey(starlark.String("ext"), starlark.String(entry.Ext)); err != nil {
-			return nil, err
+		item, valueErr := starlarkFSInfoValue(entry)
+		if valueErr != nil {
+			return nil, valueErr
 		}
 		values = append(values, item)
 	}
-	return starlarkValueAndErr(starlark.NewList(values), wrapStarlarkMethodError("fs.list", err))
+	return starlarkValueAndErr(starlark.NewList(values), wrapStarlarkMethodError("fs.find", err))
 }
 
-func (s *scriptExecutor) builtinFSSearch(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *scriptExecutor) builtinFSStat(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var filePath string
+	if err := starlark.UnpackArgs("fs.stat", args, kwargs, "path", &filePath); err != nil {
+		return nil, err
+	}
+	if err := s.consumeMethodQuota("fs.stat"); err != nil {
+		return starlarkValueAndErr(starlark.NewDict(0), err)
+	}
+	info, err := s.statPath(filePath)
+	if err != nil {
+		return starlarkValueAndErr(starlark.NewDict(0), wrapStarlarkMethodError("fs.stat", err))
+	}
+	value, valueErr := starlarkFSInfoValue(info)
+	if valueErr != nil {
+		return nil, valueErr
+	}
+	return starlarkValueAndErr(value, nil)
+}
+
+func (s *scriptExecutor) builtinFSGrep(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var rawPath string
 	recurse := true
 	maxMatchedFiles := starlarkFSSearchMaxMatchedFiles
 	var contentVal starlark.Value = starlark.None
 	var filenameVal starlark.Value = starlark.None
 	var excludesVal starlark.Value = starlark.None
-	if err := starlark.UnpackArgs("fs.search", args, kwargs,
+	if err := starlark.UnpackArgs("fs.grep", args, kwargs,
 		"path", &rawPath,
-		"content?", &contentVal,
+		"content", &contentVal,
 		"filename?", &filenameVal,
 		"recurse?", &recurse,
 		"excludes?", &excludesVal,
@@ -124,10 +171,10 @@ func (s *scriptExecutor) builtinFSSearch(_ *starlark.Thread, _ *starlark.Builtin
 	); err != nil {
 		return nil, err
 	}
-	if err := s.consumeMethodQuota("fs.search"); err != nil {
+	if err := s.consumeMethodQuota("fs.grep"); err != nil {
 		return starlarkValueAndErr(starlark.NewDict(0), err)
 	}
-	results, err := s.searchPaths(rawPath, contentVal, filenameVal, recurse, excludesVal, maxMatchedFiles)
+	results, err := s.grepPaths(rawPath, contentVal, filenameVal, recurse, excludesVal, maxMatchedFiles)
 	value := starlark.NewDict(len(results))
 	for _, result := range results {
 		lineValues := make([]starlark.Value, 0, len(result.Lines))
@@ -138,47 +185,50 @@ func (s *scriptExecutor) builtinFSSearch(_ *starlark.Thread, _ *starlark.Builtin
 			return nil, err
 		}
 	}
-	return starlarkValueAndErr(value, wrapStarlarkMethodError("fs.search", err))
+	return starlarkValueAndErr(value, wrapStarlarkMethodError("fs.grep", err))
 }
 
-func (s *scriptExecutor) builtinFSReadLines(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *scriptExecutor) builtinFSRead(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var filePath string
-	var startLineVal starlark.Value = starlark.None
-	var endLineVal starlark.Value = starlark.None
-	if err := starlark.UnpackArgs("fs.read_lines", args, kwargs, "path", &filePath, "start_line?", &startLineVal, "end_line?", &endLineVal); err != nil {
+	var rangesVal starlark.Value
+	if err := starlark.UnpackArgs("fs.read", args, kwargs, "path", &filePath, "ranges", &rangesVal); err != nil {
 		return nil, err
 	}
-	if err := s.consumeMethodQuota("fs.read_lines"); err != nil {
+	if err := s.consumeMethodQuota("fs.read"); err != nil {
 		return starlarkValueAndErr(starlark.NewList(nil), err)
 	}
-	startLine, err := starlarkOptionalIntValue(startLineVal)
+	ranges, err := starlarkReadRangesFromValue(rangesVal)
 	if err != nil {
-		return starlarkValueAndErr(starlark.NewList(nil), fmt.Errorf("fs.read_lines: invalid start_line: %w", err))
+		return starlarkValueAndErr(starlark.NewList(nil), fmt.Errorf("fs.read: invalid ranges: %w", err))
 	}
-	endLine, err := starlarkOptionalIntValue(endLineVal)
+	chunks, err := s.readPathRanges(filePath, ranges)
 	if err != nil {
-		return starlarkValueAndErr(starlark.NewList(nil), fmt.Errorf("fs.read_lines: invalid end_line: %w", err))
+		return starlarkValueAndErr(starlark.NewList(nil), wrapStarlarkMethodError("fs.read", err))
 	}
-	lines, err := s.readLinesSelection(filePath, startLine, endLine)
-	return starlarkValueAndErr(starlarkLineSliceValue(lines), wrapStarlarkMethodError("fs.read_lines", err))
+	value, valueErr := starlarkReadChunkSliceValue(chunks)
+	if valueErr != nil {
+		return nil, valueErr
+	}
+	return starlarkValueAndErr(value, nil)
 }
 
-func (s *scriptExecutor) builtinFSSearchContext(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *scriptExecutor) builtinFSMatchContext(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var filePath string
 	var contentVal starlark.Value
-	before := 0
-	after := 0
-	if err := starlark.UnpackArgs("fs.search_context", args, kwargs, "path", &filePath, "content", &contentVal, "before", &before, "after", &after); err != nil {
+	before := 3
+	after := 3
+	maxMatches := 20
+	if err := starlark.UnpackArgs("fs.match_context", args, kwargs, "path", &filePath, "content", &contentVal, "before?", &before, "after?", &after, "max_matches?", &maxMatches); err != nil {
 		return nil, err
 	}
-	if err := s.consumeMethodQuota("fs.search_context"); err != nil {
+	if err := s.consumeMethodQuota("fs.match_context"); err != nil {
 		return starlarkValueAndErr(starlark.NewList(nil), err)
 	}
-	matches, err := s.searchContext(filePath, contentVal, before, after)
+	matches, err := s.matchContext(filePath, contentVal, before, after, maxMatches)
 	if err != nil {
-		return starlarkValueAndErr(starlark.NewList(nil), wrapStarlarkMethodError("fs.search_context", err))
+		return starlarkValueAndErr(starlark.NewList(nil), wrapStarlarkMethodError("fs.match_context", err))
 	}
-	value, valueErr := starlarkSearchContextValue(matches)
+	value, valueErr := starlarkMatchContextSliceValue(matches)
 	if valueErr != nil {
 		return nil, valueErr
 	}

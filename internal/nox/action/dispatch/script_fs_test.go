@@ -41,7 +41,7 @@ func newScriptExecutorForWorkspace(t *testing.T, root string) *scriptExecutor {
 	}
 }
 
-func TestReadLinesSelectionAllowsTwoThousandLines(t *testing.T) {
+func TestReadPathRangesAllowsTwoThousandLinesAcrossChunks(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	var b strings.Builder
@@ -54,24 +54,62 @@ func TestReadLinesSelectionAllowsTwoThousandLines(t *testing.T) {
 
 	exec := newScriptExecutorForWorkspace(t, dir)
 
-	start := 1
-	end := 2100
-	lines, err := exec.readLinesSelection("sample.txt", &start, &end)
+	chunks, err := exec.readPathRanges("sample.txt", []starlarkFSReadRange{{StartLine: 1, EndLine: 1500}, {StartLine: 1501, EndLine: 2100}})
 	if err != nil {
-		t.Fatalf("readLinesSelection: %v", err)
+		t.Fatalf("readPathRanges: %v", err)
 	}
-	if got := len(lines); got != 2000 {
-		t.Fatalf("len(lines) = %d, want 2000", got)
+	if got := len(chunks); got != 2 {
+		t.Fatalf("len(chunks) = %d, want 2", got)
 	}
-	if got := lines[0].Line; got != 1 {
+	if got := len(chunks[0].Lines); got != 1500 {
+		t.Fatalf("len(chunks[0].Lines) = %d, want 1500", got)
+	}
+	if got := len(chunks[1].Lines); got != 500 {
+		t.Fatalf("len(chunks[1].Lines) = %d, want 500", got)
+	}
+	if got := chunks[0].Lines[0].Line; got != 1 {
 		t.Fatalf("first line = %d, want 1", got)
 	}
-	if got := lines[len(lines)-1].Line; got != 2000 {
+	if got := chunks[1].Lines[len(chunks[1].Lines)-1].Line; got != 2000 {
 		t.Fatalf("last line = %d, want 2000", got)
 	}
 }
 
-func TestSearchContextReturnsNeighborLines(t *testing.T) {
+func TestReadPathRangesSupportsNegativeLineNumbers(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	content := "alpha\nbeta\ncharlie\ndelta\necho\n"
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exec := newScriptExecutorForWorkspace(t, dir)
+
+	chunks, err := exec.readPathRanges("sample.txt", []starlarkFSReadRange{{StartLine: -2, EndLine: -1}})
+	if err != nil {
+		t.Fatalf("readPathRanges: %v", err)
+	}
+	if got := len(chunks); got != 1 {
+		t.Fatalf("len(chunks) = %d, want 1", got)
+	}
+	if got := chunks[0].StartLine; got != 4 {
+		t.Fatalf("start_line = %d, want 4", got)
+	}
+	if got := chunks[0].EndLine; got != 5 {
+		t.Fatalf("end_line = %d, want 5", got)
+	}
+	if got := len(chunks[0].Lines); got != 2 {
+		t.Fatalf("len(lines) = %d, want 2", got)
+	}
+	if got := chunks[0].Lines[0].Text; got != "delta" {
+		t.Fatalf("first text = %q, want %q", got, "delta")
+	}
+	if got := chunks[0].Lines[1].Text; got != "echo" {
+		t.Fatalf("last text = %q, want %q", got, "echo")
+	}
+}
+
+func TestMatchContextReturnsPerMatchWindows(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.txt")
 	content := "alpha\nbeta target\ncharlie\ndelta target\necho\n"
@@ -81,43 +119,31 @@ func TestSearchContextReturnsNeighborLines(t *testing.T) {
 
 	exec := newScriptExecutorForWorkspace(t, dir)
 
-	matches, err := exec.searchContext("sample.txt", starlark.String("target"), 1, 1)
+	matches, err := exec.matchContext("sample.txt", starlark.String("target"), 1, 1, 20)
 	if err != nil {
-		t.Fatalf("searchContext: %v", err)
+		t.Fatalf("matchContext: %v", err)
 	}
 	if got := len(matches); got != 2 {
 		t.Fatalf("len(matches) = %d, want 2", got)
 	}
-	if got := matches[0].Line; got != 2 {
-		t.Fatalf("first match line = %d, want 2", got)
+	if got := matches[0].MatchLine; got != 2 {
+		t.Fatalf("first line = %d, want 2", got)
 	}
-	if got := len(matches[0].Context); got != 3 {
-		t.Fatalf("first context line count = %d, want 3", got)
+	if got := matches[0].Chunk.StartLine; got != 1 {
+		t.Fatalf("first start = %d, want 1", got)
 	}
-	if got := matches[0].Context[0].Line; got != 1 {
-		t.Fatalf("first context first line number = %d, want 1", got)
+	if got := matches[0].Chunk.EndLine; got != 3 {
+		t.Fatalf("first end = %d, want 3", got)
 	}
-	if got := matches[0].Context[0].Text; got != "alpha" {
-		t.Fatalf("first context first line = %q, want %q", got, "alpha")
+	if got := matches[0].Chunk.Lines[0].Text; got != "alpha" {
+		t.Fatalf("first text = %q, want alpha", got)
 	}
-	if got := matches[0].Context[2].Text; got != "charlie" {
-		t.Fatalf("first context last line = %q, want %q", got, "charlie")
-	}
-	if got := matches[1].Line; got != 4 {
-		t.Fatalf("second match line = %d, want 4", got)
-	}
-	if got := matches[1].Context[0].Line; got != 3 {
-		t.Fatalf("second context first line number = %d, want 3", got)
-	}
-	if got := matches[1].Context[0].Text; got != "charlie" {
-		t.Fatalf("second context shared line = %q, want %q", got, "charlie")
-	}
-	if got := matches[1].Context[2].Text; got != "echo" {
-		t.Fatalf("second context last line = %q, want %q", got, "echo")
+	if got := matches[1].Chunk.Lines[2].Text; got != "echo" {
+		t.Fatalf("last text = %q, want echo", got)
 	}
 }
 
-func TestPredeclaredFSIncludesSearchContext(t *testing.T) {
+func TestPredeclaredFSIncludesContractedFSMethods(t *testing.T) {
 	exec := &scriptExecutor{}
 	dict := exec.predeclared()
 	fsValue, ok := dict["fs"]
@@ -128,15 +154,52 @@ func TestPredeclaredFSIncludesSearchContext(t *testing.T) {
 	if !ok {
 		t.Fatalf("fs module type = %T, want *starlarkstruct.Module", fsValue)
 	}
-	if _, ok := module.Members["search_context"]; !ok {
-		t.Fatalf("fs.search_context missing from predeclared fs module")
+	for _, name := range []string{"find", "stat", "grep", "read", "match_context", "exists"} {
+		if _, ok := module.Members[name]; !ok {
+			t.Fatalf("fs.%s missing from predeclared fs module", name)
+		}
 	}
 }
 
-func TestSearchContextRejectsNegativeWindow(t *testing.T) {
+func TestReadPathRangesRejectsZeroAndReversedRanges(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(file, []byte("alpha\nbeta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exec := newScriptExecutorForWorkspace(t, dir)
+
+	if _, err := exec.readPathRanges("sample.txt", []starlarkFSReadRange{{StartLine: -3, EndLine: -1}}); err == nil || !strings.Contains(err.Error(), "resolves before the start of file") {
+		t.Fatalf("err = %v, want resolves-before-start validation error", err)
+	}
+	if _, err := exec.readPathRanges("sample.txt", []starlarkFSReadRange{{StartLine: 2, EndLine: 1}}); err == nil || !strings.Contains(err.Error(), "end_line must be >= start_line") {
+		t.Fatalf("err = %v, want reversed-range validation error", err)
+	}
+}
+
+func TestMatchContextRejectsNegativeWindow(t *testing.T) {
 	exec := &scriptExecutor{}
-	_, err := exec.searchContext("sample.txt", starlark.String("target"), -1, 0)
-	if err == nil || !strings.Contains(err.Error(), "before must be >= 0") {
+	if _, err := exec.matchContext("sample.txt", starlark.String("target"), -1, 0, 20); err == nil || !strings.Contains(err.Error(), "before must be >= 0") {
 		t.Fatalf("err = %v, want before validation error", err)
+	}
+}
+
+func TestMatchContextHonorsMaxMatches(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	content := "target\na\ntarget\nb\ntarget\n"
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exec := newScriptExecutorForWorkspace(t, dir)
+
+	matches, err := exec.matchContext("sample.txt", starlark.String("target"), 0, 0, 2)
+	if err != nil {
+		t.Fatalf("matchContext: %v", err)
+	}
+	if got := len(matches); got != 2 {
+		t.Fatalf("len(matches) = %d, want 2", got)
 	}
 }

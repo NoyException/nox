@@ -53,24 +53,25 @@ All manual smoke tests should stay within `test/*`.
 
 Goal:
 
-- verify `fs.search(...)` can find matching files
-- verify `fs.read_lines(...)` can read a narrow window
+- verify `fs.grep(...)` can find matching files
+- verify `fs.read(...)` can read narrow windows
+- verify `fs.match_context(...)` can read per-match windows inside a known file
 
 ```text
 <reply>
 <state>working</state>
 <target>running read-side smoke test</target>
 <script_ab12 lang="starlark">
-matches, err = fs.search(path="test", content="TODO", recurse=True, max_matched_files=20)
+matches, err = fs.grep(path="test", content="TODO", recurse=True, max_matched_files=20)
 if err:
     fail(err)
 print("matched-files", len(matches))
 for path, lines in matches.items():
     print("match", path, len(lines))
-    window, err = fs.read_lines(path=path, start_line=1, end_line=6)
+    chunks, err = fs.read(path=path, ranges=[(1, 6)])
     if err:
         fail(err)
-    print("window", path, len(window))
+    print("window", path, len(chunks[0]["lines"]))
 </script_ab12>
 </reply>
 ```
@@ -79,6 +80,15 @@ Expected:
 
 - `test/a.txt`, `test/b.txt`, and `test/sub/nested.go` should be matched
 - each matched file should produce a non-empty `window`
+
+Optional single-file context check:
+
+```text
+matches, err = fs.match_context(path="test/sub/nested.go", content="TODO", before=1, after=1)
+if err:
+    fail(err)
+print("single-file-match-context", len(matches), matches[0]["line"])
+```
 
 ## 2. Write Side Success
 
@@ -107,11 +117,11 @@ for path, path_exists, applied, last_match_line, patch_err in results:
 if err and not applied_any:
     fail(err)
 
-lines, err = fs.read_lines(path="test/a.txt", start_line=1, end_line=5)
+chunks, err = fs.read(path="test/a.txt", ranges=[(1, 5)])
 if err:
     fail(err)
-for item in lines:
-    print(item["line"], item["text"])
+for line_no, text in chunks[0]["lines"]:
+    print(line_no, text)
 </script_ab12>
 </reply>
 ```
@@ -148,10 +158,10 @@ print("final-err-non-empty", err != "")
 for path, path_exists, applied, last_match_line, patch_err in results:
     print("result", path, path_exists, applied, last_match_line, patch_err != "")
     if patch_err:
-        current, read_err = fs.read_lines(path=path, start_line=1, end_line=5)
+        current, read_err = fs.read(path=path, ranges=[(1, 5)])
         if read_err:
             fail(read_err)
-        print("current-lines", path, len(current))
+        print("current-lines", path, len(current[0]["lines"]))
 </script_ab12>
 </reply>
 ```

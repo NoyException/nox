@@ -44,7 +44,7 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"note.txt\", end_line=10)\nif err:\n    fail(err)\nprint(lines[0][\"text\"])")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("chunks, err = fs.read(path=\"note.txt\", ranges=[(1, 10)])\nif err:\n    fail(err)\nprint(chunks[0][\"lines\"][0][1])")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 
@@ -277,7 +277,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFileWithDefaultWorkspaceWriteSco
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "lines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nif err:\n    fail(err)\nshould_patch = False\nfor item in lines:\n    if \"TODO\" in item[\"text\"]:\n        should_patch = True\nif should_patch:\n    results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\n    if err:\n        fail(err)\n    print(results[0][2])"
+	script := "chunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\nif err:\n    fail(err)\nshould_patch = False\nfor chunk in chunks:\n    for _, text in chunk[\"lines\"]:\n        if \"TODO\" in text:\n            should_patch = True\nif should_patch:\n    results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\n    if err:\n        fail(err)\n    print(results[0][2])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -291,7 +291,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFileWithDefaultWorkspaceWriteSco
 	}
 }
 
-func TestHandleAction_ScriptReadLinesQuotaFailureDropsQueuedNoneCommands(t *testing.T) {
+func TestHandleAction_ScriptReadQuotaFailureDropsQueuedNoneCommands(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	filePath := filepath.Join(dir, "todo.txt")
@@ -314,7 +314,7 @@ func TestHandleAction_ScriptReadLinesQuotaFailureDropsQueuedNoneCommands(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "for i in range(16):\n    lines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nresults, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\nlines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nprint(\"patch\", len(results), results[0][2], err)\nprint(\"read-lines-final\", len(lines), err)"
+	script := "for i in range(16):\n    chunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\nresults, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\nchunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\nprint(\"patch\", len(results), results[0][2], err)\nprint(\"read-final\", len(chunks), err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -348,14 +348,14 @@ func TestHandleAction_ScriptReadLinesQuotaFailureDropsQueuedNoneCommands(t *test
 		}
 	}
 	if scriptErrored {
-		t.Fatalf("expected fs.read_lines quota exhaustion to surface through err return instead of failing the whole script, got %q", display)
+		t.Fatalf("expected fs.read quota exhaustion to surface through err return instead of failing the whole script, got %q", display)
 	}
-	if !strings.Contains(display, "patch 1 True") || !strings.Contains(display, "read-lines-final 0 fs.read_lines: quota exceeded") {
-		t.Fatalf("expected fs.read_lines quota failure in returned err plus successful immediate patch, got %q", display)
+	if !strings.Contains(display, "patch 1 True") || !strings.Contains(display, "read-final 0 fs.read: quota exceeded") {
+		t.Fatalf("expected fs.read quota failure in returned err plus successful immediate patch, got %q", display)
 	}
 }
 
-func TestHandleAction_ScriptFSExistsDoesNotConsumeReadLinesQuota(t *testing.T) {
+func TestHandleAction_ScriptFSExistsDoesNotConsumeReadQuota(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	filePath := filepath.Join(dir, "todo.txt")
@@ -378,7 +378,7 @@ func TestHandleAction_ScriptFSExistsDoesNotConsumeReadLinesQuota(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "for i in range(32):\n    exists, err = fs.exists(path=\"todo.txt\")\n    if err:\n        fail(err)\nprint(\"exists-ok\", quota.limit(name=\"fs.exists\"), quota.used(name=\"fs.exists\"), quota.remaining(name=\"fs.exists\"))\nprint(\"read-lines-before\", quota.limit(name=\"fs.read_lines\"), quota.used(name=\"fs.read_lines\"), quota.remaining(name=\"fs.read_lines\"))\nlines, err = fs.read_lines(path=\"todo.txt\", end_line=20)\nprint(\"read-lines-call\", len(lines), err)\nprint(\"read-lines-after\", quota.limit(name=\"fs.read_lines\"), quota.used(name=\"fs.read_lines\"), quota.remaining(name=\"fs.read_lines\"))"
+	script := "for i in range(32):\n    exists, err = fs.exists(path=\"todo.txt\")\n    if err:\n        fail(err)\nprint(\"exists-ok\", quota.limit(name=\"fs.exists\"), quota.used(name=\"fs.exists\"), quota.remaining(name=\"fs.exists\"))\nprint(\"read-before\", quota.limit(name=\"fs.read\"), quota.used(name=\"fs.read\"), quota.remaining(name=\"fs.read\"))\nchunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\nprint(\"read-call\", len(chunks), err)\nprint(\"read-after\", quota.limit(name=\"fs.read\"), quota.used(name=\"fs.read\"), quota.remaining(name=\"fs.read\"))"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -404,8 +404,8 @@ func TestHandleAction_ScriptFSExistsDoesNotConsumeReadLinesQuota(t *testing.T) {
 	if !strings.Contains(display, "exists-ok None 0 None") {
 		t.Fatalf("expected fs.exists to be unlimited and not tracked by quota, got %q", display)
 	}
-	if !strings.Contains(display, "read-lines-before 16 0 16") || !strings.Contains(display, "read-lines-call 1") || !strings.Contains(display, "read-lines-after 16 1 15") {
-		t.Fatalf("expected fs.exists calls to leave fs.read_lines quota untouched, got %q", display)
+	if !strings.Contains(display, "read-before 16 0 16") || !strings.Contains(display, "read-call 1") || !strings.Contains(display, "read-after 16 1 15") {
+		t.Fatalf("expected fs.exists calls to leave fs.read quota untouched, got %q", display)
 	}
 }
 
@@ -2226,7 +2226,7 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "files, err = fs.glob(\"internal/nox/**/*.go\", 10)\nif err:\n    fail(err)\nprint(\"matched\", len(files), \"files\")\nfor path in files:\n    print(path)"
+	script := "entries, err = fs.find(path=\"internal/nox\", recurse=True, filename=matcher.end_with(\".go\"), limit=10)\nif err:\n    fail(err)\nprint(\"matched\", len(entries), \"files\")\nfor entry in entries:\n    print(entry[\"path\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -2251,17 +2251,17 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 		}
 	}
 	if !strings.Contains(display, "matched 2 files") {
-		t.Fatalf("expected recursive glob count in display, got %q", display)
+		t.Fatalf("expected recursive find count in display, got %q", display)
 	}
 	if !strings.Contains(display, "internal/nox/agent/prompt.go") {
-		t.Fatalf("expected recursive glob path in display, got %q", display)
+		t.Fatalf("expected recursive find path in display, got %q", display)
 	}
 	if !strings.Contains(display, "internal/nox/runtime/runtime.go") {
-		t.Fatalf("expected recursive glob path in display, got %q", display)
+		t.Fatalf("expected recursive find path in display, got %q", display)
 	}
 }
 
-func TestHandleAction_ScriptGlobRequiresExplicitLimit(t *testing.T) {
+func TestHandleAction_ScriptFindRejectsInvalidLimit(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	path := filepath.Join(dir, "a.go")
@@ -2284,7 +2284,7 @@ func TestHandleAction_ScriptGlobRequiresExplicitLimit(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("files, err = fs.glob(\"*.go\")\nprint(files, err)")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("entries, err = fs.find(path=\".\", recurse=False, limit=0)\nprint(\"entries\", len(entries))\nprint(\"err\", err)")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 
@@ -2293,7 +2293,7 @@ func TestHandleAction_ScriptGlobRequiresExplicitLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	var failure string
+	var display string
 	for _, e := range evts {
 		if e.Type != event.TypeActionProgress {
 			continue
@@ -2302,16 +2302,16 @@ func TestHandleAction_ScriptGlobRequiresExplicitLimit(t *testing.T) {
 		if err := json.Unmarshal(e.Payload, &p); err != nil {
 			t.Fatalf("unmarshal action_progress: %v", err)
 		}
-		if p.Kind == string(action.KindScript) && p.Status == "errored" {
-			failure = p.Summary
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
 		}
 	}
-	if !strings.Contains(failure, "missing argument for limit") {
-		t.Fatalf("expected missing fs.glob limit failure, got %q", failure)
+	if !strings.Contains(display, "entries 0") || !strings.Contains(display, "err fs.find: limit must be > 0") {
+		t.Fatalf("expected invalid fs.find limit failure, got %q", display)
 	}
 }
 
-func TestHandleAction_ScriptListReturnsStructuredEntries(t *testing.T) {
+func TestHandleAction_ScriptFindReturnsStructuredEntries(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	paths := map[string]string{
@@ -2344,7 +2344,7 @@ func TestHandleAction_ScriptListReturnsStructuredEntries(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "entries, err = fs.list(path=\"src\", recurse=False)\nif err:\n    fail(err)\nfor entry in entries:\n    print(entry[\"path\"], entry[\"kind\"], entry[\"ext\"])"
+	script := "entries, err = fs.find(path=\"src\", recurse=False)\nif err:\n    fail(err)\nfor entry in entries:\n    print(entry[\"path\"], entry[\"kind\"], entry[\"ext\"])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -2368,14 +2368,14 @@ func TestHandleAction_ScriptListReturnsStructuredEntries(t *testing.T) {
 		}
 	}
 	if !strings.Contains(display, "src/README.md file .md") || !strings.Contains(display, "src/main.go file .go") || !strings.Contains(display, "src/pkg dir") {
-		t.Fatalf("expected structured fs.list output in display, got %q", display)
+		t.Fatalf("expected structured fs.find output in display, got %q", display)
 	}
 	if strings.Contains(display, "src/pkg/util.go") {
-		t.Fatalf("expected non-recursive fs.list to skip nested files, got %q", display)
+		t.Fatalf("expected non-recursive fs.find to skip nested files, got %q", display)
 	}
 }
 
-func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
+func TestHandleAction_ScriptGrepFindsMatchesWithContext(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	paths := map[string]string{
@@ -2407,7 +2407,7 @@ func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "matches, err = fs.search(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), max_matched_files=10)\nif err:\n    fail(err)\nprint(\"matched\", len(matches), matches[\"src/a.go\"][0])"
+	script := "matches, err = fs.grep(path=\"src\", content=matcher.begin_with(\"TODO\"), filename=matcher.end_with(\".go\"), max_matched_files=10)\nif err:\n    fail(err)\nprint(\"matched\", len(matches), matches[\"src/a.go\"][0])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -2431,11 +2431,11 @@ func TestHandleAction_ScriptSearchFindsMatchesWithContext(t *testing.T) {
 		}
 	}
 	if !strings.Contains(display, "matched 1 2") {
-		t.Fatalf("expected fs.search to return matched file -> line numbers map, got %q", display)
+		t.Fatalf("expected fs.grep to return matched file -> line numbers map, got %q", display)
 	}
 }
 
-func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *testing.T) {
+func TestHandleAction_ScriptReadSupportsPositiveAndNegativeRanges(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	filePath := filepath.Join(dir, "note.txt")
@@ -2458,7 +2458,7 @@ func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *test
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "head, err = fs.read_lines(path=\"note.txt\", start_line=None, end_line=1)\nif err:\n    fail(err)\nmid, err = fs.read_lines(path=\"note.txt\", start_line=2, end_line=3)\nif err:\n    fail(err)\ntail, err = fs.read_lines(path=\"note.txt\", start_line=4, end_line=None)\nif err:\n    fail(err)\nprint(\"head\", head[0][\"line\"], head[0][\"text\"])\nfor item in mid:\n    print(\"mid\", item[\"line\"], item[\"text\"])\nprint(\"tail\", tail[0][\"line\"], tail[0][\"text\"])"
+	script := "chunks, err = fs.read(path=\"note.txt\", ranges=[(1, 1), (2, 3), (-1, -1)])\nif err:\n    fail(err)\nprint(\"head\", chunks[0][\"lines\"][0][0], chunks[0][\"lines\"][0][1])\nfor line_no, text in chunks[1][\"lines\"]:\n    print(\"mid\", line_no, text)\nprint(\"tail\", chunks[2][\"lines\"][0][0], chunks[2][\"lines\"][0][1])"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -2482,11 +2482,62 @@ func TestHandleAction_ScriptReadLinesSupportsInclusiveAndOpenEndedBounds(t *test
 		}
 	}
 	if !strings.Contains(display, "head 1 one") || !strings.Contains(display, "mid 2 two") || !strings.Contains(display, "mid 3 three") || !strings.Contains(display, "tail 4 four") {
-		t.Fatalf("expected fs.read_lines open-ended slice output in display, got %q", display)
+		t.Fatalf("expected fs.read range output in display, got %q", display)
 	}
 }
 
-func TestHandleAction_ScriptReadLinesMissingFileReturnsErrValue(t *testing.T) {
+func TestHandleAction_ScriptMatchContextReturnsPerMatchWindows(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	filePath := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(filePath, []byte("one\nTODO first\nthree\nTODO second\nfive\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "matches, err = fs.match_context(path=\"note.txt\", content=\"TODO\", before=1, after=1, max_matches=2)\nif err:\n    fail(err)\nprint(\"matches\", len(matches))\nprint(\"first\", matches[0][\"match_line\"], matches[0][\"start_line\"], matches[0][\"end_line\"])\nprint(\"last\", matches[1][\"match_line\"], matches[1][\"start_line\"], matches[1][\"end_line\"])\nfor line_no, text in matches[0][\"lines\"]:\n    print(\"ctx\", line_no, text)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "matches 2") || !strings.Contains(display, "first 2 1 3") || !strings.Contains(display, "last 4 3 5") || !strings.Contains(display, "ctx 2 TODO first") {
+		t.Fatalf("expected fs.match_context output in display, got %q", display)
+	}
+}
+
+func TestHandleAction_ScriptReadMissingFileReturnsErrValue(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
@@ -2505,7 +2556,7 @@ func TestHandleAction_ScriptReadLinesMissingFileReturnsErrValue(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "lines, err = fs.read_lines(path=\"missing.txt\", end_line=10)\nprint(\"lines\", len(lines))\nprint(\"err\", err)"
+	script := "chunks, err = fs.read(path=\"missing.txt\", ranges=[(1, 10)])\nprint(\"chunks\", len(chunks))\nprint(\"err\", err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -2533,10 +2584,10 @@ func TestHandleAction_ScriptReadLinesMissingFileReturnsErrValue(t *testing.T) {
 		}
 	}
 	if scriptFailed {
-		t.Fatalf("expected missing fs.read_lines target to surface through err return, got display=%q", display)
+		t.Fatalf("expected missing fs.read target to surface through err return, got display=%q", display)
 	}
-	if !strings.Contains(display, "lines 0") || !strings.Contains(display, "err fs.read_lines:") {
-		t.Fatalf("expected fs.read_lines missing-file err in display, got %q", display)
+	if !strings.Contains(display, "chunks 0") || !strings.Contains(display, "err fs.read:") {
+		t.Fatalf("expected fs.read missing-file err in display, got %q", display)
 	}
 }
 
@@ -2705,7 +2756,7 @@ func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("lines, err = fs.read_lines(path=\"legacy.txt\", end_line=10)\nif err:\n    fail(err)\nfor item in lines:\n    print(item[\"text\"])")); err != nil {
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction("chunks, err = fs.read(path=\"legacy.txt\", ranges=[(1, 10)])\nif err:\n    fail(err)\nfor chunk in chunks:\n    for _, text in chunk[\"lines\"]:\n        print(text)")); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
 

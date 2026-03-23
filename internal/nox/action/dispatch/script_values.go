@@ -22,17 +22,71 @@ func starlarkOptionalIntValue(v starlark.Value) (*int, error) {
 	return &value, nil
 }
 
-func starlarkExcludesFromValue(v starlark.Value) ([]string, error) {
-	items, err := starlarkValueToStringsOrScalar(v)
+func starlarkReadLineNumberValue(v starlark.Value) (int, error) {
+	var value int
+	if err := starlark.AsInt(v, &value); err != nil {
+		return 0, fmt.Errorf("expected integer")
+	}
+	if value == 0 {
+		return 0, fmt.Errorf("line number must not be 0")
+	}
+	return value, nil
+}
+
+func starlarkPathMatchersFromValue(v starlark.Value) ([]*starlarkStringMatcher, error) {
+	matchers, err := starlarkMatchersFromValue(v)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		item = filepath.ToSlash(strings.Trim(strings.TrimSpace(item), "/"))
-		if item != "" {
-			out = append(out, item)
+	for _, matcher := range matchers {
+		if matcher == nil {
+			continue
 		}
+		matcher.value = filepath.ToSlash(strings.Trim(strings.TrimSpace(matcher.value), "/"))
+		if matcher.value == "" {
+			return nil, fmt.Errorf("expected non-empty string or pattern entries")
+		}
+	}
+	return matchers, nil
+}
+
+func starlarkReadRangesFromValue(v starlark.Value) ([]starlarkFSReadRange, error) {
+	if v == nil || v == starlark.None {
+		return nil, fmt.Errorf("ranges is required")
+	}
+	it := starlark.Iterate(v)
+	if it == nil {
+		return nil, fmt.Errorf("expected iterable ranges")
+	}
+	defer it.Done()
+
+	var (
+		item starlark.Value
+		out  []starlarkFSReadRange
+	)
+	for it.Next(&item) {
+		rangeIt := starlark.Iterate(item)
+		if rangeIt == nil {
+			return nil, fmt.Errorf("expected each range to be a pair")
+		}
+		values := make([]starlark.Value, 0, 2)
+		var part starlark.Value
+		for rangeIt.Next(&part) {
+			values = append(values, part)
+		}
+		rangeIt.Done()
+		if len(values) != 2 {
+			return nil, fmt.Errorf("expected each range to contain exactly two line numbers")
+		}
+		startLine, err := starlarkReadLineNumberValue(values[0])
+		if err != nil {
+			return nil, fmt.Errorf("invalid range start_line: %w", err)
+		}
+		endLine, err := starlarkReadLineNumberValue(values[1])
+		if err != nil {
+			return nil, fmt.Errorf("invalid range end_line: %w", err)
+		}
+		out = append(out, starlarkFSReadRange{StartLine: startLine, EndLine: endLine})
 	}
 	return out, nil
 }

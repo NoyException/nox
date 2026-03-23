@@ -78,7 +78,7 @@ All `load(...)` statements must appear first at top level.
 
 Quotas are method-level, not library-level.
 
-Current shared groups are narrow by design. In particular, the `read_only` quota only applies to `fs.read_lines`; `fs.glob`, `fs.list`, `fs.search`, and `fs.exists` are not quota-limited.
+Current shared groups are narrow by design. In particular, the `read_only` quota only applies to `fs.read` and `fs.match_context`; `fs.find`, `fs.stat`, `fs.grep`, and `fs.exists` are not quota-limited.
 
 `code.move(from=..., to=...)` is available for moving or renaming files. It consumes the `edit` quota like other code-writing operations. If either the source or destination resolves outside the workspace root, the runtime requests approval before executing it.
 
@@ -91,6 +91,6 @@ Use:
 
 Examples:
 
-- `quota.remaining("fs.search")`
+- `quota.remaining("fs.grep")`
 - `quota.remaining("code.apply_patch")`
 - `quota.remaining("term.run")`
