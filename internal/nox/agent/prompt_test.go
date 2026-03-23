@@ -59,13 +59,13 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
-	as := NewActionSetDefault(tReg)
+	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:    2,
-		tools:     tReg,
-		actionSet: as,
-		local:     lc,
+		taskID:           2,
+		tools:            tReg,
+		permissionGroups: groups,
+		local:            lc,
 		overviewProvider: staticOverviewProvider{overview: &task.Overview{
 			Graph:         g,
 			AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Target: "waiting"}},
@@ -277,12 +277,12 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
-	as := NewActionSetDefault(tReg)
+	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:    1,
-		tools:     tReg,
-		actionSet: as,
+		taskID:           1,
+		tools:            tReg,
+		permissionGroups: groups,
 		local: LocalContext{
 			CurrentTurn:      1,
 			TaskTreePrompted: true,
@@ -335,12 +335,12 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
-	as := NewActionSetDefault(tReg)
+	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:    1,
-		tools:     tReg,
-		actionSet: as,
+		taskID:           1,
+		tools:            tReg,
+		permissionGroups: groups,
 		local: LocalContext{
 			CurrentTurn:      1,
 			TaskTreePrompted: true,
@@ -472,13 +472,13 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
-	as := NewActionSetDefault(tReg)
+	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:    1,
-		tools:     tReg,
-		actionSet: as,
-		local:     LocalContext{},
+		taskID:           1,
+		tools:            tReg,
+		permissionGroups: groups,
+		local:            LocalContext{},
 		overviewProvider: staticOverviewProvider{overview: &task.Overview{
 			Graph:         g,
 			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
@@ -506,12 +506,12 @@ func TestBuildPromptMessages_AfterInitialTaskTreePutsStatusUpdatesIntoHistory(t 
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
-	as := NewActionSetDefault(tReg)
+	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:    1,
-		tools:     tReg,
-		actionSet: as,
+		taskID:           1,
+		tools:            tReg,
+		permissionGroups: groups,
 		local: LocalContext{
 			CurrentTurn:      1,
 			TaskTreePrompted: true,
@@ -685,9 +685,9 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
 	_ = tReg.Register(tool.Terminal{Manager: nil})
-	as := NewActionSetDefault(tReg)
+	groups := NewPermissionGroupsDefault(tReg)
 
-	actions := RenderAvailableActions(as)
+	actions := RenderAvailableActions(groups)
 	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Script Rules") {
 		t.Fatalf("runtime docs should expose the current top-level sections, got:\n%s", actions)
 	}

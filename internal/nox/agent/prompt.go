@@ -45,7 +45,7 @@ type scriptHistoryEntry struct {
 
 // BuildSystemPrompt constructs the system message.
 // It should only describe identity and execution environment.
-func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *ActionSet, _ *tool.Registry) string {
+func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *PermissionGroups, _ *tool.Registry) string {
 	var b strings.Builder
 	b.WriteString("You are an agent in the nox kernel.\n")
 	b.WriteString("Your job is to decide the next script step that makes progress on that task.\n\n")
@@ -112,7 +112,7 @@ func BuildDeveloperStatusUpdatePrompt(overview *task.Overview, tid task.TaskID, 
 
 // BuildDeveloperPolicyPrompt constructs the early developer message that should
 // stay stable across turns for better prompt-cache locality.
-func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
+func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 	var b strings.Builder
 	b.WriteString("# General\n\n" +
 		"- If a command exists for an action, prefer to use the command instead of `term/*`. Strictly avoid raw terminal when a dedicated command exists. Default to solver commands. Use `term.*` only when no listed command can perform the action.\n" +
@@ -183,7 +183,7 @@ func BuildDeveloperPolicyPrompt(actionSet *ActionSet) string {
 		"  * When suggesting multiple options, use numeric lists for the suggestions so the user can quickly respond with a single number.\n" +
 		"- The user does not command execution outputs. When asked to show the output of a command (e.g. `git show`), relay the important details in your answer or summarize the key lines so the user understands the result.\n")
 
-	b.WriteString(RenderAvailableActions(actionSet))
+	b.WriteString(RenderAvailableActions(permissionGroups))
 	return b.String()
 }
 

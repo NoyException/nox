@@ -9,6 +9,7 @@ import (
 
 	"github.com/nox/internal/nox/action/protocol"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	starlarkjson "go.starlark.net/lib/json"
 	starlarkmath "go.starlark.net/lib/math"
@@ -42,6 +43,7 @@ type scriptExecutor struct {
 	logs         []scriptLogEntry
 	methodCounts map[string]int
 	plan         scriptPlanState
+	permissions  *agent.PermissionGroups
 }
 
 type scriptLogEntry struct {
@@ -77,6 +79,7 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 		ctx:          ctx,
 		methodCounts: make(map[string]int),
 		plan:         planStateFromScriptPayload(inv.Action.Script.Plan),
+		permissions:  permissionGroupsForInvocation(inv),
 	}
 	if err := exec.run(ctx, inv.Action.Script.Source); err != nil {
 		summary := exec.failureText(inv.Action.Script.Source, err)
@@ -207,7 +210,66 @@ func starlarkMethodQuota(name string) int {
 	return starlarkQuotaLimitForGroup(starlarkQuotaGroupForMethod(name))
 }
 
+func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
+	switch strings.TrimSpace(name) {
+	case "fs.find", "fs.stat", "fs.grep", "fs.read", "fs.match_context", "fs.exists":
+		return agent.PermissionGroupFS
+	case "matcher.exact", "matcher.begin_with", "matcher.end_with", "matcher.contains", "matcher.regex", "matcher.matches", "matcher.replace":
+		return agent.PermissionGroupMatcher
+	case "plan.create", "plan.update":
+		return agent.PermissionGroupPlan
+	case "log.low", "log.normal", "log.high":
+		return agent.PermissionGroupLog
+	case "quota.limit", "quota.used", "quota.remaining", "quota.methods", "quota.groups":
+		return agent.PermissionGroupQuota
+	case "code.apply_patch", "code.move", "code.transcode":
+		return agent.PermissionGroupCode
+	case "task.add_child", "task.patch", "task.delete":
+		return agent.PermissionGroupTask
+	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
+		return agent.PermissionGroupDurable
+	case "term.run", "term.exec", "term.write", "term.wait", "term.tail", "term.status", "term.cancel":
+		return agent.PermissionGroupTerm
+	case "control.say", "control.stop", "control.kill":
+		return agent.PermissionGroupControl
+	default:
+		return ""
+	}
+}
+
+func permissionGroupsForInvocation(inv protocol.Invocation) *agent.PermissionGroups {
+	groups := agent.NewPermissionGroupsWorker(nil)
+	groups.Deny(agent.PermissionGroupFS)
+	groups.Deny(agent.PermissionGroupCode)
+	groups.Deny(agent.PermissionGroupTerm)
+	groups.Allow(agent.PermissionGroupMatcher)
+	groups.Allow(agent.PermissionGroupPlan)
+	groups.Allow(agent.PermissionGroupLog)
+	groups.Allow(agent.PermissionGroupQuota)
+	groups.Allow(agent.PermissionGroupDurable)
+	groups.Allow(agent.PermissionGroupTask)
+	groups.Allow(agent.PermissionGroupControl)
+	groups.Allow(agent.PermissionGroupFS)
+	groups.Allow(agent.PermissionGroupCode)
+	groups.Allow(agent.PermissionGroupTerm)
+	return groups
+}
+
+func (s *scriptExecutor) requireMethodPermission(name string) error {
+	group := starlarkPermissionGroupForMethod(name)
+	if strings.TrimSpace(string(group)) == "" {
+		return nil
+	}
+	if s.permissions == nil || !s.permissions.Allows(group) {
+		return fmt.Errorf("%s: permission group %s is not allowed", name, group)
+	}
+	return nil
+}
+
 func (s *scriptExecutor) consumeMethodQuota(name string) error {
+	if err := s.requireMethodPermission(name); err != nil {
+		return err
+	}
 	group := starlarkQuotaGroupForMethod(name)
 	limit := starlarkQuotaLimitForGroup(group)
 	if limit <= 0 {
@@ -512,20 +574,41 @@ func (l wrappedScriptLayout) sourceLineWindow(line int32) string {
 }
 
 func (s *scriptExecutor) predeclared() starlark.StringDict {
-	return starlark.StringDict{
-		"math":    starlarkmath.Module,
-		"json":    starlarkjson.Module,
-		"fs":      &starlarkstruct.Module{Name: "fs", Members: s.fsModule()},
-		"matcher": &starlarkstruct.Module{Name: "matcher", Members: s.matchModule()},
-		"plan":    &starlarkstruct.Module{Name: "plan", Members: s.planModule()},
-		"log":     &starlarkstruct.Module{Name: "log", Members: s.logModule()},
-		"quota":   &starlarkstruct.Module{Name: "quota", Members: s.quotaModule()},
-		"code":    &starlarkstruct.Module{Name: "code", Members: s.codeModule()},
-		"task":    &starlarkstruct.Module{Name: "task", Members: s.taskModule()},
-		"durable": &starlarkstruct.Module{Name: "durable", Members: s.durableModule()},
-		"term":    &starlarkstruct.Module{Name: "term", Members: s.termModule()},
-		"control": &starlarkstruct.Module{Name: "control", Members: s.controlModule()},
+	out := starlark.StringDict{
+		"math": starlarkmath.Module,
+		"json": starlarkjson.Module,
 	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupFS) {
+		out["fs"] = &starlarkstruct.Module{Name: "fs", Members: s.fsModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupMatcher) {
+		out["matcher"] = &starlarkstruct.Module{Name: "matcher", Members: s.matchModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupPlan) {
+		out["plan"] = &starlarkstruct.Module{Name: "plan", Members: s.planModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupLog) {
+		out["log"] = &starlarkstruct.Module{Name: "log", Members: s.logModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupQuota) {
+		out["quota"] = &starlarkstruct.Module{Name: "quota", Members: s.quotaModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupCode) {
+		out["code"] = &starlarkstruct.Module{Name: "code", Members: s.codeModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupTask) {
+		out["task"] = &starlarkstruct.Module{Name: "task", Members: s.taskModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupDurable) {
+		out["durable"] = &starlarkstruct.Module{Name: "durable", Members: s.durableModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupTerm) {
+		out["term"] = &starlarkstruct.Module{Name: "term", Members: s.termModule()}
+	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupControl) {
+		out["control"] = &starlarkstruct.Module{Name: "control", Members: s.controlModule()}
+	}
+	return out
 }
 
 func (s *scriptExecutor) appendLog(text, importance string) {

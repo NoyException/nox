@@ -70,8 +70,8 @@ type Agent struct {
 	taskID task.TaskID
 	mb     chan event.Event
 
-	tools     *tool.Registry
-	actionSet *ActionSet
+	tools            *tool.Registry
+	permissionGroups *PermissionGroups
 
 	// ---- agent loop state (long-lived) ----
 	blocked         bool
@@ -159,7 +159,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		taskID:           taskID,
 		mb:               make(chan event.Event, 64),
 		tools:            tools,
-		actionSet:        NewActionSetDefault(tools),
+		permissionGroups: NewPermissionGroupsWorker(tools),
 		blocked:          true,
 		statusBlocked:    true,
 		overviewProvider: provider,
@@ -271,10 +271,10 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 }
 
 func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
-	a.refreshActionSet()
+	a.refreshPermissionGroups()
 	a.refreshActionSnapshots(ctx)
-	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.actionSet, a.tools)
-	devPolicy := BuildDeveloperPolicyPrompt(a.actionSet)
+	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.permissionGroups, a.tools)
+	devPolicy := BuildDeveloperPolicyPrompt(a.permissionGroups)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
 	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
 	devReturn := BuildDeveloperReturnFormatPrompt(hasPendingUserMessages(a.local))
@@ -718,16 +718,14 @@ func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
 	}
 }
 
-func (a *Agent) refreshActionSet() {
+func (a *Agent) refreshPermissionGroups() {
 	o := a.overview()
-	base := NewActionSetDefault(a.tools)
+	base := NewPermissionGroupsWorker(a.tools)
 	if t, ok := o.Graph.Get(a.taskID); ok && !t.Splittable {
-		base.Deny(ActionID{Kind: action.KindTask, Name: "task"})
-		base.Deny(ActionID{Kind: action.KindSay, Name: "say"})
-		base.Deny(ActionID{Kind: action.KindStop, Name: "stop"})
-		base.Deny(ActionID{Kind: action.KindKill, Name: "kill"})
+		base.Deny(PermissionGroupTask)
+		base.Deny(PermissionGroupControl)
 	}
-	a.actionSet = base
+	a.permissionGroups = base
 }
 
 func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
@@ -1280,7 +1278,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					setStatusBlocked(statusBlocks)
 					a.publishStatus(a.blocked)
 					a.publishSpeech(parsed.Status.Speech)
-					a.refreshActionSet()
+					a.refreshPermissionGroups()
 
 					if strings.TrimSpace(parsed.Script) == "" {
 						if !a.blocked {
