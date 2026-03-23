@@ -111,7 +111,7 @@ type App struct {
 	approvalsHeight int
 
 	tasks     *tview.Table
-	input     *tview.InputField
+	input     *tview.TextArea
 	approvals *tview.TextView
 	taskRows  []task.TaskID
 
@@ -184,15 +184,33 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		return ev
 	})
 
-	a.input = tview.NewInputField().SetLabel("> ")
-	a.input.SetPlaceholderTextColor(tcell.ColorWhite)
+	a.input = tview.NewTextArea().
+		SetLabel("> ").
+		SetPlaceholder("Type a message")
+	a.input.SetPlaceholderStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
+	a.input.SetSize(1, 0)
 	a.input.SetBorder(false)
+	a.input.SetChangedFunc(func() {
+		a.refreshInputHeight()
+	})
+	a.input.SetMovedFunc(func() {
+		a.refreshInputHeight()
+	})
 	a.input.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		if ev == nil {
 			return nil
 		}
 		switch ev.Key() {
+		case tcell.KeyEnter:
+			if ev.Modifiers()&tcell.ModAlt != 0 {
+				return tcell.NewEventKey(tcell.KeyEnter, 0, 0)
+			}
+			a.submitInput()
+			return nil
 		case tcell.KeyUp, tcell.KeyPgUp:
+			if a.inputCursorPastTopLine() {
+				return ev
+			}
 			a.focusLogFromInput()
 			return nil
 		case tcell.KeyTAB:
@@ -214,37 +232,6 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			return action, ev
 		}
 	})
-	a.input.SetDoneFunc(func(key tcell.Key) {
-		debugPrintf("input.done key=%v text=%q", key, a.input.GetText())
-		if key != tcell.KeyEnter {
-			return
-		}
-
-		// Watchdog: if the UI thread gets stuck after Enter, dump goroutines.
-		if debugEnabled() {
-			go func() {
-				t := time.NewTimer(800 * time.Millisecond)
-				defer t.Stop()
-				<-t.C
-				debugDumpGoroutines("enter watchdog")
-			}()
-		}
-
-		// Always clear to avoid repeated Enter triggers on whitespace-only input.
-		lineRaw := a.input.GetText()
-		a.input.SetText("")
-		debugPrintf("input.enter raw=%q", lineRaw)
-
-		line := strings.TrimSpace(lineRaw)
-		debugPrintf("input.enter trimmed=%q", line)
-		if line == "" {
-			return
-		}
-		debugPrintf("handleCommand begin line=%q", line)
-		a.handleCommand(line)
-		debugPrintf("handleCommand returned line=%q", line)
-	})
-
 	a.cmdlogView = tview.NewTable()
 	a.cmdlogView.SetBorder(true).SetTitle("Log")
 	a.cmdlogView.SetSelectable(true, false)
@@ -362,7 +349,8 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		// instead of propagating to the default application interrupt path.
 		if ev.Key() == tcell.KeyCtrlC && a.ui.GetFocus() == a.input {
 			if a.input.GetText() != "" {
-				a.input.SetText("")
+				a.input.SetText("", true)
+				a.refreshInputHeight()
 			} else {
 				a.ui.Stop()
 			}
@@ -409,6 +397,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.minRuntimeLevel = LogInfo
 	a.refreshLeft()
 	a.refreshRight()
+	a.refreshInputHeight()
 
 	return a
 }
@@ -643,6 +632,19 @@ func (a *App) focusLogFromInput() {
 	a.cmdlogView.Select(row, 0)
 }
 
+func (a *App) inputCursorPastTopLine() bool {
+	if a == nil || a.input == nil {
+		return false
+	}
+	fromRow, _, toRow, _ := a.input.GetCursor()
+	cursorRow := fromRow
+	if toRow < cursorRow {
+		cursorRow = toRow
+	}
+	rowOffset, _ := a.input.GetOffset()
+	return cursorRow > rowOffset
+}
+
 func (a *App) focusInputFromLog() {
 	if a == nil || a.ui == nil {
 		return
@@ -653,6 +655,42 @@ func (a *App) focusInputFromLog() {
 	if len(a.cmdlogRowToItem) > 0 {
 		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 	}
+}
+
+func (a *App) refreshInputHeight() {
+	if a == nil || a.logInputArea == nil || a.input == nil {
+		return
+	}
+	lineCount := strings.Count(a.input.GetText(), "\n") + 1
+	height := lineCount
+	if height < 1 {
+		height = 1
+	}
+	if height > 8 {
+		height = 8
+	}
+	a.input.SetSize(height, 0)
+	rowOffset, colOffset := a.input.GetOffset()
+	maxRowOffset := lineCount - height
+	if maxRowOffset < 0 {
+		maxRowOffset = 0
+	}
+	if rowOffset > maxRowOffset {
+		rowOffset = maxRowOffset
+	}
+	fromRow, _, toRow, _ := a.input.GetCursor()
+	cursorRow := fromRow
+	if toRow > cursorRow {
+		cursorRow = toRow
+	}
+	if cursorRow < rowOffset {
+		rowOffset = cursorRow
+	}
+	if cursorRow >= rowOffset+height {
+		rowOffset = cursorRow - height + 1
+	}
+	a.input.SetOffset(rowOffset, colOffset)
+	a.logInputArea.ResizeItem(a.input, height, 0)
 }
 
 func (a *App) cmdlogAtBottom() bool {
@@ -1126,6 +1164,35 @@ func (a *App) handleCommand(line string) {
 	}
 }
 
+func (a *App) submitInput() {
+	debugPrintf("input.submit text=%q", a.input.GetText())
+
+	// Watchdog: if the UI thread gets stuck after Enter, dump goroutines.
+	if debugEnabled() {
+		go func() {
+			t := time.NewTimer(800 * time.Millisecond)
+			defer t.Stop()
+			<-t.C
+			debugDumpGoroutines("enter watchdog")
+		}()
+	}
+
+	// Always clear to avoid repeated Enter triggers on whitespace-only input.
+	lineRaw := a.input.GetText()
+	a.input.SetText("", true)
+	a.refreshInputHeight()
+	debugPrintf("input.enter raw=%q", lineRaw)
+
+	line := strings.TrimSpace(lineRaw)
+	debugPrintf("input.enter trimmed=%q", line)
+	if line == "" {
+		return
+	}
+	debugPrintf("handleCommand begin line=%q", line)
+	a.handleCommand(line)
+	debugPrintf("handleCommand returned line=%q", line)
+}
+
 func (a *App) SetRuntimeLogLevel(min LogLevel) {
 	a.minRuntimeLevel = min
 }
@@ -1133,7 +1200,7 @@ func (a *App) SetRuntimeLogLevel(min LogLevel) {
 func tuiHelpLines() []string {
 	return []string{
 		"Input:",
-		"  <message>                 send SAY to the selected session",
+		"  <message>                 compose a SAY for the selected session",
 		"  /help                     show this help",
 		"  /exit                     quit the TUI",
 		"  /patch <json>             patch the selected session",
@@ -1143,7 +1210,7 @@ func tuiHelpLines() []string {
 		"  /compress [target_tokens] compact the selected session context",
 		"  /approve <action_id|ALL> [reason]",
 		"  /reject <action_id|ALL> [reason]",
-		"Keys: Tab returns to input, then switches to Sessions; Ctrl+L=log",
+		"Keys: Enter sends; Alt+Enter inserts newline; Tab returns to input, then switches to Sessions; Ctrl+L=log",
 		"Keys: Up/Down/PgUp/PgDn browse log, End or scroll-bottom=back to input",
 	}
 }

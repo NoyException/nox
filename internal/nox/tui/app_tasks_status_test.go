@@ -37,6 +37,11 @@ type createSessionController struct {
 	createdID task.TaskID
 }
 
+type sayController struct {
+	tid     task.TaskID
+	message string
+}
+
 func (c createSessionController) SayTask(_ context.Context, _ task.TaskID, _ string) error {
 	return nil
 }
@@ -60,6 +65,28 @@ func (c createSessionController) RejectUserTool(_ context.Context, _ task.TaskID
 }
 func (c createSessionController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
 func (c createSessionController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
+	return nil
+}
+
+func (c *sayController) SayTask(_ context.Context, tid task.TaskID, message string) error {
+	c.tid = tid
+	c.message = message
+	return nil
+}
+func (*sayController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+	return 0, nil
+}
+func (*sayController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error { return nil }
+func (*sayController) StopTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
+func (*sayController) KillTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
+func (*sayController) ApproveUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+	return nil
+}
+func (*sayController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+	return nil
+}
+func (*sayController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
+func (*sayController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
 	return nil
 }
 
@@ -286,6 +313,100 @@ func TestApp_CreateSessionDialogSelectsCreatedSessionAfterTaskAppears(t *testing
 	}
 	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].Tid != 42 {
 		t.Fatalf("visible cmdlog items after task appears=%#v want only task 42", app.cmdlogItems)
+	}
+}
+
+func TestApp_SubmitInputSendsMultilineMessage(t *testing.T) {
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
+	ctrl := &sayController{}
+	app := NewApp(ctrl, proj)
+
+	app.input.SetText("hello\nworld", true)
+	app.refreshInputHeight()
+	app.submitInput()
+
+	if ctrl.tid != 7 {
+		t.Fatalf("sent tid=%d want 7", ctrl.tid)
+	}
+	if ctrl.message != "hello\nworld" {
+		t.Fatalf("sent message=%q", ctrl.message)
+	}
+	if got := app.input.GetText(); got != "" {
+		t.Fatalf("input text=%q want empty", got)
+	}
+	if got := app.input.GetFieldHeight(); got != 1 {
+		t.Fatalf("input height=%d want 1", got)
+	}
+}
+
+func TestApp_RefreshInputHeightGrowsWithNewlines(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+
+	app.input.SetText("one\ntwo\nthree", true)
+	app.refreshInputHeight()
+
+	if got := app.input.GetFieldHeight(); got != 3 {
+		t.Fatalf("input height=%d want 3", got)
+	}
+}
+
+func TestApp_RefreshInputHeightResetsViewportWhenGrowthMakesAllLinesVisible(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+
+	app.input.SetText("one\ntwo", true)
+	app.input.SetOffset(1, 0)
+	app.refreshInputHeight()
+
+	rowOffset, _ := app.input.GetOffset()
+	if rowOffset != 0 {
+		t.Fatalf("row offset=%d want 0", rowOffset)
+	}
+}
+
+func TestApp_RefreshInputHeightKeepsCursorVisibleAfterNewline(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+
+	app.input.SetText("one\ntwo", true)
+	app.input.SetOffset(1, 0)
+	app.refreshInputHeight()
+
+	fromRow, _, _, _ := app.input.GetCursor()
+	rowOffset, _ := app.input.GetOffset()
+	if fromRow < rowOffset {
+		t.Fatalf("cursor row=%d should be visible at offset=%d", fromRow, rowOffset)
+	}
+	if fromRow >= rowOffset+app.input.GetFieldHeight() {
+		t.Fatalf("cursor row=%d should fit within height=%d from offset=%d", fromRow, app.input.GetFieldHeight(), rowOffset)
+	}
+}
+
+func TestApp_InputCursorPastTopLine(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+
+	app.input.SetText("one\ntwo\nthree", true)
+	app.refreshInputHeight()
+	app.input.SetOffset(1, 0)
+
+	if !app.inputCursorPastTopLine() {
+		t.Fatal("expected cursor below top visible line")
+	}
+
+	app.input.SetText("one", true)
+	app.refreshInputHeight()
+	if app.inputCursorPastTopLine() {
+		t.Fatal("expected single-line cursor to be on top visible line")
+	}
+}
+
+func TestTUIHelpLines_MentionsEnterToSendAndAltEnterForNewline(t *testing.T) {
+	joined := strings.Join(tuiHelpLines(), "\n")
+	if !strings.Contains(joined, "Enter sends") {
+		t.Fatalf("help text missing Enter send shortcut: %q", joined)
+	}
+	if !strings.Contains(joined, "Alt+Enter inserts newline") {
+		t.Fatalf("help text missing Alt+Enter newline guidance: %q", joined)
 	}
 }
 
