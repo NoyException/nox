@@ -42,6 +42,19 @@ func TestCmdLog_Append_UpsertsByKey(t *testing.T) {
 	}
 }
 
+func TestWrapTaggedBody_PreservesInlineStyleAcrossWrappedLines(t *testing.T) {
+	lines := wrapTaggedBody("", "[green::b]abcdefghij[-:-:-]", 5)
+	if got, want := len(lines), 2; got != want {
+		t.Fatalf("len=%d want=%d lines=%q", got, want, lines)
+	}
+	if !strings.HasPrefix(lines[0], "[green::b]") {
+		t.Fatalf("first line lost style: %q", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "[green::b]") {
+		t.Fatalf("second line lost continued style: %q", lines[1])
+	}
+}
+
 func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(3)

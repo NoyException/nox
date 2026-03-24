@@ -258,7 +258,7 @@ func wrapTaggedBody(header, body string, width int) []string {
 	for idx, raw := range bodyLines {
 		line := raw
 		if idx == 0 {
-			wrapped := compactWrappedTaggedLines(tview.WordWrap(line, width-headerWidth))
+			wrapped := wrapTaggedLine(line, width-headerWidth)
 			if len(wrapped) == 0 {
 				out = append(out, header)
 				continue
@@ -276,7 +276,7 @@ func wrapTaggedBody(header, body string, width int) []string {
 			out = append(out, indent)
 			continue
 		}
-		wrapped := compactWrappedTaggedLines(tview.WordWrap(line, width-headerWidth))
+		wrapped := wrapTaggedLine(line, width-headerWidth)
 		for _, chunk := range wrapped {
 			out = append(out, indent+chunk)
 		}
@@ -285,6 +285,13 @@ func wrapTaggedBody(header, body string, width int) []string {
 		return []string{header}
 	}
 	return out
+}
+
+func wrapTaggedLine(line string, width int) []string {
+	if width <= 0 {
+		return []string{line}
+	}
+	return compactWrappedTaggedLines(carryTaggedStyleAcrossWrappedLines(tview.WordWrap(line, width)))
 }
 
 func compactWrappedTaggedLines(lines []string) []string {
@@ -304,4 +311,54 @@ func compactWrappedTaggedLines(lines []string) []string {
 func visuallyEmptyTaggedLine(line string) bool {
 	plain := tview.Unescape(stripTUIViewTags(line))
 	return strings.TrimSpace(plain) == ""
+}
+
+func carryTaggedStyleAcrossWrappedLines(lines []string) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(lines))
+	activeTag := ""
+	for _, line := range lines {
+		if activeTag != "" && line != "" {
+			line = activeTag + line
+		}
+		out = append(out, line)
+		activeTag = trailingTUIViewTag(line)
+	}
+	return out
+}
+
+func trailingTUIViewTag(line string) string {
+	active := ""
+	for i := 0; i < len(line); i++ {
+		if line[i] != '[' {
+			continue
+		}
+		end := strings.IndexByte(line[i:], ']')
+		if end <= 0 {
+			continue
+		}
+		end += i
+		tag := line[i : end+1]
+		if isTUIViewResetTag(tag) {
+			active = ""
+		} else if isTUIViewStyleTag(tag) {
+			active = tag
+		}
+		i = end
+	}
+	return active
+}
+
+func isTUIViewResetTag(tag string) bool {
+	return tag == "[-]" || tag == "[-:-:-]"
+}
+
+func isTUIViewStyleTag(tag string) bool {
+	if len(tag) < 3 || tag[0] != '[' || tag[len(tag)-1] != ']' {
+		return false
+	}
+	body := tag[1 : len(tag)-1]
+	return body != "" && body[0] != '-'
 }
