@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/nox/internal/nox/action"
@@ -19,7 +20,41 @@ func (s *scriptExecutor) builtinCodeApplyPatch(_ *starlark.Thread, _ *starlark.B
 	if err != nil {
 		return starlarkApplyPatchResult(nil, err)
 	}
-	return starlarkApplyPatchResult(outcome.outputValue("results"), errStringAsError(outcome.errString()))
+	rawResults := outcome.outputValue("results")
+	resultErr := errStringAsError(outcome.errString())
+	if summary, ok := applyPatchPerFileFailureSummary(rawResults); ok {
+		resultErr = fmt.Errorf("%s", summary)
+	}
+	return starlarkApplyPatchResult(rawResults, resultErr)
+}
+
+func applyPatchPerFileFailureSummary(rawResults any) (string, bool) {
+	total := 0
+	failed := 0
+	switch items := rawResults.(type) {
+	case []map[string]any:
+		for _, item := range items {
+			total++
+			if strings.TrimSpace(stringValue(item["err"])) != "" {
+				failed++
+			}
+		}
+	case []any:
+		for _, item := range items {
+			typed, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			total++
+			if strings.TrimSpace(stringValue(typed["err"])) != "" {
+				failed++
+			}
+		}
+	}
+	if failed == 0 || total == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("%d of %d patch blocks failed; inspect per-file patch_err results", failed, total), true
 }
 
 func (s *scriptExecutor) builtinCodeTranscode(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

@@ -202,7 +202,7 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 		b.WriteString("- If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional. Omit it only when the user did not send a new message and you have no new progress worth reporting.\n")
 	}
 	b.WriteString("- Only when state is `working`, you MAY include one `<script_xxxx lang=\"starlark\">...</script_xxxx>` block.\n")
-	b.WriteString("- For `speak_xxxx` and `script_xxxx`, use a short 4-character lowercase alphanumeric suffix to avoid collision.\n")
+	b.WriteString("- For `speak_xxxx` and `script_xxxx`, use a unique 4-character lowercase alphanumeric suffix to avoid collisions with content, and it MUST be identical within each `<reply>...</reply>` block.\n")
 	b.WriteString("\n## Exact example\n")
 	b.WriteString("<reply>\n")
 	b.WriteString("<state>working</state>\n")

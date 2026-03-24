@@ -325,6 +325,67 @@ func TestRuntime_ApplyPatch_PartialFailureStillReportsAppliedFiles(t *testing.T)
 	t.Fatal("expected apply_patch partial failure action_progress event")
 }
 
+func TestRuntime_ApplyPatch_InvalidPatchStillReturnsTopLevelError(t *testing.T) {
+	root := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: root, LogPath: logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	ctx := context.Background()
+	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.PatchTask(ctx, tid, task.Patch{
+		Scope: &task.Scope{
+			Paths:   []string{"."},
+			Perms:   task.ScopeRW,
+			Network: task.NetworkDeny,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	aid, err := rt.SpawnAgent(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, agent.AgentID(aid), tid, action.NewApplyPatchAction(`*** Update File: foo.txt
+@@
+-old
++new
+*** End Patch`)); err != nil {
+		t.Fatalf("HandleAction: %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind != string(action.KindApplyPatch) || p.Status != "errored" {
+			continue
+		}
+		if !strings.Contains(p.Summary, "missing *** Begin Patch") {
+			t.Fatalf("expected top-level parse error in summary, got %q", p.Summary)
+		}
+		return
+	}
+	t.Fatal("expected apply_patch parse failure action_progress event")
+}
+
 func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("old\n"), 0o644); err != nil {

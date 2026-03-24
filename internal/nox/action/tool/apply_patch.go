@@ -321,13 +321,11 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 	pins := make([]ApplyPatchPin, 0, len(doc.Ops))
 	results := make([]ApplyPatchResult, 0, len(doc.Ops))
 	var failures []ApplyPatchResult
-	var failureErrs []error
 	for _, op := range doc.Ops {
 		result, opTouched, opPins, opErr := applyPatchOp(rootAbs, op)
 		results = append(results, result)
 		if opErr != nil {
 			failures = append(failures, result)
-			failureErrs = append(failureErrs, opErr)
 			continue
 		}
 		touched = append(touched, opTouched...)
@@ -339,9 +337,6 @@ func ApplyPatch(root string, doc PatchDocument) (ApplyPatchReport, error) {
 		Results: results,
 	}
 	if len(failures) > 0 {
-		if len(failureErrs) == 1 {
-			return report, failureErrs[0]
-		}
 		return report, newApplyPatchExecutionError(failures)
 	}
 	return report, nil
@@ -786,7 +781,14 @@ func newApplyPatchExecutionError(results []ApplyPatchResult) error {
 	}
 	first := strings.TrimSpace(results[0].Err)
 	if len(results) == 1 {
-		return fmt.Errorf("apply_patch partial failure: 1 patch block failed\n\nDetails:\n%s", first)
+		info := ApplyPatchFailureInfo{
+			LastMatchPath: strings.TrimSpace(results[0].Path),
+			LastMatchLine: results[0].LastMatchLine,
+		}
+		return &applyPatchStructuredError{
+			message: fmt.Sprintf("apply_patch partial failure: 1 patch block failed\n\nDetails:\n%s", first),
+			info:    info,
+		}
 	}
 	lines := make([]string, 0, len(results))
 	for _, result := range results {

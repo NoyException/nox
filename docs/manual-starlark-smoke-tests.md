@@ -137,7 +137,7 @@ Goal:
 
 - verify one patch block can succeed while another fails
 - verify patch misses are surfaced through per-file `results`
-- verify the script does not immediately fail just because final `err` is non-empty
+- verify partial failures are surfaced through per-file `results` plus a short final summary err
 
 ```text
 <reply>
@@ -155,6 +155,7 @@ results, err = code.apply_patch(content=r"""*** Begin Patch
 +replacement
 *** End Patch""")
 print("final-err-non-empty", err != "")
+print("final-err", err)
 for path, path_exists, applied, last_match_line, patch_err in results:
     print("result", path, path_exists, applied, last_match_line, patch_err != "")
     if patch_err:
@@ -169,7 +170,7 @@ for path, path_exists, applied, last_match_line, patch_err in results:
 Expected:
 
 - the result for `test/c.txt` should have `applied == True`
-- final `err` should be non-empty
+- final `err` should be a short summary like `1 of 2 patch blocks failed; inspect per-file patch_err results`
 - the result for `test/b.txt` should have `applied == False`
 - `patch_err` should be non-empty
 - `last_match_line` may be `None` when no useful context matched

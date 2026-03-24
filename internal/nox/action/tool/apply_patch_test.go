@@ -252,6 +252,67 @@ hello
 	}
 }
 
+func TestApplyPatch_PartialFailureReportsPerFileResults(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "good.txt"), []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bad.txt"), []byte("intro\nomega\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := ParseApplyPatchDocument(strings.TrimSpace(`
+*** Begin Patch
+*** Update File: good.txt
+@@
+ alpha
+-beta
++done
+*** Update File: bad.txt
+@@
+-missing
++theta
+*** End Patch
+`))
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+
+	report, err := ApplyPatch(root, doc)
+	if err == nil {
+		t.Fatal("expected aggregate error")
+	}
+	if len(report.Files) != 1 || report.Files[0] != "good.txt" {
+		t.Fatalf("files=%v", report.Files)
+	}
+	if len(report.Results) != 2 {
+		t.Fatalf("results=%#v", report.Results)
+	}
+	if !report.Results[0].Applied || report.Results[0].Err != "" {
+		t.Fatalf("good result=%#v", report.Results[0])
+	}
+	if report.Results[1].Applied {
+		t.Fatalf("bad result=%#v", report.Results[1])
+	}
+	if !strings.Contains(report.Results[1].Err, "failed to locate hunk") {
+		t.Fatalf("bad result err=%q", report.Results[1].Err)
+	}
+}
+
+func TestParseApplyPatchDocument_InvalidPatchReturnsTopLevelError(t *testing.T) {
+	_, err := ParseApplyPatchDocument(`*** Update File: foo.txt
+@@
+-old
++new
+*** End Patch`)
+	if err == nil {
+		t.Fatal("expected parse error")
+	}
+	if !strings.Contains(err.Error(), "missing *** Begin Patch") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestExplainApplyPatchFailure_LocateHunkIncludesActionableHints(t *testing.T) {
 	msg := ExplainApplyPatchFailure(assertStaticError("apply_patch: foo.txt: failed to locate hunk 1\nlast matched: (none)\nexpected line: old\nnearby lines:\n>1|new"))
 	if !strings.Contains(msg, "Problem:\na patch hunk could not be located in the current file content") {
