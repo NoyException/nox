@@ -2627,6 +2627,56 @@ func TestHandleAction_ScriptMatchContextReturnsPerMatchWindows(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptMatchContextSupportsContentLists(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("alpha\nTODO first\nbeta\nFIXME second\ngamma\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(note.txt): %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	script := "matches, err = fs.match_context(path=\"note.txt\", content=[\"TODO\", matcher.contains(\"FIXME\")], before=0, after=0, max_matches=5)\nif err:\n    fail(err)\nprint(\"matches\", len(matches))\nfor item in matches:\n    print(\"hit\", item[\"match_line\"], item[\"lines\"][0][1])"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "matches 2") || !strings.Contains(display, "hit 2 TODO first") || !strings.Contains(display, "hit 4 FIXME second") {
+		t.Fatalf("expected fs.match_context list content output in display, got %q", display)
+	}
+}
+
 func TestHandleAction_ScriptReadMissingFileReturnsErrValue(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")

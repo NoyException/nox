@@ -319,9 +319,12 @@ func (s *scriptExecutor) matchContext(filePath string, contentVal starlark.Value
 	if maxMatches <= 0 {
 		return nil, fmt.Errorf("fs.match_context: max_matches must be > 0")
 	}
-	contentMatcher, err := starlarkMatcherFromValue(contentVal)
+	contentMatchers, err := starlarkMatchersFromValue(contentVal)
 	if err != nil {
 		return nil, fmt.Errorf("fs.match_context: invalid content: %w", err)
+	}
+	if len(contentMatchers) == 0 {
+		return nil, fmt.Errorf("fs.match_context: content is required")
 	}
 	lines, err := s.readDecodedLines(filePath)
 	if err != nil {
@@ -331,7 +334,7 @@ func (s *scriptExecutor) matchContext(filePath string, contentVal starlark.Value
 	remaining := starlarkFSReadMaxLines
 	results := make([]starlarkFSMatchContextMatch, 0)
 	for _, line := range lines {
-		if contentMatcher == nil || !contentMatcher.Match(line.Text) {
+		if !starlarkAnyMatcherMatches(line.Text, contentMatchers) {
 			continue
 		}
 		startLine := line.Line - before
