@@ -366,7 +366,13 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if msg == "" {
 			return nil
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogReply, Tid: tid, Text: "User: " + msg}}
+		return []CmdLogEntry{{
+			TS:   evt.TS,
+			Kind: CmdLogReply,
+			Tid:  tid,
+			Text: "User: " + msg,
+			Body: msg,
+		}}
 	case event.TypeAgentSpoke:
 		var pld event.AgentSpokePayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -379,6 +385,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			Kind:  CmdLogReply,
 			Tid:   tid,
 			Text:  "Agent: " + speech,
+			Body:  speech,
 			Reply: speech,
 		}}
 	case event.TypeLLMResponded:

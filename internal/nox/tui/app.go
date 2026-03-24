@@ -283,13 +283,25 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.cmdlogView.SetSelectable(true, false)
 	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
 	a.cmdlogView.SetSelectedFunc(func(row, _ int) {
-		a.openCmdLogPreview(a.cmdlogEntryIndexForRow(row))
+		index := a.cmdlogEntryIndexForRow(row)
+		if !a.cmdLogEntryPreviewable(index) {
+			return
+		}
+		a.openCmdLogPreview(index)
 	})
 	a.cmdlogView.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		if ev == nil {
 			return nil
 		}
 		switch ev.Key() {
+		case tcell.KeyEnter:
+			row, _ := a.cmdlogView.GetSelection()
+			index := a.cmdlogEntryIndexForRow(row)
+			if !a.cmdLogEntryPreviewable(index) {
+				return nil
+			}
+			a.openCmdLogPreview(index)
+			return nil
 		case tcell.KeyTAB:
 			a.focusNextPane()
 			return nil
@@ -1119,11 +1131,11 @@ func cmdLogEntryMatchesTask(entry CmdLogEntry, selected task.TaskID) bool {
 }
 
 func (a *App) openCmdLogPreview(index int) {
-	if a == nil || a.pages == nil || index < 0 || index >= len(a.cmdlogItems) {
+	if a == nil || a.pages == nil || a.ui == nil || index < 0 || index >= len(a.cmdlogItems) {
 		return
 	}
 	entry := a.cmdlogItems[index]
-	if strings.TrimSpace(entry.Detail) == "" && strings.TrimSpace(entry.Prompt) == "" && strings.TrimSpace(entry.Reply) == "" {
+	if !a.cmdLogEntryPreviewable(index) {
 		return
 	}
 	view := tview.NewTextView().SetDynamicColors(true)
@@ -1185,8 +1197,22 @@ func (a *App) openCmdLogPreview(index int) {
 	a.ui.SetFocus(view)
 }
 
+func (a *App) cmdLogEntryPreviewable(index int) bool {
+	if a == nil || index < 0 || index >= len(a.cmdlogItems) {
+		return false
+	}
+	return len(buildCmdLogPreviewTabs(a.cmdlogItems[index])) > 0
+}
+
 func buildCmdLogPreviewTabs(entry CmdLogEntry) []cmdLogPreviewTab {
 	tabs := make([]cmdLogPreviewTab, 0, 3)
+	if body := strings.TrimSpace(cmdLogPreviewBody(entry)); body != "" {
+		tabs = append(tabs, cmdLogPreviewTab{
+			name:    "Text",
+			display: tview.Escape(body),
+			copy:    body,
+		})
+	}
 	if detail := strings.TrimSpace(entry.Detail); detail != "" {
 		name := "Detail"
 		if entry.Kind == CmdLogLLM {
@@ -1217,6 +1243,24 @@ func buildCmdLogPreviewTabs(entry CmdLogEntry) []cmdLogPreviewTab {
 		})
 	}
 	return tabs
+}
+
+func cmdLogPreviewBody(entry CmdLogEntry) string {
+	if body := strings.TrimSpace(entry.Body); body != "" {
+		return body
+	}
+	body := strings.TrimSpace(entry.Text)
+	switch entry.Kind {
+	case CmdLogInput, CmdLogPending:
+		if strings.HasPrefix(body, "User:") {
+			return strings.TrimSpace(strings.TrimPrefix(body, "User:"))
+		}
+	case CmdLogReply:
+		if strings.HasPrefix(body, "Agent:") {
+			return strings.TrimSpace(strings.TrimPrefix(body, "Agent:"))
+		}
+	}
+	return body
 }
 
 func (a *App) renderPendingApprovals(selected task.TaskID) {

@@ -79,6 +79,7 @@ type CmdLogEntry struct {
 	Tid   task.TaskID // 0 means not task-bound
 	Text  string
 
+	Body   string
 	Detail string
 	Prompt string
 	Reply  string

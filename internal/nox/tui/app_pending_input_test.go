@@ -721,6 +721,69 @@ func TestApp_CmdlogViewTabReturnsToInput(t *testing.T) {
 	}
 }
 
+func TestApp_CmdlogEnterOpensPreviewForUserMessage(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogInput, Tid: 7, Text: "User: hello"})
+	app.refreshCmdLogView()
+
+	handler := app.cmdlogView.InputHandler()
+	if handler == nil {
+		t.Fatal("expected cmdlog input handler")
+	}
+	app.cmdlogView.Select(0, 0)
+	handler(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	name, _ := app.pages.GetFrontPage()
+	if name != "cmdlog-preview" {
+		t.Fatalf("front page = %q want cmdlog-preview", name)
+	}
+}
+
+func TestCmdLogPreviewBody_StripsDisplayedUserPrefix(t *testing.T) {
+	if got := cmdLogPreviewBody(CmdLogEntry{Kind: CmdLogInput, Text: "User: hello world"}); got != "hello world" {
+		t.Fatalf("body=%q want hello world", got)
+	}
+	if got := cmdLogPreviewBody(CmdLogEntry{Kind: CmdLogPending, Text: "User: queued message"}); got != "queued message" {
+		t.Fatalf("body=%q want queued message", got)
+	}
+}
+
+func TestCmdLogPreviewBody_StripsDisplayedAgentPrefix(t *testing.T) {
+	if got := cmdLogPreviewBody(CmdLogEntry{Kind: CmdLogReply, Text: "Agent: done"}); got != "done" {
+		t.Fatalf("body=%q want done", got)
+	}
+}
+
+func TestCmdLogPreviewBody_PrefersOriginalBody(t *testing.T) {
+	if got := cmdLogPreviewBody(CmdLogEntry{Kind: CmdLogReply, Text: "User: hello world", Body: "hello world"}); got != "hello world" {
+		t.Fatalf("body=%q want hello world", got)
+	}
+}
+
+func TestApp_CmdlogEnterOpensPreviewForPendingUserMessage(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogPending, Tid: 7, Text: "User: queued"})
+	app.refreshCmdLogView()
+
+	handler := app.cmdlogView.InputHandler()
+	if handler == nil {
+		t.Fatal("expected cmdlog input handler")
+	}
+	app.cmdlogView.Select(0, 0)
+	handler(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	name, _ := app.pages.GetFrontPage()
+	if name != "cmdlog-preview" {
+		t.Fatalf("front page = %q want cmdlog-preview", name)
+	}
+}
+
 func TestApp_InputScrollUpMovesFocusToCmdlog(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(&stubController{}, proj)
