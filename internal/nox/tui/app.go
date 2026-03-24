@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/atotto/clipboard"
 	"github.com/gdamore/tcell/v2"
@@ -111,11 +112,14 @@ type App struct {
 	rightColumn     *tview.Flex
 	approvalsHeight int
 
-	tasks      *tview.Table
-	input      *tview.TextArea
-	inputHints *tview.List
-	approvals  *tview.TextView
-	taskRows   []task.TaskID
+	tasks       *tview.Table
+	input       *inputTextArea
+	inputHints  *tview.List
+	approvals   *tview.TextView
+	taskRows    []task.TaskID
+	inputBuf    *inputBuffer
+	inputSync   bool
+	inputCursor int
 
 	cmdlogView        *tview.Table
 	logInputArea      *tview.Flex
@@ -144,8 +148,9 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		proj = NewProjection(300, 0)
 	}
 
-	a := &App{ctrl: ctrl, proj: proj, actionsBuf: NewActionBuffer(300), runtimeLog: newRuntimeLogBuffer(800), uiUpdates: &uiUpdateBuffer{}}
+	a := &App{ctrl: ctrl, proj: proj, actionsBuf: NewActionBuffer(300), runtimeLog: newRuntimeLogBuffer(800), uiUpdates: &uiUpdateBuffer{}, inputBuf: newInputBuffer()}
 	a.ui = tview.NewApplication()
+	a.ui.EnablePaste(true)
 	a.pages = tview.NewPages()
 
 	a.cmdlog = NewCmdLog(800)
@@ -188,17 +193,19 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		return ev
 	})
 
-	a.input = tview.NewTextArea().
-		SetLabel("> ").
-		SetPlaceholder("Type a message")
+	a.input = newInputTextArea(a)
+	a.input.SetLabel("> ")
+	a.input.SetPlaceholder("Type a message")
 	a.input.SetPlaceholderStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
 	a.input.SetSize(1, 0)
 	a.input.SetBorder(false)
 	a.input.SetChangedFunc(func() {
+		a.syncInputBufferFromVisibleText()
 		a.refreshInputHeight()
 		a.refreshInputHints()
 	})
 	a.input.SetMovedFunc(func() {
+		a.normalizeInputCursor()
 		a.refreshInputHeight()
 		a.refreshInputHints()
 	})
@@ -388,8 +395,8 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		// When the input field is focused, Ctrl+C clears the current input
 		// instead of propagating to the default application interrupt path.
 		if ev.Key() == tcell.KeyCtrlC && a.ui.GetFocus() == a.input {
-			if a.input.GetText() != "" {
-				a.input.SetText("", true)
+			if a.inputVisibleText() != "" {
+				a.setInputPlainText("", true)
 				a.refreshInputHeight()
 			} else {
 				a.ui.Stop()
@@ -773,7 +780,7 @@ func (a *App) newInputMeasurementProbe() (*tview.TextArea, bool) {
 	probe := tview.NewTextArea().SetLabel(a.input.GetLabel())
 	probe.SetLabelWidth(a.input.GetLabelWidth())
 	probe.SetRect(0, 0, textWidth+labelWidth, height)
-	probe.SetText(a.input.GetText(), true)
+	probe.SetText(a.inputVisibleText(), true)
 	screen := tcell.NewSimulationScreen("UTF-8")
 	if screen == nil {
 		return nil, false
@@ -849,7 +856,15 @@ func (a *App) insertInputNewline() {
 	if end < start {
 		end = start
 	}
+	if a.inputBuf != nil && a.inputBuf.HasPlaceholder() {
+		a.inputBuf.ReplaceRange(start, end, "\n")
+		a.setInputFromBuffer()
+		a.refreshInputHeight()
+		a.refreshInputHints()
+		return
+	}
 	a.input.Replace(start, end, "\n")
+	a.syncInputBufferFromVisibleText()
 	a.refreshInputHeight()
 	a.refreshInputHints()
 }
@@ -1352,7 +1367,7 @@ func (a *App) handleCommand(line string) {
 }
 
 func (a *App) submitInput() {
-	debugPrintf("input.submit text=%q", a.input.GetText())
+	debugPrintf("input.submit text=%q", a.inputSubmitText())
 
 	// Watchdog: if the UI thread gets stuck after Enter, dump goroutines.
 	if debugEnabled() {
@@ -1365,8 +1380,8 @@ func (a *App) submitInput() {
 	}
 
 	// Always clear to avoid repeated Enter triggers on whitespace-only input.
-	lineRaw := a.input.GetText()
-	a.input.SetText("", true)
+	lineRaw := a.inputSubmitText()
+	a.setInputPlainText("", true)
 	a.hideInputHints()
 	a.refreshInputHeight()
 	debugPrintf("input.enter raw=%q", lineRaw)
@@ -1433,7 +1448,7 @@ func (a *App) refreshInputHints() {
 	if a == nil || a.input == nil || a.inputHints == nil {
 		return
 	}
-	text := a.input.GetText()
+	text := a.inputVisibleText()
 	hints := matchSlashCommandHints(text)
 	a.inputHintActive = hints
 	if len(hints) == 0 {
@@ -1494,7 +1509,7 @@ func (a *App) applyInputHint(index int) {
 	if a == nil || a.input == nil || index < 0 || index >= len(a.inputHintActive) {
 		return
 	}
-	a.input.SetText(a.inputHintActive[index].usage, true)
+	a.setInputPlainText(a.inputHintActive[index].usage, true)
 	a.inputHintPreviewed = false
 	a.hideInputHints()
 	a.refreshInputHeight()
@@ -1508,7 +1523,7 @@ func (a *App) applyInputHintOnEnter() bool {
 	if index < 0 || index >= len(a.inputHintActive) {
 		index = 0
 	}
-	if strings.EqualFold(strings.TrimSpace(a.input.GetText()), strings.TrimSpace(a.inputHintActive[index].usage)) {
+	if strings.EqualFold(strings.TrimSpace(a.inputVisibleText()), strings.TrimSpace(a.inputHintActive[index].usage)) {
 		a.hideInputHints()
 		return false
 	}
@@ -1524,7 +1539,7 @@ func (a *App) applyInputHintOnTab() bool {
 	if index < 0 || index >= len(a.inputHintActive) {
 		index = 0
 	}
-	currentText := strings.TrimSpace(a.input.GetText())
+	currentText := strings.TrimSpace(a.inputVisibleText())
 	currentUsage := strings.TrimSpace(a.inputHintActive[index].usage)
 	if strings.EqualFold(currentText, currentUsage) && len(a.inputHintActive) > 1 {
 		index++
@@ -1534,7 +1549,7 @@ func (a *App) applyInputHintOnTab() bool {
 	}
 	usage := a.inputHintActive[index].usage
 	hints := append([]slashCommandHint(nil), a.inputHintActive...)
-	a.input.SetText(usage, true)
+	a.setInputPlainText(usage, true)
 	a.inputHintPreviewed = true
 	a.refreshInputHeight()
 	a.inputHintActive = hints
@@ -1567,7 +1582,7 @@ func (a *App) resizeInputArea(inputHeight int) {
 	}
 }
 
-func currentInputHeight(input *tview.TextArea) int {
+func currentInputHeight(input *inputTextArea) int {
 	if input == nil {
 		return 1
 	}
@@ -1580,6 +1595,227 @@ func currentInputHeight(input *tview.TextArea) int {
 		return 8
 	}
 	return height
+}
+
+func (a *App) inputVisibleText() string {
+	if a == nil {
+		return ""
+	}
+	if a.inputBuf != nil {
+		return a.inputBuf.VisibleText()
+	}
+	if a.input == nil {
+		return ""
+	}
+	return a.input.GetText()
+}
+
+func (a *App) inputPlaceholderSpans() []inputPlaceholderSpan {
+	if a == nil || a.inputBuf == nil {
+		return nil
+	}
+	return a.inputBuf.PlaceholderSpans()
+}
+
+func (a *App) inputRenderSegments() []inputRenderSegment {
+	if a == nil || a.inputBuf == nil {
+		return nil
+	}
+	return a.inputBuf.RenderSegments()
+}
+
+func (a *App) inputRuneInPlaceholder(index int) bool {
+	if a == nil || a.inputBuf == nil {
+		return false
+	}
+	for _, span := range a.inputBuf.PlaceholderSpans() {
+		if index >= span.start && index < span.end {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) inputSubmitText() string {
+	if a == nil {
+		return ""
+	}
+	if a.inputBuf != nil {
+		return a.inputBuf.SubmitText()
+	}
+	if a.input == nil {
+		return ""
+	}
+	return a.input.GetText()
+}
+
+func (a *App) handleInputPaste(text string) {
+	if a == nil || a.input == nil {
+		return
+	}
+	if a.inputBuf == nil {
+		a.inputBuf = newInputBuffer()
+	}
+	_, start, end := a.input.GetSelection()
+	a.inputBuf.ReplaceRangeWithPaste(start, end, text)
+	a.setInputFromBuffer()
+	a.refreshInputHeight()
+	a.refreshInputHints()
+}
+
+func (a *App) handleInputDeleteBackward() bool {
+	if a == nil || a.input == nil || a.inputBuf == nil {
+		return false
+	}
+	if !a.inputBuf.HasPlaceholder() {
+		return false
+	}
+	_, start, end := a.input.GetSelection()
+	if end != start {
+		return false
+	}
+	if !a.inputBuf.DeleteBackwardAt(start) {
+		return false
+	}
+	a.setInputFromBuffer()
+	a.refreshInputHeight()
+	a.refreshInputHints()
+	return true
+}
+
+func (a *App) handleInputDeleteForward() bool {
+	if a == nil || a.input == nil || a.inputBuf == nil {
+		return false
+	}
+	if !a.inputBuf.HasPlaceholder() {
+		return false
+	}
+	_, start, end := a.input.GetSelection()
+	if end != start {
+		return false
+	}
+	if !a.inputBuf.DeleteForwardAt(start) {
+		return false
+	}
+	a.setInputFromBuffer()
+	a.refreshInputHeight()
+	a.refreshInputHints()
+	return true
+}
+
+func (a *App) handleInputRune(r rune) bool {
+	if a == nil || a.input == nil || a.inputBuf == nil {
+		return false
+	}
+	if !a.inputBuf.HasPlaceholder() {
+		return false
+	}
+	_, start, end := a.input.GetSelection()
+	a.inputBuf.ReplaceRange(start, end, string(r))
+	a.setInputFromBuffer()
+	a.refreshInputHeight()
+	a.refreshInputHints()
+	return true
+}
+
+func (a *App) handleInputMoveLeft() bool {
+	if a == nil || a.input == nil || a.inputBuf == nil || !a.inputBuf.HasPlaceholder() {
+		return false
+	}
+	_, start, end := a.input.GetSelection()
+	if end != start {
+		a.input.Select(start, start)
+		a.inputCursor = start
+		return true
+	}
+	next := a.inputBuf.MoveCursorLeft(start)
+	if next == start {
+		return false
+	}
+	a.input.Select(next, next)
+	a.inputCursor = next
+	return true
+}
+
+func (a *App) handleInputMoveRight() bool {
+	if a == nil || a.input == nil || a.inputBuf == nil || !a.inputBuf.HasPlaceholder() {
+		return false
+	}
+	_, start, end := a.input.GetSelection()
+	if end != start {
+		a.input.Select(end, end)
+		a.inputCursor = end
+		return true
+	}
+	next := a.inputBuf.MoveCursorRight(start)
+	if next == start {
+		return false
+	}
+	a.input.Select(next, next)
+	a.inputCursor = next
+	return true
+}
+
+func (a *App) normalizeInputCursor() {
+	if a == nil || a.input == nil || a.inputBuf == nil || !a.inputBuf.HasPlaceholder() {
+		return
+	}
+	_, start, end := a.input.GetSelection()
+	if start != end {
+		a.inputCursor = start
+		return
+	}
+	preferRight := start >= a.inputCursor
+	next := a.inputBuf.NormalizeCursor(start, preferRight)
+	if next != start {
+		a.input.Select(next, next)
+		start = next
+	}
+	a.inputCursor = start
+}
+
+func (a *App) setInputPlainText(text string, cursorAtEnd bool) {
+	if a == nil || a.input == nil {
+		return
+	}
+	if a.inputBuf != nil {
+		a.inputBuf.SetPlainText(text)
+		a.inputCursor = a.inputBuf.Cursor()
+	}
+	a.setInputVisibleText(text, cursorAtEnd)
+}
+
+func (a *App) setInputFromBuffer() {
+	if a == nil || a.input == nil || a.inputBuf == nil {
+		return
+	}
+	cursor := a.inputBuf.Cursor()
+	// Reset the underlying TextArea cursor state first, then place our
+	// logical cursor. This avoids visible cursor drift after large placeholder
+	// edits where TextArea keeps stale row/column state.
+	a.setInputVisibleText(a.inputBuf.VisibleText(), true)
+	a.input.Select(cursor, cursor)
+	a.inputCursor = cursor
+}
+
+func (a *App) setInputVisibleText(text string, cursorAtEnd bool) {
+	if a == nil || a.input == nil {
+		return
+	}
+	a.inputSync = true
+	a.input.SetText(text, cursorAtEnd)
+	a.inputSync = false
+	if cursorAtEnd {
+		a.inputCursor = utf8.RuneCountInString(text)
+	}
+}
+
+func (a *App) syncInputBufferFromVisibleText() {
+	if a == nil || a.input == nil || a.inputBuf == nil || a.inputSync {
+		return
+	}
+	a.inputBuf.SetPlainText(a.input.GetText())
+	a.inputCursor = a.inputBuf.Cursor()
 }
 
 func matchSlashCommandHints(text string) []slashCommandHint {

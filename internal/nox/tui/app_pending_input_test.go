@@ -142,6 +142,257 @@ func TestApp_InsertInputNewline_InsertsAtCursorPosition(t *testing.T) {
 	}
 }
 
+func TestApp_HandleInputPaste_SmallPasteKeepsVisibleText(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+
+	app.handleInputPaste("hello\nworld")
+
+	if got := app.input.GetText(); got != "hello\nworld" {
+		t.Fatalf("visible text=%q want pasted text", got)
+	}
+	if got := app.inputSubmitText(); got != "hello\nworld" {
+		t.Fatalf("submit text=%q want pasted text", got)
+	}
+	if got := app.inputBuf.HasPlaceholder(); got {
+		t.Fatal("small paste should not create placeholder")
+	}
+}
+
+func TestApp_HandleInputPaste_LargePasteUsesPlaceholder(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	large := strings.Repeat("x", largePasteThreshold+1)
+
+	app.handleInputPaste(large)
+
+	if got := app.input.GetText(); got != "[Pasted 501 chars]" {
+		t.Fatalf("visible text=%q", got)
+	}
+	if got := app.inputSubmitText(); got != large {
+		t.Fatalf("submit text mismatch")
+	}
+}
+
+func TestApp_HandleInputPaste_InsertsAtCursorPosition(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.setInputPlainText("ab", true)
+	app.input.Select(1, 1)
+
+	app.handleInputPaste("Z")
+
+	if got := app.input.GetText(); got != "aZb" {
+		t.Fatalf("visible text=%q want aZb", got)
+	}
+}
+
+func TestApp_HandleInputPaste_InsertsAtCursorPositionForWideCharacters(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.setInputPlainText("你好", true)
+	app.input.Select(1, 1)
+
+	app.handleInputPaste("Z")
+
+	if got := app.input.GetText(); got != "你Z好" {
+		t.Fatalf("visible text=%q want 你Z好", got)
+	}
+	if got := app.inputSubmitText(); got != "你Z好" {
+		t.Fatalf("submit text=%q want 你Z好", got)
+	}
+}
+
+func TestApp_HandleInputDeleteBackward_RemovesWholePlaceholderAtCursor(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	large := strings.Repeat("x", largePasteThreshold+1)
+	app.handleInputPaste(large)
+	app.setInputPlainText("A"+app.input.GetText(), true)
+	app.inputBuf.Clear()
+	app.inputBuf.InsertText("A")
+	app.inputBuf.InsertPaste(large)
+	app.setInputVisibleText(app.inputBuf.VisibleText(), false)
+	app.input.Select(app.inputBuf.Len(), app.inputBuf.Len())
+
+	if !app.handleInputDeleteBackward() {
+		t.Fatal("expected delete backward to delete placeholder")
+	}
+	if got := app.input.GetText(); got != "A" {
+		t.Fatalf("visible text=%q want A", got)
+	}
+}
+
+func TestApp_HandleInputRune_KeepsPlaceholderSubmitText(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	large := strings.Repeat("x", largePasteThreshold+1)
+	app.handleInputPaste(large)
+	app.input.Select(0, 0)
+
+	if !app.handleInputRune('A') {
+		t.Fatal("expected rune insertion to be handled")
+	}
+	if got := app.input.GetText(); got != "A[Pasted 501 chars]" {
+		t.Fatalf("visible text=%q", got)
+	}
+	if got := app.inputSubmitText(); got != "A"+large {
+		t.Fatalf("submit text mismatch")
+	}
+}
+
+func TestApp_HandleInputMoveRight_JumpsAcrossPlaceholder(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	large := strings.Repeat("x", largePasteThreshold+1)
+	app.handleInputPaste(large)
+	app.input.Select(0, 0)
+
+	if !app.handleInputMoveRight() {
+		t.Fatal("expected move right to be handled")
+	}
+
+	_, start, end := app.input.GetSelection()
+	if start != end {
+		t.Fatalf("selection = %d,%d want collapsed", start, end)
+	}
+	if start != len([]rune("[Pasted 501 chars]")) {
+		t.Fatalf("cursor=%d want placeholder end", start)
+	}
+}
+
+func TestApp_HandleInputMoveLeft_JumpsAcrossPlaceholder(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	large := strings.Repeat("x", largePasteThreshold+1)
+	app.handleInputPaste(large)
+	app.input.Select(len([]rune("[Pasted 501 chars]")), len([]rune("[Pasted 501 chars]")))
+
+	if !app.handleInputMoveLeft() {
+		t.Fatal("expected move left to be handled")
+	}
+
+	_, start, end := app.input.GetSelection()
+	if start != end {
+		t.Fatalf("selection = %d,%d want collapsed", start, end)
+	}
+	if start != 0 {
+		t.Fatalf("cursor=%d want placeholder start", start)
+	}
+}
+
+func TestApp_InputDraw_ColorsPlaceholderPurple(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetRect(0, 0, 40, 1)
+	app.handleInputPaste(strings.Repeat("x", largePasteThreshold+1))
+
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if screen == nil {
+		t.Fatal("expected simulation screen")
+	}
+	if err := screen.Init(); err != nil {
+		t.Fatalf("init screen: %v", err)
+	}
+	defer screen.Fini()
+	screen.SetSize(80, 10)
+
+	app.input.Draw(screen)
+
+	placeholderX := -1
+	for x := 0; x < 40; x++ {
+		mainc, _, _, _ := screen.GetContent(x, 0)
+		if mainc == '[' {
+			placeholderX = x
+			break
+		}
+	}
+	if placeholderX < 0 {
+		t.Fatal("expected placeholder on first line")
+	}
+	_, _, style, _ := screen.GetContent(placeholderX, 0)
+	fg, _, _ := style.Decompose()
+	if fg != tcell.ColorPurple {
+		t.Fatalf("placeholder fg=%v want purple", fg)
+	}
+}
+
+func TestApp_InputDraw_ColorsWrappedPlaceholderPurple(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetRect(0, 0, 14, 2)
+	app.handleInputPaste(strings.Repeat("x", largePasteThreshold+1))
+	app.refreshInputHeight()
+
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if screen == nil {
+		t.Fatal("expected simulation screen")
+	}
+	if err := screen.Init(); err != nil {
+		t.Fatalf("init screen: %v", err)
+	}
+	defer screen.Fini()
+	screen.SetSize(40, 4)
+
+	app.input.Draw(screen)
+
+	placeholderX := -1
+	for x := 0; x < 40; x++ {
+		mainc, _, _, _ := screen.GetContent(x, 1)
+		if mainc != 0 && mainc != ' ' {
+			placeholderX = x
+			break
+		}
+	}
+	if placeholderX < 0 {
+		t.Fatal("expected wrapped placeholder content on second line")
+	}
+	_, _, style, _ := screen.GetContent(placeholderX, 1)
+	fg, _, _ := style.Decompose()
+	if fg != tcell.ColorPurple {
+		t.Fatalf("wrapped placeholder fg=%v want purple", fg)
+	}
+}
+
+func TestApp_InputDraw_ColorsLeadingWrappedPlaceholderPurple(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetRect(0, 0, 14, 3)
+	app.setInputPlainText("abcde", true)
+	app.handleInputPaste(strings.Repeat("x", largePasteThreshold+1))
+	app.refreshInputHeight()
+
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if screen == nil {
+		t.Fatal("expected simulation screen")
+	}
+	if err := screen.Init(); err != nil {
+		t.Fatalf("init screen: %v", err)
+	}
+	defer screen.Fini()
+	screen.SetSize(40, 6)
+
+	app.input.Draw(screen)
+
+	foundFirstRow := false
+	foundSecondRow := false
+	for x := 0; x < 40; x++ {
+		mainc, _, style, _ := screen.GetContent(x, 0)
+		if mainc != 0 && mainc != ' ' {
+			fg, _, _ := style.Decompose()
+			if fg == tcell.ColorPurple {
+				foundFirstRow = true
+				break
+			}
+		}
+	}
+	for x := 0; x < 40; x++ {
+		mainc, _, style, _ := screen.GetContent(x, 1)
+		if mainc != 0 && mainc != ' ' {
+			fg, _, _ := style.Decompose()
+			if fg == tcell.ColorPurple {
+				foundSecondRow = true
+				break
+			}
+		}
+	}
+	if !foundFirstRow {
+		t.Fatal("expected first wrapped row of placeholder to be purple")
+	}
+	if !foundSecondRow {
+		t.Fatal("expected second wrapped row of placeholder to be purple")
+	}
+}
+
 func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
