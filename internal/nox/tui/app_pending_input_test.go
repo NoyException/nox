@@ -13,6 +13,135 @@ import (
 	"github.com/rivo/tview"
 )
 
+func TestApp_InputVisualLineCount_GrowsForWrappedContent(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetRect(0, 0, 12, 1)
+	app.input.SetText("12345678901", true)
+
+	if got := app.inputVisualLineCount(); got != 2 {
+		t.Fatalf("inputVisualLineCount=%d want=2", got)
+	}
+	app.refreshInputHeight()
+	if got := currentInputHeight(app.input); got != 2 {
+		t.Fatalf("currentInputHeight=%d want=2", got)
+	}
+
+	app.input.SetText(strings.Repeat("1234567890", 4), true)
+	if got := app.inputVisualLineCount(); got != 5 {
+		t.Fatalf("inputVisualLineCount=%d want=5", got)
+	}
+	app.refreshInputHeight()
+	if got := currentInputHeight(app.input); got != 5 {
+		t.Fatalf("currentInputHeight=%d want=5", got)
+	}
+}
+
+func TestApp_InputVisualLineCount_GrowsWhenLineExactlyFillsWidth(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetRect(0, 0, 12, 1)
+	app.input.SetText("1234567890", true)
+
+	if got := app.inputVisualLineCount(); got != 2 {
+		t.Fatalf("inputVisualLineCount=%d want=2", got)
+	}
+	app.refreshInputHeight()
+	if got := currentInputHeight(app.input); got != 2 {
+		t.Fatalf("currentInputHeight=%d want=2", got)
+	}
+}
+
+func TestApp_InputVisualLineCount_FollowsTextAreaLayoutForWideCharacters(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetRect(0, 0, 12, 1)
+
+	app.input.SetText("你好你好你好", true)
+	if got := app.inputVisualLineCount(); got != 2 {
+		t.Fatalf("inputVisualLineCount=%d want=2", got)
+	}
+	app.refreshInputHeight()
+	if got := currentInputHeight(app.input); got != 2 {
+		t.Fatalf("currentInputHeight=%d want=2", got)
+	}
+
+	app.input.SetText("a\u0301a\u0301a\u0301a\u0301a\u0301a\u0301", true)
+	if got := app.inputVisualLineCount(); got < 1 {
+		t.Fatalf("inputVisualLineCount=%d want >=1", got)
+	}
+	app.refreshInputHeight()
+	if got := currentInputHeight(app.input); got != app.inputVisualLineCount() {
+		t.Fatalf("currentInputHeight=%d want=%d", got, app.inputVisualLineCount())
+	}
+}
+
+func TestApp_InputVisualLineCount_DoesNotShrinkWhenCursorMovesUp(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetRect(0, 0, 12, 1)
+	app.input.SetText("12345678901\n12345678901", true)
+
+	app.refreshInputHeight()
+	if got := currentInputHeight(app.input); got != 4 {
+		t.Fatalf("currentInputHeight=%d want=4", got)
+	}
+
+	app.input.Select(0, 0)
+	app.refreshInputHeight()
+	if got := currentInputHeight(app.input); got != 4 {
+		t.Fatalf("currentInputHeight after moving cursor=%d want=4", got)
+	}
+}
+
+func TestApp_InputCapture_ShiftAltEnterInsertNewline(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+
+	cases := []struct {
+		name string
+		key  tcell.Key
+		r    rune
+		mod  tcell.ModMask
+	}{
+		{name: "shift-enter", key: tcell.KeyEnter, mod: tcell.ModShift},
+		{name: "alt-enter", key: tcell.KeyEnter, mod: tcell.ModAlt},
+		{name: "alt-ctrl-m-rune", key: tcell.KeyRune, r: 'm', mod: tcell.ModAlt | tcell.ModCtrl},
+		{name: "alt-ctrl-j-rune", key: tcell.KeyRune, r: 'j', mod: tcell.ModAlt | tcell.ModCtrl},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captured := app.input.GetInputCapture()
+			if captured == nil {
+				t.Fatal("missing input capture")
+			}
+			event := tcell.NewEventKey(tc.key, tc.r, tc.mod)
+			if next := captured(event); next != nil {
+				handler := app.input.InputHandler()
+				if handler == nil {
+					t.Fatal("missing input handler")
+				}
+				handler(next, func(p tview.Primitive) {})
+			}
+			if got := app.input.GetText(); got != "\n" {
+				t.Fatalf("text=%q want newline", got)
+			}
+			if got := currentInputHeight(app.input); got != 2 {
+				t.Fatalf("currentInputHeight=%d want=2", got)
+			}
+			app.input.SetText("", true)
+		})
+	}
+}
+
+func TestApp_InsertInputNewline_InsertsAtCursorPosition(t *testing.T) {
+	app := NewApp(&stubController{}, NewProjection(10, 10))
+	app.input.SetText("hello world", true)
+	app.input.Select(5, 5)
+
+	app.insertInputNewline()
+
+	if got := app.input.GetText(); got != "hello\n world" {
+		t.Fatalf("text=%q want %q", got, "hello\n world")
+	}
+}
+
 func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
@@ -428,14 +557,15 @@ func TestApp_SlashInputTabAppliesSelectedCommand(t *testing.T) {
 		app.ui.SetFocus(p)
 	})
 
-	if got := app.input.GetText(); got != "/continue" {
-		t.Fatalf("input text = %q want /continue", got)
-	}
 	if got := len(app.inputHintActive); got == 0 {
 		t.Fatal("expected hint list to remain visible after tab")
 	}
-	if got := app.inputHints.GetCurrentItem(); got != 1 {
-		t.Fatalf("current hint = %d want 1", got)
+	current := app.inputHints.GetCurrentItem()
+	if current < 0 || current >= len(app.inputHintActive) {
+		t.Fatalf("current hint = %d out of range", current)
+	}
+	if got, want := app.input.GetText(), app.inputHintActive[current].usage; got != want {
+		t.Fatalf("input text = %q want %q", got, want)
 	}
 	if got := app.ui.GetFocus(); got != app.input {
 		t.Fatalf("focus = %T want input", got)
@@ -483,15 +613,144 @@ func TestApp_SlashInputEnterAppliesAndHidesHints(t *testing.T) {
 	if handler == nil {
 		t.Fatal("expected input handler")
 	}
+	current := app.inputHints.GetCurrentItem()
+	if current < 0 || current >= len(app.inputHintActive) {
+		t.Fatalf("current hint = %d out of range", current)
+	}
+	want := app.inputHintActive[current].usage
 	handler(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(p tview.Primitive) {
 		app.ui.SetFocus(p)
 	})
 
-	if got := app.input.GetText(); got != "/continue" {
-		t.Fatalf("input text = %q want /continue", got)
+	if got := app.input.GetText(); got != want {
+		t.Fatalf("input text = %q want %q", got, want)
 	}
 	if got := len(app.inputHintActive); got != 0 {
 		t.Fatalf("hint count = %d want 0", got)
+	}
+}
+
+func TestApp_SlashInputEnterAfterTabSubmitsWhenSelectionMatches(t *testing.T) {
+	proj := NewProjection(10, 10)
+	ctrl := &stubController{}
+	app := NewApp(ctrl, proj)
+
+	app.ui.SetFocus(app.input)
+	app.input.SetText("/", true)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	current := app.inputHints.GetCurrentItem()
+	if current < 0 || current >= len(app.inputHintActive) {
+		t.Fatalf("current hint = %d out of range", current)
+	}
+	want := app.inputHintActive[current].usage
+	handler(tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+	if got := len(app.inputHintActive); got == 0 {
+		t.Fatal("expected hints after tab preview")
+	}
+	current = app.inputHints.GetCurrentItem()
+	if current < 0 || current >= len(app.inputHintActive) {
+		t.Fatalf("current hint after tab = %d out of range", current)
+	}
+	if got := app.input.GetText(); got != want {
+		t.Fatalf("input text after tab = %q want %q", got, want)
+	}
+
+	handler(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+	if got := app.input.GetText(); got != "" {
+		t.Fatalf("input text after enter = %q want empty", got)
+	}
+	if got := len(app.inputHintActive); got != 0 {
+		t.Fatalf("hint count after enter = %d want 0", got)
+	}
+	if got := len(app.cmdlog.Snapshot()); got == 0 {
+		t.Fatal("expected command execution to append a log entry")
+	}
+}
+
+func TestApp_SlashInputEnterOnSelectedHintSubmits(t *testing.T) {
+	proj := NewProjection(10, 10)
+	ctrl := &stubController{}
+	app := NewApp(ctrl, proj)
+
+	app.ui.SetFocus(app.input)
+	app.input.SetText("/", true)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	handler(tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	current := app.inputHints.GetCurrentItem()
+	if current < 0 || current >= len(app.inputHintActive) {
+		t.Fatalf("current hint = %d out of range", current)
+	}
+	want := app.inputHintActive[current].usage
+
+	handler(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+
+	if got := len(app.inputHintActive); got != 0 {
+		t.Fatalf("hint count = %d want 0", got)
+	}
+	snap := app.cmdlog.Snapshot()
+	found := false
+	for _, item := range snap {
+		if strings.Contains(item.Text, want) || strings.Contains(item.Text, "continue") || strings.Contains(item.Text, "no selected task") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected command execution evidence for %q, got %#v", want, snap)
+	}
+}
+
+func TestApp_SlashInputSecondTabMovesToNextHint(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(&stubController{}, proj)
+
+	app.ui.SetFocus(app.input)
+	app.input.SetText("/", true)
+	handler := app.input.InputHandler()
+	if handler == nil {
+		t.Fatal("expected input handler")
+	}
+	if got := len(app.inputHintActive); got < 2 {
+		t.Fatalf("need at least 2 hints, got %d", got)
+	}
+
+	firstIndex := app.inputHints.GetCurrentItem()
+	firstWant := app.inputHintActive[firstIndex].usage
+	handler(tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+	if got := app.input.GetText(); got != firstWant {
+		t.Fatalf("input text after first tab = %q want %q", got, firstWant)
+	}
+
+	secondIndex := firstIndex + 1
+	if secondIndex >= len(app.inputHintActive) {
+		secondIndex = 0
+	}
+	secondWant := app.inputHintActive[secondIndex].usage
+	handler(tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone), func(p tview.Primitive) {
+		app.ui.SetFocus(p)
+	})
+	if got := app.input.GetText(); got != secondWant {
+		t.Fatalf("input text after second tab = %q want %q", got, secondWant)
+	}
+	if got := app.inputHints.GetCurrentItem(); got != secondIndex {
+		t.Fatalf("current hint after second tab = %d want %d", got, secondIndex)
 	}
 }
 

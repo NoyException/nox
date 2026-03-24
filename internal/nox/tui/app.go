@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -129,6 +130,7 @@ type App struct {
 	pendingSelectedTask     task.TaskID
 	refreshingLeftSelection bool
 	inputHintActive         []slashCommandHint
+	inputHintPreviewed      bool
 }
 
 type cmdLogPreviewTab struct {
@@ -204,11 +206,19 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		if ev == nil {
 			return nil
 		}
+		if a.shouldInsertInputNewline(ev) {
+			if ev.Key() == tcell.KeyEnter && ev.Modifiers()&tcell.ModAlt != 0 {
+				a.appendCmdLog(CmdLogEntry{
+					Kind:  CmdLogRuntime,
+					Level: LogInfo,
+					Text:  "input: captured Alt+Enter",
+				})
+			}
+			a.insertInputNewline()
+			return nil
+		}
 		switch ev.Key() {
 		case tcell.KeyEnter:
-			if ev.Modifiers()&tcell.ModAlt != 0 {
-				return tcell.NewEventKey(tcell.KeyEnter, 0, 0)
-			}
 			if a.applyInputHintOnEnter() {
 				return nil
 			}
@@ -222,6 +232,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			return nil
 		case tcell.KeyUp, tcell.KeyPgUp:
 			if a.moveInputHintSelection(-1) {
+				a.inputHintPreviewed = false
 				return nil
 			}
 			if a.inputCursorPastTopLine() {
@@ -231,6 +242,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			return nil
 		case tcell.KeyDown, tcell.KeyPgDn:
 			if a.moveInputHintSelection(1) {
+				a.inputHintPreviewed = false
 				return nil
 			}
 			return ev
@@ -692,7 +704,7 @@ func (a *App) refreshInputHeight() {
 	if a == nil || a.logInputArea == nil || a.input == nil {
 		return
 	}
-	lineCount := strings.Count(a.input.GetText(), "\n") + 1
+	lineCount := a.inputVisualLineCount()
 	height := lineCount
 	if height < 1 {
 		height = 1
@@ -722,6 +734,124 @@ func (a *App) refreshInputHeight() {
 	}
 	a.input.SetOffset(rowOffset, colOffset)
 	a.resizeInputArea(height)
+}
+
+func (a *App) inputVisualLineCount() int {
+	if a == nil || a.input == nil {
+		return 1
+	}
+	probe, ok := a.newInputMeasurementProbe()
+	if !ok {
+		return 1
+	}
+	lineCount := textAreaRenderedLineCount(probe)
+	if lineCount < 1 {
+		return 1
+	}
+	return lineCount
+}
+
+func (a *App) newInputMeasurementProbe() (*tview.TextArea, bool) {
+	if a == nil || a.input == nil {
+		return nil, false
+	}
+	_, _, width, height := a.input.GetRect()
+	if width <= 0 {
+		return nil, false
+	}
+	if height <= 0 {
+		height = 1
+	}
+	labelWidth := a.input.GetLabelWidth()
+	if labelWidth == 0 {
+		labelWidth = tview.TaggedStringWidth(a.input.GetLabel())
+	}
+	textWidth := width - labelWidth
+	if textWidth <= 0 {
+		textWidth = 1
+	}
+	probe := tview.NewTextArea().SetLabel(a.input.GetLabel())
+	probe.SetLabelWidth(a.input.GetLabelWidth())
+	probe.SetRect(0, 0, textWidth+labelWidth, height)
+	probe.SetText(a.input.GetText(), true)
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if screen == nil {
+		return nil, false
+	}
+	if err := screen.Init(); err != nil {
+		return nil, false
+	}
+	defer screen.Fini()
+	screen.SetSize(width, height)
+	probe.Draw(screen)
+	return probe, true
+}
+
+func textAreaRenderedLineCount(input *tview.TextArea) int {
+	if input == nil {
+		return 1
+	}
+	if input.GetText() == "" {
+		return 1
+	}
+	value := reflect.ValueOf(input)
+	if !value.IsValid() || value.IsNil() {
+		return 1
+	}
+	field := value.Elem().FieldByName("lineStarts")
+	if !field.IsValid() || field.Kind() != reflect.Slice {
+		return 1
+	}
+	if field.Len() < 1 {
+		return 1
+	}
+	lineCount := field.Len()
+	fromRow, _, toRow, _ := input.GetCursor()
+	cursorRow := toRow
+	if fromRow > cursorRow {
+		cursorRow = fromRow
+	}
+	if cursorRow+1 > lineCount {
+		lineCount = cursorRow + 1
+	}
+	return lineCount
+}
+
+func (a *App) shouldInsertInputNewline(ev *tcell.EventKey) bool {
+	if a == nil || ev == nil {
+		return false
+	}
+	if ev.Key() == tcell.KeyEnter && ev.Modifiers()&(tcell.ModAlt|tcell.ModShift) != 0 {
+		return true
+	}
+	if ev.Key() != tcell.KeyRune {
+		return false
+	}
+	if ev.Modifiers()&(tcell.ModAlt|tcell.ModCtrl) != (tcell.ModAlt | tcell.ModCtrl) {
+		return false
+	}
+	switch ev.Rune() {
+	case 'm', 'M', 'j', 'J':
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) insertInputNewline() {
+	if a == nil || a.input == nil {
+		return
+	}
+	_, start, end := a.input.GetSelection()
+	if start < 0 {
+		start = 0
+	}
+	if end < start {
+		end = start
+	}
+	a.input.Replace(start, end, "\n")
+	a.refreshInputHeight()
+	a.refreshInputHints()
 }
 
 func (a *App) cmdlogAtBottom() bool {
@@ -1285,13 +1415,13 @@ func availableSlashCommandHints() []slashCommandHint {
 		{command: "/continue", usage: "/continue", detail: "continue the selected session"},
 		{command: "/help", usage: "/help", detail: "show this help"},
 		{command: "/exit", usage: "/exit", detail: "quit the TUI"},
-		{command: "/patch", usage: "/patch ", detail: "patch the selected session with JSON"},
-		{command: "/stop", usage: "/stop ", detail: "request graceful stop for the selected session"},
-		{command: "/kill", usage: "/kill ", detail: "force stop the selected session"},
+		{command: "/patch", usage: "/patch", detail: "patch the selected session with JSON"},
+		{command: "/stop", usage: "/stop", detail: "request graceful stop for the selected session"},
+		{command: "/kill", usage: "/kill", detail: "force stop the selected session"},
 		{command: "/check", usage: "/check", detail: "run a readiness/status check"},
-		{command: "/compress", usage: "/compress ", detail: "compact the selected session context"},
-		{command: "/approve", usage: "/approve ", detail: "approve an action id or ALL"},
-		{command: "/reject", usage: "/reject ", detail: "reject an action id or ALL"},
+		{command: "/compress", usage: "/compress", detail: "compact the selected session context"},
+		{command: "/approve", usage: "/approve", detail: "approve an action id or ALL"},
+		{command: "/reject", usage: "/reject", detail: "reject an action id or ALL"},
 	}
 }
 
@@ -1306,6 +1436,9 @@ func (a *App) refreshInputHints() {
 	text := a.input.GetText()
 	hints := matchSlashCommandHints(text)
 	a.inputHintActive = hints
+	if len(hints) == 0 {
+		a.inputHintPreviewed = false
+	}
 	a.inputHints.Clear()
 	for _, hint := range hints {
 		a.inputHints.AddItem(fmt.Sprintf("%-12s %s", hint.command, hint.detail), "", 0, nil)
@@ -1327,6 +1460,7 @@ func (a *App) hideInputHints() {
 		return
 	}
 	a.inputHintActive = nil
+	a.inputHintPreviewed = false
 	if a.inputHints != nil {
 		a.inputHints.Clear()
 	}
@@ -1361,6 +1495,7 @@ func (a *App) applyInputHint(index int) {
 		return
 	}
 	a.input.SetText(a.inputHintActive[index].usage, true)
+	a.inputHintPreviewed = false
 	a.hideInputHints()
 	a.refreshInputHeight()
 }
@@ -1369,7 +1504,15 @@ func (a *App) applyInputHintOnEnter() bool {
 	if a == nil || !a.inputHintsVisible() || a.inputHints == nil {
 		return false
 	}
-	a.applyInputHint(a.inputHints.GetCurrentItem())
+	index := a.inputHints.GetCurrentItem()
+	if index < 0 || index >= len(a.inputHintActive) {
+		index = 0
+	}
+	if strings.EqualFold(strings.TrimSpace(a.input.GetText()), strings.TrimSpace(a.inputHintActive[index].usage)) {
+		a.hideInputHints()
+		return false
+	}
+	a.applyInputHint(index)
 	return true
 }
 
@@ -1381,13 +1524,18 @@ func (a *App) applyInputHintOnTab() bool {
 	if index < 0 || index >= len(a.inputHintActive) {
 		index = 0
 	}
-	usage := a.inputHintActive[index].usage
-	next := index + 1
-	if next >= len(a.inputHintActive) {
-		next = 0
+	currentText := strings.TrimSpace(a.input.GetText())
+	currentUsage := strings.TrimSpace(a.inputHintActive[index].usage)
+	if strings.EqualFold(currentText, currentUsage) && len(a.inputHintActive) > 1 {
+		index++
+		if index >= len(a.inputHintActive) {
+			index = 0
+		}
 	}
+	usage := a.inputHintActive[index].usage
 	hints := append([]slashCommandHint(nil), a.inputHintActive...)
 	a.input.SetText(usage, true)
+	a.inputHintPreviewed = true
 	a.refreshInputHeight()
 	a.inputHintActive = hints
 	a.inputHints.Clear()
@@ -1395,7 +1543,7 @@ func (a *App) applyInputHintOnTab() bool {
 		a.inputHints.AddItem(fmt.Sprintf("%-12s %s", hint.command, hint.detail), "", 0, nil)
 	}
 	a.resizeInputArea(currentInputHeight(a.input))
-	a.inputHints.SetCurrentItem(next)
+	a.inputHints.SetCurrentItem(index)
 	return true
 }
 
@@ -1423,8 +1571,8 @@ func currentInputHeight(input *tview.TextArea) int {
 	if input == nil {
 		return 1
 	}
-	text := input.GetText()
-	height := strings.Count(text, "\n") + 1
+	app := &App{input: input}
+	height := app.inputVisualLineCount()
 	if height < 1 {
 		return 1
 	}
