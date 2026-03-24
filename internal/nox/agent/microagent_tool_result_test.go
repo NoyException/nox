@@ -457,7 +457,7 @@ func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t
 	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak_ab12>\nwaiting\n</speak_ab12>\n</reply>\ntrailing tail should be dropped",
+		Text: "<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak>\nwaiting\n</speak>\n</reply>\ntrailing tail should be dropped",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)

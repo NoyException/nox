@@ -162,7 +162,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{{
 			Turn:           1,
-			AssistantReply: "<reply>\n<state>working</state>\n<target>patching auth</target>\n<script_cd34 lang=\"starlark\">\nprint(\"done\")\n</script_cd34>\n</reply>",
+			AssistantReply: "<reply>\n<state>working</state>\n<target>patching auth</target>\n<script>\nprint(\"done\")\n</script>\n</reply>",
 			ActionEvents: []ActionEventEntry{{
 				ActionID:  9,
 				Kind:      string(action.KindApplyPatch),
@@ -225,6 +225,9 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 			foundParseErrors = true
 			if !strings.Contains(msg.Content, "exactly one `<reply>...</reply>` block") {
 				t.Fatalf("missing correction guidance in:\n%s", msg.Content)
+			}
+			if !strings.Contains(msg.Content, "\"<\"+\"/script>\"") || !strings.Contains(msg.Content, "`</speak>`") {
+				t.Fatalf("missing closing-tag escape guidance in:\n%s", msg.Content)
 			}
 			if !strings.Contains(msg.Content, "invalid status.state") {
 				t.Fatalf("missing parser error details in:\n%s", msg.Content)
@@ -399,13 +402,16 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if outputMsg == "" {
 		t.Fatalf("missing final output prompt, got %#v", req.Messages)
 	}
-	if !strings.Contains(outputMsg, "You MUST output exactly one XML-like `<reply>` block.") || !strings.Contains(outputMsg, "exactly one `<state>...</state>`") || !strings.Contains(outputMsg, "exactly one `<target>...</target>`") || !strings.Contains(outputMsg, "<script_xxxx lang=\"starlark\">") {
+	if !strings.Contains(outputMsg, "You MUST output exactly one XML-like `<reply>` block.") || !strings.Contains(outputMsg, "exactly one `<state>...</state>`") || !strings.Contains(outputMsg, "exactly one `<target>...</target>`") || !strings.Contains(outputMsg, "<script lang=\"starlark\">...</script>") {
 		t.Fatalf("final developer message missing output guidance, got:\n%s", outputMsg)
 	}
-	if !strings.Contains(outputMsg, "You MUST use one `<speak_xxxx>...</speak_xxxx>` block to reply to the user.") {
+	if !strings.Contains(outputMsg, "You MUST use one `<speak>...</speak>` block to reply to the user.") {
 		t.Fatalf("final developer message should require speak block when the current round has user input, got:\n%s", outputMsg)
 	}
-	if strings.Contains(outputMsg, "If state is `idle`, `finished`, or `request_decision`") || strings.Contains(outputMsg, "If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional") {
+	if !strings.Contains(outputMsg, "\"<\"+\"/script>\"") || !strings.Contains(outputMsg, "`</speak>`") {
+		t.Fatalf("final developer message should explain close-tag escaping, got:\n%s", outputMsg)
+	}
+	if strings.Contains(outputMsg, "If state is `idle`, `finished`, or `request_decision`") || strings.Contains(outputMsg, "If state is `working`, `<speak>...</speak>` is optional") {
 		t.Fatalf("final developer message should replace the old speak rules when the current round has user input, got:\n%s", outputMsg)
 	}
 	if strings.Contains(outputMsg, "# Starlark Runtime") || strings.Contains(outputMsg, "# General") {
@@ -431,13 +437,16 @@ func messagesContain(messages []LLMMessage, needles ...string) bool {
 
 func TestBuildDeveloperReturnFormatPrompt_WithoutPendingUserMessagesKeepsDefaultSpeakRules(t *testing.T) {
 	rendered := BuildDeveloperReturnFormatPrompt(false)
-	if !strings.Contains(rendered, "If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak_xxxx>...</speak_xxxx>` block.") {
+	if !strings.Contains(rendered, "If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak>...</speak>` block.") {
 		t.Fatalf("expected default idle/finished/request_decision speak rule, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional.") {
+	if !strings.Contains(rendered, "If state is `working`, `<speak>...</speak>` is optional.") {
 		t.Fatalf("expected default working-state speak rule, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "You MUST use one `<speak_xxxx>...</speak_xxxx>` block to reply to the user.") {
+	if !strings.Contains(rendered, "\"<\"+\"/script>\"") || !strings.Contains(rendered, "`</speak>`") {
+		t.Fatalf("expected close-tag escaping guidance, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "You MUST use one `<speak>...</speak>` block to reply to the user.") {
 		t.Fatalf("did not expect forced user-reply speak wording without pending user messages, got:\n%s", rendered)
 	}
 }

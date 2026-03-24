@@ -6,14 +6,14 @@ import (
 )
 
 func TestParseLLMReply_InvalidState(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>blocked</state>\n<target>hello</target>\n<speak_ab12>\nneed help\n</speak_ab12>\n</reply>")
+	reply := ParseLLMReply("<reply>\n<state>blocked</state>\n<target>hello</target>\n<speak>\nneed help\n</speak>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "invalid status.state") {
 		t.Fatalf("expected invalid state error, got %#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_AllowsOmittedSpeakForWorking(t *testing.T) {
-	reply := mustParseReply(t, "<reply>\n<state>working</state>\n<target>hello</target>\n<script_cd34 lang=\"starlark\">\nprint(\"ok\")\n</script_cd34>\n</reply>")
+	reply := mustParseReply(t, "<reply>\n<state>working</state>\n<target>hello</target>\n<script>\nprint(\"ok\")\n</script>\n</reply>")
 	if reply.Status.Speech != "" {
 		t.Fatalf("speech=%q, want empty", reply.Status.Speech)
 	}

@@ -167,7 +167,7 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"- If the user asks for a \"review\", default to a code review mindset: prioritise identifying bugs, risks, behavioural regressions, and missing tests. Findings must be the primary focus of the response - keep summaries or overviews brief and only after enumerating the issues. Present findings first (ordered by severity with file/line references), follow with open questions or assumptions, and offer a change-summary only as a secondary detail. If no findings are discovered, state that explicitly and mention any residual risks or testing gaps.\n")
 
 	b.WriteString("\n# Presenting your work and final message\n\n" +
-		"You are producing plain text inside the `<speak_xxxx>` block when you need user-facing text. It will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value.\n\n" +
+		"You are producing plain text inside the `<speak>...</speak>` block when you need user-facing text. It will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value.\n\n" +
 		"- Default: be very concise; friendly coding teammate tone.\n" +
 		"- Format: Use the same natural language as the user with high-level headings.\n" +
 		"- Reply immediately after the user speaks.\n" +
@@ -196,21 +196,23 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("Inside `<reply>`, include exactly one `<state>...</state>` and exactly one `<target>...</target>` block.\n")
 	b.WriteString("- `state` must be one of `working`, `idle`, `finished`, or `request_decision`.\n")
 	if hasNewUserMessage {
-		b.WriteString("- You MUST use one `<speak_xxxx>...</speak_xxxx>` block to reply to the user.\n")
+		b.WriteString("- You MUST use one `<speak>...</speak>` block to reply to the user.\n")
 	} else {
-		b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak_xxxx>...</speak_xxxx>` block.\n")
-		b.WriteString("- If state is `working`, `<speak_xxxx>...</speak_xxxx>` is optional. Omit it only when the user did not send a new message and you have no new progress worth reporting.\n")
+		b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak>...</speak>` block.\n")
+		b.WriteString("- If state is `working`, `<speak>...</speak>` is optional. Omit it only when the user did not send a new message and you have no new progress worth reporting.\n")
 	}
-	b.WriteString("- Only when state is `working`, you MAY include one `<script_xxxx lang=\"starlark\">...</script_xxxx>` block.\n")
-	b.WriteString("- For `speak_xxxx` and `script_xxxx`, use a unique 4-character lowercase alphanumeric suffix to avoid collisions with content, and it MUST be identical within each `<reply>...</reply>` block.\n")
+	b.WriteString("- Only when state is `working`, you MAY include one `<script lang=\"starlark\">...</script>` block.\n")
+	b.WriteString("- If the script source needs the literal string `</script>`, write it as `\"<\"+\"/script>\"` inside the code instead of embedding the raw closing tag.\n")
+	b.WriteString("- Do NOT place a raw `</speak>` at the start of a line inside `<speak>`. If you must mention it literally, write `` `</speak>` `` instead.\n")
+	b.WriteString("- Parser boundaries only recognize top-level closing lines: `</speak>` or `</script>` must start at column 0 with no prefix.\n")
 	b.WriteString("\n## Exact example\n")
 	b.WriteString("<reply>\n")
 	b.WriteString("<state>working</state>\n")
 	b.WriteString("<target>implementing nonce validation in the login flow</target>\n")
-	b.WriteString("<speak_ab12>\n")
+	b.WriteString("<speak>\n")
 	b.WriteString("I will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\n")
-	b.WriteString("</speak_ab12>\n")
-	b.WriteString("<script_cd34 lang=\"starlark\">\n")
+	b.WriteString("</speak>\n")
+	b.WriteString("<script lang=\"starlark\">\n")
 	b.WriteString("chunks, err = fs.read(path=\"app/handler/auth.go\", ranges=[(1, 80)])\n")
 	b.WriteString("if err:\n")
 	b.WriteString("    fail(err)\n")
@@ -240,7 +242,7 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("            print(\"patch failed\", path, patch_err)\n")
 	b.WriteString("    if err and not applied_any:\n")
 	b.WriteString("        fail(err)\n")
-	b.WriteString("</script_cd34>\n")
+	b.WriteString("</script>\n")
 	b.WriteString("</reply>\n")
 
 	return b.String()
@@ -975,8 +977,10 @@ func renderTurnParseErrors(items []string) string {
 	b.WriteString("\nYour last LLM reply was rejected. Fix the next reply by:")
 	b.WriteString("\n- outputting exactly one `<reply>...</reply>` block")
 	b.WriteString("\n- including exactly one `<state>...</state>` block and exactly one `<target>...</target>` block")
-	b.WriteString("\n- replying with `<speak_xxxx>...</speak_xxxx>` whenever the prompt requires it")
-	b.WriteString("\n- using `<script_xxxx lang=\"starlark\">...</script_xxxx>` only when `state=working`")
+	b.WriteString("\n- replying with `<speak>...</speak>` whenever the prompt requires it")
+	b.WriteString("\n- using `<script>...</script>` only when `state=working`")
+	b.WriteString("\n- writing script literal `</script>` as `\"<\"+\"/script>\"` instead of the raw closing tag")
+	b.WriteString("\n- never placing a raw `</speak>` at the start of a line inside `<speak>`; use `` `</speak>` `` if you must mention it")
 	b.WriteString("\n- emitting only the corrected reply, with no extra text outside `<reply>`")
 	b.WriteString("\n\nSpecific parser errors:")
 	for _, item := range items {

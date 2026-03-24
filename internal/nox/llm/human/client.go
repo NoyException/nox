@@ -19,9 +19,9 @@ const defaultDialogTitle = "nox human llm"
 const defaultAnswerTemplate = `<reply>
 <state>working</state>
 <target>running smoke test</target>
-<script_ab12 lang="starlark">
+<script lang="starlark">
 
-</script_ab12>
+</script>
 </reply>`
 
 type dialogRequest struct {

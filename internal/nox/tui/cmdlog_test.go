@@ -68,7 +68,7 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 			RequestID:   "r1",
 			Provider:    "mock",
 			Model:       "m",
-			Text:        "<reply>\n<state>idle</state>\n<target>done</target>\n<speak_ab12>\nhello world\n</speak_ab12>\n</reply>",
+			Text:        "<reply>\n<state>idle</state>\n<target>done</target>\n<speak>\nhello world\n</speak>\n</reply>",
 			TotalTokens: 42,
 		}),
 	}
@@ -127,9 +127,9 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 				"<working_memory>\nfirst\n</working_memory>\n" +
 				"<status>\n<state>working</state>\n<summary>ok</summary>\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
-				"<script_reply1>\n" +
+				"<script>\n" +
 				"task.patch(task_id=1, note=\"first\")\n" +
-				"</script_reply1>\n" +
+				"</script>\n" +
 				"</reply>\n" +
 				"<reply>\n" +
 				"<working_memory>\nsecond\n</working_memory>\n" +
@@ -225,7 +225,7 @@ func TestEventToCmdLogEntries_LLMResponded_MarksIgnoredOuterContent(t *testing.T
 			RequestID: "r4",
 			Provider:  "mock",
 			Model:     "m",
-			Text:      "preamble\n<reply>\n<state>idle</state>\n<target>ok</target>\n<speak_ab12>\nhi\n</speak_ab12>\n</reply>\ntail",
+			Text:      "preamble\n<reply>\n<state>idle</state>\n<target>ok</target>\n<speak>\nhi\n</speak>\n</reply>\ntail",
 		}),
 	}
 	proj.Apply(evt)

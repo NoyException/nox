@@ -16,14 +16,14 @@ func reply(body string) string {
 	lines = append(lines, "<state>"+state+"</state>")
 	lines = append(lines, "<target>"+target+"</target>")
 	if strings.TrimSpace(speech) != "" {
-		lines = append(lines, "<speak_ab12>")
+		lines = append(lines, "<speak>")
 		lines = append(lines, strings.TrimSpace(speech))
-		lines = append(lines, "</speak_ab12>")
+		lines = append(lines, "</speak>")
 	}
 	if strings.TrimSpace(script) != "" {
-		lines = append(lines, "<script_cd34 lang=\"starlark\">")
+		lines = append(lines, "<script>")
 		lines = append(lines, strings.TrimSpace(script))
-		lines = append(lines, "</script_cd34>")
+		lines = append(lines, "</script>")
 	}
 	lines = append(lines, "</reply>")
 	return strings.Join(lines, "\n")

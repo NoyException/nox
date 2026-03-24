@@ -8,10 +8,10 @@ Current nox agent replies use an XML-like reply envelope plus an optional Starla
 <reply>
 <state>working | idle | finished | request_decision</state>
 <target>one-sentence runtime-visible target</target>
-<speak_ab12>optional multi-line user-facing text</speak_ab12>
-<script_cd34 lang="starlark">
+<speak>optional multi-line user-facing text</speak>
+<script lang="starlark">
 ...raw multi-line Starlark script...
-</script_cd34>
+</script>
 </reply>
 ```
 
@@ -19,11 +19,13 @@ Rules:
 
 - `<reply>` must wrap the entire response.
 - `<state>` and `<target>` are required exactly once.
-- `<speak_xxxx>` is optional only while `<state>working</state>`.
-- While still `working`, omit `<speak_xxxx>` only when the user did not send a new message and you have no new progress worth reporting.
-- `<script_xxxx lang="starlark">` is allowed only while `<state>working</state>`.
-- Use a short 4-character lowercase alphanumeric suffix such as `ab12` or `cd34`, and use different suffixes for `speak_*` and `script_*`.
-- The content inside `<script_xxxx ...>` is raw multi-line Starlark source.
+- `<speak>` is optional only while `<state>working</state>`.
+- While still `working`, omit `<speak>` only when the user did not send a new message and you have no new progress worth reporting.
+- `<script lang="starlark">` is allowed only while `<state>working</state>`. Bare `<script>` is also accepted, but the explicit `lang` form is preferred.
+- The content inside `<script ...>` is raw multi-line Starlark source.
+- If the script source needs the literal string `</script>`, write it as `"<"+"/script>"`.
+- Do not place a raw `</speak>` at the start of a line inside `<speak>`. If you must mention it literally, write `` `</speak>` `` instead.
+- Parser boundaries only recognize `</speak>` and `</script>` when they start at column 0 with no prefix.
 
 ## Core Model
 
@@ -39,10 +41,10 @@ Example:
 <reply>
 <state>working</state>
 <target>editing config loader</target>
-<speak_ab12>
+<speak>
 config.go is being updated now.
-</speak_ab12>
-<script_cd34 lang="starlark">
+</speak>
+<script lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: config.go
 @@
@@ -61,7 +63,7 @@ for path, path_exists, patch_err in results:
 
 if err and not applied_any:
     fail(err)
-</script_cd34>
+</script>
 </reply>
 ```
 

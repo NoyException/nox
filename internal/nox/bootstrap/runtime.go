@@ -96,34 +96,34 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) *llm.Registry {
 		"<reply>\n" +
 			"<state>request_decision</state>\n" +
 			"<target>mock response waiting for supervisor guidance</target>\n" +
-			"<speak_ab12>\n" +
+			"<speak>\n" +
 			"mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n" +
-			"</speak_ab12>\n" +
+			"</speak>\n" +
 			"</reply>",
 		"<reply>\n" +
 			"<state>working</state>\n" +
 			"<target>mock response 2</target>\n" +
-			"<speak_ab12>\n" +
+			"<speak>\n" +
 			"mock provider completed the previous turn and is immediately starting the next actionable tool step\n" +
-			"</speak_ab12>\n" +
-			"<script_cd34 lang=\"starlark\">\n" +
+			"</speak>\n" +
+			"<script lang=\"starlark\">\n" +
 			"pid, err = term.run(\"powershell.exe\", content=\"dir\")\n" +
 			"if err:\n" +
 			"    fail(err)\n" +
 			"print(\"mock pid\", pid)\n" +
-			"</script_cd34>\n" +
+			"</script>\n" +
 			"</reply>",
 		"<reply>\n" +
 			"<state>working</state>\n" +
 			"<target>mock response 2</target>\n" +
-			"<speak_ab12>\n" +
+			"<speak>\n" +
 			"mock provider keeps progressing with the terminal session and immediately continues with the next available step\n" +
-			"</speak_ab12>\n" +
-			"<script_cd34 lang=\"starlark\">\n" +
+			"</speak>\n" +
+			"<script lang=\"starlark\">\n" +
 			"err = term.write(pid=1234, content=\"dir\")\n" +
 			"if err:\n" +
 			"    fail(err)\n" +
-			"</script_cd34>\n" +
+			"</script>\n" +
 			"</reply>",
 	}))
 	_ = reg.Register(human.New())

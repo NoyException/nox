@@ -15,14 +15,14 @@ func replyEnvelope(_ string, state, target, speech, _ string, _ string, script s
 	b.WriteString(strings.TrimSpace(target))
 	b.WriteString("</target>")
 	if strings.TrimSpace(speech) != "" {
-		b.WriteString("\n<speak_ab12>\n")
+		b.WriteString("\n<speak>\n")
 		b.WriteString(strings.TrimSpace(speech))
-		b.WriteString("\n</speak_ab12>")
+		b.WriteString("\n</speak>")
 	}
 	if strings.TrimSpace(script) != "" {
-		b.WriteString("\n<script_cd34 lang=\"starlark\">\n")
+		b.WriteString("\n<script>\n")
 		b.WriteString(strings.TrimSpace(script))
-		b.WriteString("\n</script_cd34>")
+		b.WriteString("\n</script>")
 	}
 	b.WriteString("\n</reply>")
 	return b.String()

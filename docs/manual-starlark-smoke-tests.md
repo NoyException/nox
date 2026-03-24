@@ -8,12 +8,12 @@ All examples below use the current reply protocol. Do not wrap them in XML or ma
 <reply>
 <state>working</state>
 <target>running smoke test</target>
-<script_ab12 lang="starlark">
-</script_ab12>
+<script lang="starlark">
+</script>
 </reply>
 ```
 
-Append raw Starlark inside `<script_xxxx lang="starlark">...</script_xxxx>`.
+Append raw Starlark inside `<script lang="starlark">...</script>`.
 
 ## 0. Bootstrap Workspace
 
@@ -21,7 +21,7 @@ Append raw Starlark inside `<script_xxxx lang="starlark">...</script_xxxx>`.
 <reply>
 <state>working</state>
 <target>bootstrapping smoke test workspace</target>
-<script_ab12 lang="starlark">
+<script lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Add File: test/a.txt
 +alpha
@@ -43,7 +43,7 @@ results, err = code.apply_patch(content=r"""*** Begin Patch
 *** End Patch""")
 if err:
     fail(err)
-</script_ab12>
+</script>
 </reply>
 ```
 
@@ -61,7 +61,7 @@ Goal:
 <reply>
 <state>working</state>
 <target>running read-side smoke test</target>
-<script_ab12 lang="starlark">
+<script lang="starlark">
 matches, err = fs.grep(path="test", content="TODO", recurse=True, max_matched_files=20)
 if err:
     fail(err)
@@ -72,7 +72,7 @@ for path, lines in matches.items():
     if err:
         fail(err)
     print("window", path, len(chunks[0]["lines"]))
-</script_ab12>
+</script>
 </reply>
 ```
 
@@ -101,7 +101,7 @@ Goal:
 <reply>
 <state>working</state>
 <target>running write-side success smoke test</target>
-<script_ab12 lang="starlark">
+<script lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/a.txt
 @@
@@ -122,7 +122,7 @@ if err:
     fail(err)
 for line_no, text in chunks[0]["lines"]:
     print(line_no, text)
-</script_ab12>
+</script>
 </reply>
 ```
 
@@ -143,7 +143,7 @@ Goal:
 <reply>
 <state>working</state>
 <target>running write-side partial-failure smoke test</target>
-<script_ab12 lang="starlark">
+<script lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/c.txt
 @@
@@ -163,7 +163,7 @@ for path, path_exists, patch_err in results:
         if read_err:
             fail(read_err)
         print("current-lines", path, len(current[0]["lines"]))
-</script_ab12>
+</script>
 </reply>
 ```
 

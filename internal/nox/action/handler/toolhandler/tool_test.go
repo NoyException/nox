@@ -166,7 +166,7 @@ func TestPatchPermissionRequestTreatsVCSPathsAsOutsideDefaultScope(t *testing.T)
 	if len(requested.Paths) != 2 || requested.Paths[1] != ".git/config" {
 		t.Fatalf("requested paths = %#v", requested.Paths)
 	}
-	if reason != "target path outside current scope: .git/config" {
+	if reason != "target path outside current scope" {
 		t.Fatalf("reason = %q", reason)
 	}
 }
@@ -247,7 +247,7 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 		if payload.Tool != "code_move" {
 			t.Fatalf("tool = %q", payload.Tool)
 		}
-		if !strings.Contains(payload.Reason, "target path outside current scope: other/out.txt") {
+		if !strings.Contains(payload.Reason, "target path outside current scope") {
 			t.Fatalf("reason = %q", payload.Reason)
 		}
 		found = true

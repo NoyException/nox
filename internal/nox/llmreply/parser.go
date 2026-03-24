@@ -2,16 +2,18 @@ package llmreply
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 )
 
 const (
-	replyOpenTag  = "<reply>"
-	replyCloseTag = "</reply>"
+	replyOpenTag      = "<reply>"
+	replyCloseTag     = "</reply>"
+	speakOpenTag      = "<speak>"
+	speakCloseTag     = "</speak>"
+	scriptOpenTag     = "<script>"
+	scriptOpenTagLang = `<script lang="starlark">`
+	scriptCloseTag    = "</script>"
 )
-
-var dynamicReplyTagSuffixPattern = regexp.MustCompile(`^[a-z0-9]{3,8}$`)
 
 type LLMReply struct {
 	Status Status `json:"status,omitempty"`
@@ -51,13 +53,13 @@ func ParseLLMReply(text string) *LLMReply {
 		return &out
 	}
 
-	speech, rest, foundSpeak, err := extractDynamicTagBlock(rest, "speak")
+	speech, rest, foundSpeak, err := extractReplyTagBlock(rest, "speak")
 	if err != nil {
 		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("speak: %v", err))
 		return &out
 	}
 
-	script, rest, foundScript, err := extractDynamicTagBlock(rest, "script")
+	script, rest, foundScript, err := extractReplyTagBlock(rest, "script")
 	if err != nil {
 		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("script: %v", err))
 		return &out
@@ -150,60 +152,76 @@ func extractFixedTag(text, tag string) (content string, rest string, err error) 
 	return content, rest, nil
 }
 
-func extractDynamicTagBlock(text, kind string) (content string, rest string, found bool, err error) {
+func extractReplyTagBlock(text, kind string) (content string, rest string, found bool, err error) {
 	text = strings.TrimSpace(text)
-	if text == "" || !strings.HasPrefix(text, "<"+kind+"_") {
+	openTag, closeTag, found, err := matchReplyOpenTag(text, kind)
+	if err != nil {
+		return "", text, false, err
+	}
+	if !found {
 		return "", text, false, nil
 	}
 
-	endOfOpenTag := strings.Index(text, ">")
-	if endOfOpenTag < 0 {
-		return "", text, true, fmt.Errorf("unterminated <%s_...> block", kind)
+	tail := text[len(openTag):]
+	closeStart, closeLineEnd, ok := findReplyCloseTagLine(tail, closeTag)
+	if !ok {
+		return "", text, true, fmt.Errorf("missing line-start `%s` block", closeTag)
 	}
-	openTag := text[:endOfOpenTag+1]
-	tagName, err := parseDynamicTagName(openTag, kind)
-	if err != nil {
-		return "", text, true, err
+
+	content = strings.TrimSpace(tail[:closeStart])
+	afterClose := closeLineEnd
+	if afterClose < len(tail) && tail[afterClose] == '\n' {
+		afterClose++
 	}
-	closeTag := "</" + tagName + ">"
-	tail := text[endOfOpenTag+1:]
-	idx := strings.Index(tail, closeTag)
-	if idx < 0 {
-		return "", text, true, fmt.Errorf("missing `%s` block", closeTag)
-	}
-	content = strings.TrimSpace(tail[:idx])
-	rest = strings.TrimSpace(tail[idx+len(closeTag):])
+	rest = strings.TrimSpace(tail[afterClose:])
 	return content, rest, true, nil
 }
 
-func parseDynamicTagName(openTag, kind string) (string, error) {
-	if !strings.HasPrefix(openTag, "<"+kind+"_") || !strings.HasSuffix(openTag, ">") {
-		return "", fmt.Errorf("invalid <%s_...> block", kind)
+func matchReplyOpenTag(text, kind string) (openTag string, closeTag string, found bool, err error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", "", false, nil
 	}
-
-	inner := strings.TrimSuffix(strings.TrimPrefix(openTag, "<"), ">")
-	fields := strings.Fields(inner)
-	if len(fields) == 0 {
-		return "", fmt.Errorf("invalid <%s_...> block", kind)
-	}
-
-	tagName := fields[0]
-	suffix := strings.TrimPrefix(tagName, kind+"_")
-	if tagName == suffix || !dynamicReplyTagSuffixPattern.MatchString(suffix) {
-		return "", fmt.Errorf("invalid <%s_...> tag name %q", kind, tagName)
-	}
-
-	attrs := strings.TrimSpace(inner[len(tagName):])
 	switch kind {
 	case "speak":
-		if attrs != "" {
-			return "", fmt.Errorf("<%s_...> blocks do not accept attributes", kind)
+		if strings.HasPrefix(text, speakOpenTag) {
+			return speakOpenTag, speakCloseTag, true, nil
 		}
+		if strings.HasPrefix(text, "<speak") {
+			return "", "", false, fmt.Errorf("invalid `speak` opening tag; use `%s` exactly", speakOpenTag)
+		}
+		return "", "", false, nil
 	case "script":
-		if attrs != "" && attrs != `lang="starlark"` {
-			return "", fmt.Errorf("<%s_...> only supports lang=\"starlark\"", kind)
+		switch {
+		case strings.HasPrefix(text, scriptOpenTagLang):
+			return scriptOpenTagLang, scriptCloseTag, true, nil
+		case strings.HasPrefix(text, scriptOpenTag):
+			return scriptOpenTag, scriptCloseTag, true, nil
+		case strings.HasPrefix(text, "<script"):
+			return "", "", false, fmt.Errorf("invalid `script` opening tag; use `%s` or `%s`", scriptOpenTag, scriptOpenTagLang)
+		default:
+			return "", "", false, nil
 		}
+	default:
+		return "", "", false, fmt.Errorf("unsupported reply block kind %q", kind)
 	}
+}
 
-	return tagName, nil
+func findReplyCloseTagLine(text, closeTag string) (lineStart int, lineEnd int, found bool) {
+	lineStart = 0
+	for {
+		lineEnd = len(text)
+		if idx := strings.IndexByte(text[lineStart:], '\n'); idx >= 0 {
+			lineEnd = lineStart + idx
+		}
+		line := text[lineStart:lineEnd]
+		lineNoTrail := strings.TrimRight(line, " \t")
+		if strings.HasPrefix(line, closeTag) && lineNoTrail == closeTag {
+			return lineStart, lineEnd, true
+		}
+		if lineEnd >= len(text) {
+			return 0, 0, false
+		}
+		lineStart = lineEnd + 1
+	}
 }
