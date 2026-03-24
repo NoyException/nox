@@ -1269,54 +1269,89 @@ func (a *App) renderPendingApprovals(selected task.TaskID) {
 	}
 	items := a.proj.SnapshotPendingApprovals()
 	a.approvals.Clear()
-	visible := 0
-	for _, item := range items {
-		if selected != 0 && item.TaskID != selected {
-			continue
+	var current *PendingApproval
+	if selected != 0 {
+		for i := range items {
+			if items[i].TaskID == selected {
+				current = &items[i]
+				break
+			}
 		}
-		visible++
-		label := fmt.Sprintf("task %d", item.TaskID)
-		if item.TaskID == 0 {
-			label = "task ?"
+	}
+	if current == nil && len(items) > 0 {
+		current = &items[0]
+	}
+	if current != nil {
+		contentLines := 1
+		label := fmt.Sprintf("session %d", current.TaskID)
+		if current.TaskID == 0 {
+			label = "session ?"
 		}
-		target := strings.TrimSpace(item.Target)
+		target := strings.TrimSpace(current.Target)
 		if target == "" {
 			target = "user"
 		}
-		line := fmt.Sprintf("[yellow]%s[-]  [white]%s[-]  [gray](%s)[-]  [aqua]%d[-]", label, item.Tool, target, item.ActionID)
-		if strings.TrimSpace(item.Action) != "" {
-			line += fmt.Sprintf("\n  [white]action:[-] %s", strings.TrimSpace(item.Action))
+		requestType := "approval"
+		if !strings.EqualFold(target, "user") {
+			requestType = "permission"
 		}
-		if strings.TrimSpace(item.Reason) != "" {
-			line += fmt.Sprintf("\n  [white]reason:[-] %s", strings.TrimSpace(item.Reason))
-		}
-		if len(item.Scope.Paths) > 0 {
-			line += "\n  [white]scope paths:[-]"
-			for _, path := range item.Scope.Paths {
-				path = strings.TrimSpace(path)
-				if path == "" {
+		line := fmt.Sprintf("[yellow]%s[-]  [white]%s %s[-]  [gray](%s)[-]", label, requestType, current.Tool, target)
+		if actionText := strings.TrimSpace(current.Action); actionText != "" {
+			for _, part := range strings.Split(actionText, "\n") {
+				part = strings.TrimSpace(part)
+				if part == "" {
 					continue
 				}
-				line += fmt.Sprintf("\n    - %s", path)
+				line += fmt.Sprintf("\n  [white]%s[-]", part)
+				contentLines++
 			}
 		}
-		if strings.TrimSpace(string(item.Scope.Perms)) != "" || strings.TrimSpace(string(item.Scope.Network)) != "" {
-			line += fmt.Sprintf("\n  [white]scope:[-] perms=%s network=%s", strings.TrimSpace(string(item.Scope.Perms)), strings.TrimSpace(string(item.Scope.Network)))
+		if strings.TrimSpace(current.Reason) != "" {
+			line += fmt.Sprintf("\n  [white]reason:[-] %s", strings.TrimSpace(current.Reason))
+			contentLines++
 		}
-		line += fmt.Sprintf("\n  [green]APPROVE %d %d [reason][-]  |  [red]REJECT %d %d [reason][-]\n", item.TaskID, item.ActionID, item.TaskID, item.ActionID)
+		if workspacePath := approvalWorkspacePath(*current); workspacePath != "" {
+			line += fmt.Sprintf("\n  [white]workspace:[-] %s", workspacePath)
+			contentLines++
+		}
+		line += "\n  [green]" + tview.Escape("/approve [reason]") + "[-]  |  [red]" + tview.Escape("/reject [reason]") + "[-]\n"
+		contentLines++
 		_, _ = fmt.Fprint(a.approvals, line)
+		// Height tracks rendered content lines plus border/padding so the footer is not clipped.
+		a.setApprovalsHeight(contentLines + 2)
 	}
-	if visible == 0 {
-		a.approvals.SetTitle("Pending approvals")
+	if current == nil {
+		a.approvals.SetTitle("Pending approval")
 		a.setApprovalsHeight(0)
 		return
 	}
-	title := fmt.Sprintf("Pending approvals (%d)", visible)
-	if selected != 0 {
-		title = fmt.Sprintf("Pending approvals for task %d (%d)", selected, visible)
+	remaining := len(items)
+	title := "Pending approval"
+	if current.TaskID != 0 {
+		title = fmt.Sprintf("Pending approval for session %d", current.TaskID)
+	}
+	if remaining > 1 {
+		title = fmt.Sprintf("%s (%d queued)", title, remaining)
 	}
 	a.approvals.SetTitle(title)
-	a.setApprovalsHeight(visible*4 + 2)
+}
+
+func approvalWorkspacePath(item PendingApproval) string {
+	if len(item.Input) > 0 {
+		if raw, ok := item.Input["__workspace_root"].(string); ok {
+			raw = strings.TrimSpace(raw)
+			if raw != "" {
+				return raw
+			}
+		}
+	}
+	for _, path := range item.Scope.Paths {
+		path = strings.TrimSpace(path)
+		if path != "" {
+			return path
+		}
+	}
+	return ""
 }
 
 func (a *App) setApprovalsHeight(height int) {
@@ -1388,9 +1423,9 @@ func (a *App) handleCommand(line string) {
 	case CmdKILL:
 		callErr = a.ctrl.KillTask(ctx, cmd.TaskID, cmd.Text)
 	case CmdAPPROVE:
-		callErr = a.ctrl.ApproveUserTool(ctx, cmd.TaskID, approvalActionID(cmd), cmd.Text)
+		callErr = a.ctrl.ApproveUserTool(ctx, cmd.TaskID, 0, cmd.Text)
 	case CmdREJECT:
-		callErr = a.ctrl.RejectUserTool(ctx, cmd.TaskID, approvalActionID(cmd), cmd.Text)
+		callErr = a.ctrl.RejectUserTool(ctx, cmd.TaskID, 0, cmd.Text)
 	case CmdCHECK:
 		callErr = a.ctrl.CheckTask(ctx, cmd.TaskID)
 	case CmdCOMPRESS:
@@ -1456,8 +1491,8 @@ func tuiHelpLines() []string {
 		"  /kill [reason]            force stop the selected session",
 		"  /check                    run a readiness/status check for the selected session",
 		"  /compress [target_tokens] compact the selected session context",
-		"  /approve <action_id|ALL> [reason]",
-		"  /reject <action_id|ALL> [reason]",
+		"  /approve [reason]         approve the current pending session approval",
+		"  /reject [reason]          reject the current pending session approval",
 		"Keys: Enter sends; Alt+Enter inserts newline; Tab returns to input, then switches to Sessions; Ctrl+L=log",
 		"Keys: Up/Down/PgUp/PgDn browse log, End or scroll-bottom=back to input",
 	}
@@ -1479,8 +1514,8 @@ func availableSlashCommandHints() []slashCommandHint {
 		{command: "/kill", usage: "/kill", detail: "force stop the selected session"},
 		{command: "/check", usage: "/check", detail: "run a readiness/status check"},
 		{command: "/compress", usage: "/compress", detail: "compact the selected session context"},
-		{command: "/approve", usage: "/approve", detail: "approve an action id or ALL"},
-		{command: "/reject", usage: "/reject", detail: "reject an action id or ALL"},
+		{command: "/approve", usage: "/approve", detail: "approve the current pending request"},
+		{command: "/reject", usage: "/reject", detail: "reject the current pending request"},
 	}
 }
 
@@ -1887,13 +1922,6 @@ func matchSlashCommandHints(text string) []slashCommandHint {
 		}
 	}
 	return hints
-}
-
-func approvalActionID(cmd Command) uint64 {
-	if cmd.AllActions {
-		return 0
-	}
-	return cmd.ActionID
 }
 
 // RuntimeLogWriter returns an io.Writer suitable for stdlib log.SetOutput.

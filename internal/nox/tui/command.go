@@ -34,7 +34,6 @@ type Command struct {
 	Patch        *task.Patch
 	ActionID     uint64
 	TargetTokens int
-	AllActions   bool
 }
 
 func ParseCommandInContext(input string, defaultTaskID task.TaskID) (Command, error) {
@@ -44,7 +43,7 @@ func ParseCommandInContext(input string, defaultTaskID task.TaskID) (Command, er
 	}
 	if !strings.HasPrefix(in, "/") {
 		if defaultTaskID == 0 {
-			return Command{}, fmt.Errorf("no selected task for SAY input")
+			return Command{}, fmt.Errorf("no selected session for SAY input")
 		}
 		return Command{Kind: CmdSAY, TaskID: defaultTaskID, Text: in}, nil
 	}
@@ -71,10 +70,6 @@ func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTask
 	rest := ""
 	if len(parts) >= 2 {
 		rest = strings.TrimSpace(parts[1])
-	}
-	more := ""
-	if len(parts) >= 3 {
-		more = strings.TrimSpace(parts[2])
 	}
 	joinedRest := strings.TrimSpace(strings.Join(parts[1:], " "))
 
@@ -105,7 +100,7 @@ func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTask
 			return Command{}, false, nil
 		}
 		if rest == "" {
-			return Command{}, true, fmt.Errorf("PATCH requires json payload for task.Patch")
+			return Command{}, true, fmt.Errorf("PATCH requires json payload for session patch")
 		}
 		if len(rest) > 256*1024 {
 			return Command{}, true, fmt.Errorf("patch json too large (%d bytes)", len(rest))
@@ -144,25 +139,11 @@ func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTask
 		cmd.TargetTokens = target
 		return cmd, true, nil
 	case CmdAPPROVE, CmdREJECT:
-		if len(parts) >= 3 && isDecimalToken(rest) && approvalToken(more) {
-			return Command{}, false, nil
-		}
-		actionID, allActions, text, err := parseApprovalArgs(joinedRest)
-		if err != nil {
-			return Command{}, true, err
-		}
-		cmd.ActionID = actionID
-		cmd.AllActions = allActions
-		cmd.Text = text
+		cmd.Text = strings.TrimSpace(joinedRest)
 		return cmd, true, nil
 	default:
 		return Command{}, false, nil
 	}
-}
-
-func approvalToken(s string) bool {
-	s = strings.TrimSpace(s)
-	return s != "" && (strings.EqualFold(s, "ALL") || isDecimalToken(s))
 }
 
 func isDecimalToken(s string) bool {
@@ -198,19 +179,19 @@ func ParseCommand(input string) (Command, error) {
 		case "exit", "quit":
 			return Command{Kind: CmdEXIT}, nil
 		default:
-			return Command{}, fmt.Errorf("expected: <CMD> <task_id> ...")
+			return Command{}, fmt.Errorf("expected: <CMD> <session_id> ...")
 		}
 	}
 
 	parts := splitFirstN(in, 3)
 	if len(parts) < 2 {
-		return Command{}, fmt.Errorf("expected: <CMD> <task_id> ...")
+		return Command{}, fmt.Errorf("expected: <CMD> <session_id> ...")
 	}
 
 	kind := strings.ToUpper(parts[0])
 	tid64, err := strconv.ParseUint(parts[1], 10, 64)
 	if err != nil {
-		return Command{}, fmt.Errorf("invalid task id: %w", err)
+		return Command{}, fmt.Errorf("invalid session id: %w", err)
 	}
 	cmd := Command{Kind: CommandKind(kind), TaskID: task.TaskID(tid64)}
 
@@ -242,20 +223,14 @@ func ParseCommand(input string) (Command, error) {
 		cmd.TargetTokens = target
 		return cmd, nil
 	case CmdAPPROVE:
-		cmd.ActionID, cmd.AllActions, cmd.Text, err = parseApprovalArgs(rest)
-		if err != nil {
-			return Command{}, err
-		}
+		cmd.Text = strings.TrimSpace(rest)
 		return cmd, nil
 	case CmdREJECT:
-		cmd.ActionID, cmd.AllActions, cmd.Text, err = parseApprovalArgs(rest)
-		if err != nil {
-			return Command{}, err
-		}
+		cmd.Text = strings.TrimSpace(rest)
 		return cmd, nil
 	case CmdPATCH:
 		if rest == "" {
-			return Command{}, fmt.Errorf("PATCH requires json payload for task.Patch")
+			return Command{}, fmt.Errorf("PATCH requires json payload for session patch")
 		}
 		// Avoid very large JSON payloads locking up the UI if pasted accidentally.
 		if len(rest) > 256*1024 {
@@ -270,29 +245,6 @@ func ParseCommand(input string) (Command, error) {
 	default:
 		return Command{}, fmt.Errorf("unknown command: %s", kind)
 	}
-}
-
-func parseApprovalArgs(rest string) (uint64, bool, string, error) {
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
-		return 0, false, "", fmt.Errorf("requires an action ID or ALL")
-	}
-	parts := splitFirstN(rest, 2)
-	token := strings.TrimSpace(parts[0])
-	if strings.EqualFold(token, "ALL") {
-		if len(parts) == 1 {
-			return 0, true, "", nil
-		}
-		return 0, true, strings.TrimSpace(parts[1]), nil
-	}
-	actionID, err := strconv.ParseUint(token, 10, 64)
-	if err != nil {
-		return 0, false, "", fmt.Errorf("invalid action id: %w", err)
-	}
-	if len(parts) == 1 {
-		return actionID, false, "", nil
-	}
-	return actionID, false, strings.TrimSpace(parts[1]), nil
 }
 
 func splitFirstN(s string, n int) []string {

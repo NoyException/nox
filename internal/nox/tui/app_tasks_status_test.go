@@ -687,6 +687,37 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 	}
 }
 
+func TestProjection_SnapshotPendingApprovalsPreservesQueueOrder(t *testing.T) {
+	proj := NewProjection(10, 10)
+	proj.Apply(event.Event{
+		Seq:    1,
+		Type:   event.TypeUserApprovalRequested,
+		TaskID: uint64Ptr(8),
+		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
+			ActionID: 10,
+			Tool:     "terminal",
+			Reason:   "first",
+		}),
+	})
+	proj.Apply(event.Event{
+		Seq:    2,
+		Type:   event.TypeUserApprovalRequested,
+		TaskID: uint64Ptr(9),
+		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
+			ActionID: 20,
+			Tool:     "filesystem",
+			Reason:   "second",
+		}),
+	})
+	items := proj.SnapshotPendingApprovals()
+	if len(items) != 2 {
+		t.Fatalf("len(items)=%d want 2", len(items))
+	}
+	if items[0].ActionID != 10 || items[1].ActionID != 20 {
+		t.Fatalf("unexpected queue order: %+v", items)
+	}
+}
+
 func TestProjection_PermissionRequestedAppearsInPendingApprovals(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
@@ -733,7 +764,7 @@ func TestProjection_PermissionRequestedAppearsInPendingApprovals(t *testing.T) {
 	}
 }
 
-func TestApp_RenderPendingApprovalsShowsActionIDAndClearsWhenResolved(t *testing.T) {
+func TestApp_RenderPendingApprovalsUsesImplicitCommandsAndClearsWhenResolved(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(noopController{}, proj)
 	proj.Apply(event.Event{
@@ -753,17 +784,23 @@ func TestApp_RenderPendingApprovalsShowsActionIDAndClearsWhenResolved(t *testing
 
 	app.refreshRight()
 	text := app.approvals.GetText(true)
-	if !strings.Contains(text, "3") {
-		t.Fatalf("approval text = %q, want action id", text)
+	if !strings.Contains(text, "approval terminal") {
+		t.Fatalf("approval text = %q, want approval label", text)
 	}
-	if !strings.Contains(text, "APPROVE 3 3") || !strings.Contains(text, "REJECT 3 3") {
+	if !strings.Contains(text, "/approve") || !strings.Contains(text, "/reject") {
 		t.Fatalf("approval text = %q, want approve/reject commands", text)
 	}
-	if !strings.Contains(text, `action: execute in pid=4321: "Remove-Item -Recurse temp"`) {
+	if strings.Contains(text, "APPROVE 3 3") || strings.Contains(text, "REJECT 3 3") {
+		t.Fatalf("approval text = %q, should not expose session/action ids in commands", text)
+	}
+	if !strings.Contains(text, `execute in pid=4321: "Remove-Item -Recurse temp"`) {
 		t.Fatalf("approval text = %q, want dangerous action summary", text)
 	}
-	if got := app.approvals.GetTitle(); !strings.Contains(got, "1") {
-		t.Fatalf("title = %q, want count", got)
+	if strings.Contains(text, "action:") {
+		t.Fatalf("approval text = %q, should not include action prefix", text)
+	}
+	if got := app.approvals.GetTitle(); got != "Pending approval for session 3" {
+		t.Fatalf("title = %q, want current session title", got)
 	}
 	if app.rightColumn.GetItemCount() < 3 {
 		t.Fatalf("unexpected right column item count: %d", app.rightColumn.GetItemCount())
@@ -782,8 +819,112 @@ func TestApp_RenderPendingApprovalsShowsActionIDAndClearsWhenResolved(t *testing
 	if got := strings.TrimSpace(app.approvals.GetText(true)); got != "" {
 		t.Fatalf("approval text after clear = %q, want empty", got)
 	}
-	if got := app.approvals.GetTitle(); got != "Pending approvals" {
+	if got := app.approvals.GetTitle(); got != "Pending approval" {
 		t.Fatalf("title after clear = %q", got)
+	}
+}
+
+func TestApp_RenderPendingApprovalsPermissionUsesSameCommands(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(noopController{}, proj)
+	proj.Apply(event.Event{
+		Seq:    1,
+		Type:   event.TypePermissionRequested,
+		TaskID: uint64Ptr(4),
+		Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
+			ActionID: 11,
+			Tool:     "apply_patch",
+			Reason:   "write access denied by scope",
+			Target:   "supervisor",
+			Input:    map[string]any{"targets": []string{"foo.txt"}},
+			RequestedScope: task.Scope{
+				Paths:   []string{"foo.txt"},
+				Perms:   task.ScopeRW,
+				Network: task.NetworkDeny,
+			},
+		}),
+	})
+
+	app.refreshRight()
+	text := app.approvals.GetText(true)
+	if !strings.Contains(text, "permission apply_patch") {
+		t.Fatalf("approval text = %q, want permission label", text)
+	}
+	if !strings.Contains(text, "/approve") || !strings.Contains(text, "/reject") {
+		t.Fatalf("approval text = %q, want approve/reject commands", text)
+	}
+	if !strings.Contains(text, "workspace:") || !strings.Contains(text, "foo.txt") {
+		t.Fatalf("approval text = %q, want workspace path", text)
+	}
+	if strings.Contains(text, "scope:") {
+		t.Fatalf("approval text = %q, should not show scope summary", text)
+	}
+	if strings.Contains(text, "scope paths:") {
+		t.Fatalf("approval text = %q, should not show scope paths", text)
+	}
+	if got := app.approvals.GetTitle(); got != "Pending approval for session 4" {
+		t.Fatalf("title = %q, want permission session title", got)
+	}
+}
+
+func TestProjection_CodeMoveApprovalSummaryUsesFromTo(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(12)
+	proj.Apply(event.Event{
+		Seq:    1,
+		Type:   event.TypeUserApprovalRequested,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
+			ActionID: 21,
+			Tool:     "code_move",
+			Reason:   "needs approval",
+			Input: map[string]any{
+				"from": "pathA",
+				"to":   "pathB",
+			},
+		}),
+	})
+	items := proj.SnapshotPendingApprovals()
+	if len(items) != 1 {
+		t.Fatalf("len(items)=%d want 1", len(items))
+	}
+	if items[0].Action != "from: pathA\n  to: pathB" {
+		t.Fatalf("action summary = %q", items[0].Action)
+	}
+}
+
+func TestApp_RenderPendingApprovalsCodeMoveOmitsActionPrefix(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(noopController{}, proj)
+	proj.Apply(event.Event{
+		Seq:    1,
+		Type:   event.TypeUserApprovalRequested,
+		TaskID: uint64Ptr(5),
+		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
+			ActionID: 31,
+			Tool:     "code_move",
+			Reason:   "confirm move",
+			Input: map[string]any{
+				"from_path":        "./README.md",
+				"to_path":          "./docs/README.md",
+				"__workspace_root": "/repo",
+			},
+		}),
+	})
+
+	app.refreshRight()
+	text := app.approvals.GetText(true)
+	if !strings.Contains(text, "from: ./README.md") || !strings.Contains(text, "to: ./docs/README.md") {
+		t.Fatalf("approval text = %q, want from/to lines", text)
+	}
+	if !strings.Contains(text, "workspace: /repo") {
+		t.Fatalf("approval text = %q, want workspace line", text)
+	}
+	if !strings.Contains(text, "/approve [reason]") || !strings.Contains(text, "/reject [reason]") {
+		t.Fatalf("approval text = %q, want approve/reject reason hints", text)
+	}
+	if strings.Contains(text, "action:") {
+		t.Fatalf("approval text = %q, should not include action prefix", text)
 	}
 }
 

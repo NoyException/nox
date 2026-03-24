@@ -26,6 +26,7 @@ type PendingApproval struct {
 	Action   string
 	Input    map[string]any
 	Scope    task.Scope
+	Seq      event.Seq
 }
 
 type LLMCallSnapshot struct {
@@ -195,14 +196,20 @@ func (p *Projection) Apply(evt event.Event) {
 		if evt.TaskID != nil {
 			tid = task.TaskID(*evt.TaskID)
 		}
+		target := strings.TrimSpace(pl.Target)
+		if target == "" {
+			target = "user"
+		}
 		p.pendingUserApprovals[pl.ActionID] = PendingApproval{
 			TaskID:   tid,
 			ActionID: pl.ActionID,
-			Target:   "user",
+			Target:   target,
 			Tool:     strings.TrimSpace(pl.Tool),
 			Reason:   strings.TrimSpace(pl.Reason),
 			Action:   summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
 			Input:    cloneMap(pl.Input),
+			Scope:    decodeRequestedScope(pl.RequestedScope),
+			Seq:      evt.Seq,
 		}
 	case event.TypeUserApprovalGranted:
 		var pl event.UserApprovalGrantedPayload
@@ -241,6 +248,7 @@ func (p *Projection) Apply(evt event.Event) {
 			Action:   summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
 			Input:    cloneMap(pl.Input),
 			Scope:    decodeRequestedScope(pl.RequestedScope),
+			Seq:      evt.Seq,
 		}
 	case event.TypePermissionGranted:
 		var pl event.PermissionGrantedPayload
@@ -660,8 +668,8 @@ func (p *Projection) SnapshotPendingApprovals() []PendingApproval {
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].TaskID != out[j].TaskID {
-			return out[i].TaskID < out[j].TaskID
+		if out[i].Seq != out[j].Seq {
+			return out[i].Seq < out[j].Seq
 		}
 		return out[i].ActionID < out[j].ActionID
 	})
@@ -1300,6 +1308,32 @@ func summarizeApprovalInput(toolName string, input map[string]any) string {
 		}
 		if method != "" {
 			return method
+		}
+	case "code_move":
+		from, _ := input["from"].(string)
+		to, _ := input["to"].(string)
+		if strings.TrimSpace(from) == "" {
+			from, _ = input["from_path"].(string)
+		}
+		if strings.TrimSpace(to) == "" {
+			to, _ = input["to_path"].(string)
+		}
+		from = strings.TrimSpace(from)
+		to = strings.TrimSpace(to)
+		if from == "" && to == "" {
+			targets := stringSliceFromAny(input["targets"])
+			if len(targets) >= 2 {
+				from = strings.TrimSpace(targets[0])
+				to = strings.TrimSpace(targets[1])
+			}
+		}
+		switch {
+		case from != "" && to != "":
+			return "from: " + from + "\n  to: " + to
+		case from != "":
+			return "from: " + from
+		case to != "":
+			return "to: " + to
 		}
 	}
 	if len(input) == 0 {

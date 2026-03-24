@@ -665,7 +665,8 @@ func formatPatchHunkInspectionFailure(path string, original []string, checks []p
 			b.WriteString("\n\nNearby lines:\n")
 			b.WriteString(formatPatchLineWindowWithRemaining(original, check.NearbyAnchorLine-1, check.NearbyFailureLine-1, check.RemainingAnchors, "(file is empty)"))
 		} else {
-			b.WriteString("\nYou MUST re-read the relevant file content for this hunk before retrying.")
+			b.WriteString("\n\nThis anchor doesn't exist. The file may have been modified since the patch was generated.")
+			b.WriteString("\nYou MUST re-read the exact current text around the failed hunk and verify whether the intended change is still needed before retrying. Do not retry from memory.")
 		}
 	}
 	return b.String()

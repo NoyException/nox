@@ -87,7 +87,10 @@ func (c *scriptEventCapture) sink(base protocol.EventSink) protocol.EventSink {
 			}
 			return evt, err
 		},
-		DeliverAgent: base.DeliverAgent,
+		DeliverAgent: func(aid agent.AgentID, evt event.Event) {
+			c.captureEvent(evt)
+			base.DeliverAgent(aid, evt)
+		},
 	}
 }
 

@@ -56,6 +56,7 @@ type PermissionRequest struct {
 	AgentID       agent.AgentID
 	Reason        string
 	Scope         task.Scope
+	Input         map[string]any
 	Target        PermissionTarget
 	ActionRequest *action.ActionRequest
 }

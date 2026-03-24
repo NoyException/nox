@@ -211,7 +211,7 @@ func TestApplyPatch_HunkFailureWithoutMatchedLinesSkipsNearbyPreview(t *testing.
 	if strings.Contains(msg, "Nearby lines:") {
 		t.Fatalf("error=%q", msg)
 	}
-	if !strings.Contains(msg, "You MUST re-read the relevant file content for this hunk before retrying.") {
+	if !strings.Contains(msg, "You MUST re-read the exact current text around the failed hunk and verify whether the intended change is still needed before retrying. Do not retry from memory.") {
 		t.Fatalf("error=%q", msg)
 	}
 }

@@ -107,7 +107,6 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 				Tool:           "apply_patch",
 				Input:          map[string]any{"targets": doc.TargetPaths()},
 			}
-			_, _ = inv.Events.Emit(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
 			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
 			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
@@ -246,7 +245,6 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 				Tool:           "code_move",
 				Input:          input,
 			}
-			_, _ = inv.Events.Emit(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
 			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
 			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
@@ -254,6 +252,7 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 				AgentID: inv.AgentID,
 				Reason:  reason,
 				Scope:   requestedScope,
+				Input:   input,
 				Target:  protocol.PermissionTargetSupervisor,
 				ActionRequest: &action.ActionRequest{
 					Kind:                action.KindCodeMove,
@@ -279,7 +278,6 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 					Tool:     "code_move",
 					Reason:   approval.Reason,
 				}
-				_, _ = inv.Events.Emit(ctx, event.TypeUserApprovalRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
 				inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
 				_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for user approval", SourceTaskID: uint64(inv.TaskID)})
 				h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
@@ -287,6 +285,7 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 					AgentID: inv.AgentID,
 					Target:  protocol.PermissionTargetUser,
 					Reason:  approval.Reason,
+					Input:   input,
 					ActionRequest: &action.ActionRequest{
 						Kind:             action.KindCodeMove,
 						ActionID:         inv.ActionID,
@@ -573,7 +572,6 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 			Reason:   reason,
 			Input:    req.Input,
 		}
-		_, _ = inv.Events.Emit(ctx, event.TypeUserApprovalRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
 		inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
 		_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for direct user approval", SourceTaskID: uint64(inv.TaskID)})
 		resume.SkipUserApproval = true
@@ -581,6 +579,7 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 			TaskID:        inv.TaskID,
 			AgentID:       inv.AgentID,
 			Reason:        reason,
+			Input:         req.Input,
 			Target:        protocol.PermissionTargetUser,
 			ActionRequest: &resume,
 		})
@@ -598,7 +597,6 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 				Tool:           req.Name,
 				Input:          req.Input,
 			}
-			_, _ = inv.Events.Emit(ctx, event.TypePermissionRequested, "runtime", &inv.TaskID, &inv.AgentID, requestPayload)
 			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
 			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
 			resume.SkipPermissionCheck = true
@@ -606,6 +604,7 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 				TaskID:        inv.TaskID,
 				AgentID:       inv.AgentID,
 				Reason:        reason,
+				Input:         req.Input,
 				Scope:         requested,
 				Target:        protocol.PermissionTargetSupervisor,
 				ActionRequest: &resume,
@@ -1145,7 +1144,7 @@ func patchPermissionRequest(projectRoot string, scope task.Scope, targets []stri
 	missingPaths := missingScopePaths(projectRoot, scope.Paths, targets)
 	if len(missingPaths) > 0 {
 		requested.Paths = appendUniquePaths(requested.Paths, missingPaths...)
-		reasons = append(reasons, fmt.Sprintf("target path outside current scope: %s", summarizeTargets(missingPaths)))
+		reasons = append(reasons, "target path outside current scope")
 	}
 	if len(reasons) == 0 {
 		return task.Scope{}, "", false

@@ -839,14 +839,14 @@ func TestHandleAction_ScriptCodeMoveSupervisorApprovalCanResumeAndContinue(t *te
 			t.Fatalf("ReadFile(events): %v", err)
 		}
 		for _, e := range evts {
-			if e.Type != event.TypePermissionRequested {
+			if e.Type != event.TypeUserApprovalRequested {
 				continue
 			}
-			var p event.PermissionRequestedPayload
+			var p event.UserApprovalRequestedPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
-				t.Fatalf("unmarshal permission_requested: %v", err)
+				t.Fatalf("unmarshal user_approval_requested: %v", err)
 			}
-			if p.Tool == "code_move" {
+			if p.Tool == "code_move" && p.Target == "supervisor" {
 				approvalActionID = p.ActionID
 				break
 			}
@@ -857,7 +857,7 @@ func TestHandleAction_ScriptCodeMoveSupervisorApprovalCanResumeAndContinue(t *te
 		time.Sleep(25 * time.Millisecond)
 	}
 	if approvalActionID == 0 {
-		t.Fatal("expected code.move to request supervisor permission")
+		t.Fatal("expected code.move to request unified approval with supervisor target")
 	}
 
 	select {

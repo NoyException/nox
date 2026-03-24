@@ -457,12 +457,12 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 		if e.Type == event.TypePermissionDenied {
 			denied = true
 		}
-		if e.Type != event.TypePermissionRequested {
+		if e.Type != event.TypeUserApprovalRequested {
 			continue
 		}
-		var p event.PermissionRequestedPayload
+		var p event.UserApprovalRequestedPayload
 		if err := json.Unmarshal(e.Payload, &p); err != nil {
-			t.Fatalf("decode permission request payload: %v", err)
+			t.Fatalf("decode approval request payload: %v", err)
 		}
 		if p.Tool == "apply_patch" && p.ActionID != 0 {
 			requested = true
@@ -471,7 +471,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 		}
 	}
 	if !requested {
-		t.Fatalf("expected apply_patch to emit %s when scope is insufficient", event.TypePermissionRequested)
+		t.Fatalf("expected apply_patch to emit %s when scope is insufficient", event.TypeUserApprovalRequested)
 	}
 	if denied {
 		t.Fatalf("apply_patch scope shortage should request permission, not emit %s", event.TypePermissionDenied)
@@ -543,12 +543,12 @@ func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(
 		t.Fatal(err)
 	}
 	for _, e := range evts {
-		if e.Type != event.TypePermissionRequested {
+		if e.Type != event.TypeUserApprovalRequested {
 			continue
 		}
-		var p event.PermissionRequestedPayload
+		var p event.UserApprovalRequestedPayload
 		if err := json.Unmarshal(e.Payload, &p); err != nil {
-			t.Fatalf("decode permission request payload: %v", err)
+			t.Fatalf("decode approval request payload: %v", err)
 		}
 		if p.Tool == "apply_patch" && p.ActionID != 0 {
 			if p.Target != "supervisor" {
@@ -557,7 +557,7 @@ func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(
 			return
 		}
 	}
-	t.Fatalf("expected apply_patch to emit %s", event.TypePermissionRequested)
+	t.Fatalf("expected apply_patch to emit %s", event.TypeUserApprovalRequested)
 }
 
 func TestRuntime_ApproveAll_ApprovesMixedApplyPatchAndTerminalRequests(t *testing.T) {

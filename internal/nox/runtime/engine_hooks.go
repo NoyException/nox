@@ -48,7 +48,15 @@ func (r *Runtime) FinishAgentByID(aid agent.AgentID) {
 }
 
 func (r *Runtime) EnqueuePermissionRequest(req protocol.PermissionRequest) {
-	r.enqueuePermission(permissionRequest(req))
+	r.enqueuePermission(permissionRequest{
+		TaskID:        req.TaskID,
+		AgentID:       req.AgentID,
+		Reason:        req.Reason,
+		Scope:         req.Scope,
+		Input:         req.Input,
+		Target:        req.Target,
+		ActionRequest: req.ActionRequest,
+	})
 }
 
 func (r *Runtime) LookupTool(name string) (tool.Detached, bool) {

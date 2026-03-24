@@ -328,7 +328,7 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 	}
 }
 
-func TestRuntime_ApproveAll_ApprovesAllPendingUserRequestsForSameTask(t *testing.T) {
+func TestRuntime_ApproveCurrent_ApprovesQueuedUserRequestsSequentially(t *testing.T) {
 	ctx := context.Background()
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
 	rt, err := newRuntimeForTest(logPath)
@@ -353,11 +353,27 @@ func TestRuntime_ApproveAll_ApprovesAllPendingUserRequestsForSameTask(t *testing
 		t.Fatalf("second terminal action: %v", err)
 	}
 
-	if err := rt.ApproveUserTool(ctx, tid, 0, "approve all pending"); err != nil {
-		t.Fatalf("ApproveUserTool(all): %v", err)
+	if err := rt.ApproveUserTool(ctx, tid, 0, "approve first pending"); err != nil {
+		t.Fatalf("ApproveUserTool(first): %v", err)
+	}
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, ok := rt.DetachedActionRecord(1); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := rt.DetachedActionRecord(1); !ok {
+		t.Fatalf("expected detached action record 1 after first approval")
+	}
+	if _, ok := rt.DetachedActionRecord(2); ok {
+		t.Fatalf("did not expect detached action record 2 before second approval")
+	}
+	if err := rt.ApproveUserTool(ctx, tid, 0, "approve second pending"); err != nil {
+		t.Fatalf("ApproveUserTool(second): %v", err)
 	}
 
-	deadline := time.Now().Add(1500 * time.Millisecond)
+	deadline = time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if _, ok := rt.DetachedActionRecord(1); ok {
 			if _, ok := rt.DetachedActionRecord(2); ok {
@@ -370,7 +386,7 @@ func TestRuntime_ApproveAll_ApprovesAllPendingUserRequestsForSameTask(t *testing
 		t.Fatalf("expected detached action record 1 after APPROVE ALL")
 	}
 	if _, ok := rt.DetachedActionRecord(2); !ok {
-		t.Fatalf("expected detached action record 2 after APPROVE ALL")
+		t.Fatalf("expected detached action record 2 after second approval")
 	}
 
 	_ = rt.Close()
@@ -388,7 +404,7 @@ func TestRuntime_ApproveAll_ApprovesAllPendingUserRequestsForSameTask(t *testing
 		}
 	}
 	if requested != 2 || granted != 2 {
-		t.Fatalf("expected 2 approval requests and 2 grants, got requested=%d granted=%d", requested, granted)
+		t.Fatalf("expected 2 sequential approval requests and 2 grants, got requested=%d granted=%d", requested, granted)
 	}
 }
 
@@ -513,14 +529,14 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 		}
 		found := false
 		for _, e := range evts {
-			if e.Type != event.TypePermissionRequested {
+			if e.Type != event.TypeUserApprovalRequested {
 				continue
 			}
-			var p event.PermissionRequestedPayload
+			var p event.UserApprovalRequestedPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
-				t.Fatalf("decode permission request: %v", err)
+				t.Fatalf("decode approval request: %v", err)
 			}
-			if p.ActionID == 1 && p.Tool == "code_move" {
+			if p.ActionID == 1 && p.Tool == "code_move" && p.Target == "supervisor" {
 				found = true
 				break
 			}
@@ -573,12 +589,12 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 	var hasReq, hasGrant, hasUnblock bool
 	for _, e := range evts {
 		switch e.Type {
-		case event.TypePermissionRequested:
-			var p event.PermissionRequestedPayload
+		case event.TypeUserApprovalRequested:
+			var p event.UserApprovalRequestedPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
-				t.Fatalf("decode permission requested: %v", err)
+				t.Fatalf("decode approval requested: %v", err)
 			}
-			if p.Tool == "code_move" {
+			if p.Tool == "code_move" && p.Target == "supervisor" {
 				hasReq = true
 			}
 		case event.TypePermissionGranted:

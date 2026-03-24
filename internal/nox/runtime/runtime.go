@@ -87,6 +87,7 @@ type permissionRequest struct {
 	AgentID agent.AgentID
 	Reason  string
 	Scope   task.Scope
+	Input   map[string]any
 	Target  protocol.PermissionTarget
 
 	// Optional: a pending action invocation to resume once permission is granted.
@@ -644,9 +645,60 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 func (r *Runtime) enqueuePermission(req permissionRequest) {
 	before := r.approvalAncestorBlockState(req.TaskID)
 	r.permMu.Lock()
+	wasEmpty := len(r.permQueue) == 0
 	r.permQueue = append(r.permQueue, req)
 	r.permMu.Unlock()
+	if wasEmpty {
+		r.emitPendingApproval(context.Background(), req)
+	}
 	r.updateAncestorApprovalBlockState(context.Background(), req.TaskID, before)
+}
+
+func (r *Runtime) emitPendingApproval(ctx context.Context, req permissionRequest) {
+	if req.ActionRequest == nil {
+		return
+	}
+	tid := req.TaskID
+	aid := req.AgentID
+	toolName := actionRequestNameOf(req.ActionRequest)
+	payload := event.UserApprovalRequestedPayload{
+		ActionID: req.ActionRequest.ActionID,
+		Tool:     toolName,
+		Reason:   strings.TrimSpace(req.Reason),
+		Target:   string(req.Target),
+		Input:    cloneRuntimeInput(req.Input),
+	}
+	if req.Target == protocol.PermissionTargetSupervisor {
+		payload.RequestedScope = req.Scope
+	}
+	_, _ = r.emit(ctx, event.TypeUserApprovalRequested, "runtime", &tid, &aid, payload)
+}
+
+func cloneRuntimeInput(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (r *Runtime) nextPendingApprovalLocked(tid task.TaskID, aid agent.AgentID) (permissionRequest, bool) {
+	for _, q := range r.permQueue {
+		if q.ActionRequest == nil {
+			continue
+		}
+		if tid != 0 && q.TaskID != tid {
+			continue
+		}
+		if aid != 0 && q.AgentID != aid {
+			continue
+		}
+		return q, true
+	}
+	return permissionRequest{}, false
 }
 
 func (r *Runtime) approvalAncestorBlockState(tid task.TaskID) map[task.TaskID]bool {
@@ -801,8 +853,11 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 		req permissionRequest
 	}
 	approved := make([]approvedRequest, 0, 4)
+	var next permissionRequest
+	var hasNext bool
 	r.permMu.Lock()
 	kept := make([]permissionRequest, 0, len(r.permQueue))
+	current, hasCurrent := r.nextPendingApprovalLocked(tid, aid)
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
 		if q.ActionRequest == nil {
@@ -821,9 +876,14 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 			kept = append(kept, q)
 			continue
 		}
+		if actionID == 0 && hasCurrent && q.ActionRequest.ActionID != current.ActionRequest.ActionID {
+			kept = append(kept, q)
+			continue
+		}
 		approved = append(approved, approvedRequest{req: q})
 	}
 	r.permQueue = kept
+	next, hasNext = r.nextPendingApprovalLocked(tid, aid)
 	r.permMu.Unlock()
 	r.updateAncestorApprovalBlockState(ctx, tid, before)
 	if len(approved) == 0 {
@@ -872,6 +932,9 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, payload)
 		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
 	}
+	if hasNext {
+		r.emitPendingApproval(ctx, next)
+	}
 	return nil
 }
 
@@ -886,8 +949,11 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 		req permissionRequest
 	}
 	rejects := make([]rejectedRequest, 0, 4)
+	var next permissionRequest
+	var hasNext bool
 	r.permMu.Lock()
 	kept := make([]permissionRequest, 0, len(r.permQueue))
+	current, hasCurrent := r.nextPendingApprovalLocked(tid, aid)
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
 		if q.ActionRequest == nil {
@@ -906,9 +972,14 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 			kept = append(kept, q)
 			continue
 		}
+		if actionID == 0 && hasCurrent && q.ActionRequest.ActionID != current.ActionRequest.ActionID {
+			kept = append(kept, q)
+			continue
+		}
 		rejects = append(rejects, rejectedRequest{req: q})
 	}
 	r.permQueue = kept
+	next, hasNext = r.nextPendingApprovalLocked(tid, aid)
 	r.permMu.Unlock()
 	r.updateAncestorApprovalBlockState(ctx, tid, before)
 	if len(rejects) == 0 {
@@ -943,6 +1014,9 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 		payload := event.TaskApprovalUnblockedPayload{Reason: "user rejected dangerous tool", SourceTaskID: uint64(tid)}
 		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, payload)
 		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
+	}
+	if hasNext {
+		r.emitPendingApproval(ctx, next)
 	}
 	return nil
 }

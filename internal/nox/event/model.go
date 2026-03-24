@@ -229,10 +229,12 @@ type PermissionRejectedPayload struct {
 }
 
 type UserApprovalRequestedPayload struct {
-	ActionID uint64         `json:"action_id"`
-	Tool     string         `json:"tool"`
-	Reason   string         `json:"reason"`
-	Input    map[string]any `json:"input,omitempty"`
+	ActionID       uint64         `json:"action_id"`
+	Tool           string         `json:"tool"`
+	Reason         string         `json:"reason"`
+	Target         string         `json:"target,omitempty"`
+	Input          map[string]any `json:"input,omitempty"`
+	RequestedScope any            `json:"requested_scope,omitempty"`
 }
 
 type UserApprovalGrantedPayload struct {

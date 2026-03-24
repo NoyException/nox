@@ -104,7 +104,7 @@ func TestParseCommand_ContinueAllowsExplicitTask(t *testing.T) {
 	}
 }
 
-func TestParseCommandInContext_SayUsesSelectedTask(t *testing.T) {
+func TestParseCommandInContext_SayUsesSelectedSession(t *testing.T) {
 	cmd, err := ParseCommandInContext("hello there", 7)
 	if err != nil {
 		t.Fatalf("ParseCommandInContext(SAY) error: %v", err)
@@ -120,7 +120,7 @@ func TestParseCommandInContext_SayUsesSelectedTask(t *testing.T) {
 	}
 }
 
-func TestParseCommandInContext_ContinueUsesSelectedTask(t *testing.T) {
+func TestParseCommandInContext_ContinueUsesSelectedSession(t *testing.T) {
 	cmd, err := ParseCommandInContext("/continue", 7)
 	if err != nil {
 		t.Fatalf("ParseCommandInContext(/continue) error: %v", err)
@@ -133,8 +133,8 @@ func TestParseCommandInContext_ContinueUsesSelectedTask(t *testing.T) {
 	}
 }
 
-func TestParseCommandInContext_ApproveUsesSelectedTask(t *testing.T) {
-	cmd, err := ParseCommandInContext("/approve 123 ok", 7)
+func TestParseCommandInContext_ApproveUsesSelectedSession(t *testing.T) {
+	cmd, err := ParseCommandInContext("/approve ok", 7)
 	if err != nil {
 		t.Fatalf("ParseCommandInContext(APPROVE) error: %v", err)
 	}
@@ -143,9 +143,6 @@ func TestParseCommandInContext_ApproveUsesSelectedTask(t *testing.T) {
 	}
 	if cmd.TaskID != 7 {
 		t.Fatalf("taskID=%d want 7", cmd.TaskID)
-	}
-	if cmd.ActionID != 123 {
-		t.Fatalf("actionID=%d want 123", cmd.ActionID)
 	}
 	if cmd.Text != "ok" {
 		t.Fatalf("text=%q want ok", cmd.Text)
@@ -157,7 +154,7 @@ func TestParseCommandInContext_WithoutSelectedTaskKeepsOriginalError(t *testing.
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if !strings.Contains(err.Error(), "no selected task") {
+	if !strings.Contains(err.Error(), "no selected session") {
 		t.Fatalf("err=%q", err)
 	}
 }
