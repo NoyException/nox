@@ -49,19 +49,18 @@ type ActionEventEntry struct {
 }
 
 type TurnBundle struct {
-	Turn                  uint64              `json:"turn,omitempty"`
-	UserMessages          []TurnUserMessage   `json:"user_messages,omitempty"`
-	AssistantReply        string              `json:"assistant_reply,omitempty"`
-	AssistantSpeech       string              `json:"assistant_speech,omitempty"`
-	ParseErrors           []string            `json:"parse_errors,omitempty"`
-	ActionEvents          []ActionEventEntry  `json:"action_events,omitempty"`
-	PatchUpdate           string              `json:"patch_update,omitempty"`
-	TaskTreeUpdate        string              `json:"task_tree_update,omitempty"`
-	DurableUpdate         string              `json:"durable_update,omitempty"`
-	PlanUpdate            string              `json:"plan_update,omitempty"`
-	DurableDeltas         []DurableDeltaEntry `json:"durable_deltas,omitempty"`
-	Compressed            bool                `json:"compressed,omitempty"`
-	CompressedSystemFacts []string            `json:"compressed_system_facts,omitempty"`
+	Turn            uint64              `json:"turn,omitempty"`
+	UserMessages    []TurnUserMessage   `json:"user_messages,omitempty"`
+	AssistantReply  string              `json:"assistant_reply,omitempty"`
+	AssistantSpeech string              `json:"assistant_speech,omitempty"`
+	ParseErrors     []string            `json:"parse_errors,omitempty"`
+	ActionEvents    []ActionEventEntry  `json:"action_events,omitempty"`
+	PatchUpdate     string              `json:"patch_update,omitempty"`
+	TaskTreeUpdate  string              `json:"task_tree_update,omitempty"`
+	DurableUpdate   string              `json:"durable_update,omitempty"`
+	PlanUpdate      string              `json:"plan_update,omitempty"`
+	DurableDeltas   []DurableDeltaEntry `json:"durable_deltas,omitempty"`
+	Compressed      bool                `json:"compressed,omitempty"`
 }
 
 type TurnUserMessage struct {
@@ -188,7 +187,6 @@ func cloneTurnBundles(in []TurnBundle) []TurnBundle {
 		out[i].TaskTreeUpdate = in[i].TaskTreeUpdate
 		out[i].DurableUpdate = in[i].DurableUpdate
 		out[i].PlanUpdate = in[i].PlanUpdate
-		out[i].CompressedSystemFacts = append([]string(nil), in[i].CompressedSystemFacts...)
 	}
 	return out
 }

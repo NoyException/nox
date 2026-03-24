@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,68 @@ func TestAgent_SayDelivered_EmittedWhenPendingUserMessageEntersLLMRequest(t *tes
 	t.Fatalf("expected delivered message to be published when request was built, got %#v", provider.delivered)
 }
 
+func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
+	requester := newRecordingLLMRequester(4)
+	provider := &recordingOverviewProvider{
+		overview: &task.Overview{
+			Graph:         task.NewGraph(),
+			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		},
+	}
+	_ = provider.overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+
+	a := NewAgentWithTools(1, 1, provider, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeSayRequested,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"}),
+	}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+	calls := requester.Calls()
+	if len(calls) == 0 || strings.TrimSpace(calls[0].req.RequestID) == "" {
+		t.Fatalf("expected initial request id, got %#v", calls)
+	}
+
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeSayRequested,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending first"}),
+	}
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeSayRequested,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending second"}),
+	}
+	a.Mailbox() <- event.Event{
+		Type: event.TypeLLMResultReady,
+		Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+			RequestID: calls[0].req.RequestID,
+			Text:      "<reply>\n<state>request_decision</state>\n<target>need decision</target>\n<speak_ab12>\nneed user decision\n</speak_ab12>\n</reply>",
+		}),
+	}
+
+	deadline := time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if provider.hasDiscarded("pending first") && provider.hasDiscarded("pending second") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if !provider.hasDiscarded("pending first") || !provider.hasDiscarded("pending second") {
+		t.Fatalf("expected both pending messages discarded, got %#v", provider.delivered)
+	}
+	if hasPendingUserMessages(a.local) {
+		t.Fatalf("expected all pending user messages cleared, bundles=%#v", a.local.TurnBundles)
+	}
+}
+
 type recordingOverviewProvider struct {
 	overview  *task.Overview
 	delivered []string
@@ -77,6 +140,11 @@ func (p *recordingOverviewProvider) EmitSayDelivered(_ task.TaskID, message stri
 	return nil
 }
 
+func (p *recordingOverviewProvider) EmitSayDiscarded(_ task.TaskID, message string, _ string) error {
+	p.delivered = append(p.delivered, "__discard__:"+message)
+	return nil
+}
+
 func (p *recordingOverviewProvider) EmitContinueDelivered(_ task.TaskID) error {
 	p.delivered = append(p.delivered, "__continue__")
 	return nil
@@ -99,6 +167,15 @@ func (p *recordingOverviewProvider) continueDeliveredCount() int {
 func (p *recordingOverviewProvider) hasDelivered(message string) bool {
 	for _, item := range p.delivered {
 		if item == message {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *recordingOverviewProvider) hasDiscarded(message string) bool {
+	for _, item := range p.delivered {
+		if item == "__discard__:"+message {
 			return true
 		}
 	}

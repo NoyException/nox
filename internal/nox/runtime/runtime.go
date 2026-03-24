@@ -206,6 +206,15 @@ func (r *Runtime) emit(_ context.Context, typ, actor string, taskID *task.TaskID
 	return evt, err
 }
 
+func (r *Runtime) emitAndDeliver(ctx context.Context, aid agent.AgentID, typ string, actor string, tid task.TaskID, payload any) error {
+	evt, err := r.emit(ctx, typ, actor, &tid, &aid, payload)
+	if err != nil {
+		return err
+	}
+	r.bus.Deliver(aid, evt)
+	return nil
+}
+
 func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blocked bool) error {
 	if r == nil {
 		return nil
@@ -438,7 +447,6 @@ func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) 
 		return fmt.Errorf("say message is empty")
 	}
 	pl := event.SayRequestedPayload{TargetTaskID: uint64(tid), Message: message}
-	_, _ = r.emit(ctx, event.TypeSayRequested, "runtime", &tid, nil, pl)
 
 	aid, ok := r.store.AgentForTask(tid)
 	if !ok {
@@ -452,13 +460,11 @@ func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) 
 			return err
 		}
 	}
-	r.bus.Deliver(aid, event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(pl)})
-	return nil
+	return r.emitAndDeliver(ctx, aid, event.TypeSayRequested, "runtime", tid, pl)
 }
 
 func (r *Runtime) ContinueTask(ctx context.Context, tid task.TaskID) error {
 	pl := event.ContinueRequestedPayload{TargetTaskID: uint64(tid)}
-	_, _ = r.emit(ctx, event.TypeContinueRequested, "runtime", &tid, nil, pl)
 
 	aid, ok := r.store.AgentForTask(tid)
 	if !ok {
@@ -472,8 +478,7 @@ func (r *Runtime) ContinueTask(ctx context.Context, tid task.TaskID) error {
 			return err
 		}
 	}
-	r.bus.Deliver(aid, event.Event{Type: event.TypeContinueRequested, Payload: event.MustMarshalPayload(pl)})
-	return nil
+	return r.emitAndDeliver(ctx, aid, event.TypeContinueRequested, "runtime", tid, pl)
 }
 
 func (r *Runtime) EmitSayDelivered(tid task.TaskID, message string) error {
@@ -488,6 +493,25 @@ func (r *Runtime) EmitSayDelivered(tid task.TaskID, message string) error {
 	}
 	r.mu.Unlock()
 	_, err := r.emit(context.Background(), event.TypeSayDelivered, "runtime", &tid, &aid, pl)
+	return err
+}
+
+func (r *Runtime) EmitSayDiscarded(tid task.TaskID, message string, reason string) error {
+	if r == nil {
+		return nil
+	}
+	pl := event.SayDiscardedPayload{
+		TargetTaskID: uint64(tid),
+		Message:      message,
+		Reason:       reason,
+	}
+	var aid agent.AgentID
+	r.mu.Lock()
+	if r.store != nil {
+		aid, _ = r.store.AgentForTask(tid)
+	}
+	r.mu.Unlock()
+	_, err := r.emit(context.Background(), event.TypeSayDiscarded, "runtime", &tid, &aid, pl)
 	return err
 }
 

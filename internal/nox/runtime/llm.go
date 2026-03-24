@@ -66,20 +66,18 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 	// Replay mode.
 	if r.replayNoLLM {
 		if rec, ok := r.llmReplay[requestID]; ok {
-			r.bus.Deliver(aid, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: requestID, Text: rec.Text})})
+			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", tid, event.LLMResultReadyPayload{RequestID: requestID, Text: rec.Text})
 			return
 		}
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "replay: missing llm_responded"}
-		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(payload)})
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
 		return
 	}
 
 	client, ok := r.llms.Get(prov)
 	if !ok {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "unknown provider"}
-		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(payload)})
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
 		return
 	}
 
@@ -145,12 +143,11 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 			Reason:    err.Error(),
 			Retryable: errors.Is(err, context.DeadlineExceeded),
 		}
-		_, _ = r.emit(ctx, event.TypeLLMFailed, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeLLMFailed, Payload: event.MustMarshalPayload(payload)})
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
 		return
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &tid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: string(prov), Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
-	r.bus.Deliver(aid, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})})
+	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", tid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
 }
 
 func (r *Runtime) collectLLMStream(ctx context.Context, aid agent.AgentID, tid task.TaskID, client llm.Client, req llm.Request, requestTimeout time.Duration, hasRequestTimeout bool, firstDeltaTimeout time.Duration, hasFirstDeltaTimeout bool, deltaIdleTimeout time.Duration, hasDeltaIdleTimeout bool) (llm.Response, error) {

@@ -290,7 +290,7 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 
 	deadline = time.Now().Add(800 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.local.SelfStatus.State == llmreply.StateWorking && len(a.local.TurnBundles) >= 3 {
+		if a.local.SelfStatus.State == llmreply.StateWorking && len(a.local.TurnBundles) >= 2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -310,6 +310,20 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("user message order=%#v want=%#v bundles=%#v", got, want, a.local.TurnBundles)
 		}
+	}
+	queuedTogether := false
+	for _, bundle := range a.local.TurnBundles {
+		if len(bundle.UserMessages) < 2 {
+			continue
+		}
+		if bundle.UserMessages[len(bundle.UserMessages)-2].Text == "pending first" &&
+			bundle.UserMessages[len(bundle.UserMessages)-1].Text == "pending second" {
+			queuedTogether = true
+			break
+		}
+	}
+	if !queuedTogether {
+		t.Fatalf("expected queued pending messages to remain adjacent in one bundle, bundles=%#v current_turn=%d", a.local.TurnBundles, a.local.CurrentTurn)
 	}
 }
 

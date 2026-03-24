@@ -77,8 +77,8 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 
 func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
-	if len(req.Messages) != 13 {
-		t.Fatalf("expected 13 messages, got %d: %#v", len(req.Messages), req.Messages)
+	if len(req.Messages) != 12 {
+		t.Fatalf("expected 12 messages, got %d: %#v", len(req.Messages), req.Messages)
 	}
 	if req.Messages[0].Role != "system" {
 		t.Fatalf("message 0 role=%q", req.Messages[0].Role)
@@ -148,8 +148,8 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 	if !foundAssistantOlder || !foundSpeechReceipt || !foundUser {
 		t.Fatalf("missing expected history messages, got %#v", req.Messages)
 	}
-	if scriptOutputs != 3 {
-		t.Fatalf("expected 3 script output developer messages, got %d: %#v", scriptOutputs, req.Messages)
+	if scriptOutputs != 2 {
+		t.Fatalf("expected 2 script output developer messages, got %d: %#v", scriptOutputs, req.Messages)
 	}
 	for _, msg := range req.Messages {
 		if msg.Role == "developer" && msg.Content == "User did not send a new message and continued waiting for you to finish the task." {
@@ -461,6 +461,38 @@ func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T
 		},
 	}) {
 		t.Fatal("did not expect answered turns to count as pending user messages")
+	}
+}
+
+func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHistoryBlock(t *testing.T) {
+	lc := LocalContext{
+		CurrentTurn: 1,
+		TurnBundles: []TurnBundle{
+			{
+				Turn:           1,
+				AssistantReply: reply("<working_memory>\nolder\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")"),
+			},
+			{
+				Turn: 2,
+				UserMessages: []TurnUserMessage{
+					{Text: "first pending"},
+					{Text: "second pending"},
+				},
+			},
+		},
+	}
+
+	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph()}, 1, lc)
+	joined := ""
+	for _, msg := range msgs {
+		joined += "\n---\n" + msg.Role + "\n" + msg.Content
+	}
+
+	if strings.Count(joined, "# Script Output\n(empty)") > 1 {
+		t.Fatalf("expected at most one empty script-output block around grouped pending says, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "first pending") || !strings.Contains(joined, "second pending") {
+		t.Fatalf("expected both pending says in history, got:\n%s", joined)
 	}
 }
 

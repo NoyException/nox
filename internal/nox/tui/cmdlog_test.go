@@ -552,6 +552,30 @@ func TestFormatCmdLogEntryLines_PendingUsesPendingKindAndBody(t *testing.T) {
 	}
 }
 
+func TestFormatCmdLogEntryLines_DiscardedReplyUsesChatLayoutWithGrayStrike(t *testing.T) {
+	entry := CmdLogEntry{
+		TS:        time.Unix(10, 0),
+		Kind:      CmdLogReply,
+		Tid:       3,
+		Text:      "User: queued user message",
+		Discarded: true,
+	}
+	lines := FormatCmdLogEntryLines(entry, 120)
+	if len(lines) == 0 {
+		t.Fatal("expected rendered lines")
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "chat") {
+		t.Fatalf("render=%q", joined)
+	}
+	if !strings.Contains(joined, "[gray]") {
+		t.Fatalf("render=%q", joined)
+	}
+	if !strings.Contains(joined, "User (discarded): queued user message") {
+		t.Fatalf("render=%q", joined)
+	}
+}
+
 func TestFormatCmdLogEntry_RuntimeLevel(t *testing.T) {
 	e := CmdLogEntry{TS: time.Unix(10, 0), Kind: CmdLogRuntime, Level: LogWarn, Text: "hello"}
 	s := FormatCmdLogEntry(e)

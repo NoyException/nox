@@ -381,6 +381,21 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			Text: "User: " + msg,
 			Body: msg,
 		}}
+	case event.TypeSayDiscarded:
+		var pld event.SayDiscardedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		msg := strings.TrimSpace(pld.Message)
+		if msg == "" {
+			return nil
+		}
+		return []CmdLogEntry{{
+			TS:        evt.TS,
+			Kind:      CmdLogReply,
+			Tid:       tid,
+			Text:      "User: " + msg,
+			Body:      msg,
+			Discarded: true,
+		}}
 	case event.TypeAgentSpoke:
 		var pld event.AgentSpokePayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -481,12 +496,18 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 }
 
 func (p *Projection) PendingUserMessage(evt event.Event) string {
-	if evt.Type != event.TypeSayDelivered {
+	switch evt.Type {
+	case event.TypeSayDelivered:
+		var pld event.SayRequestedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		return strings.TrimSpace(pld.Message)
+	case event.TypeSayDiscarded:
+		var pld event.SayDiscardedPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		return strings.TrimSpace(pld.Message)
+	default:
 		return ""
 	}
-	var pld event.SayRequestedPayload
-	_ = json.Unmarshal(evt.Payload, &pld)
-	return strings.TrimSpace(pld.Message)
 }
 
 func (p *Projection) SnapshotLLMCall(requestID string) LLMCallSnapshot {
@@ -702,6 +723,15 @@ func payloadMessageSnippet(evt event.Event) string {
 		var p event.SayRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Message)
+	case event.TypeSayDiscarded:
+		var p event.SayDiscardedPayload
+		_ = json.Unmarshal(evt.Payload, &p)
+		msg := strings.TrimSpace(p.Message)
+		reason := strings.TrimSpace(p.Reason)
+		if reason == "" {
+			return strings.TrimSpace(msg + " discarded")
+		}
+		return strings.TrimSpace(msg + " discarded: " + reason)
 	case event.TypeStopRequested, event.TypeStopApplied:
 		var p event.StopRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)

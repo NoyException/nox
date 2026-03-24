@@ -57,6 +57,7 @@ const (
 
 	TypeSayRequested      = "say_requested"
 	TypeSayDelivered      = "say_delivered"
+	TypeSayDiscarded      = "say_discarded"
 	TypeContinueRequested = "continue_requested"
 	TypeContinueDelivered = "continue_delivered"
 
@@ -190,6 +191,12 @@ type SayRequestedPayload struct {
 
 type ContinueRequestedPayload struct {
 	TargetTaskID uint64 `json:"target_task_id,omitempty"`
+}
+
+type SayDiscardedPayload struct {
+	TargetTaskID uint64 `json:"target_task_id,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Reason       string `json:"reason,omitempty"`
 }
 
 type StopRequestedPayload struct {

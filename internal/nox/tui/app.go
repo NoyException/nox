@@ -989,10 +989,14 @@ func (a *App) refreshCmdLogView() {
 	for i, entry := range a.cmdlogItems {
 		startRows[i] = row
 		lines := FormatCmdLogEntryLines(entry, width)
+		style := tcell.StyleDefault.Foreground(tcell.ColorWhite)
+		if entry.Discarded {
+			style = style.Foreground(tcell.ColorGray).Attributes(tcell.AttrStrikeThrough)
+		}
 		for _, line := range lines {
 			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
 				SetExpansion(1).
-				SetTextColor(tcell.ColorWhite))
+				SetStyle(style))
 			a.cmdlogRowToItem = append(a.cmdlogRowToItem, i)
 			row++
 		}
@@ -1002,10 +1006,14 @@ func (a *App) refreshCmdLogView() {
 			continue
 		}
 		lines := FormatCmdLogEntryLines(pending, width)
+		style := tcell.StyleDefault.Foreground(tcell.ColorWhite)
+		if pending.Discarded {
+			style = style.Foreground(tcell.ColorGray).Attributes(tcell.AttrStrikeThrough)
+		}
 		for _, line := range lines {
 			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
 				SetExpansion(1).
-				SetTextColor(tcell.ColorWhite))
+				SetStyle(style))
 			a.cmdlogRowToItem = append(a.cmdlogRowToItem, -1)
 			row++
 		}
@@ -1056,10 +1064,14 @@ func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendRes
 	}
 	lines := FormatCmdLogEntryLines(entry, width)
 	row := len(a.cmdlogRowToItem)
+	style := tcell.StyleDefault.Foreground(tcell.ColorWhite)
+	if entry.Discarded {
+		style = style.Foreground(tcell.ColorGray).Attributes(tcell.AttrStrikeThrough)
+	}
 	for _, line := range lines {
 		a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
 			SetExpansion(1).
-			SetTextColor(tcell.ColorWhite))
+			SetStyle(style))
 		a.cmdlogRowToItem = append(a.cmdlogRowToItem, result.Index)
 		row++
 	}

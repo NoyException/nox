@@ -75,9 +75,10 @@ type CmdLogEntry struct {
 	Kind CmdLogKind
 	Key  string
 	// Level is used primarily for CmdLogRuntime. For other kinds it can stay 0.
-	Level LogLevel
-	Tid   task.TaskID // 0 means not task-bound
-	Text  string
+	Level     LogLevel
+	Tid       task.TaskID // 0 means not task-bound
+	Text      string
+	Discarded bool
 
 	Body   string
 	Detail string
@@ -207,18 +208,34 @@ func formatCmdLogBody(e CmdLogEntry) string {
 		return ""
 	}
 	if e.Kind != CmdLogReply {
+		if e.Discarded {
+			return "[gray]" + tview.Escape(msg) + "[-]"
+		}
 		return tview.Escape(msg)
 	}
 	switch {
 	case strings.HasPrefix(msg, "Agent:"):
 		body := strings.TrimSpace(strings.TrimPrefix(msg, "Agent:"))
 		if body == "" {
+			if e.Discarded {
+				return "[gray]Agent:[-]"
+			}
 			return tview.Escape("Agent:")
+		}
+		if e.Discarded {
+			return "[gray]" + tview.Escape("Agent (discarded): "+body) + "[-]"
 		}
 		return "[cyan::b]Agent:[-:-:-] " + renderMarkdownForTUIView(body)
 	case strings.HasPrefix(msg, "User:"):
+		if e.Discarded {
+			body := strings.TrimSpace(strings.TrimPrefix(msg, "User:"))
+			return "[gray]" + tview.Escape("User (discarded): "+body) + "[-]"
+		}
 		return tview.Escape(msg)
 	default:
+		if e.Discarded {
+			return "[gray]" + tview.Escape(msg) + "[-]"
+		}
 		return renderMarkdownForTUIView(msg)
 	}
 }

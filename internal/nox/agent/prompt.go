@@ -802,6 +802,9 @@ func renderTurnHistoryUpdates(overview *task.Overview, tid task.TaskID, bundle T
 	windows := renderScriptHistoryWindows(bundle.ActionEvents)
 	patches := summarizeTurnPatchUpdates(bundle.ActionEvents)
 	statusUpdates := renderTurnHistoryStatusUpdates(overview, tid, bundle, lc)
+	if isPurePendingUserTurn(bundle) {
+		return ""
+	}
 	if parseErrorsBlock != "" && len(windows) == 0 && len(patches) == 0 && statusUpdates == "" {
 		return parseErrorsBlock
 	}
@@ -819,6 +822,24 @@ func renderTurnHistoryUpdates(overview *task.Overview, tid task.TaskID, bundle T
 		return parseErrorsBlock + "\n\n" + strings.Join(sections, "\n\n")
 	}
 	return strings.Join(sections, "\n\n")
+}
+
+func isPurePendingUserTurn(bundle TurnBundle) bool {
+	if len(bundle.UserMessages) == 0 {
+		return false
+	}
+	if strings.TrimSpace(bundle.AssistantReply) != "" || strings.TrimSpace(bundle.AssistantSpeech) != "" {
+		return false
+	}
+	if len(bundle.ParseErrors) > 0 || len(bundle.ActionEvents) > 0 || len(bundle.DurableDeltas) > 0 {
+		return false
+	}
+	for _, block := range []string{bundle.PatchUpdate, bundle.TaskTreeUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
+		if strings.TrimSpace(block) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func renderTurnHistoryStatusUpdates(overview *task.Overview, tid task.TaskID, bundle TurnBundle, lc LocalContext) string {

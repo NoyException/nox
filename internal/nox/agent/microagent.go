@@ -59,6 +59,7 @@ type speechPublisher interface {
 
 type sayDeliveryPublisher interface {
 	EmitSayDelivered(tid task.TaskID, message string) error
+	EmitSayDiscarded(tid task.TaskID, message string, reason string) error
 	EmitContinueDelivered(tid task.TaskID) error
 }
 
@@ -277,6 +278,31 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	return LLMRequest{Messages: msgs}
 }
 
+func discardAllPendingUserMessages(lc *LocalContext) []string {
+	if lc == nil || len(lc.TurnBundles) == 0 {
+		return nil
+	}
+	var discarded []string
+	for i := range lc.TurnBundles {
+		if lc.TurnBundles[i].Turn == 0 {
+			continue
+		}
+		kept := lc.TurnBundles[i].UserMessages[:0]
+		for _, msg := range lc.TurnBundles[i].UserMessages {
+			if msg.Delivered {
+				kept = append(kept, msg)
+				continue
+			}
+			text := strings.TrimSpace(msg.Text)
+			if text != "" {
+				discarded = append(discarded, text)
+			}
+		}
+		lc.TurnBundles[i].UserMessages = kept
+	}
+	return discarded
+}
+
 func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
 	a.refreshPermissionGroups()
 	a.refreshActionSnapshots(ctx)
@@ -355,11 +381,26 @@ func (a *Agent) reasoningTurnForIncomingUserSay() uint64 {
 	if a.llmInFlight || strings.TrimSpace(a.activeLLMRequestID) != "" {
 		turn++
 	}
-	// Preserve FIFO when multiple user messages queue up before the next request:
-	// newer input must land after the latest pending user turn, not before it.
+	// If there is already a future turn with undelivered user input waiting for
+	// the next assistant reply, append into that same turn. But do not merge
+	// back into an older turn whose user input was already delivered to a prior
+	// LLM request and is merely waiting for a reply.
 	for _, bundle := range a.local.TurnBundles {
+		if bundle.Turn < turn {
+			continue
+		}
 		if len(bundle.UserMessages) == 0 {
 			continue
+		}
+		hasUndelivered := false
+		for _, msg := range bundle.UserMessages {
+			if !msg.Delivered {
+				hasUndelivered = true
+				break
+			}
+		}
+		if strings.TrimSpace(bundle.AssistantReply) == "" && hasUndelivered {
+			return bundle.Turn
 		}
 		if bundle.Turn >= turn {
 			turn = bundle.Turn + 1
@@ -378,6 +419,58 @@ func parseAgentLLMRequestSeq(requestID string) (uint64, bool) {
 		return 0, false
 	}
 	return seq, true
+}
+
+func nextPendingUserMessage(lc LocalContext) (string, bool) {
+	for _, bundle := range sortedTurnBundles(lc.TurnBundles) {
+		if bundle.Turn <= lc.CurrentTurn {
+			continue
+		}
+		if strings.TrimSpace(bundle.AssistantReply) != "" {
+			continue
+		}
+		for _, msg := range bundle.UserMessages {
+			text := strings.TrimSpace(msg.Text)
+			if text != "" {
+				return text, true
+			}
+		}
+	}
+	return "", false
+}
+
+func discardNextPendingUserMessage(lc *LocalContext, want string) {
+	if lc == nil {
+		return
+	}
+	want = strings.TrimSpace(want)
+	if want == "" {
+		return
+	}
+	for i := range lc.TurnBundles {
+		if lc.TurnBundles[i].Turn <= lc.CurrentTurn || strings.TrimSpace(lc.TurnBundles[i].AssistantReply) != "" {
+			continue
+		}
+		dst := lc.TurnBundles[i].UserMessages[:0]
+		removed := false
+		for _, msg := range lc.TurnBundles[i].UserMessages {
+			text := strings.TrimSpace(msg.Text)
+			if !removed && text == want {
+				removed = true
+				continue
+			}
+			dst = append(dst, msg)
+		}
+		lc.TurnBundles[i].UserMessages = dst
+		if removed {
+			// Drop an emptied future turn entirely so later SAY/CONTINUE cannot
+			// resurrect the discarded pending message from a stale bundle.
+			if len(lc.TurnBundles[i].UserMessages) == 0 {
+				lc.TurnBundles = append(lc.TurnBundles[:i], lc.TurnBundles[i+1:]...)
+			}
+			return
+		}
+	}
 }
 
 func (a *Agent) refreshActionSnapshots(ctx context.Context) {
@@ -1307,10 +1400,29 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					storeTurnParseErrors(&a.local, a.local.CurrentTurn, nil)
 					a.local.SelfStatus = parsed.Status
 					statusBlocks := parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished || parsed.Status.State == llmreply.StateRequestDecision
+					if parsed.Status.State == llmreply.StateRequestDecision {
+						if publisher, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
+							for _, msg := range discardAllPendingUserMessages(&a.local) {
+								_ = publisher.EmitSayDiscarded(a.taskID, msg, "assistant requested user decision")
+							}
+						} else {
+							_ = discardAllPendingUserMessages(&a.local)
+						}
+					}
 					setStatusBlocked(statusBlocks)
 					a.publishStatus(a.blocked)
 					a.publishSpeech(parsed.Status.Speech)
 					a.refreshPermissionGroups()
+					if (parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished) && hasPendingUserMessages(a.local) {
+						a.local.SelfStatus = llmreply.Status{
+							State:  llmreply.StateWorking,
+							Target: "continuing with pending user input",
+						}
+						setStatusBlocked(false)
+						a.publishStatus(a.blocked)
+						preempt = true
+						break
+					}
 
 					if strings.TrimSpace(parsed.Script) == "" {
 						if !a.blocked {

@@ -591,6 +591,100 @@ func TestApp_HandleCommand_MultiplePendingSayMessagesStayVisibleUntilEachDeliver
 	}
 }
 
+func TestApp_HandleCommand_SayDiscardedKeepsPendingVisibleAsStruckGray(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
+	proj.SelectTask(7)
+	proj.Apply(event.Event{
+		TS:     time.Unix(10, 0),
+		Type:   event.TypeStatusUpdated,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+			Status: llmreply.Status{State: llmreply.StateWorking, Target: "llm in flight"},
+		}),
+	})
+
+	app := NewApp(&stubController{}, proj)
+	app.handleCommand("first queued")
+	app.handleCommand("second queued")
+
+	discarded := event.Event{
+		TS:     time.Unix(11, 0),
+		Type:   event.TypeSayDiscarded,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.SayDiscardedPayload{
+			Message: "first queued",
+			Reason:  "assistant requested user decision",
+		}),
+	}
+	if !proj.ApplyIfNew(discarded) {
+		t.Fatal("expected say discarded to apply")
+	}
+	if msg := proj.PendingUserMessage(discarded); msg != "" {
+		_ = app.clearPendingInputByText(msg)
+	}
+	for _, ce := range proj.EventToCmdLogEntries(discarded) {
+		app.appendCmdLog(ce)
+	}
+
+	if got := len(app.pendingInputs); got != 1 {
+		t.Fatalf("pendingInputs=%#v want 1 item", app.pendingInputs)
+	}
+	if app.pendingInputs[0].Kind != CmdLogPending {
+		t.Fatalf("remaining pending kind=%s want %s", app.pendingInputs[1].Kind, CmdLogPending)
+	}
+
+	app.refreshCmdLogView()
+	foundDiscarded := false
+	for _, item := range app.cmdlog.Snapshot() {
+		if item.Kind != CmdLogReply || !item.Discarded || item.Text != "User: first queued" {
+			continue
+		}
+		foundDiscarded = true
+		lines := FormatCmdLogEntryLines(item, 120)
+		if len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), "User (discarded): first queued") {
+			t.Fatalf("discarded user log lines=%#v", lines)
+		}
+	}
+	if !foundDiscarded {
+		t.Fatalf("expected discarded user log to remain in cmdlog snapshot, pending=%#v snapshot=%#v", app.pendingInputs, app.cmdlog.Snapshot())
+	}
+
+	app.refreshCmdLogView()
+	discardedIndex := -1
+	for i, item := range app.cmdlogItems {
+		if item.Kind == CmdLogReply && item.Discarded && item.Text == "User: first queued" {
+			discardedIndex = i
+			break
+		}
+	}
+	if discardedIndex < 0 {
+		t.Fatalf("expected discarded user log in filtered cmdlog items, items=%#v", app.cmdlogItems)
+	}
+	foundRendered := false
+	for row := 0; row < app.cmdlogView.GetRowCount(); row++ {
+		cell := app.cmdlogView.GetCell(row, 0)
+		if cell == nil {
+			continue
+		}
+		if row >= len(app.cmdlogRowToItem) || app.cmdlogRowToItem[row] != discardedIndex {
+			continue
+		}
+		foundRendered = true
+		fg, _, attrs := cell.Style.Decompose()
+		if fg != tcell.ColorGray {
+			t.Fatalf("discarded rendered color=%v want gray", fg)
+		}
+		if attrs&tcell.AttrStrikeThrough == 0 {
+			t.Fatalf("discarded rendered attrs=%v want strike-through", attrs)
+		}
+	}
+	if !foundRendered {
+		t.Fatalf("expected discarded user log to render into cmdlog table, rowMap=%#v items=%#v", app.cmdlogRowToItem, app.cmdlogItems)
+	}
+}
+
 func TestApp_HandleCommand_ContinueAfterTimeoutDoesNotDuplicateLastUserLog(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
@@ -647,6 +741,60 @@ func TestApp_HandleCommand_ContinueAfterTimeoutDoesNotDuplicateLastUserLog(t *te
 	}
 	if count != 2 {
 		t.Fatalf("user log count=%d want 2; snapshot=%#v", count, app.cmdlog.Snapshot())
+	}
+}
+
+func TestApp_HandleCommand_AutoContinuedWorkingStateStillQueuesPendingInput(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected", Status: task.StatusRunning})
+	proj.SelectTask(7)
+	proj.Apply(event.Event{
+		TS:     time.Unix(15, 0),
+		Type:   event.TypeStatusUpdated,
+		TaskID: &tid,
+		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+			Status: llmreply.Status{
+				State:  llmreply.StateWorking,
+				Target: "continuing with pending user input",
+			},
+		}),
+	})
+
+	ctrl := &stubController{}
+	app := NewApp(ctrl, proj)
+	app.proj.SelectTask(7)
+	app.refreshLeft()
+	app.refreshCmdLogView()
+	app.handleCommand("follow-up while llm inflight")
+
+	if got := len(app.pendingInputs); got != 1 {
+		t.Fatalf("pendingInputs=%#v want 1 item", app.pendingInputs)
+	}
+	if got := strings.TrimSpace(app.pendingInputs[0].Text); got != "follow-up while llm inflight" {
+		t.Fatalf("pendingInputs[0].Text=%q want queued follow-up", got)
+	}
+
+	app.refreshCmdLogView()
+	foundPending := false
+	for _, item := range app.pendingInputs {
+		if item.Kind == CmdLogPending && strings.TrimSpace(item.Text) == "follow-up while llm inflight" {
+			foundPending = true
+			break
+		}
+	}
+	if !foundPending {
+		t.Fatalf("expected queued follow-up to stay in pendingInputs, got %#v", app.pendingInputs)
+	}
+	foundRendered := false
+	for _, idx := range app.cmdlogRowToItem {
+		if idx == -1 {
+			foundRendered = true
+			break
+		}
+	}
+	if !foundRendered {
+		t.Fatalf("expected queued follow-up to render into cmdlog rows; rowMap=%#v pending=%#v", app.cmdlogRowToItem, app.pendingInputs)
 	}
 }
 
