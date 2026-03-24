@@ -34,6 +34,7 @@ Rules:
 - `err == ""` means success.
 - `err != ""` means that call failed.
 - If the script should stop on that failure, call `fail(err)`.
+- Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`: Starlark does not provide a `list.sort()` method. Omit `key` entirely when unused; do not pass `None`.
 
 Example:
 
@@ -73,8 +74,6 @@ Only these official modules are allowed:
 
 - `load("math", "math")`
 - `load("json", "json")`
-
-All `load(...)` statements must appear first at top level.
 
 ## Quotas
 

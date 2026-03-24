@@ -13,8 +13,9 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 	b.WriteString("- Methods that may fail return zero or more normal values followed by `err: str` as the last return value. `err == \"\"` means success; a non-empty `err` means that call failed.\n")
 	b.WriteString("- If a failed call should stop the script, call `fail(err)` yourself. Otherwise, branch on `err` and continue deliberately.\n")
 	b.WriteString("- For any `str | pattern` input, a plain `str` is treated as `matcher.contains(...)`.\n")
+	b.WriteString("- Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`: Starlark does not provide a `list.sort()` method. Omit `key` entirely when unused; do not pass `None`.\n")
 	b.WriteString("- Respect per-method quotas inside one script. Use `quota.*` to inspect the current budget while scripting.\n")
-	b.WriteString("- After you confirm the edits have landed completely, if the project includes tests, use `term.*` to verify before handing off.\n")
+	b.WriteString("- After you confirm the edits have landed completely, if the project includes tests, use `term.*` to first run focused tests; if they pass, run full tests; if all pass, run the formatter if available before handing off.\n")
 	b.WriteString("- The script evaluation has a hard limit of `10_000_000` abstract Starlark steps.\n")
 	b.WriteString("- Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.\n")
 
