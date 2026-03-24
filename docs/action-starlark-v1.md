@@ -53,8 +53,8 @@ if err:
     print("apply_patch reported a partial or aggregate error; inspect results before failing")
 
 applied_any = False
-for path, path_exists, applied, last_match_line, patch_err in results:
-    if applied:
+for path, path_exists, patch_err in results:
+    if patch_err == "":
         applied_any = True
     elif patch_err:
         print(path + " failed: " + patch_err)

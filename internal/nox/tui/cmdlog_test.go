@@ -419,8 +419,8 @@ func TestEventToCmdLogEntries_ApplyPatchSuccessShowsFilesAndDiffDetail(t *testin
 			Summary:  "apply_patch success: 2 files: foo.txt, bar.txt",
 			Output: map[string]any{
 				"results": []map[string]any{
-					{"path": "foo.txt", "path_exists": true, "applied": true, "err": ""},
-					{"path": "bar.txt", "path_exists": true, "applied": true, "err": ""},
+					{"path": "foo.txt", "path_exists": true, "err": ""},
+					{"path": "bar.txt", "path_exists": true, "err": ""},
 				},
 				"files": []string{"foo.txt", "bar.txt"},
 				"diff":  "*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** Update File: bar.txt\n@@\n-old2\n+new2\n*** End Patch",
@@ -460,8 +460,8 @@ func TestEventToCmdLogEntries_ApplyPatchPartialFailureShowsPerFileEntries(t *tes
 			Summary:  "apply_patch partial failure",
 			Output: map[string]any{
 				"results": []map[string]any{
-					{"path": "foo.txt", "path_exists": true, "applied": true, "err": ""},
-					{"path": "bar.txt", "path_exists": true, "applied": false, "last_match_line": 12, "err": "hunk not found"},
+					{"path": "foo.txt", "path_exists": true, "err": ""},
+					{"path": "bar.txt", "path_exists": true, "err": "hunk not found"},
 				},
 				"diff": "*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** Update File: bar.txt\n@@\n-miss\n+hit\n*** End Patch",
 			},
@@ -480,7 +480,7 @@ func TestEventToCmdLogEntries_ApplyPatchPartialFailureShowsPerFileEntries(t *tes
 	if entries[1].Text != "apply_patch: bar.txt failed" {
 		t.Fatalf("text=%q", entries[1].Text)
 	}
-	if !strings.Contains(entries[1].Detail, "Last matched line: 12") || !strings.Contains(entries[1].Detail, "Error:\nhunk not found") || !strings.Contains(entries[1].Detail, "*** Update File: bar.txt") {
+	if !strings.Contains(entries[1].Detail, "Error:\nhunk not found") || !strings.Contains(entries[1].Detail, "*** Update File: bar.txt") {
 		t.Fatalf("detail=%q", entries[1].Detail)
 	}
 }

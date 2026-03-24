@@ -107,7 +107,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[2].Content, "## Task Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
 		t.Fatalf("second developer message should contain only stable task context, got:\n%s", req.Messages[2].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.grep(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)") {
+	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.grep(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "fs.read(path: str, ranges: list[(int, int)]) -> (chunks: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.match_context(path: str, content: str | pattern | list[str | pattern], before: int = 3, after: int = 3, max_matches: int = 20)") || !strings.Contains(req.Messages[1].Content, "fs.grep(path: str, content: str | pattern | list[str | pattern]") || !strings.Contains(req.Messages[1].Content, "max_matched_files: int = 100") || !strings.Contains(req.Messages[1].Content, "matches: dict[str, list[int]]") {
@@ -177,7 +177,6 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 						map[string]any{
 							"path":        "app/handler/auth.go",
 							"path_exists": true,
-							"applied":     true,
 							"err":         "",
 						},
 					},
@@ -689,8 +688,8 @@ func TestSummarizeTurnPatchUpdates_IncludesFailedApplyPatchResults(t *testing.T)
 			Kind:      string(action.KindApplyPatch),
 			Output: map[string]any{
 				"results": []map[string]any{
-					{"path": "good.txt", "applied": true, "err": ""},
-					{"path": "bad.txt", "applied": false, "err": "apply_patch failed: context mismatch"},
+					{"path": "good.txt", "err": ""},
+					{"path": "bad.txt", "err": "apply_patch failed: context mismatch"},
 				},
 				"diff": strings.Join([]string{
 					"*** Begin Patch",
@@ -722,8 +721,8 @@ func TestSummarizeTurnPatchUpdates_KeepsSuccessfulEntriesAlongsideFailures(t *te
 			Kind:      string(action.KindApplyPatch),
 			Output: map[string]any{
 				"results": []map[string]any{
-					{"path": "ok.txt", "applied": true, "err": ""},
-					{"path": "bad.txt", "applied": false, "err": `apply_patch: bad.txt: open D:\Projects\Go`},
+					{"path": "ok.txt", "err": ""},
+					{"path": "bad.txt", "err": `apply_patch: bad.txt: open D:\Projects\Go`},
 				},
 				"diff": strings.Join([]string{
 					"*** Begin Patch",
@@ -755,10 +754,10 @@ func TestSummarizeTurnPatchUpdates_KeepsDuplicatePathsAsSeparateEntries(t *testi
 			Kind:      string(action.KindApplyPatch),
 			Output: map[string]any{
 				"results": []map[string]any{
-					{"path": "tes1t/a.txt", "applied": false, "err": "apply_patch: tes1t/a.txt: failed to locate hunk 1"},
-					{"path": "test/a.txt", "applied": true, "err": ""},
-					{"path": "test/a.txt", "applied": true, "err": ""},
-					{"path": "test", "applied": false, "err": `apply_patch: test: read D:\Projects\Go`},
+					{"path": "tes1t/a.txt", "err": "apply_patch: tes1t/a.txt: failed to locate hunk 1"},
+					{"path": "test/a.txt", "err": ""},
+					{"path": "test/a.txt", "err": ""},
+					{"path": "test", "err": `apply_patch: test: read D:\Projects\Go`},
 				},
 				"diff": strings.Join([]string{
 					"*** Begin Patch",
@@ -832,7 +831,7 @@ func TestSummarizeTurnPatchUpdates_FallsBackToFailedForUnknownReason(t *testing.
 			Kind:      string(action.KindApplyPatch),
 			Output: map[string]any{
 				"results": []map[string]any{
-					{"path": "mystery.txt", "applied": false, "err": ""},
+					{"path": "mystery.txt", "err": ""},
 				},
 			},
 		},
@@ -864,17 +863,17 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "### plan") || !strings.Contains(actions, "plan.create(items: list[str]) -> err: str") || !strings.Contains(actions, "plan.update(step: int, status: str) -> err: str") {
 		t.Fatalf("plan library docs should describe create/update, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "Common chain for fast code search: `fs.grep(...) -> fs.read(...) -> code.apply_patch(...)`.") {
-		t.Fatalf("library docs should describe method meaning, got:\n%s", actions)
-	}
-	if !strings.Contains(actions, "Common chain for understanding repeated matches inside one known file: `fs.match_context(...)`.") {
-		t.Fatalf("library docs should describe single-file match-context flow, got:\n%s", actions)
-	}
-	if !strings.Contains(actions, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)") {
+	if !strings.Contains(actions, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
 		t.Fatalf("code library docs should expose apply_patch, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "- `code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, applied: bool, last_match_line: int | None, err: str)], err: str)`: applies a full `*** Begin Patch` document and executes file blocks independently, so one file miss does not discard other file blocks. Use raw triple-quoted strings: `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`. Each tuple reports the block's source `path`, whether that path existed before that block ran, whether it applied, the last matched file line before a miss, and that block's own `err`. If the file was found but zero lines matched, `last_match_line` is `None`. The final `err` is still used for whole-document failures and aggregated partial-failure signaling. Before each patch, make sure the file content you read is still current. You may split one edit across multiple `code.apply_patch(...)` calls. Do not immediately `fail(err)` on the returned final error. First inspect `results`, re-read the failed patch paths, and use `log.high(...)` to record the relevant current file content before deciding whether to `fail(err)`.") {
-		t.Fatalf("code library docs should require raw triple quotes and explain multi-patch retry flow, got:\n%s", actions)
+	if !strings.Contains(actions, "Quick pick:") || !strings.Contains(actions, "Common patch workflow: read the full area you plan to edit -> `code.apply_patch(...)` -> if `err == \"\"`, continue or run tests; if `err != \"\"`, inspect per-file patch errors and immediately use `fs.match_context(...)` or `fs.read(...)` on the failed file paths before retrying.") {
+		t.Fatalf("code library docs should include apply_patch quick-pick retry guidance, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "- `code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)`: applies a full `*** Begin Patch` document and executes file blocks independently, so one file miss does not discard other file blocks. Use raw triple-quoted strings: `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`.") {
+		t.Fatalf("code library docs should require raw triple quotes, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "Each tuple reports the block's source `path`, whether that path existed before that block ran, and that block's own `err`. The final `err` is still used for whole-document failures and aggregated partial-failure signaling.") {
+		t.Fatalf("code library docs should explain multi-patch retry flow, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "code.transcode(path: str, encoding: str) -> (changed: bool, err: str)") || !strings.Contains(actions, "Available encodings: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.") {
 		t.Fatalf("code library docs should expose transcode plus supported encodings, got:\n%s", actions)

@@ -113,15 +113,9 @@ func starlarkApplyPatchResult(rawResults any, err error) (starlark.Value, error)
 func starlarkApplyPatchTupleValues(results []map[string]any) []starlark.Value {
 	values := make([]starlark.Value, 0, len(results))
 	for _, result := range results {
-		lineValue := starlark.Value(starlark.None)
-		if line, ok := intValue(result["last_match_line"]); ok && line > 0 {
-			lineValue = starlark.MakeInt(line)
-		}
 		values = append(values, starlark.Tuple{
 			starlark.String(strings.TrimSpace(stringValue(result["path"]))),
 			starlark.Bool(boolValue(result["path_exists"])),
-			starlark.Bool(boolValue(result["applied"])),
-			lineValue,
 			starlark.String(strings.TrimSpace(stringValue(result["err"]))),
 		})
 	}

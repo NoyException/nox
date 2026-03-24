@@ -233,13 +233,13 @@ func TestRuntime_ApplyPatch_EmitsFailureLocationOutput(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected structured result entry, got %#v", results[0])
 		}
-		lastLine, ok := first["last_match_line"].(float64)
-		if !ok || int(lastLine) != 3 {
-			t.Fatalf("expected result.last_match_line=3, got %#v", first["last_match_line"])
-		}
 		path, _ := first["path"].(string)
 		if path != "foo.txt" {
 			t.Fatalf("expected result.path=foo.txt, got %#v", first["path"])
+		}
+		errText, _ := first["err"].(string)
+		if !strings.Contains(errText, "Hunk 1: failed") {
+			t.Fatalf("expected detailed hunk failure, got %#v", first["err"])
 		}
 		return
 	}

@@ -1034,11 +1034,10 @@ func applyPatchCmdLogResultsFromAny(raw any) []applyPatchCmdLogResult {
 		path, _ := m["path"].(string)
 		errText, _ := m["err"].(string)
 		results = append(results, applyPatchCmdLogResult{
-			Path:          strings.TrimSpace(path),
-			PathExists:    boolFromAny(m["path_exists"]),
-			Applied:       boolFromAny(m["applied"]),
-			LastMatchLine: intFromAny(m["last_match_line"]),
-			Err:           strings.TrimSpace(errText),
+			Path:       strings.TrimSpace(path),
+			PathExists: boolFromAny(m["path_exists"]),
+			Applied:    strings.TrimSpace(errText) == "",
+			Err:        strings.TrimSpace(errText),
 		})
 	}
 	return results

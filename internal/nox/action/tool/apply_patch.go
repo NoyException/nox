@@ -51,11 +51,9 @@ type ApplyPatchReport struct {
 }
 
 type ApplyPatchResult struct {
-	Path          string
-	PathExists    bool
-	Applied       bool
-	LastMatchLine int
-	Err           string
+	Path       string
+	PathExists bool
+	Err        string
 }
 
 type ApplyPatchFailureInfo struct {
@@ -107,9 +105,6 @@ func ApplyPatchFailureOutput(err error) map[string]any {
 		return nil
 	}
 	out := map[string]any{}
-	if info.LastMatchLine > 0 {
-		out["last_match_line"] = info.LastMatchLine
-	}
 	if path := strings.TrimSpace(info.LastMatchPath); path != "" {
 		out["last_match_path"] = path
 	}
@@ -128,11 +123,7 @@ func ApplyPatchResultsOutput(results []ApplyPatchResult) []map[string]any {
 		item := map[string]any{
 			"path":        strings.TrimSpace(result.Path),
 			"path_exists": result.PathExists,
-			"applied":     result.Applied,
 			"err":         strings.TrimSpace(result.Err),
-		}
-		if result.LastMatchLine > 0 {
-			item["last_match_line"] = result.LastMatchLine
 		}
 		out = append(out, item)
 	}
@@ -371,7 +362,6 @@ func applyPatchOp(rootAbs string, op PatchOp) (ApplyPatchResult, []string, []App
 			result.Err = err.Error()
 			return result, nil, nil, err
 		}
-		result.Applied = true
 		var pins []ApplyPatchPin
 		if len(op.Add) > 0 {
 			pins = append(pins, ApplyPatchPin{
@@ -386,14 +376,10 @@ func applyPatchOp(rootAbs string, op PatchOp) (ApplyPatchResult, []string, []App
 			result.Err = err.Error()
 			return result, nil, nil, err
 		}
-		result.Applied = true
 		return result, []string{filepath.ToSlash(op.Path)}, nil, nil
 	case PatchOpUpdate:
 		updated, ranges, err := applyPatchUpdateFile(target, op)
 		if err != nil {
-			if info, ok := ApplyPatchFailureInfoFromError(err); ok && info.LastMatchLine > 0 {
-				result.LastMatchLine = info.LastMatchLine
-			}
 			result.Err = err.Error()
 			return result, nil, nil, err
 		}
@@ -425,7 +411,6 @@ func applyPatchOp(rootAbs string, op PatchOp) (ApplyPatchResult, []string, []App
 				return result, nil, nil, err
 			}
 		}
-		result.Applied = true
 		for i := range ranges {
 			ranges[i].Path = displayPath
 		}
@@ -500,15 +485,40 @@ func splitPatchLines(text string) ([]string, bool) {
 	return strings.Split(text, "\n"), hadFinalNewline
 }
 
+type patchHunkCheck struct {
+	Start             int
+	Matched           bool
+	Failure           string
+	LastMatchLine     int
+	ExpectedAnchor    string
+	RemainingAnchors  int
+	NearbyAnchorLine  int
+	NearbyFailureLine int
+	HasNearbyLines    bool
+}
+
 func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]string, []ApplyPatchPin, error) {
+	checks := make([]patchHunkCheck, 0, len(hunks))
 	cursor := 0
+	failed := false
+	for _, hunk := range hunks {
+		check := inspectPatchHunk(original, cursor, hunk)
+		checks = append(checks, check)
+		if !check.Matched {
+			failed = true
+			continue
+		}
+		cursor = check.Start + countPatchAnchorLines(hunk)
+	}
+	if failed {
+		return nil, nil, newApplyPatchStructuredError(formatPatchHunkInspectionFailure(path, original, checks), path, 0)
+	}
+
+	cursor = 0
 	result := make([]string, 0, len(original))
 	ranges := make([]ApplyPatchPin, 0, len(hunks))
 	for hunkIndex, hunk := range hunks {
-		start, err := locatePatchHunk(path, original, cursor, hunkIndex, hunk)
-		if err != nil {
-			return nil, nil, err
-		}
+		start := checks[hunkIndex].Start
 		result = append(result, original[cursor:start]...)
 		pos := start
 		rangeStart := len(result) + 1
@@ -516,33 +526,9 @@ func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]strin
 		for _, line := range hunk.Lines {
 			switch line.Kind {
 			case ' ':
-				if pos >= len(original) || original[pos] != line.Text {
-					lastMatchLine := 0
-					if pos > start {
-						lastMatchLine = pos
-					}
-					return nil, nil, newApplyPatchStructuredError(
-						fmt.Sprintf("apply_patch: %s: hunk %d context mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
-							path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos)),
-						path,
-						lastMatchLine,
-					)
-				}
 				result = append(result, original[pos])
 				pos++
 			case '-':
-				if pos >= len(original) || original[pos] != line.Text {
-					lastMatchLine := 0
-					if pos > start {
-						lastMatchLine = pos
-					}
-					return nil, nil, newApplyPatchStructuredError(
-						fmt.Sprintf("apply_patch: %s: hunk %d delete mismatch at file line %d: expected %q, got %q\nnearby lines:\n%s",
-							path, hunkIndex+1, pos+1, line.Text, actualPatchLine(original, pos), formatPatchNearbyLines(original, patchNearbyAnchor(start, pos), pos)),
-						path,
-						lastMatchLine,
-					)
-				}
 				changed = true
 				pos++
 			case '+':
@@ -567,65 +553,122 @@ func applyPatchHunks(path string, original []string, hunks []PatchHunk) ([]strin
 	return result, ranges, nil
 }
 
-func locatePatchHunk(path string, original []string, cursor int, hunkIndex int, hunk PatchHunk) (int, error) {
-	needle := make([]string, 0, len(hunk.Lines))
+func inspectPatchHunk(original []string, cursor int, hunk PatchHunk) patchHunkCheck {
+	anchors := patchHunkAnchors(hunk)
+	if len(anchors) == 0 {
+		return patchHunkCheck{Start: cursor, Matched: true}
+	}
+	bestMatched := 0
+	bestStart := cursor
+	bestLastMatch := 0
+	searchLimit := len(original) - len(anchors)
+	if searchLimit < cursor {
+		searchLimit = cursor
+	}
+	for start := cursor; start <= searchLimit; start++ {
+		matched := 0
+		for matched < len(anchors) && start+matched < len(original) && original[start+matched] == anchors[matched] {
+			matched++
+		}
+		if matched == len(anchors) {
+			return patchHunkCheck{
+				Start:         start,
+				Matched:       true,
+				LastMatchLine: start + matched,
+			}
+		}
+		if matched > bestMatched {
+			bestMatched = matched
+			bestStart = start
+			bestLastMatch = start + matched
+		}
+	}
+	check := patchHunkCheck{
+		Start:            bestStart,
+		ExpectedAnchor:   formatExpectedHunkFailureLine(hunk, bestMatched),
+		RemainingAnchors: remainingPatchAnchorLines(hunk, bestMatched),
+		LastMatchLine:    bestLastMatch,
+	}
+	if bestMatched == 0 {
+		check.Failure = "no anchor lines matched"
+		return check
+	}
+	check.Failure = "failed to locate complete hunk after partial anchor match"
+	check.NearbyAnchorLine = bestLastMatch
+	check.NearbyFailureLine = bestLastMatch + 1
+	check.HasNearbyLines = true
+	return check
+}
+
+func patchHunkAnchors(hunk PatchHunk) []string {
+	out := make([]string, 0, len(hunk.Lines))
 	for _, line := range hunk.Lines {
 		if line.Kind == '+' {
 			continue
 		}
-		needle = append(needle, line.Text)
+		out = append(out, line.Text)
 	}
-	if len(needle) == 0 {
-		return cursor, nil
-	}
-	bestMatched := 0
-	bestAnchor := cursor
-	for start := cursor; start+len(needle) <= len(original); start++ {
-		matched := 0
-		for matched < len(needle) && original[start+matched] == needle[matched] {
-			matched++
-		}
-		if matched == len(needle) {
-			return start, nil
-		}
-		if matched > bestMatched {
-			bestMatched = matched
-			bestAnchor = start + matched - 1
+	return out
+}
+
+func countPatchAnchorLines(hunk PatchHunk) int {
+	count := 0
+	for _, line := range hunk.Lines {
+		if line.Kind != '+' {
+			count++
 		}
 	}
-	searchStart := cursor
-	if searchStart < 0 {
-		searchStart = 0
+	return count
+}
+
+func remainingPatchAnchorLines(hunk PatchHunk, matchedCount int) int {
+	total := countPatchAnchorLines(hunk)
+	if matchedCount < 0 {
+		matchedCount = 0
 	}
-	anchor := searchStart
-	if bestMatched > 0 {
-		anchor = bestAnchor
+	if matchedCount > total {
+		matchedCount = total
 	}
-	failedAt := searchStart
-	if bestMatched > 0 {
-		failedAt = bestAnchor + 1
+	remaining := total - matchedCount - 1
+	if remaining < 0 {
+		return 0
 	}
-	if failedAt < 0 {
-		failedAt = 0
+	return remaining
+}
+
+func formatPatchHunkInspectionFailure(path string, original []string, checks []patchHunkCheck) string {
+	var b strings.Builder
+	b.WriteString("Patch failed: ")
+	b.WriteString(path)
+	b.WriteString("\n\nAll hunks were checked against the same original file snapshot.\nBecause one or more hunks failed, no changes were applied to this file.")
+	for i, check := range checks {
+		b.WriteString("\n\nHunk ")
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteString(": ")
+		if check.Matched {
+			b.WriteString("matched")
+			continue
+		}
+		b.WriteString("failed\nReason: ")
+		b.WriteString(check.Failure)
+		if check.LastMatchLine > 0 {
+			b.WriteString("\nLast matched anchor at file line ")
+			b.WriteString(strconv.Itoa(check.LastMatchLine))
+			b.WriteString(":\n    ")
+			b.WriteString(actualPatchLine(original, check.LastMatchLine-1))
+		}
+		if strings.TrimSpace(check.ExpectedAnchor) != "" {
+			b.WriteString("\n\nNext expected anchor:\n    ")
+			b.WriteString(check.ExpectedAnchor)
+		}
+		if check.HasNearbyLines {
+			b.WriteString("\n\nNearby lines:\n")
+			b.WriteString(formatPatchLineWindowWithRemaining(original, check.NearbyAnchorLine-1, check.NearbyFailureLine-1, check.RemainingAnchors, "(file is empty)"))
+		} else {
+			b.WriteString("\nYou MUST re-read the relevant file content for this hunk before retrying.")
+		}
 	}
-	lastMatchLine := 0
-	if bestMatched > 0 {
-		lastMatchLine = bestAnchor + 1
-	}
-	if bestMatched == 0 {
-		return 0, newApplyPatchStructuredError(
-			fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nsearch started near file line %d\nlast matched: %s\nexpected line: %s\nno lines in this hunk matched the current file content",
-				path, hunkIndex+1, searchStart+1, formatExpectedHunkLastMatchedLine(hunk, bestMatched), formatExpectedHunkFailureLine(hunk, bestMatched)),
-			path,
-			lastMatchLine,
-		)
-	}
-	return 0, newApplyPatchStructuredError(
-		fmt.Sprintf("apply_patch: %s: failed to locate hunk %d\nsearch started near file line %d\nlast matched: %s\nmatch failed at file line %d\nexpected line: %s\nnearby lines:\n%s",
-			path, hunkIndex+1, searchStart+1, formatExpectedHunkLastMatchedLine(hunk, bestMatched), failedAt+1, formatExpectedHunkFailureLine(hunk, bestMatched), formatPatchNearbyLines(original, anchor, failedAt)),
-		path,
-		lastMatchLine,
-	)
+	return b.String()
 }
 
 func withPatchLine(err error, index int) error {
@@ -677,6 +720,49 @@ func formatPatchLineWindow(lines []string, anchor int, failed int, emptyLabel st
 		start = 0
 	}
 	end := anchor + 2
+	if end >= len(lines) {
+		end = len(lines) - 1
+	}
+	var b strings.Builder
+	for i := start; i <= end; i++ {
+		marker := " "
+		switch {
+		case i == failed:
+			marker = "!"
+		case i == anchor:
+			marker = ">"
+		}
+		b.WriteString(marker)
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteString("|")
+		b.WriteString(lines[i])
+		if i != end || failed == len(lines) {
+			b.WriteString("\n")
+		}
+	}
+	if failed == len(lines) {
+		b.WriteString("!")
+		b.WriteString(strconv.Itoa(failed + 1))
+		b.WriteString("|<EOF>")
+	}
+	return b.String()
+}
+
+func formatPatchLineWindowWithRemaining(lines []string, anchor int, failed int, extraAfter int, emptyLabel string) string {
+	if len(lines) == 0 {
+		return emptyLabel
+	}
+	if anchor < 0 {
+		anchor = 0
+	}
+	if anchor >= len(lines) {
+		anchor = len(lines) - 1
+	}
+	start := anchor - 1
+	if start < 0 {
+		start = 0
+	}
+	end := anchor + 2 + extraAfter
 	if end >= len(lines) {
 		end = len(lines) - 1
 	}
@@ -781,13 +867,11 @@ func newApplyPatchExecutionError(results []ApplyPatchResult) error {
 	}
 	first := strings.TrimSpace(results[0].Err)
 	if len(results) == 1 {
-		info := ApplyPatchFailureInfo{
-			LastMatchPath: strings.TrimSpace(results[0].Path),
-			LastMatchLine: results[0].LastMatchLine,
-		}
 		return &applyPatchStructuredError{
 			message: fmt.Sprintf("apply_patch partial failure: 1 patch block failed\n\nDetails:\n%s", first),
-			info:    info,
+			info: ApplyPatchFailureInfo{
+				LastMatchPath: strings.TrimSpace(results[0].Path),
+			},
 		}
 	}
 	lines := make([]string, 0, len(results))

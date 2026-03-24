@@ -161,30 +161,20 @@ func TestApplyPatch_HunkFailureIncludesNearbyContext(t *testing.T) {
 		t.Fatal("expected ApplyPatch to fail")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "failed to locate hunk 1") {
+	if !strings.Contains(msg, "Patch failed: foo.txt") {
 		t.Fatalf("error=%q", msg)
 	}
-	if !strings.Contains(msg, "last matched: beta") || !strings.Contains(msg, "expected line: delta") {
+	if !strings.Contains(msg, "Hunk 1: failed") || !strings.Contains(msg, "Reason: failed to locate complete hunk after partial anchor match") {
 		t.Fatalf("error=%q", msg)
 	}
-	if strings.Contains(msg, "expected context:") {
-		t.Fatalf("expected compact expected-line format, got %q", msg)
-	}
-	if !strings.Contains(msg, "match failed at file line 4") {
+	if !strings.Contains(msg, "Last matched anchor at file line 3") || !strings.Contains(msg, "Next expected anchor:\n    delta") {
 		t.Fatalf("error=%q", msg)
 	}
 	if !strings.Contains(msg, " 2|alpha") || !strings.Contains(msg, ">3|beta") || !strings.Contains(msg, "!4|gamma") || !strings.Contains(msg, " 5|omega") {
 		t.Fatalf("error=%q", msg)
 	}
-	if strings.Contains(msg, ">1|intro") {
+	if !strings.Contains(msg, "All hunks were checked against the same original file snapshot.") {
 		t.Fatalf("error=%q", msg)
-	}
-	info, ok := ApplyPatchFailureInfoFromError(err)
-	if !ok {
-		t.Fatalf("expected structured failure info, got err=%v", err)
-	}
-	if info.LastMatchPath != "foo.txt" || info.LastMatchLine != 3 {
-		t.Fatalf("failure info=%+v, want path=foo.txt line=3", info)
 	}
 }
 
@@ -209,27 +199,20 @@ func TestApplyPatch_HunkFailureWithoutMatchedLinesSkipsNearbyPreview(t *testing.
 		t.Fatal("expected ApplyPatch to fail")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "failed to locate hunk 1") {
+	if !strings.Contains(msg, "Hunk 1: failed") {
 		t.Fatalf("error=%q", msg)
 	}
-	if !strings.Contains(msg, "no lines in this hunk matched the current file content") {
+	if !strings.Contains(msg, "Reason: no anchor lines matched") {
 		t.Fatalf("error=%q", msg)
 	}
-	if !strings.Contains(msg, "last matched: (none)") || !strings.Contains(msg, "expected line: zeta") {
+	if !strings.Contains(msg, "Next expected anchor:\n    zeta") {
 		t.Fatalf("error=%q", msg)
 	}
-	if strings.Contains(msg, "nearby lines:") {
+	if strings.Contains(msg, "Nearby lines:") {
 		t.Fatalf("error=%q", msg)
 	}
-	if strings.Contains(msg, ">1|intro") {
+	if !strings.Contains(msg, "You MUST re-read the relevant file content for this hunk before retrying.") {
 		t.Fatalf("error=%q", msg)
-	}
-	info, ok := ApplyPatchFailureInfoFromError(err)
-	if !ok {
-		t.Fatalf("expected structured failure info, got err=%v", err)
-	}
-	if info.LastMatchPath != "foo.txt" || info.LastMatchLine != 0 {
-		t.Fatalf("failure info=%+v, want path=foo.txt line=0", info)
 	}
 }
 
@@ -288,14 +271,83 @@ func TestApplyPatch_PartialFailureReportsPerFileResults(t *testing.T) {
 	if len(report.Results) != 2 {
 		t.Fatalf("results=%#v", report.Results)
 	}
-	if !report.Results[0].Applied || report.Results[0].Err != "" {
+	if report.Results[0].Err != "" {
 		t.Fatalf("good result=%#v", report.Results[0])
 	}
-	if report.Results[1].Applied {
-		t.Fatalf("bad result=%#v", report.Results[1])
-	}
-	if !strings.Contains(report.Results[1].Err, "failed to locate hunk") {
+	if !strings.Contains(report.Results[1].Err, "Patch failed: bad.txt") {
 		t.Fatalf("bad result err=%q", report.Results[1].Err)
+	}
+}
+
+func TestApplyPatch_HunkFailureStillReportsLaterHunkChecks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("alpha\nbeta\ngamma\ndelta\nepsilon\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := ParseApplyPatchDocument(strings.TrimSpace(`
+*** Begin Patch
+*** Update File: foo.txt
+@@
+-missing
++theta
+@@
+ gamma
+-delta
++DELTA
+*** End Patch
+`))
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+	_, err = ApplyPatch(root, doc)
+	if err == nil {
+		t.Fatal("expected ApplyPatch to fail")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "Hunk 1: failed") {
+		t.Fatalf("error=%q", msg)
+	}
+	if !strings.Contains(msg, "Hunk 2: matched") {
+		t.Fatalf("expected later hunk result in error, got %q", msg)
+	}
+}
+
+func TestApplyPatch_HunkFailureReportsMultipleFailedHunks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "foo.txt"), []byte("alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := ParseApplyPatchDocument(strings.TrimSpace(`
+*** Begin Patch
+*** Update File: foo.txt
+@@
+-missing-one
++theta
+@@
+ gamma
+-missing-two
++DELTA
+*** End Patch
+`))
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+	_, err = ApplyPatch(root, doc)
+	if err == nil {
+		t.Fatal("expected ApplyPatch to fail")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "Hunk 1: failed") {
+		t.Fatalf("expected first failed hunk in error, got %q", msg)
+	}
+	if !strings.Contains(msg, "Hunk 2: failed") {
+		t.Fatalf("expected second failed hunk in error, got %q", msg)
+	}
+	if !strings.Contains(msg, "missing-one") || !strings.Contains(msg, "missing-two") {
+		t.Fatalf("expected both failed anchors in error, got %q", msg)
+	}
+	if strings.Contains(msg, "Remaining unmatched anchor lines:") {
+		t.Fatalf("did not expect unmatched-anchor count in error, got %q", msg)
 	}
 }
 

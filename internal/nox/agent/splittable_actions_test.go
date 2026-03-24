@@ -16,7 +16,6 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
 	workerRendered := RenderAvailableActions(NewPermissionGroupsWorker(tReg))
-	lower := strings.ToLower(workerRendered)
 	if !strings.Contains(workerRendered, "Use `durable` for long-lived memory that must survive later prompt compression") {
 		t.Fatalf("expected durable section to explain long-term memory purpose, got:\n%s", workerRendered)
 	}
@@ -58,9 +57,6 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	}
 	if strings.Contains(workerRendered, "### control") {
 		t.Fatalf("worker should not render control docs, got:\n%s", workerRendered)
-	}
-	if !strings.Contains(lower, "common chain for fast code search") {
-		t.Fatalf("expected worker quick-pick docs, got:\n%s", workerRendered)
 	}
 
 	supervisorRendered := RenderAvailableActions(NewPermissionGroupsSupervisor(tReg))

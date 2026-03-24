@@ -109,8 +109,8 @@ results, err = code.apply_patch(content=r"""*** Begin Patch
 +DONE filesystem alpha
 *** End Patch""")
 applied_any = False
-for path, path_exists, applied, last_match_line, patch_err in results:
-    if applied:
+for path, path_exists, patch_err in results:
+    if patch_err == "":
         applied_any = True
     elif patch_err:
         print("patch failed", path, patch_err)
@@ -128,7 +128,7 @@ for line_no, text in chunks[0]["lines"]:
 
 Expected:
 
-- at least one result tuple should have `applied == True`
+- at least one result tuple should have `patch_err == ""`
 - `test/a.txt` should now contain `DONE filesystem alpha`
 
 ## 3. Write Side Partial Failure
@@ -156,8 +156,8 @@ results, err = code.apply_patch(content=r"""*** Begin Patch
 *** End Patch""")
 print("final-err-non-empty", err != "")
 print("final-err", err)
-for path, path_exists, applied, last_match_line, patch_err in results:
-    print("result", path, path_exists, applied, last_match_line, patch_err != "")
+for path, path_exists, patch_err in results:
+    print("result", path, path_exists, patch_err != "")
     if patch_err:
         current, read_err = fs.read(path=path, ranges=[(1, 5)])
         if read_err:
@@ -169,8 +169,6 @@ for path, path_exists, applied, last_match_line, patch_err in results:
 
 Expected:
 
-- the result for `test/c.txt` should have `applied == True`
+- the result for `test/c.txt` should have `patch_err == ""`
 - final `err` should be a short summary like `1 of 2 patch blocks failed; inspect per-file patch_err results`
-- the result for `test/b.txt` should have `applied == False`
-- `patch_err` should be non-empty
-- `last_match_line` may be `None` when no useful context matched
+- the result for `test/b.txt` should have non-empty `patch_err`

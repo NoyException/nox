@@ -250,7 +250,7 @@ func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
 	if !strings.Contains(display, "code-before 8 0 8") || !strings.Contains(display, "code-after 8 1 7") {
 		t.Fatalf("expected code quota counters in display, got %q", display)
 	}
-	if !strings.Contains(display, "patch-result 1 todo.txt True") {
+	if !strings.Contains(display, "patch-result 1 todo.txt") {
 		t.Fatalf("expected patch result in display, got %q", display)
 	}
 }
@@ -350,7 +350,7 @@ func TestHandleAction_ScriptReadQuotaFailureDropsQueuedNoneCommands(t *testing.T
 	if scriptErrored {
 		t.Fatalf("expected fs.read quota exhaustion to surface through err return instead of failing the whole script, got %q", display)
 	}
-	if !strings.Contains(display, "patch 1 True") || !strings.Contains(display, "read-final 0 fs.read: quota exceeded") {
+	if !strings.Contains(display, "patch 1 ") || !strings.Contains(display, "read-final 0 fs.read: quota exceeded") {
 		t.Fatalf("expected fs.read quota failure in returned err plus successful immediate patch, got %q", display)
 	}
 }
@@ -1713,7 +1713,7 @@ func TestHandleAction_ScriptCodeApplyPatchPartialFailureResultsSupportFiveValueU
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: good.txt\n@@\n alpha\n-beta\n+done\n*** Update File: bad.txt\n@@\n-missing\n+theta\n*** End Patch\"\"\")\nprint(\"err\", err != \"\", err)\ncount = 0\nfailed = 0\nfor path, path_exists, applied, last_match_line, patch_err in results:\n    print(\"tuple\", path, path_exists, applied, last_match_line == None or type(last_match_line) == \"int\", patch_err != \"\")\n    count += 1\n    if not applied and patch_err != \"\":\n        failed += 1\nprint(\"count\", count)\nprint(\"failed\", failed)"
+	script := "results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: good.txt\n@@\n alpha\n-beta\n+done\n*** Update File: bad.txt\n@@\n-missing\n+theta\n*** End Patch\"\"\")\nprint(\"err\", err != \"\", err)\ncount = 0\nfailed = 0\nfor path, path_exists, patch_err in results:\n    print(\"tuple\", path, path_exists, patch_err == \"\", patch_err != \"\")\n    count += 1\n    if patch_err != \"\":\n        failed += 1\nprint(\"count\", count)\nprint(\"failed\", failed)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1742,7 +1742,7 @@ func TestHandleAction_ScriptCodeApplyPatchPartialFailureResultsSupportFiveValueU
 		t.Fatalf("SpawnAgent(t2): %v", err)
 	}
 
-	script2 := "results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: good.txt\n@@\n alpha\n-done\n+fixed\n*** Update File: bad.txt\n@@\n-missing\n+theta\n*** End Patch\"\"\")\nprint(\"err\", err != \"\", err)\ncount = 0\nfailed = 0\nfor path, path_exists, applied, last_match_line, patch_err in results:\n    print(\"tuple\", path, path_exists, applied, last_match_line == None or type(last_match_line) == \"int\", patch_err != \"\")\n    count += 1\n    if not applied and patch_err != \"\":\n        failed += 1\nprint(\"count\", count)\nprint(\"failed\", failed)"
+	script2 := "results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: good.txt\n@@\n alpha\n-done\n+fixed\n*** Update File: bad.txt\n@@\n-missing\n+theta\n*** End Patch\"\"\")\nprint(\"err\", err != \"\", err)\ncount = 0\nfailed = 0\nfor path, path_exists, patch_err in results:\n    print(\"tuple\", path, path_exists, patch_err == \"\", patch_err != \"\")\n    count += 1\n    if patch_err != \"\":\n        failed += 1\nprint(\"count\", count)\nprint(\"failed\", failed)"
 	if err := rt2.HandleAction(context.Background(), aid2, tid2, action.NewScriptAction(script2)); err != nil {
 		t.Fatalf("HandleAction(script2): %v", err)
 	}
@@ -1768,10 +1768,10 @@ func TestHandleAction_ScriptCodeApplyPatchPartialFailureResultsSupportFiveValueU
 	if !strings.Contains(scriptDisplay, "err True 1 of 2 patch blocks failed; inspect per-file patch_err results") {
 		t.Fatalf("expected partial-failure summary err, got %q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "tuple good.txt True True True False") {
+	if !strings.Contains(scriptDisplay, "tuple good.txt True True False") {
 		t.Fatalf("expected successful tuple unpack, got %q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "tuple bad.txt True False True True") {
+	if !strings.Contains(scriptDisplay, "tuple bad.txt True False True") {
 		t.Fatalf("expected failed tuple unpack, got %q", scriptDisplay)
 	}
 	if !strings.Contains(scriptDisplay, "count 2") || !strings.Contains(scriptDisplay, "failed 1") {
@@ -1797,7 +1797,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "results, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    fail(err)\nprint(len(results), results[0][0], results[0][1], results[0][2], results[0][3] == None, results[0][4] == \"\")"
+	script := "results, err = code.apply_patch(content=\"\"\"\n*** Begin Patch\n*** Add File: test/a.txt\n+alpha\n+TODO filesystem alpha\n+beta\n*** Add File: test/b.txt\n+hello\n+filesystem TODO beta\n+world\n*** Add File: test/c.txt\n+123\n+456\n+filesystem 789\n*** End Patch\n\"\"\")\nif err:\n    fail(err)\nprint(len(results), results[0][0], results[0][1], results[0][2] == \"\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1841,7 +1841,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n alpha\n beta\n-delta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][1], results[0][2], results[0][3], results[0][4] != \"\", err != \"\", err)"
+	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n alpha\n beta\n-delta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][1], results[0][2] == \"\", results[0][2] != \"\", err != \"\", err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1869,8 +1869,8 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing
 	if scriptFailed {
 		t.Fatalf("expected apply_patch miss to surface through err return, got display=%q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "patch 1 todo.txt True False 3 True True 1 of 1 patch blocks failed; inspect per-file patch_err results") {
-		t.Fatalf("expected apply_patch result to include failure location, got %q", scriptDisplay)
+	if !strings.Contains(scriptDisplay, "patch 1 todo.txt True False True True 1 of 1 patch blocks failed; inspect per-file patch_err results") {
+		t.Fatalf("expected apply_patch result to include simplified failure tuple, got %q", scriptDisplay)
 	}
 }
 
@@ -1897,7 +1897,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMat
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n-zeta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][1], results[0][2], results[0][3] == None, results[0][4] != \"\", err != \"\", err)"
+	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: todo.txt\n@@\n-zeta\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][1], results[0][2] == \"\", results[0][2] != \"\", err != \"\", err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1925,8 +1925,8 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMat
 	if scriptFailed {
 		t.Fatalf("expected apply_patch miss to surface through err return, got display=%q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "patch 1 todo.txt True False True True True 1 of 1 patch blocks failed; inspect per-file patch_err results") {
-		t.Fatalf("expected apply_patch result to include path and None line when zero lines matched, got %q", scriptDisplay)
+	if !strings.Contains(scriptDisplay, "patch 1 todo.txt True False True True 1 of 1 patch blocks failed; inspect per-file patch_err results") {
+		t.Fatalf("expected apply_patch result to include simplified tuple when zero lines matched, got %q", scriptDisplay)
 	}
 }
 
@@ -1955,7 +1955,7 @@ func TestHandleAction_ScriptCodeApplyPatchContinuesAcrossFiles(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: good.txt\n@@\n alpha\n-beta\n+done\n*** Update File: bad.txt\n@@\n-missing\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][2], results[0][4] == \"\", results[1][0], results[1][2], results[1][4] != \"\", err != \"\", err)"
+	script := "results, err = code.apply_patch(content=r\"\"\"\n*** Begin Patch\n*** Update File: good.txt\n@@\n alpha\n-beta\n+done\n*** Update File: bad.txt\n@@\n-missing\n+theta\n*** End Patch\n\"\"\")\nprint(\"patch\", len(results), results[0][0], results[0][2] == \"\", results[1][0], results[1][2] != \"\", err != \"\", err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -1983,7 +1983,7 @@ func TestHandleAction_ScriptCodeApplyPatchContinuesAcrossFiles(t *testing.T) {
 	if scriptFailed {
 		t.Fatalf("expected partial apply_patch failure to surface through err return, got display=%q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "patch 2 good.txt True True bad.txt False True True 1 of 2 patch blocks failed; inspect per-file patch_err results") {
+	if !strings.Contains(scriptDisplay, "patch 2 good.txt True bad.txt True True 1 of 2 patch blocks failed; inspect per-file patch_err results") {
 		t.Fatalf("expected apply_patch to keep successful file result and failed file result, got %q", scriptDisplay)
 	}
 

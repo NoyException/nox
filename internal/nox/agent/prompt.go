@@ -233,8 +233,8 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("    if err:\n")
 	b.WriteString("        print(\"apply_patch reported a partial or aggregate error; inspect results before deciding whether to fail\")\n")
 	b.WriteString("    applied_any = False\n")
-	b.WriteString("    for path, path_exists, applied, last_match_line, patch_err in results:\n")
-	b.WriteString("        if applied:\n")
+	b.WriteString("    for path, path_exists, patch_err in results:\n")
+	b.WriteString("        if patch_err == \"\":\n")
 	b.WriteString("            applied_any = True\n")
 	b.WriteString("        elif patch_err:\n")
 	b.WriteString("            print(\"patch failed\", path, patch_err)\n")
@@ -1015,7 +1015,7 @@ func summarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 			if path == "" {
 				continue
 			}
-			if result.Applied {
+			if result.Err == "" {
 				matched := false
 				for diffIndex < len(diffDeltas) {
 					delta := diffDeltas[diffIndex]
@@ -1028,7 +1028,7 @@ func summarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 					break
 				}
 				if !matched {
-					out = append(out, fmt.Sprintf("%s: +0 -0", path))
+					out = append(out, path+": failed")
 				}
 			} else if result.Err != "" {
 				out = append(out, renderApplyPatchTurnFailure(path, result.Err))
@@ -1065,10 +1065,15 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 	case []map[string]any:
 		out := make([]applyPatchTurnResult, 0, len(items))
 		for _, item := range items {
+			errText := strings.TrimSpace(anyStringValue(item["err"]))
+			summaryErr := ""
+			if errText != "" {
+				summaryErr = applyPatchTurnFailureSummary(errText)
+			}
 			out = append(out, applyPatchTurnResult{
 				Path:    strings.TrimSpace(anyStringValue(item["path"])),
-				Applied: anyBoolValue(item["applied"]),
-				Err:     applyPatchTurnFailureSummary(anyStringValue(item["err"])),
+				Applied: errText == "",
+				Err:     summaryErr,
 			})
 		}
 		return out
@@ -1079,10 +1084,15 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 			if !ok {
 				continue
 			}
+			errText := strings.TrimSpace(anyStringValue(m["err"]))
+			summaryErr := ""
+			if errText != "" {
+				summaryErr = applyPatchTurnFailureSummary(errText)
+			}
 			out = append(out, applyPatchTurnResult{
 				Path:    strings.TrimSpace(anyStringValue(m["path"])),
-				Applied: anyBoolValue(m["applied"]),
-				Err:     applyPatchTurnFailureSummary(anyStringValue(m["err"])),
+				Applied: errText == "",
+				Err:     summaryErr,
 			})
 		}
 		return out
