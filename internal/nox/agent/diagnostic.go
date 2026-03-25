@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
@@ -35,30 +34,13 @@ func diagnosticProviderModel(a *Agent) (string, string) {
 }
 
 func (a *Agent) buildDiagnosticSnapshot(requestID string) event.AgentDiagnosticSnapshotPayload {
-	wakeRemaining := time.Duration(0)
-	wakePaused := false
-	hasWake := false
-	if a.blockedWakeFor > 0 {
-		wakeRemaining = a.blockedWakeFor
-		wakePaused = true
-		hasWake = true
-	} else if !a.wakeDeadline.IsZero() {
-		wakeRemaining = time.Until(a.wakeDeadline)
-		if wakeRemaining < 0 {
-			wakeRemaining = 0
-		}
-		hasWake = true
-	}
 	return event.AgentDiagnosticSnapshotPayload{
-		RequestID:        requestID,
-		Blocked:          a.blocked,
-		StatusBlocked:    a.statusBlocked,
-		ApprovalBlocked:  a.approvalBlocked,
-		LLMInFlight:      a.llmInFlight,
-		HasWakeScheduled: hasWake,
-		WakeIsPaused:     wakePaused,
-		WakeRemainingMS:  int64(wakeRemaining / time.Millisecond),
-		LocalContext:     cloneLocalContext(a.local),
+		RequestID:       requestID,
+		Blocked:         a.blocked,
+		StatusBlocked:   a.statusBlocked,
+		ApprovalBlocked: a.approvalBlocked,
+		LLMInFlight:     a.llmInFlight,
+		LocalContext:    cloneLocalContext(a.local),
 	}
 }
 
@@ -146,13 +128,6 @@ func formatDiagnosticSnapshot(sid session.ID, agentID AgentID, provider string, 
 		fmt.Sprintf("status_blocked: %t", snap.StatusBlocked),
 		fmt.Sprintf("approval_blocked: %t", snap.ApprovalBlocked),
 		fmt.Sprintf("llm_in_flight: %t", snap.LLMInFlight),
-		fmt.Sprintf("wake_scheduled: %t", snap.HasWakeScheduled),
-	}
-	if snap.HasWakeScheduled {
-		lines = append(lines,
-			fmt.Sprintf("wake_paused: %t", snap.WakeIsPaused),
-			fmt.Sprintf("wake_remaining_ms: %d", snap.WakeRemainingMS),
-		)
 	}
 	lines = append(lines, formatDiagnosticLocalContext(snap.LocalContext)...)
 	return strings.Join(lines, "\n")
@@ -176,9 +151,6 @@ func (a *Agent) logDiagnosticSnapshot(requestID string) {
 		zap.Bool("status_blocked", snap.StatusBlocked),
 		zap.Bool("approval_blocked", snap.ApprovalBlocked),
 		zap.Bool("llm_in_flight", snap.LLMInFlight),
-		zap.Bool("has_wake_scheduled", snap.HasWakeScheduled),
-		zap.Bool("wake_is_paused", snap.WakeIsPaused),
-		zap.Int64("wake_remaining_ms", snap.WakeRemainingMS),
 	}
 	if len(strings.TrimSpace(message)) != 0 {
 		zFields = append(zFields, zap.String("diagnostic", message))

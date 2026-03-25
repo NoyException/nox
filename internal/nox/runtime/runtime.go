@@ -558,12 +558,20 @@ func (r *Runtime) SaySession(ctx context.Context, sid session.ID, message string
 
 func (r *Runtime) ContinueSession(ctx context.Context, sid session.ID) error {
 	pl := event.ContinueRequestedPayload{TargetSessionID: uint64(sid)}
+	if sid == 0 {
+		return fmt.Errorf("session id is 0")
+	}
+	if s, ok := r.store.Graph.Get(sid); !ok {
+		return fmt.Errorf("session %d not found", sid)
+	} else if s != nil && s.Status == session.StatusRunning {
+		return nil
+	}
 
 	aid, ok := r.store.AgentForSession(sid)
 	if !ok {
 		return fmt.Errorf("no agent bound to session %d", sid)
 	}
-	if t, ok := r.store.Graph.Get(sid); ok && t != nil && t.Status == session.StatusAborted {
+	if s, ok := r.store.Graph.Get(sid); ok && s != nil && s.Status == session.StatusAborted {
 		if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
 			From: string(session.StatusAborted),
 			To:   string(session.StatusRunning),

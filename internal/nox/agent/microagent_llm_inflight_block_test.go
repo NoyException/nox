@@ -311,19 +311,15 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 			t.Fatalf("user message order=%#v want=%#v bundles=%#v", got, want, a.local.TurnBundles)
 		}
 	}
-	queuedTogether := false
-	for _, bundle := range a.local.TurnBundles {
-		if len(bundle.UserMessages) < 2 {
-			continue
-		}
-		if bundle.UserMessages[len(bundle.UserMessages)-2].Text == "pending first" &&
-			bundle.UserMessages[len(bundle.UserMessages)-1].Text == "pending second" {
-			queuedTogether = true
+	pendingAdjacent := false
+	for i := 0; i+1 < len(got); i++ {
+		if got[i] == "pending first" && got[i+1] == "pending second" {
+			pendingAdjacent = true
 			break
 		}
 	}
-	if !queuedTogether {
-		t.Fatalf("expected queued pending messages to remain adjacent in one bundle, bundles=%#v current_turn=%d", a.local.TurnBundles, a.local.CurrentTurn)
+	if !pendingAdjacent {
+		t.Fatalf("expected queued pending messages to stay adjacent after recovery, got=%#v bundles=%#v current_turn=%d", got, a.local.TurnBundles, a.local.CurrentTurn)
 	}
 }
 

@@ -7,11 +7,12 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	toolstatus "github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
 
-func TestAgent_WorkingScriptDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *testing.T) {
+func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
@@ -67,7 +68,7 @@ func TestAgent_WorkingScriptDoesNotBeatQueuedActionEventsOrApprovalBlocking(t *t
 	}
 }
 
-func TestAgent_WorkingScriptImmediatelyRequestsFollowUpLLMWhenUnblocked(t *testing.T) {
+func TestAgent_WorkingScriptImmediatelyResumesLLMWhenUnblocked(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
@@ -94,6 +95,94 @@ func TestAgent_WorkingScriptImmediatelyRequestsFollowUpLLMWhenUnblocked(t *testi
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("expected immediate follow-up llm request")
+	}
+}
+
+func TestAgent_WorkingReplyWithoutScriptImmediatelyResumesLLM(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
+	requester := newRecordingLLMRequester(16)
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	start := time.Now()
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nkeep moving with the next reasoning step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue autonomous execution</summary>\n</status>\n<speech>the next reasoning step is already clear, so continue immediately</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>")})}
+
+	select {
+	case <-requester.ch:
+		if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+			t.Fatalf("expected immediate follow-up llm request after unblocked working reply, got %v", elapsed)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected immediate follow-up llm request")
+	}
+}
+
+func TestAgent_WorkingScriptFailureImmediatelyResumesLLM(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
+	requester := newRecordingLLMRequester(16)
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	emittedActions := make(chan action.Action, 8)
+	go a.Run(ctx, func(act action.Action) {
+		emittedActions <- act
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	var call llmRequestCall
+	select {
+	case call = <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: call.req.RequestID,
+		Text:      reply("<working_memory>\ntry the script, and if it fails keep reasoning immediately.\n</working_memory>\n<status>\n<state>working</state>\n<summary>keep moving</summary>\n</status>\n<speech>attempt the script, then continue reasoning if it fails</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"step\")"),
+	})}
+
+	var emitted action.Action
+	select {
+	case emitted = <-emittedActions:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("expected script action emission")
+	}
+	if emitted.Kind != action.KindScript || emitted.Script == nil {
+		t.Fatalf("expected script action, got %#v", emitted)
+	}
+
+	meta := parseGeneratedReplyScriptMeta(t, emitted.Script.Source)
+	start := time.Now()
+	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:    string(action.KindScript),
+		Name:    "starlark",
+		Status:  string(toolstatus.StatusErrored),
+		Summary: "starlark script errored",
+		Output: map[string]any{
+			"nox": meta,
+		},
+	})}
+
+	select {
+	case <-requester.ch:
+		if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+			t.Fatalf("expected immediate follow-up llm request after script failure, got %v", elapsed)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected immediate follow-up llm request after script failure")
 	}
 }
 

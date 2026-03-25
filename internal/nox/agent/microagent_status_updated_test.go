@@ -10,14 +10,11 @@ import (
 
 func TestFormatDiagnosticSnapshot_IsHumanReadable(t *testing.T) {
 	msg := formatDiagnosticSnapshot(7, 11, "openai", "gpt-4o-mini", event.AgentDiagnosticSnapshotPayload{
-		RequestID:        "req-1",
-		Blocked:          true,
-		StatusBlocked:    true,
-		ApprovalBlocked:  false,
-		LLMInFlight:      true,
-		HasWakeScheduled: true,
-		WakeIsPaused:     true,
-		WakeRemainingMS:  1500,
+		RequestID:       "req-1",
+		Blocked:         true,
+		StatusBlocked:   true,
+		ApprovalBlocked: false,
+		LLMInFlight:     true,
 		LocalContext: LocalContext{
 			SelfStatus:     llmreply.Status{State: llmreply.StateIdle, Target: "waiting for parent"},
 			LLMParseErrors: []string{"missing `state:` line"},
@@ -35,9 +32,6 @@ func TestFormatDiagnosticSnapshot_IsHumanReadable(t *testing.T) {
 		"status_blocked: true",
 		"approval_blocked: false",
 		"llm_in_flight: true",
-		"wake_scheduled: true",
-		"wake_paused: true",
-		"wake_remaining_ms: 1500",
 		"self: idle - waiting for parent",
 		"llm_parse_error: missing `state:` line",
 	}
