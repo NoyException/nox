@@ -107,6 +107,80 @@ func TestApplyPatch_UpdateAddDelete(t *testing.T) {
 	}
 }
 
+func TestApplyPatch_UpdateMatchesLeadingTabAgainstFourSpacesInContext(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "demo.go")
+	original := "func main() {\n\tfmt.Println(\"old\")\n}\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	doc := strings.TrimSpace(`
+*** Begin Patch
+*** Update File: demo.go
+@@
+-    fmt.Println("old")
++    fmt.Println("new")
+*** End Patch
+`)
+
+	parsed, err := ParseApplyPatchDocument(doc)
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+	report, err := ApplyPatch(root, parsed)
+	if err != nil {
+		t.Fatalf("ApplyPatch: %v", err)
+	}
+	if len(report.Results) != 1 || report.Results[0].Err != "" {
+		t.Fatalf("report=%+v", report)
+	}
+	gotBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if got := string(gotBytes); got != "func main() {\n    fmt.Println(\"new\")\n}\n" {
+		t.Fatalf("patched file = %q", got)
+	}
+}
+
+func TestApplyPatch_UpdateMatchesFourSpacesAgainstLeadingTabInContext(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "demo.go")
+	original := "func main() {\n    fmt.Println(\"old\")\n}\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	doc := strings.TrimSpace(`
+*** Begin Patch
+*** Update File: demo.go
+@@
+-	fmt.Println("old")
++	fmt.Println("new")
+*** End Patch
+`)
+
+	parsed, err := ParseApplyPatchDocument(doc)
+	if err != nil {
+		t.Fatalf("ParseApplyPatchDocument: %v", err)
+	}
+	report, err := ApplyPatch(root, parsed)
+	if err != nil {
+		t.Fatalf("ApplyPatch: %v", err)
+	}
+	if len(report.Results) != 1 || report.Results[0].Err != "" {
+		t.Fatalf("report=%+v", report)
+	}
+	gotBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if got := string(gotBytes); got != "func main() {\n\tfmt.Println(\"new\")\n}\n" {
+		t.Fatalf("patched file = %q", got)
+	}
+}
+
 func TestApplyPatch_MoveFile(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "old.txt"), []byte("alpha\n"), 0o644); err != nil {

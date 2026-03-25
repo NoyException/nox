@@ -90,7 +90,7 @@ func TestHandleAction_ScriptLogImportanceEmitsStructuredLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	script := "log.low(text=\"low-line\")\nprint(\"normal-line\")\nerr = log.high(text=\"high-line\")\nif err:\n    fail(err)"
+	script := "log.low(text=\"low-line\")\nprint(\"normal-line\")\nlog.high(text=\"high-line\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}

@@ -169,7 +169,7 @@ func renderCompressedTurnBundle(bundle TurnBundle) string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Compressed History %d\n", bundle.Turn)
+	fmt.Fprintf(&b, "## Compressed History %d", bundle.Turn)
 	b.WriteString("\n\n")
 	b.WriteString(strings.Join(sections, "\n\n"))
 	return strings.TrimSpace(b.String())

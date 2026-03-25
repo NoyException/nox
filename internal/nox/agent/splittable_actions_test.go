@@ -37,7 +37,7 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if strings.Contains(workerRendered, "fs.unpin") {
 		t.Fatalf("did not expect deprecated fs.unpin docs, got:\n%s", workerRendered)
 	}
-	if !strings.Contains(workerRendered, "## Script Rules") || !strings.Contains(workerRendered, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") || !strings.Contains(workerRendered, "If a failed call should stop the script, call `fail(err)` yourself.") {
+	if !strings.Contains(workerRendered, "## Script Rules") || !strings.Contains(workerRendered, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") || !strings.Contains(workerRendered, "If a failed call is severe and should stop the script, call `fail(err)` yourself.") {
 		t.Fatalf("expected compact script rules guidance, got:\n%s", workerRendered)
 	}
 	if !strings.Contains(workerRendered, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {

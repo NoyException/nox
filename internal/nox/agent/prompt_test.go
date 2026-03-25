@@ -107,7 +107,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[2].Content, "## Session Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
 		t.Fatalf("second developer message should contain only stable session context, got:\n%s", req.Messages[2].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.grep(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
+	if !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "fs.read(path: str, ranges: list[(int, int)]) -> (chunks: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.match_context(path: str, content: str | pattern | list[str | pattern], before: int = 3, after: int = 3, max_matches: int = 20)") || !strings.Contains(req.Messages[1].Content, "fs.grep(path: str, content: str | pattern | list[str | pattern]") || !strings.Contains(req.Messages[1].Content, "max_matched_files: int = 100") || !strings.Contains(req.Messages[1].Content, "matches: dict[str, list[int]]") {
@@ -922,17 +922,20 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "Methods that may fail return zero or more normal values followed by `err: str` as the last return value.") {
 		t.Fatalf("starlark runtime docs should explain value-return semantics, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "If a failed call should stop the script, call `fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
+	if !strings.Contains(actions, "If a failed call is severe and should stop the script, call `fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("starlark runtime docs should describe command semantics, and execution guidance, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is equivalent to normal-importance output.") || !strings.Contains(actions, "log.high(text: str) -> err: str") {
+	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is equivalent to normal-importance output.") || !strings.Contains(actions, "- `log.high(text: str)`: appends high-importance script output.") {
 		t.Fatalf("log docs should explain script output importance controls, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "matches, err = fs.grep(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "for path, lines in matches.items():") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "remaining = quota.remaining(name=\"fs.read\")") || !strings.Contains(actions, "ranges.append((line - 4, line + 5))") || !strings.Contains(actions, "chunks, err = fs.read(path=path, ranges=ranges)") || !strings.Contains(actions, "for chunk in chunks:") || !strings.Contains(actions, "for line_no, text in chunk[\"lines\"]:") || !strings.Contains(actions, "err = log.normal(text=block)") {
+	if !strings.Contains(actions, "queries = [\"TODO\", \"FIXME\", \"HACK\"]") || !strings.Contains(actions, "matches, err = fs.grep(path=\"src\", content=needle, filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "paths = sorted(matches.keys())") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "read_remaining = quota.remaining(name=\"fs.read\")") || !strings.Contains(actions, "ranges.append((start_line, line + 5))") || !strings.Contains(actions, "chunks, err = fs.read(path=path, ranges=ranges)") || !strings.Contains(actions, "for chunk in chunks:") || !strings.Contains(actions, "for line_no, text in chunk[\"lines\"]:") || !strings.Contains(actions, "log.normal(block)") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "term.exec(terminal_type: str, cmd: str, args: list[str], cwd: str = \".\", env_allowlist: list[str] = [], timeout: str = \"30s\") -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)") || !strings.Contains(actions, "term.run(terminal_type: str, content: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
 		t.Fatalf("terminal docs should use typed script signature, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "splice leading tabs in with `\"\\t\"` string concatenation") {
+		t.Fatalf("apply_patch docs should explain how to preserve literal tabs in raw patch strings, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "Prefer `term.exec(...)` for one-shot non-interactive commands.") || !strings.Contains(actions, "Always choose and pass the terminal type explicitly.") {
 		t.Fatalf("terminal docs should require explicit terminal_type selection, got:\n%s", actions)

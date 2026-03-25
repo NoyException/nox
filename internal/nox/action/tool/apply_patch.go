@@ -61,6 +61,47 @@ type ApplyPatchFailureInfo struct {
 	LastMatchLine int
 }
 
+func normalizeIndentForAnchorMatch(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		switch s[i] {
+		case '\t':
+			b.WriteString("    ")
+			i++
+		case ' ':
+			j := i
+			for j < len(s) && s[j] == ' ' {
+				j++
+			}
+			count := j - i
+			for count >= 4 {
+				b.WriteString("    ")
+				count -= 4
+			}
+			for count > 0 {
+				b.WriteByte(' ')
+				count--
+			}
+			i = j
+		default:
+			b.WriteString(s[i:])
+			return b.String()
+		}
+	}
+	return b.String()
+}
+
+func equalPatchLine(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return normalizeIndentForAnchorMatch(a) == normalizeIndentForAnchorMatch(b)
+}
+
 type applyPatchFailureInfoCarrier interface {
 	ApplyPatchFailureInfo() ApplyPatchFailureInfo
 }
@@ -567,7 +608,7 @@ func inspectPatchHunk(original []string, cursor int, hunk PatchHunk) patchHunkCh
 	}
 	for start := cursor; start <= searchLimit; start++ {
 		matched := 0
-		for matched < len(anchors) && start+matched < len(original) && original[start+matched] == anchors[matched] {
+		for matched < len(anchors) && start+matched < len(original) && equalPatchLine(original[start+matched], anchors[matched]) {
 			matched++
 		}
 		if matched == len(anchors) {
