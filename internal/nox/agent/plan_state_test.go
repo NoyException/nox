@@ -31,3 +31,51 @@ func TestApplyPlanUpdateOutput_StoresPlanIntoLocalContext(t *testing.T) {
 		t.Fatalf("second item=%#v", lc.PlanState.Items[1])
 	}
 }
+
+func TestCaptureCurrentTurnHistoryStatusUpdates_OmitsNetNoopPlanUpdate(t *testing.T) {
+	lc := &LocalContext{
+		CurrentTurn:         2,
+		SessionTreePrompted: true,
+		PlanState: PlanState{
+			Items: []PlanItemState{
+				{Step: "inspect auth flow", Status: "Pending"},
+			},
+		},
+		TurnBundles: []TurnBundle{
+			{Turn: 1, PlanUpdate: "## Plan Update\n1. [Pending] inspect auth flow"},
+			{Turn: 2},
+		},
+	}
+
+	markPlanStatusUpdate(lc)
+	captureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
+
+	if got := lc.TurnBundles[1].PlanUpdate; got != "" {
+		t.Fatalf("PlanUpdate = %q, want empty", got)
+	}
+}
+
+func TestCaptureCurrentTurnHistoryStatusUpdates_PersistsFactualPlanChange(t *testing.T) {
+	lc := &LocalContext{
+		CurrentTurn:         2,
+		SessionTreePrompted: true,
+		PlanState: PlanState{
+			Items: []PlanItemState{
+				{Step: "inspect auth flow", Status: "InProgress"},
+			},
+		},
+		TurnBundles: []TurnBundle{
+			{Turn: 1, PlanUpdate: "## Plan Update\n1. [Pending] inspect auth flow"},
+			{Turn: 2},
+		},
+	}
+
+	markPlanStatusUpdate(lc)
+	captureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
+
+	if got := lc.TurnBundles[1].PlanUpdate; got == "" {
+		t.Fatal("expected PlanUpdate for factual plan change")
+	} else if got != "## Plan Update\n1. [InProgress] inspect auth flow" {
+		t.Fatalf("PlanUpdate = %q", got)
+	}
+}

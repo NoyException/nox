@@ -925,10 +925,10 @@ func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
 	aid := uint64(11)
 	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "root", Status: session.StatusRunning})
 
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, SessionID: &sid, Agensid: &aid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, SessionID: &sid, AgentID: &aid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 		Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"},
 	})})
-	proj.Apply(event.Event{Seq: 2, Type: event.TypeAgentExit, SessionID: &sid, Agensid: &aid, Payload: event.MustMarshalPayload(event.AgentExitPayload{
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeAgentExit, SessionID: &sid, AgentID: &aid, Payload: event.MustMarshalPayload(event.AgentExitPayload{
 		Reason: "finished turn",
 	})})
 

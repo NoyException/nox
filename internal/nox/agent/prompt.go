@@ -210,19 +210,28 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("<state>working</state>\n")
 	b.WriteString("<target>implementing nonce validation in the login flow</target>\n")
 	b.WriteString("<speak>\n")
-	b.WriteString("I will first reject requests with a missing or invalid nonce, then update the login handler and verify the new code path.\n")
+	b.WriteString("I will read the current login handler to confirm the existing logic, ensure the nonce check is not already present, and then apply a patch if the expected context is found.\n")
 	b.WriteString("</speak>\n")
 	b.WriteString("<script lang=\"starlark\">\n")
 	b.WriteString("chunks, err = fs.read(path=\"app/handler/auth.go\", ranges=[(1, 80)])\n")
 	b.WriteString("if err:\n")
-	b.WriteString("    fail(err)\n")
-	b.WriteString("missing_check = True\n")
-	b.WriteString("for chunk in chunks:\n")
-	b.WriteString("    for _, text in chunk[\"lines\"]:\n")
-	b.WriteString("        if \"req.Nonce == \\\"\\\"\" in text:\n")
-	b.WriteString("            missing_check = False\n")
-	b.WriteString("if missing_check:\n")
-	b.WriteString("    results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n")
+	b.WriteString("    log.high(\"failed to read auth.go: \" + err)\n")
+	b.WriteString("else:\n")
+	b.WriteString("    already_patched = False\n")
+	b.WriteString("    saw_anchor = False\n")
+	b.WriteString("    for chunk in chunks:\n")
+	b.WriteString("        for _, text in chunk[\"lines\"]:\n")
+	b.WriteString("            if \"token, err := issueSessionToken(user)\" in text:\n")
+	b.WriteString("                saw_anchor = True\n")
+	b.WriteString("            if \"req.Nonce == \\\"\\\"\" in text:\n")
+	b.WriteString("                already_patched = True\n")
+	b.WriteString("\n")
+	b.WriteString("    if already_patched:\n")
+	b.WriteString("        print(\"nonce check already present; skipping patch\")\n")
+	b.WriteString("    elif not saw_anchor:\n")
+	b.WriteString("        log.high(\"expected anchor not found in auth.go; do not patch based on guesswork\")\n")
+	b.WriteString("    else:\n")
+	b.WriteString("        results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n")
 	b.WriteString("*** Update File: app/handler/auth.go\n")
 	b.WriteString("@@\n")
 	b.WriteString("-token, err := issueSessionToken(user)\n")
@@ -232,16 +241,16 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("+\n")
 	b.WriteString("+token, err := issueSessionToken(user)\n")
 	b.WriteString("*** End Patch\"\"\")\n")
-	b.WriteString("    if err:\n")
-	b.WriteString("        print(\"apply_patch reported a partial or aggregate error; inspect results before deciding whether to fail\")\n")
-	b.WriteString("    applied_any = False\n")
-	b.WriteString("    for path, path_exists, patch_err in results:\n")
-	b.WriteString("        if patch_err == \"\":\n")
-	b.WriteString("            applied_any = True\n")
-	b.WriteString("        elif patch_err:\n")
-	b.WriteString("            print(\"patch failed\", path, patch_err)\n")
-	b.WriteString("    if err and not applied_any:\n")
-	b.WriteString("        fail(err)\n")
+	b.WriteString("        if err:\n")
+	b.WriteString("            log.high(\"apply_patch returned error: \" + err)\n")
+	b.WriteString("        applied_any = False\n")
+	b.WriteString("        for path, path_exists, patch_err in results:\n")
+	b.WriteString("            if patch_err == \"\":\n")
+	b.WriteString("                applied_any = True\n")
+	b.WriteString("            elif patch_err:\n")
+	b.WriteString("                log.high(\"patch failed \" + path + \": \" + patch_err)\n")
+	b.WriteString("        if err and not applied_any:\n")
+	b.WriteString("            fail(err)\n")
 	b.WriteString("</script>\n")
 	b.WriteString("</reply>\n")
 
@@ -962,7 +971,19 @@ func captureCurrentTurnHistoryStatusUpdates(overview *session.Overview, sid sess
 		lc.TurnBundles[idx].DurableUpdate = renderDurableHistoryUpdate(lc.DurableState)
 	}
 	if lc.StatusUpdates.Plan {
-		lc.TurnBundles[idx].PlanUpdate = renderPlanHistoryUpdate(lc.PlanState)
+		currentPlanUpdate := strings.TrimSpace(renderPlanHistoryUpdate(lc.PlanState))
+		lastStoredPlanUpdate := ""
+		for i := idx - 1; i >= 0; i-- {
+			if block := strings.TrimSpace(lc.TurnBundles[i].PlanUpdate); block != "" {
+				lastStoredPlanUpdate = block
+				break
+			}
+		}
+		if currentPlanUpdate == lastStoredPlanUpdate {
+			lc.TurnBundles[idx].PlanUpdate = ""
+		} else {
+			lc.TurnBundles[idx].PlanUpdate = currentPlanUpdate
+		}
 	}
 }
 
