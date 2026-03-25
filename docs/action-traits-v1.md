@@ -103,7 +103,7 @@ That shortcut is incorrect because those are three separate decisions.
 
 The current migration should use these defaults:
 
-- `task`
+- `session`
   - execution mode: `inline`
   - visibility: `ephemeral`
   - close policy: `manual`

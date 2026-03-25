@@ -15,9 +15,9 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -34,8 +34,8 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 
 	select {
 	case entry := <-ch:
-		if entry.TaskID != tid {
-			t.Fatalf("TaskID = %d, want %d", entry.TaskID, tid)
+		if entry.SessionID != tid {
+			t.Fatalf("SessionID = %d, want %d", entry.SessionID, tid)
 		}
 		if entry.AgentID != uint64(aid) {
 			t.Fatalf("AgentID = %d, want %d", entry.AgentID, aid)

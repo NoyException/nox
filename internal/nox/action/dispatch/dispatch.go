@@ -15,7 +15,7 @@ import (
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/runtime"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type DefaultEngine struct {
@@ -49,8 +49,8 @@ func NewDefault(rt *runtime.Runtime, _ noxconfig.Global) *DefaultEngine {
 
 var _ protocol.Engine = (*DefaultEngine)(nil)
 
-func (e *DefaultEngine) ExecuteScript(ctx context.Context, aid agent.AgentID, tid task.TaskID, source string) error {
-	return e.Dispatch(ctx, aid, tid, action.NewScriptAction(source), nil)
+func (e *DefaultEngine) ExecuteScript(ctx context.Context, aid agent.AgentID, sid session.ID, source string) error {
+	return e.Dispatch(ctx, aid, sid, action.NewScriptAction(source), nil)
 }
 
 func (e *DefaultEngine) Registry() *action.Registry {
@@ -68,7 +68,7 @@ func (e *DefaultEngine) DetachedActions() *protocol.DetachedActionManager {
 	return e.detachedActions
 }
 
-func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid task.TaskID, act action.Action, resume *action.ActionRequest) error {
+func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, sid session.ID, act action.Action, resume *action.ActionRequest) error {
 	if e == nil || e.rt == nil {
 		return fmt.Errorf("action dispatcher is nil")
 	}
@@ -98,14 +98,14 @@ func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid tas
 		},
 		DetachedActions: e.detachedActions,
 		DispatchAction: func(ctx context.Context, follow action.Action) error {
-			return e.Dispatch(ctx, aid, tid, follow, nil)
+			return e.Dispatch(ctx, aid, sid, follow, nil)
 		},
-		AgentID:  aid,
-		TaskID:   tid,
-		ActionID: actionID,
-		Action:   act,
-		Spec:     spec,
-		Resume:   resumeInfo,
+		AgentID:   aid,
+		SessionID: sid,
+		ActionID:  actionID,
+		Action:    act,
+		Spec:      spec,
+		Resume:    resumeInfo,
 	}
 
 	if act.Kind == action.KindScript {
@@ -115,7 +115,7 @@ func (e *DefaultEngine) Dispatch(ctx context.Context, aid agent.AgentID, tid tas
 	//zap.L().Info("handling action",
 	//	zap.String("kind", string(act.Kind)),
 	//	zap.Uint64("action_id", actionID),
-	//	zap.Uint64("task_id", uint64(tid)),
+	//	zap.Uint64("session_id", uint64(sid)),
 	//	zap.Uint64("agent_id", uint64(aid)),
 	//)
 
@@ -193,7 +193,7 @@ func (e *DefaultEngine) detachedControl(
 		rendered = e.detachedActions.MergeRendered(rec, rendered)
 		protocol.EmitDetachedProgress(ctx, protocol.EventSink{Emit: e.rt.EmitEvent, DeliverAgent: e.rt.DeliverAgentEvent}, rec, rendered)
 		if rec.State.Status == tool.StatusTimedOut {
-			_, _ = e.rt.EmitEvent(ctx, event.TypeActionTimeout, "runtime", &rec.TaskID, &rec.AgentID, event.ActionTimeoutPayload{
+			_, _ = e.rt.EmitEvent(ctx, event.TypeActionTimeout, "runtime", &rec.SessionID, &rec.AgentID, event.ActionTimeoutPayload{
 				Kind:     string(rec.Kind),
 				ActionID: rec.ActionID,
 				Name:     rec.Name,
@@ -209,7 +209,7 @@ func (e *DefaultEngine) detachedControl(
 	rendered = e.detachedActions.MergeRendered(rec, rendered)
 	protocol.EmitDetachedProgress(ctx, protocol.EventSink{Emit: e.rt.EmitEvent, DeliverAgent: e.rt.DeliverAgentEvent}, rec, rendered)
 	if rec.State.Status == tool.StatusTimedOut {
-		_, _ = e.rt.EmitEvent(ctx, event.TypeActionTimeout, "runtime", &rec.TaskID, &rec.AgentID, event.ActionTimeoutPayload{
+		_, _ = e.rt.EmitEvent(ctx, event.TypeActionTimeout, "runtime", &rec.SessionID, &rec.AgentID, event.ActionTimeoutPayload{
 			Kind:     string(rec.Kind),
 			ActionID: rec.ActionID,
 			Name:     rec.Name,

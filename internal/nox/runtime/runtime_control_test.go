@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -37,18 +37,18 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
-	t.Log("created task")
-	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
+	t.Log("created session")
+	if _, err := rt.SpawnAgent(ctx, sid); err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 	t.Log("spawned agent")
 
-	if err := rt.SayTask(ctx, tid, "hello"); err != nil {
-		t.Fatalf("SayTask: %v", err)
+	if err := rt.SaySession(ctx, sid, "hello"); err != nil {
+		t.Fatalf("SaySession: %v", err)
 	}
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -69,26 +69,26 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Log("said")
-	if err := rt.StopTask(ctx, tid, "stop"); err != nil {
-		t.Fatalf("StopTask: %v", err)
+	if err := rt.StopSession(ctx, sid, "stop"); err != nil {
+		t.Fatalf("StopSession: %v", err)
 	}
 	t.Log("stopped")
 
-	// After stop, task should be aborted.
-	got, ok := rt.TaskByID(tid)
+	// After stop, session should be aborted.
+	got, ok := rt.SessionByID(sid)
 	if !ok {
-		t.Fatalf("missing task")
+		t.Fatalf("missing session")
 	}
-	if got.Status != task.StatusAborted {
+	if got.Status != session.StatusAborted {
 		t.Fatalf("expected aborted after stop, got %s", got.Status)
 	}
 
-	if err := rt.KillTask(ctx, tid, "kill"); err != nil {
-		t.Fatalf("KillTask: %v", err)
+	if err := rt.KillSession(ctx, sid, "kill"); err != nil {
+		t.Fatalf("KillSession: %v", err)
 	}
 	t.Log("killed")
-	got, _ = rt.TaskByID(tid)
-	if got.Status != task.StatusAborted {
+	got, _ = rt.SessionByID(sid)
+	if got.Status != session.StatusAborted {
 		t.Fatalf("expected aborted after kill, got %s", got.Status)
 	}
 
@@ -106,15 +106,15 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 	}
 
 	wantInOrder := []string{
-		event.TypeTaskCreated,
+		event.TypeSessionCreated,
 		event.TypeAgentSpawned,
 		event.TypeSayRequested,
 		event.TypeSayDelivered,
 		event.TypeStopRequested,
-		event.TypeTaskStatusChanged,
+		event.TypeSessionStatusChanged,
 		event.TypeStopApplied,
 		event.TypeKillRequested,
-		event.TypeTaskStatusChanged,
+		event.TypeSessionStatusChanged,
 		event.TypeKillApplied,
 	}
 
@@ -129,7 +129,7 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 	}
 }
 
-func TestRuntime_ContinueTask_RevivesAbortedTaskWithoutRespawningAgent(t *testing.T) {
+func TestRuntime_ContinueSession_RevivesAbortedSessionWithoutRespawningAgent(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -137,34 +137,34 @@ func TestRuntime_ContinueTask_RevivesAbortedTaskWithoutRespawningAgent(t *testin
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "revive", nil)
+	sid, err := rt.CreateWorkerSession(ctx, "revive", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	aid, err := rt.SpawnAgent(ctx, tid)
+	aid, err := rt.SpawnAgent(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := rt.StopTask(ctx, tid, "pause"); err != nil {
-		t.Fatalf("StopTask: %v", err)
+	if err := rt.StopSession(ctx, sid, "pause"); err != nil {
+		t.Fatalf("StopSession: %v", err)
 	}
 
-	got, ok := rt.TaskByID(tid)
-	if !ok || got.Status != task.StatusAborted {
-		t.Fatalf("expected task to be aborted after STOP and before SAY, got %+v ok=%v", got, ok)
+	got, ok := rt.SessionByID(sid)
+	if !ok || got.Status != session.StatusAborted {
+		t.Fatalf("expected session to be aborted after STOP and before SAY, got %+v ok=%v", got, ok)
 	}
 
-	if err := rt.ContinueTask(ctx, tid); err != nil {
-		t.Fatalf("ContinueTask: %v", err)
+	if err := rt.ContinueSession(ctx, sid); err != nil {
+		t.Fatalf("ContinueSession: %v", err)
 	}
 
-	got, ok = rt.TaskByID(tid)
-	if !ok || got.Status != task.StatusRunning {
-		t.Fatalf("expected CONTINUE to revive aborted task to running, got %+v ok=%v", got, ok)
+	got, ok = rt.SessionByID(sid)
+	if !ok || got.Status != session.StatusRunning {
+		t.Fatalf("expected CONTINUE to revive aborted session to running, got %+v ok=%v", got, ok)
 	}
 
-	aid2, ok := rt.AgentForTask(tid)
+	aid2, ok := rt.AgentForSession(sid)
 	if !ok || aid2 != aid {
 		t.Fatalf("expected CONTINUE revival to keep same agent binding, got aid=%d aid2=%d ok=%v", aid, aid2, ok)
 	}
@@ -187,17 +187,17 @@ func TestRuntime_SayDelivered_IsDeferredUntilAgentConsumesMessage(t *testing.T) 
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = rt.SpawnAgent(ctx, tid)
+	_, err = rt.SpawnAgent(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := rt.SayTask(ctx, tid, "hello delayed"); err != nil {
-		t.Fatalf("SayTask: %v", err)
+	if err := rt.SaySession(ctx, sid, "hello delayed"); err != nil {
+		t.Fatalf("SaySession: %v", err)
 	}
 
 	evts, err := event.ReadFile(logPath)
@@ -243,20 +243,20 @@ func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = rt.SpawnAgent(ctx, tid)
+	_, err = rt.SpawnAgent(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.StopTask(ctx, tid, "pause"); err != nil {
-		t.Fatalf("StopTask: %v", err)
+	if err := rt.StopSession(ctx, sid, "pause"); err != nil {
+		t.Fatalf("StopSession: %v", err)
 	}
 
-	if err := rt.ContinueTask(ctx, tid); err != nil {
-		t.Fatalf("ContinueTask: %v", err)
+	if err := rt.ContinueSession(ctx, sid); err != nil {
+		t.Fatalf("ContinueSession: %v", err)
 	}
 
 	evts, err := event.ReadFile(logPath)
@@ -285,7 +285,7 @@ func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing
 	t.Fatalf("expected ContinueDelivered after agent consumption, got events=%v", evts)
 }
 
-func TestRuntime_ContinueTask_WhileRunning_DoesNotEmitContinueDelivered(t *testing.T) {
+func TestRuntime_ContinueSession_WhileRunning_DoesNotEmitContinueDelivered(t *testing.T) {
 	ctx := context.Background()
 
 	f, err := os.CreateTemp("", "nox-events-*.jsonl")
@@ -302,17 +302,17 @@ func TestRuntime_ContinueTask_WhileRunning_DoesNotEmitContinueDelivered(t *testi
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = rt.SpawnAgent(ctx, tid)
+	_, err = rt.SpawnAgent(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := rt.ContinueTask(ctx, tid); err != nil {
-		t.Fatalf("ContinueTask: %v", err)
+	if err := rt.ContinueSession(ctx, sid); err != nil {
+		t.Fatalf("ContinueSession: %v", err)
 	}
 
 	time.Sleep(150 * time.Millisecond)
@@ -322,12 +322,12 @@ func TestRuntime_ContinueTask_WhileRunning_DoesNotEmitContinueDelivered(t *testi
 	}
 	for _, e := range evts {
 		if e.Type == event.TypeContinueDelivered {
-			t.Fatalf("unexpected ContinueDelivered while task was already running: %+v", e)
+			t.Fatalf("unexpected ContinueDelivered while session was already running: %+v", e)
 		}
 	}
 }
 
-func TestRuntime_CheckTask_AfterStop_StillReachesPausedAgent(t *testing.T) {
+func TestRuntime_CheckSession_AfterStop_StillReachesPausedAgent(t *testing.T) {
 	ctx := context.Background()
 	core, logs := observer.New(zap.InfoLevel)
 	logger := zap.New(core)
@@ -344,34 +344,34 @@ func TestRuntime_CheckTask_AfterStop_StillReachesPausedAgent(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "stopped-check", nil)
+	sid, err := rt.CreateWorkerSession(ctx, "stopped-check", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
+	if _, err := rt.SpawnAgent(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.StopTask(ctx, tid, "pause"); err != nil {
-		t.Fatalf("StopTask: %v", err)
+	if err := rt.StopSession(ctx, sid, "pause"); err != nil {
+		t.Fatalf("StopSession: %v", err)
 	}
 
 	before := logs.Len()
-	if err := rt.CheckTask(ctx, tid); err != nil {
-		t.Fatalf("CheckTask: %v", err)
+	if err := rt.CheckSession(ctx, sid); err != nil {
+		t.Fatalf("CheckSession: %v", err)
 	}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
-	wantTask := fmt.Sprintf("task=%d", tid)
+	wantSession := fmt.Sprintf("session=%d", sid)
 	for time.Now().Before(deadline) {
 		entries := logs.All()
 		if len(entries) > before {
 			for _, entry := range entries[before:] {
-				if strings.Contains(entry.Message, "agent diagnostic") && strings.Contains(entry.Message, wantTask) {
+				if strings.Contains(entry.Message, "agent diagnostic") && strings.Contains(entry.Message, wantSession) {
 					return
 				}
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected CheckTask after STOP to still reach the paused agent; logs=%v", logs.All())
+	t.Fatalf("expected CheckSession after STOP to still reach the paused agent; logs=%v", logs.All())
 }

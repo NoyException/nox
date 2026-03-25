@@ -18,9 +18,9 @@ func TestHandleAction_UsesActionRegistryForDispatch(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -48,9 +48,9 @@ func TestHandleAction_DetachedToolLifecycleUsesManager(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -113,9 +113,9 @@ func TestHandleAction_FilesystemPinAcrossActionsUsesUnionForSameFile(t *testing.
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {

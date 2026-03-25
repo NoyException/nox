@@ -5,10 +5,10 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
-func TestRuntime_PatchTask_WritesAppliedEventAndReplays(t *testing.T) {
+func TestRuntime_PatchSession_WritesAppliedEventAndReplays(t *testing.T) {
 	ctx := context.Background()
 	logPath := "test_events_patch.jsonl"
 	_ = os.Remove(logPath)
@@ -20,13 +20,13 @@ func TestRuntime_PatchTask_WritesAppliedEventAndReplays(t *testing.T) {
 	}
 	defer rt.Close()
 
-	tid, err := rt.CreateTask(ctx, "before", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "before", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	s := "after"
-	if err := rt.PatchTask(ctx, tid, task.Patch{Summary: &s}); err != nil {
+	if err := rt.PatchSession(ctx, tid, session.Patch{Summary: &s}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -41,7 +41,7 @@ func TestRuntime_PatchTask_WritesAppliedEventAndReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := replayed.Graph.Tasks[tid].Summary
+	got := replayed.Graph.Sessions[tid].Summary
 	if got != "after" {
 		t.Fatalf("expected summary 'after', got %q", got)
 	}

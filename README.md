@@ -3,7 +3,7 @@
 nox is a concurrency-native agent runtime kernel.
 
 It manages:
-- task tree and dependency DAG
+- session tree and dependency DAG
 - micro-agent scheduling
 - action dispatch
 - detached tool execution
@@ -93,8 +93,8 @@ go run .\cmd\noxd -llm-provider deepseek -llm-model deepseek-chat -deepseek-key 
 Common `noxd` flags:
 
 - `-log`: path to `events.jsonl`
-- `-graph`: bootstrap tasks from `.json` or `.jsonl`
-- `-root-summary`: root task summary when bootstrapping an empty graph
+- `-graph`: bootstrap sessions from `.json` or `.jsonl`
+- `-root-summary`: root session summary when bootstrapping an empty graph
 - `-ticks`: number of runtime ticks
 - `-tick-sleep`: delay between ticks
 - `-timeout`: overall command timeout
@@ -129,13 +129,13 @@ The TUI supports these command families:
 
 - `help` or `?`
 - `exit` or `quit`
-- `SAY <task_id> <message>`
-- `PATCH <task_id> <json>`
-- `STOP <task_id>`
-- `KILL <task_id>`
-- `CHECK <task_id>`
-- `APPROVE <task_id> <request_id|ALL> [message]`
-- `REJECT <task_id> <request_id|ALL> [message]`
+- `SAY <message>`
+- `PATCH <json>`
+- `STOP`
+- `KILL`
+- `CHECK`
+- `APPROVE [message]`
+- `REJECT [message]`
 
 Examples:
 

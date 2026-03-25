@@ -12,7 +12,7 @@ import (
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/runtime"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type patchActionHandler struct{ rt *runtime.Runtime }
@@ -24,15 +24,15 @@ type durableUpdateActionHandler struct{}
 var addChildLocalRefs = struct {
 	mu     sync.Mutex
 	batch  map[agent.AgentID]string
-	values map[agent.AgentID]map[string]task.TaskID
+	values map[agent.AgentID]map[string]session.ID
 }{
 	batch:  map[agent.AgentID]string{},
-	values: map[agent.AgentID]map[string]task.TaskID{},
+	values: map[agent.AgentID]map[string]session.ID{},
 }
 
 func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protocol.InstantHandler {
 	return map[action.ActionKind]protocol.InstantHandler{
-		action.KindTask:    patchActionHandler{rt: rt},
+		action.KindSession: patchActionHandler{rt: rt},
 		action.KindSay:     sayActionHandler{rt: rt},
 		action.KindStop:    stopActionHandler{rt: rt},
 		action.KindKill:    killActionHandler{rt: rt},
@@ -41,105 +41,105 @@ func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protoc
 }
 
 func (h patchActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
-	if inv.Action.Task == nil {
+	if inv.Action.Session == nil {
 		return nil
 	}
 	inv.EmitRequested(ctx, inv.ActionID, "")
-	switch strings.TrimSpace(inv.Action.Task.Method) {
+	switch strings.TrimSpace(inv.Action.Session.Method) {
 	case "patch":
-		return h.handleTaskPatch(ctx, inv)
+		return h.handleSessionPatch(ctx, inv)
 	case "add_child":
-		return h.handleTaskAddChild(ctx, inv)
+		return h.handleSessionAddChild(ctx, inv)
 	case "delete":
-		return h.handleTaskDelete(ctx, inv)
+		return h.handleSessionDelete(ctx, inv)
 	default:
-		inv.EmitFailed(ctx, inv.ActionID, "task", "invalid task.method")
+		inv.EmitFailed(ctx, inv.ActionID, "session", "invalid session.method")
 		return nil
 	}
 }
 
-func (h patchActionHandler) handleTaskPatch(ctx context.Context, inv protocol.Invocation) error {
-	target := task.TaskID(inv.Action.Task.TaskID)
+func (h patchActionHandler) handleSessionPatch(ctx context.Context, inv protocol.Invocation) error {
+	target := session.ID(inv.Action.Session.SessionID)
 	if target == 0 {
-		inv.EmitFailed(ctx, inv.ActionID, "task", "invalid patch task_id")
+		inv.EmitFailed(ctx, inv.ActionID, "session", "invalid patch session_id")
 		return nil
 	}
-	p, err := buildTaskPatch(inv.Action.Task)
+	p, err := buildSessionPatch(inv.Action.Session)
 	if err != nil {
-		_, _ = h.rt.EmitEvent(ctx, event.TypePatchRejected, "runtime", &target, &inv.AgentID, event.PatchRejectedPayload{Patch: inv.Action.Task, Reason: err.Error()})
-		inv.EmitFailed(ctx, inv.ActionID, "task", err.Error())
+		_, _ = h.rt.EmitEvent(ctx, event.TypePatchRejected, "runtime", &target, &inv.AgentID, event.PatchRejectedPayload{Patch: inv.Action.Session, Reason: err.Error()})
+		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
-	if err := h.rt.PatchTask(ctx, target, p); err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "task", err.Error())
+	if err := h.rt.PatchSession(ctx, target, p); err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
-	inv.FinishResult(ctx, fmt.Sprintf("task patch task %d", target))
+	inv.FinishResult(ctx, fmt.Sprintf("session patch session %d", target))
 	return nil
 }
 
-func (h patchActionHandler) handleTaskAddChild(ctx context.Context, inv protocol.Invocation) error {
-	parent, ok := h.rt.TaskByID(inv.TaskID)
+func (h patchActionHandler) handleSessionAddChild(ctx context.Context, inv protocol.Invocation) error {
+	parent, ok := h.rt.SessionByID(inv.SessionID)
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "task", fmt.Sprintf("unknown task %d", inv.TaskID))
+		inv.EmitFailed(ctx, inv.ActionID, "session", fmt.Sprintf("unknown session %d", inv.SessionID))
 		return nil
 	}
 	if !parent.Splittable {
-		inv.EmitFailed(ctx, inv.ActionID, "task", fmt.Sprintf("task %d is not splittable", inv.TaskID))
+		inv.EmitFailed(ctx, inv.ActionID, "session", fmt.Sprintf("session %d is not splittable", inv.SessionID))
 		return nil
 	}
-	deps := make([]task.TaskID, 0, len(inv.Action.Task.Deps))
-	for _, dep := range inv.Action.Task.Deps {
-		deps = append(deps, task.TaskID(dep))
+	deps := make([]session.ID, 0, len(inv.Action.Session.Deps))
+	for _, dep := range inv.Action.Session.Deps {
+		deps = append(deps, session.ID(dep))
 	}
-	if len(inv.Action.Task.DepRefs) > 0 {
-		resolved, err := resolveTaskDepRefs(inv.AgentID, inv.Action.BatchID, inv.Action.Task.DepRefs)
+	if len(inv.Action.Session.DepRefs) > 0 {
+		resolved, err := resolveSessionDepRefs(inv.AgentID, inv.Action.BatchID, inv.Action.Session.DepRefs)
 		if err != nil {
-			inv.EmitFailed(ctx, inv.ActionID, "task", err.Error())
+			inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 			return nil
 		}
 		deps = append(deps, resolved...)
 	}
 	childSplittable := false
-	if inv.Action.Task.Splittable != nil {
-		childSplittable = *inv.Action.Task.Splittable
+	if inv.Action.Session.Splittable != nil {
+		childSplittable = *inv.Action.Session.Splittable
 	}
-	childID, err := h.rt.CreateChildTask(ctx, inv.TaskID, strings.TrimSpace(inv.Action.Task.Summary), deps, childSplittable)
+	childID, err := h.rt.CreateChildSession(ctx, inv.SessionID, strings.TrimSpace(inv.Action.Session.Summary), deps, childSplittable)
 	if err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "task", err.Error())
+		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
-	p, err := buildTaskPatch(inv.Action.Task)
+	p, err := buildSessionPatch(inv.Action.Session)
 	if err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "task", err.Error())
+		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
 	if p.Acceptance != nil || p.Priority != nil || p.Scope != nil || p.Splittable != nil || len(p.AppendNotes) > 0 {
-		if err := h.rt.PatchTask(ctx, childID, p); err != nil {
-			inv.EmitFailed(ctx, inv.ActionID, "task", err.Error())
+		if err := h.rt.PatchSession(ctx, childID, p); err != nil {
+			inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 			return nil
 		}
 	}
-	if ref := strings.TrimSpace(inv.Action.Task.Ref); ref != "" {
-		rememberTaskRef(inv.AgentID, inv.Action.BatchID, ref, childID)
+	if ref := strings.TrimSpace(inv.Action.Session.Ref); ref != "" {
+		rememberSessionRef(inv.AgentID, inv.Action.BatchID, ref, childID)
 	}
-	h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypeTaskCreated, Payload: event.MustMarshalPayload(event.TaskCreatedPayload{TaskID: uint64(childID)})})
-	inv.EmitResult(ctx, inv.ActionID, "task", fmt.Sprintf("task add_child %d", childID), map[string]any{"task_id": uint64(childID)})
+	h.rt.DeliverAgentEvent(inv.AgentID, event.Event{Type: event.TypeSessionCreated, Payload: event.MustMarshalPayload(event.SessionCreatedPayload{SessionID: uint64(childID)})})
+	inv.EmitResult(ctx, inv.ActionID, "session", fmt.Sprintf("session add_child %d", childID), map[string]any{"session_id": uint64(childID)})
 	inv.EmitEnd(ctx, inv.ActionID, string(inv.Action.Kind), "ok", true)
 	return nil
 }
 
-func (h patchActionHandler) handleTaskDelete(ctx context.Context, inv protocol.Invocation) error {
-	target := task.TaskID(inv.Action.Task.TaskID)
+func (h patchActionHandler) handleSessionDelete(ctx context.Context, inv protocol.Invocation) error {
+	target := session.ID(inv.Action.Session.SessionID)
 	if target == 0 {
-		inv.EmitFailed(ctx, inv.ActionID, "task", "invalid delete task_id")
+		inv.EmitFailed(ctx, inv.ActionID, "session", "invalid delete session_id")
 		return nil
 	}
-	if err := h.rt.DeleteTask(ctx, target); err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "task", err.Error())
+	if err := h.rt.DeleteSession(ctx, target); err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
-	inv.FinishResult(ctx, fmt.Sprintf("task delete %d", target))
+	inv.FinishResult(ctx, fmt.Sprintf("session delete %d", target))
 	return nil
 }
 
@@ -152,14 +152,14 @@ func (h sayActionHandler) Handle(ctx context.Context, inv protocol.Invocation) e
 	if msg == "" {
 		return nil
 	}
-	parent, ok := h.rt.TaskByID(inv.TaskID)
+	parent, ok := h.rt.SessionByID(inv.SessionID)
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "say", fmt.Sprintf("unknown task %d", inv.TaskID))
+		inv.EmitFailed(ctx, inv.ActionID, "say", fmt.Sprintf("unknown session %d", inv.SessionID))
 		return nil
 	}
-	target := task.TaskID(inv.Action.Say.TargetTaskID)
+	target := session.ID(inv.Action.Say.TargetSessionID)
 	if target == 0 {
-		inv.EmitFailed(ctx, inv.ActionID, "say", "target_task_id is required")
+		inv.EmitFailed(ctx, inv.ActionID, "say", "target_session_id is required")
 		return nil
 	}
 	isChild := false
@@ -170,10 +170,10 @@ func (h sayActionHandler) Handle(ctx context.Context, inv protocol.Invocation) e
 		}
 	}
 	if !isChild {
-		inv.EmitFailed(ctx, inv.ActionID, "say", fmt.Sprintf("task %d is not a direct child of task %d", target, inv.TaskID))
+		inv.EmitFailed(ctx, inv.ActionID, "say", fmt.Sprintf("session %d is not a direct child of session %d", target, inv.SessionID))
 		return nil
 	}
-	_ = h.rt.SayTask(ctx, target, msg)
+	_ = h.rt.SaySession(ctx, target, msg)
 	inv.FinishResult(ctx, msg)
 	return nil
 }
@@ -185,16 +185,16 @@ func (h stopActionHandler) Handle(ctx context.Context, inv protocol.Invocation) 
 		return nil
 	}
 	reason = strings.TrimSpace(inv.Action.Stop.Reason)
-	target, ok := requireDirectChildTask(h.rt, inv.TaskID, task.TaskID(inv.Action.Stop.TargetTaskID))
+	target, ok := requireDirectChildSession(h.rt, inv.SessionID, session.ID(inv.Action.Stop.TargetSessionID))
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "stop", directChildControlError(h.rt, inv.TaskID, task.TaskID(inv.Action.Stop.TargetTaskID), "target_task_id is required"))
+		inv.EmitFailed(ctx, inv.ActionID, "stop", directChildControlError(h.rt, inv.SessionID, session.ID(inv.Action.Stop.TargetSessionID), "target_session_id is required"))
 		return nil
 	}
-	if err := h.rt.StopTask(ctx, target, reason); err != nil {
+	if err := h.rt.StopSession(ctx, target, reason); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "stop", err.Error())
 		return nil
 	}
-	inv.FinishResult(ctx, fmt.Sprintf("stop task %d", target))
+	inv.FinishResult(ctx, fmt.Sprintf("stop session %d", target))
 	return nil
 }
 
@@ -205,24 +205,24 @@ func (h killActionHandler) Handle(ctx context.Context, inv protocol.Invocation) 
 		return nil
 	}
 	reason = strings.TrimSpace(inv.Action.Kill.Reason)
-	target, ok := requireDirectChildTask(h.rt, inv.TaskID, task.TaskID(inv.Action.Kill.TargetTaskID))
+	target, ok := requireDirectChildSession(h.rt, inv.SessionID, session.ID(inv.Action.Kill.TargetSessionID))
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "kill", directChildControlError(h.rt, inv.TaskID, task.TaskID(inv.Action.Kill.TargetTaskID), "target_task_id is required"))
+		inv.EmitFailed(ctx, inv.ActionID, "kill", directChildControlError(h.rt, inv.SessionID, session.ID(inv.Action.Kill.TargetSessionID), "target_session_id is required"))
 		return nil
 	}
-	if err := h.rt.KillTask(ctx, target, reason); err != nil {
+	if err := h.rt.KillSession(ctx, target, reason); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "kill", err.Error())
 		return nil
 	}
-	inv.FinishResult(ctx, fmt.Sprintf("kill task %d", target))
+	inv.FinishResult(ctx, fmt.Sprintf("kill session %d", target))
 	return nil
 }
 
-func requireDirectChildTask(rt *runtime.Runtime, parentID, target task.TaskID) (task.TaskID, bool) {
+func requireDirectChildSession(rt *runtime.Runtime, parentID, target session.ID) (session.ID, bool) {
 	if target == 0 {
 		return 0, false
 	}
-	parent, ok := rt.TaskByID(parentID)
+	parent, ok := rt.SessionByID(parentID)
 	if !ok {
 		return 0, false
 	}
@@ -234,14 +234,14 @@ func requireDirectChildTask(rt *runtime.Runtime, parentID, target task.TaskID) (
 	return target, false
 }
 
-func directChildControlError(rt *runtime.Runtime, parentID, target task.TaskID, zeroMessage string) string {
+func directChildControlError(rt *runtime.Runtime, parentID, target session.ID, zeroMessage string) string {
 	if target == 0 {
 		return zeroMessage
 	}
-	if _, ok := rt.TaskByID(parentID); !ok {
-		return fmt.Sprintf("unknown task %d", parentID)
+	if _, ok := rt.SessionByID(parentID); !ok {
+		return fmt.Sprintf("unknown session %d", parentID)
 	}
-	return fmt.Sprintf("task %d is not a direct child of task %d", target, parentID)
+	return fmt.Sprintf("session %d is not a direct child of session %d", target, parentID)
 }
 
 func (durableUpdateActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
@@ -364,34 +364,34 @@ func summarizeDurable(payload action.DurablePayload) string {
 	}
 }
 
-func resolveTaskDepRefs(aid agent.AgentID, batchID string, refs []string) ([]task.TaskID, error) {
+func resolveSessionDepRefs(aid agent.AgentID, batchID string, refs []string) ([]session.ID, error) {
 	addChildLocalRefs.mu.Lock()
 	defer addChildLocalRefs.mu.Unlock()
 	ensureAddChildBatchLocked(aid, batchID)
 	current := addChildLocalRefs.values[aid]
-	resolved := make([]task.TaskID, 0, len(refs))
+	resolved := make([]session.ID, 0, len(refs))
 	for _, ref := range refs {
 		ref = strings.TrimSpace(ref)
 		if ref == "" {
 			continue
 		}
-		tid, ok := current[ref]
+		sid, ok := current[ref]
 		if !ok {
-			return nil, fmt.Errorf("unknown task dep_ref %q in current reply", ref)
+			return nil, fmt.Errorf("unknown session dep_ref %q in current reply", ref)
 		}
-		resolved = append(resolved, tid)
+		resolved = append(resolved, sid)
 	}
 	return resolved, nil
 }
 
-func rememberTaskRef(aid agent.AgentID, batchID, ref string, tid task.TaskID) {
+func rememberSessionRef(aid agent.AgentID, batchID, ref string, sid session.ID) {
 	addChildLocalRefs.mu.Lock()
 	defer addChildLocalRefs.mu.Unlock()
 	ensureAddChildBatchLocked(aid, batchID)
 	if addChildLocalRefs.values[aid] == nil {
-		addChildLocalRefs.values[aid] = map[string]task.TaskID{}
+		addChildLocalRefs.values[aid] = map[string]session.ID{}
 	}
-	addChildLocalRefs.values[aid][ref] = tid
+	addChildLocalRefs.values[aid][ref] = sid
 }
 
 func ensureAddChildBatchLocked(aid agent.AgentID, batchID string) {
@@ -404,11 +404,11 @@ func ensureAddChildBatchLocked(aid agent.AgentID, batchID string) {
 		return
 	}
 	addChildLocalRefs.batch[aid] = batchID
-	addChildLocalRefs.values[aid] = map[string]task.TaskID{}
+	addChildLocalRefs.values[aid] = map[string]session.ID{}
 }
 
-func buildTaskPatch(payload *action.TaskPayload) (task.Patch, error) {
-	patch := task.Patch{}
+func buildSessionPatch(payload *action.SessionPayload) (session.Patch, error) {
+	patch := session.Patch{}
 	if payload == nil {
 		return patch, nil
 	}
@@ -416,24 +416,24 @@ func buildTaskPatch(payload *action.TaskPayload) (task.Patch, error) {
 		patch.Acceptance = &s
 	}
 	if p := strings.TrimSpace(payload.Priority); p != "" {
-		pr := task.Priority(p)
+		pr := session.Priority(p)
 		patch.Priority = &pr
 	}
 	if s := strings.TrimSpace(payload.Summary); s != "" && strings.TrimSpace(payload.Method) == "patch" {
 		patch.Summary = &s
 	}
 	if len(payload.Deps) > 0 && strings.TrimSpace(payload.Method) == "patch" {
-		deps := make([]task.TaskID, 0, len(payload.Deps))
+		deps := make([]session.ID, 0, len(payload.Deps))
 		for _, dep := range payload.Deps {
-			deps = append(deps, task.TaskID(dep))
+			deps = append(deps, session.ID(dep))
 		}
 		patch.Deps = &deps
 	}
 	if payload.Scope != nil {
 		b, _ := json.Marshal(payload.Scope)
-		var sc task.Scope
+		var sc session.Scope
 		if err := json.Unmarshal(b, &sc); err != nil {
-			return task.Patch{}, fmt.Errorf("invalid task.scope: %v", err)
+			return session.Patch{}, fmt.Errorf("invalid session.scope: %v", err)
 		}
 		patch.Scope = &sc
 	}

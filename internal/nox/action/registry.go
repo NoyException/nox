@@ -67,8 +67,8 @@ func (r *Registry) List() []Spec {
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.MustRegister(Spec{Kind: KindScript, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "execute a starlark script through the dispatcher runtime"})
-	r.MustRegister(Spec{Kind: KindTask, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "add, patch, or delete a task in the task graph"})
-	r.MustRegister(Spec{Kind: KindSay, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "send a SAY message to a child task"})
+	r.MustRegister(Spec{Kind: KindSession, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "add, patch, or delete a session in the session graph"})
+	r.MustRegister(Spec{Kind: KindSay, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "send a SAY message to a child session"})
 	r.MustRegister(Spec{Kind: KindStop, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "gracefully stop an agent"})
 	r.MustRegister(Spec{Kind: KindKill, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "force kill an agent"})
 	r.MustRegister(Spec{Kind: KindDurable, Class: ClassRuntime, ExecutionMode: ExecutionInline, Visibility: VisibilityEphemeral, ClosePolicy: ClosePolicyManual, Description: "submit typed durable semantic state updates"})

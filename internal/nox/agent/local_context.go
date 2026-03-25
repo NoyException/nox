@@ -56,7 +56,7 @@ type TurnBundle struct {
 	ParseErrors     []string            `json:"parse_errors,omitempty"`
 	ActionEvents    []ActionEventEntry  `json:"action_events,omitempty"`
 	PatchUpdate     string              `json:"patch_update,omitempty"`
-	TaskTreeUpdate  string              `json:"task_tree_update,omitempty"`
+	SessionsUpdate  string              `json:"sessions_update,omitempty"`
 	DurableUpdate   string              `json:"durable_update,omitempty"`
 	PlanUpdate      string              `json:"plan_update,omitempty"`
 	DurableDeltas   []DurableDeltaEntry `json:"durable_deltas,omitempty"`
@@ -113,24 +113,24 @@ type DurableDeltaEntry struct {
 }
 
 type StatusUpdateState struct {
-	TaskTree bool `json:"task_tree,omitempty"`
+	Sessions bool `json:"sessions,omitempty"`
 	Durable  bool `json:"durable,omitempty"`
 	Plan     bool `json:"plan,omitempty"`
 }
 
 type LocalContext struct {
-	ActionSnapshots    map[string]ActionSnapshot       `json:"action_snapshots,omitempty"`
-	ActionPolicies     map[uint64]ActionPolicySnapshot `json:"action_policies,omitempty"`
-	TurnBundles        []TurnBundle                    `json:"turn_bundles,omitempty"`
-	NextHistorySeq     uint64                          `json:"next_history_seq,omitempty"`
-	CurrentTurn        uint64                          `json:"current_turn,omitempty"`
-	TaskTreePrompted   bool                            `json:"task_tree_prompted,omitempty"`
-	StatusUpdates      StatusUpdateState               `json:"status_updates,omitempty"`
-	ActionStartedTurns map[uint64]uint64               `json:"action_started_turns,omitempty"`
-	ActionUpdatedTurns map[uint64]uint64               `json:"action_updated_turns,omitempty"`
-	DurableState       DurableState                    `json:"durable_state,omitempty"`
-	PlanState          PlanState                       `json:"plan_state,omitempty"`
-	SelfStatus         llmreply.Status                 `json:"self_status,omitempty"`
+	ActionSnapshots     map[string]ActionSnapshot       `json:"action_snapshots,omitempty"`
+	ActionPolicies      map[uint64]ActionPolicySnapshot `json:"action_policies,omitempty"`
+	TurnBundles         []TurnBundle                    `json:"turn_bundles,omitempty"`
+	NextHistorySeq      uint64                          `json:"next_history_seq,omitempty"`
+	CurrentTurn         uint64                          `json:"current_turn,omitempty"`
+	SessionTreePrompted bool                            `json:"session_tree_prompted,omitempty"`
+	StatusUpdates       StatusUpdateState               `json:"status_updates,omitempty"`
+	ActionStartedTurns  map[uint64]uint64               `json:"action_started_turns,omitempty"`
+	ActionUpdatedTurns  map[uint64]uint64               `json:"action_updated_turns,omitempty"`
+	DurableState        DurableState                    `json:"durable_state,omitempty"`
+	PlanState           PlanState                       `json:"plan_state,omitempty"`
+	SelfStatus          llmreply.Status                 `json:"self_status,omitempty"`
 
 	// LLMParseErrors records recent parse/validation failures of LLM replies.
 	// It is included in the next system prompt so the model can self-correct its format.
@@ -184,7 +184,7 @@ func cloneTurnBundles(in []TurnBundle) []TurnBundle {
 		out[i].ActionEvents = cloneActionEvents(in[i].ActionEvents)
 		out[i].PatchUpdate = in[i].PatchUpdate
 		out[i].DurableDeltas = cloneDurableDeltas(in[i].DurableDeltas)
-		out[i].TaskTreeUpdate = in[i].TaskTreeUpdate
+		out[i].SessionsUpdate = in[i].SessionsUpdate
 		out[i].DurableUpdate = in[i].DurableUpdate
 		out[i].PlanUpdate = in[i].PlanUpdate
 	}

@@ -8,7 +8,7 @@ import (
 
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
@@ -30,11 +30,11 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 
 	rt.SetSchedulerMaxAgents(1)
 
-	// Create two ready tasks.
-	if _, err := rt.CreateTask(ctx, "t1", nil); err != nil {
+	// Create two ready sessions.
+	if _, err := rt.CreateWorkerSession(ctx, "t1", nil); err != nil {
 		t.Fatal(err)
 	}
-	t2, err := rt.CreateTask(ctx, "t2", nil)
+	t2, err := rt.CreateWorkerSession(ctx, "t2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,21 +51,21 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 		t.Fatalf("expected exactly 1 running agent, running=%d agents=%d", running, agents)
 	}
 
-	// Ensure only one of the ready tasks has an agent bound after the first tick.
-	boundTasks := 0
-	for _, tid := range []task.TaskID{1, t2} {
-		if aid, ok := rt.AgentForTask(tid); ok && aid != 0 {
-			boundTasks++
+	// Ensure only one of the ready sessions has an agent bound after the first tick.
+	boundSessions := 0
+	for _, sid := range []session.ID{1, t2} {
+		if aid, ok := rt.AgentForSession(sid); ok && aid != 0 {
+			boundSessions++
 		}
 	}
-	if boundTasks != 1 {
-		t.Fatalf("expected exactly one bound task while maxAgents=1, got %d", boundTasks)
+	if boundSessions != 1 {
+		t.Fatalf("expected exactly one bound session while maxAgents=1, got %d", boundSessions)
 	}
 
 	// Let the running agent finish by simulating an LLM reply with state=finished.
 	var a1 agent.AgentID
-	for _, tid := range []task.TaskID{1, t2} {
-		if aid, ok := rt.AgentForTask(tid); ok && aid != 0 {
+	for _, tid := range []session.ID{1, t2} {
+		if aid, ok := rt.AgentForSession(tid); ok && aid != 0 {
 			a1 = aid
 			break
 		}
@@ -74,8 +74,8 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 		t.Fatalf("expected one running agent after first tick")
 	}
 
-	// Trigger the agent loop and then deliver a synthetic LLM result that marks the task finished.
-	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: reply("<working_memory>\ncurrent work is complete; next turn can remain idle unless a new request reopens the task.\n</working_memory>\n<status>\n<state>finished</state>\n<summary>current work completed successfully.</summary>\n</status>\n<speech>Implemented the task and freed the scheduler slot by marking the task finished. Main changed files: task-local changes only. Tests or validation run: scheduler integration validation. Further outlook: none.</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>")})})
+	// Trigger the agent loop and then deliver a synthetic LLM result that marks the session finished.
+	rt.DeliverAgentEvent(a1, event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: "test", Text: reply("<working_memory>\ncurrent work is complete; next turn can remain idle unless a new request reopens the session.\n</working_memory>\n<status>\n<state>finished</state>\n<summary>current work completed successfully.</summary>\n</status>\n<speech>Implemented the session and freed the scheduler slot by marking the session finished. Main changed files: session-local changes only. Tests or validation run: scheduler integration validation. Further outlook: none.</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>")})})
 
 	deadlineFinish := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadlineFinish) {
@@ -87,17 +87,17 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Now scheduler should allow spawn for second task.
+	// Now scheduler should allow spawn for second session.
 	deadline := time.Now().Add(400 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if _, ok := rt.AgentForTask(t2); ok {
+		if _, ok := rt.AgentForSession(t2); ok {
 			return
 		}
 		_ = rt.Tick(ctx)
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, ok := rt.AgentForTask(t2); !ok {
-		t.Fatalf("expected task2 to eventually get an agent")
+	if _, ok := rt.AgentForSession(t2); !ok {
+		t.Fatalf("expected session2 to eventually get an agent")
 	}
 }
 
@@ -118,7 +118,7 @@ func TestRuntime_SchedulerOnlyGatesConcurrency(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestRuntime_SchedulerOnlyGatesConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Avoid unused import on agent/task in case build tags differ.
+	// Avoid unused import on agent/session in case build tags differ.
 	_ = agent.AgentID(0)
-	_ = task.TaskID(0)
+	_ = session.ID(0)
 }

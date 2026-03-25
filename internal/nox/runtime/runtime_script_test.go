@@ -16,7 +16,7 @@ import (
 	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
@@ -36,9 +36,9 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -82,9 +82,9 @@ func TestHandleAction_ScriptLogImportanceEmitsStructuredLogs(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -150,9 +150,9 @@ func TestHandleAction_ScriptAllowsWhileLoopsInsideScriptBody(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -201,9 +201,9 @@ func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -268,9 +268,9 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFileWithDefaultWorkspaceWriteSco
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -305,9 +305,9 @@ func TestHandleAction_ScriptReadQuotaFailureDropsQueuedNoneCommands(t *testing.T
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -369,9 +369,9 @@ func TestHandleAction_ScriptFSExistsDoesNotConsumeReadQuota(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -419,9 +419,9 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -520,9 +520,9 @@ func TestHandleAction_ScriptTermRunRequiresExplicitTerminalType(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -570,9 +570,9 @@ func TestHandleAction_ScriptTermExecRequiresExplicitTerminalType(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -626,9 +626,9 @@ func TestHandleAction_ScriptTermExecReturnsStructuredTuple(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -733,9 +733,9 @@ func TestHandleAction_ScriptTermExecSafePrefixBypassesApproval(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -790,20 +790,20 @@ func TestHandleAction_ScriptCodeMoveSupervisorApprovalCanResumeAndContinue(t *te
 		t.Fatalf("WriteFile(from): %v", err)
 	}
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.PatchTask(context.Background(), tid, task.Patch{Scope: &task.Scope{
+	if err := rt.PatchSession(context.Background(), tid, session.Patch{Scope: &session.Scope{
 		Paths:   []string{"subdir/from.txt"},
-		Perms:   task.ScopeRW,
-		Network: task.NetworkDeny,
+		Perms:   session.ScopeRW,
+		Network: session.NetworkDeny,
 	}}); err != nil {
-		t.Fatalf("PatchTask(scope): %v", err)
+		t.Fatalf("PatchSession(scope): %v", err)
 	}
 
 	script := "err = plan.create(items=[\"move file\", \"check result\"])\n" +
@@ -866,10 +866,10 @@ func TestHandleAction_ScriptCodeMoveSupervisorApprovalCanResumeAndContinue(t *te
 	case <-time.After(150 * time.Millisecond):
 	}
 
-	if err := rt.GrantPermission(context.Background(), tid, aid, "approved for move", task.Scope{
+	if err := rt.GrantPermission(context.Background(), tid, aid, "approved for move", session.Scope{
 		Paths:   []string{"subdir", "other/out.txt"},
-		Perms:   task.ScopeRW,
-		Network: task.NetworkDeny,
+		Perms:   session.ScopeRW,
+		Network: session.NetworkDeny,
 	}); err != nil {
 		t.Fatalf("GrantPermission: %v", err)
 	}
@@ -907,7 +907,7 @@ func TestHandleAction_ScriptCodeMoveSupervisorApprovalCanResumeAndContinue(t *te
 			if p.Tool == "code_move" {
 				hasGrant = true
 			}
-		case event.TypeTaskApprovalUnblocked:
+		case event.TypeSessionApprovalUnblocked:
 			hasUnblock = true
 		case event.TypeActionProgress:
 			var p event.ActionProgressPayload
@@ -937,9 +937,9 @@ func TestHandleAction_ScriptTermExecRejectedApprovalReturnsErrValue(t *testing.T
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1030,9 +1030,9 @@ func TestHandleAction_ScriptTermExecWhitelistedMissingCommandReturnsErrValue(t *
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1106,9 +1106,9 @@ func TestHandleAction_ScriptTermExecWaitsForConfiguredTimeoutWindow(t *testing.T
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1172,9 +1172,9 @@ func TestHandleAction_ScriptTermExecSupportsPositionalTerminalTypeWithDefaults(t
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1229,9 +1229,9 @@ func TestHandleAction_ScriptTermExecAllowsOmittedEnvAllowlist(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1279,9 +1279,9 @@ func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1436,9 +1436,9 @@ func TestHandleAction_ScriptPlanCreateAndUpdateEmitsPlanOutput(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1501,9 +1501,9 @@ func TestHandleAction_ScriptPlanUpdateResumesExistingPlan(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1575,9 +1575,9 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFile(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1608,9 +1608,9 @@ func TestHandleAction_ScriptCodeApplyPatchInvalidDocumentFailsApplyPatchOnly(t *
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1664,9 +1664,9 @@ func TestHandleAction_ScriptCodeApplyPatchComposeWithinOneTurn(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1704,9 +1704,9 @@ func TestHandleAction_ScriptCodeApplyPatchPartialFailureResultsSupportFiveValueU
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1733,9 +1733,9 @@ func TestHandleAction_ScriptCodeApplyPatchPartialFailureResultsSupportFiveValueU
 	}
 	defer func() { _ = rt2.Close() }()
 
-	tid2, err := rt2.CreateTask(context.Background(), "t2", nil)
+	tid2, err := rt2.CreateWorkerSession(context.Background(), "t2", nil)
 	if err != nil {
-		t.Fatalf("CreateTask(t2): %v", err)
+		t.Fatalf("CreateWorkerSession(t2): %v", err)
 	}
 	aid2, err := rt2.SpawnAgent(context.Background(), tid2)
 	if err != nil {
@@ -1788,9 +1788,9 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1832,9 +1832,9 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1888,9 +1888,9 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMat
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -1946,9 +1946,9 @@ func TestHandleAction_ScriptCodeApplyPatchContinuesAcrossFiles(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2006,9 +2006,9 @@ func TestHandleAction_ScriptFailDoesNotDuplicatePrintedLogs(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2064,9 +2064,9 @@ func TestHandleAction_ScriptRuntimeErrorReportsOriginalLineContent(t *testing.T)
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2114,9 +2114,9 @@ func TestHandleAction_ScriptCompileErrorReportsOriginalLineContent(t *testing.T)
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2172,9 +2172,9 @@ func TestHandleAction_ScriptCodeTranscodeReportsRelativePathForVCSDeniedWrite(t 
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2227,24 +2227,24 @@ func TestHandleAction_ScriptControlStopRejectsNonChildTarget(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	parentID, err := rt.CreateTask(context.Background(), "parent", nil)
+	parentID, err := rt.CreateWorkerSession(context.Background(), "parent", nil)
 	if err != nil {
-		t.Fatalf("CreateTask(parent): %v", err)
+		t.Fatalf("CreateWorkerSession(parent): %v", err)
 	}
-	childID, err := rt.CreateChildTask(context.Background(), parentID, "child", nil, false)
+	childID, err := rt.CreateChildSession(context.Background(), parentID, "child", nil, false)
 	if err != nil {
-		t.Fatalf("CreateChildTask(child): %v", err)
+		t.Fatalf("CreateChildSession(child): %v", err)
 	}
-	otherID, err := rt.CreateTask(context.Background(), "other", nil)
+	otherID, err := rt.CreateWorkerSession(context.Background(), "other", nil)
 	if err != nil {
-		t.Fatalf("CreateTask(other): %v", err)
+		t.Fatalf("CreateWorkerSession(other): %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), parentID)
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := fmt.Sprintf("control.stop(target_task_id=%d, reason=\"stop\")", otherID)
+	script := fmt.Sprintf("control.stop(target_session_id=%d, reason=\"stop\")", otherID)
 	if err := rt.HandleAction(context.Background(), aid, parentID, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -2274,14 +2274,14 @@ func TestHandleAction_ScriptControlStopRejectsNonChildTarget(t *testing.T) {
 	if scriptFailed {
 		t.Fatalf("expected script to stay successful when stop action rejects target")
 	}
-	if !strings.Contains(failure, "is not a direct child of task") {
+	if !strings.Contains(failure, "is not a direct child of session") {
 		t.Fatalf("expected direct child failure, got %q", failure)
 	}
-	if taskState, ok := rt.TaskByID(childID); !ok || taskState.Status == "aborted" {
-		t.Fatalf("child task should remain unaffected, got %+v ok=%v", taskState, ok)
+	if sessionState, ok := rt.SessionByID(childID); !ok || sessionState.Status == "aborted" {
+		t.Fatalf("child session should remain unaffected, got %+v ok=%v", sessionState, ok)
 	}
-	if taskState, ok := rt.TaskByID(otherID); !ok || taskState.Status == "aborted" {
-		t.Fatalf("other task should remain unaffected, got %+v ok=%v", taskState, ok)
+	if sessionState, ok := rt.SessionByID(otherID); !ok || sessionState.Status == "aborted" {
+		t.Fatalf("other session should remain unaffected, got %+v ok=%v", sessionState, ok)
 	}
 }
 
@@ -2307,9 +2307,9 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2365,9 +2365,9 @@ func TestHandleAction_ScriptFindRejectsInvalidLimit(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2425,9 +2425,9 @@ func TestHandleAction_ScriptFindReturnsStructuredEntries(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2488,9 +2488,9 @@ func TestHandleAction_ScriptGrepFindsMatchesWithContext(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2539,9 +2539,9 @@ func TestHandleAction_ScriptReadSupportsPositiveAndNegativeRanges(t *testing.T) 
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2590,9 +2590,9 @@ func TestHandleAction_ScriptMatchContextReturnsPerMatchWindows(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2640,9 +2640,9 @@ func TestHandleAction_ScriptMatchContextSupportsContentLists(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2687,9 +2687,9 @@ func TestHandleAction_ScriptReadMissingFileReturnsErrValue(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2741,9 +2741,9 @@ func TestHandleAction_ScriptAllowsWhitelistedOfficialModules(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2788,9 +2788,9 @@ func TestHandleAction_ScriptMatcherMatchesAndReplaceStrings(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2835,9 +2835,9 @@ func TestHandleAction_ScriptRejectsNonWhitelistedLoadModule(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2888,9 +2888,9 @@ func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2941,9 +2941,9 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesGBKEncoding(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -2986,9 +2986,9 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesUTF16LEBOMEncoding(t *testing
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -3027,9 +3027,9 @@ func TestHandleAction_ScriptCodeTranscodeRewritesFileToRequestedEncoding(t *test
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {

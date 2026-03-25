@@ -18,11 +18,11 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	parentID, err := rt.CreateTask(ctx, "parent", nil)
+	parentID, err := rt.CreateWorkerSession(ctx, "parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	childID, err := rt.CreateTaskDetailed(ctx, "child", nil, &parentID, nil)
+	childID, err := rt.CreateSessionDetailed(ctx, "child", nil, &parentID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,18 +39,18 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		prompt := agent.BuildDeveloperStatusUpdatePrompt(rt.Overview(), parentID, agent.LocalContext{
-			TaskTreePrompted: true,
-			StatusUpdates:    agent.StatusUpdateState{TaskTree: true},
+			SessionTreePrompted: true,
+			StatusUpdates:       agent.StatusUpdateState{Sessions: true},
 		})
-		if strings.Contains(prompt, "task 2: state=`request_decision`; target=child") {
+		if strings.Contains(prompt, "session 2: state=`request_decision`; target=child") {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
 	prompt := agent.BuildDeveloperStatusUpdatePrompt(rt.Overview(), parentID, agent.LocalContext{
-		TaskTreePrompted: true,
-		StatusUpdates:    agent.StatusUpdateState{TaskTree: true},
+		SessionTreePrompted: true,
+		StatusUpdates:       agent.StatusUpdateState{Sessions: true},
 	})
 	t.Fatalf("status update prompt should render child status from overview, got:\n%s", prompt)
 }

@@ -15,7 +15,7 @@ import (
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
@@ -29,9 +29,9 @@ func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 	rt, logPath := newStreamRuntimeForTest(t, client, true)
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "stream task", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "stream session", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid := agent.AgentID(41)
 	mailbox := make(chan event.Event, 4)
@@ -121,7 +121,7 @@ func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
 	res, err := rt.collectLLMStream(
 		context.Background(),
 		agent.AgentID(1),
-		task.TaskID(1),
+		session.ID(1),
 		client,
 		llm.Request{ID: "idle-ok", Provider: client.ProviderType(), Model: "m", Stream: true},
 		2*time.Minute,
@@ -153,7 +153,7 @@ func TestCollectLLMStream_TimesOutWhenNoDeltaArrives(t *testing.T) {
 	_, err := rt.collectLLMStream(
 		context.Background(),
 		agent.AgentID(1),
-		task.TaskID(1),
+		session.ID(1),
 		client,
 		llm.Request{ID: "idle-timeout", Provider: client.ProviderType(), Model: "m", Stream: true},
 		2*time.Minute,
@@ -182,7 +182,7 @@ func TestCollectLLMStream_FirstDeltaTimeoutIsSeparateFromIdleTimeout(t *testing.
 	res, err := rt.collectLLMStream(
 		context.Background(),
 		agent.AgentID(1),
-		task.TaskID(1),
+		session.ID(1),
 		client,
 		llm.Request{ID: "first-delta-ok", Provider: client.ProviderType(), Model: "m", Stream: true},
 		2*time.Minute,

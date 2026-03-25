@@ -5,10 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
-func TestLoadTasks_JSONArray(t *testing.T) {
+func TestLoadSessions_JSONArray(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "graph.json")
 	if err := os.WriteFile(p, []byte(`[
@@ -18,20 +18,20 @@ func TestLoadTasks_JSONArray(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tasks, err := loadTasks(p)
+	sessions, err := loadSessions(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 2 {
-		t.Fatalf("expected 2 tasks, got %d", len(tasks))
+	if len(sessions) != 2 {
+		t.Fatalf("expected 2 sessions, got %d", len(sessions))
 	}
-	if tasks[0].ID != 1 || tasks[1].Deps[0] != 1 {
-		t.Fatalf("unexpected tasks parsed: %+v", tasks)
+	if sessions[0].ID != 1 || sessions[1].Deps[0] != 1 {
+		t.Fatalf("unexpected sessions parsed: %+v", sessions)
 	}
-	_ = task.TaskID(0)
+	_ = session.ID(0)
 }
 
-func TestLoadTasks_JSONL(t *testing.T) {
+func TestLoadSessions_JSONL(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "graph.jsonl")
 	if err := os.WriteFile(p, []byte(`{"id": 1, "summary": "A"}
@@ -40,14 +40,14 @@ func TestLoadTasks_JSONL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tasks, err := loadTasks(p)
+	sessions, err := loadSessions(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 2 {
-		t.Fatalf("expected 2 tasks, got %d", len(tasks))
+	if len(sessions) != 2 {
+		t.Fatalf("expected 2 sessions, got %d", len(sessions))
 	}
-	if tasks[0].ID != 1 || len(tasks[1].Deps) != 1 || tasks[1].Deps[0] != 1 {
-		t.Fatalf("unexpected tasks parsed: %+v", tasks)
+	if sessions[0].ID != 1 || len(sessions[1].Deps) != 1 || sessions[1].Deps[0] != 1 {
+		t.Fatalf("unexpected sessions parsed: %+v", sessions)
 	}
 }

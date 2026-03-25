@@ -35,7 +35,7 @@ const (
 
 const (
 	KindScript     ActionKind = "script"
-	KindTask       ActionKind = "task"
+	KindSession    ActionKind = "session"
 	KindSay        ActionKind = "say"
 	KindStop       ActionKind = "stop"
 	KindKill       ActionKind = "kill"
@@ -95,9 +95,9 @@ type ActionRequest struct {
 	SkipPermissionCheck bool          `json:"skip_permission_check,omitempty"`
 }
 
-type TaskPayload struct {
+type SessionPayload struct {
 	Method     string   `json:"method"`
-	TaskID     uint64   `json:"task_id,omitempty"`
+	SessionID  uint64   `json:"session_id,omitempty"`
 	Summary    string   `json:"summary,omitempty"`
 	Acceptance string   `json:"acceptance,omitempty"`
 	Priority   string   `json:"priority,omitempty"`
@@ -121,18 +121,18 @@ type ScriptPlanItem struct {
 }
 
 type SayPayload struct {
-	TargetTaskID uint64 `json:"target_task_id,omitempty"`
-	Message      string `json:"message"`
+	TargetSessionID uint64 `json:"target_session_id,omitempty"`
+	Message         string `json:"message"`
 }
 
 type StopPayload struct {
-	TargetTaskID uint64 `json:"target_task_id,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	TargetSessionID uint64 `json:"target_session_id,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 type KillPayload struct {
-	TargetTaskID uint64 `json:"target_task_id,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	TargetSessionID uint64 `json:"target_session_id,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 type FilesystemPayload struct {
@@ -213,7 +213,7 @@ type Action struct {
 	BatchID string     `json:"-"`
 
 	Script     *ScriptPayload     `json:"script,omitempty"`
-	Task       *TaskPayload       `json:"task,omitempty"`
+	Session    *SessionPayload    `json:"session,omitempty"`
 	Say        *SayPayload        `json:"say,omitempty"`
 	Stop       *StopPayload       `json:"stop,omitempty"`
 	Kill       *KillPayload       `json:"kill,omitempty"`
@@ -230,7 +230,7 @@ func (a Action) Audit() any {
 		Kind       ActionKind         `json:"kind"`
 		RawText    string             `json:"raw_text,omitempty"`
 		Script     *ScriptPayload     `json:"script,omitempty"`
-		Task       *TaskPayload       `json:"task,omitempty"`
+		Session    *SessionPayload    `json:"session,omitempty"`
 		Say        *SayPayload        `json:"say,omitempty"`
 		Stop       *StopPayload       `json:"stop,omitempty"`
 		Kill       *KillPayload       `json:"kill,omitempty"`
@@ -244,7 +244,7 @@ func (a Action) Audit() any {
 		Kind:       a.Kind,
 		RawText:    a.RawText,
 		Script:     a.Script,
-		Task:       a.Task,
+		Session:    a.Session,
 		Say:        a.Say,
 		Stop:       a.Stop,
 		Kill:       a.Kill,
@@ -277,24 +277,24 @@ func NewCodeMoveAction(fromPath, toPath string) Action {
 	}
 }
 
-func NewSayAction(targetTaskID uint64, message string) Action {
-	return Action{Kind: KindSay, Say: &SayPayload{TargetTaskID: targetTaskID, Message: message}}
+func NewSayAction(targetSessionID uint64, message string) Action {
+	return Action{Kind: KindSay, Say: &SayPayload{TargetSessionID: targetSessionID, Message: message}}
 }
 
-func NewStopAction(targetTaskID uint64, reason string) Action {
-	return Action{Kind: KindStop, Stop: &StopPayload{TargetTaskID: targetTaskID, Reason: reason}}
+func NewStopAction(targetSessionID uint64, reason string) Action {
+	return Action{Kind: KindStop, Stop: &StopPayload{TargetSessionID: targetSessionID, Reason: reason}}
 }
 
-func NewKillAction(targetTaskID uint64, reason string) Action {
-	return Action{Kind: KindKill, Kill: &KillPayload{TargetTaskID: targetTaskID, Reason: reason}}
+func NewKillAction(targetSessionID uint64, reason string) Action {
+	return Action{Kind: KindKill, Kill: &KillPayload{TargetSessionID: targetSessionID, Reason: reason}}
 }
 
 func NewDurableAction(payload DurablePayload) Action {
 	return Action{Kind: KindDurable, Durable: &payload}
 }
 
-func NewTaskAction(payload TaskPayload) Action {
-	return Action{Kind: KindTask, Task: &payload}
+func NewSessionAction(payload SessionPayload) Action {
+	return Action{Kind: KindSession, Session: &payload}
 }
 
 func NewFilesystemAction(payload FilesystemPayload) Action {

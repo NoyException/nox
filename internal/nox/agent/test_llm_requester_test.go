@@ -4,12 +4,12 @@ import (
 	"context"
 	"sync"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type llmRequestCall struct {
 	aid AgentID
-	tid task.TaskID
+	sid session.ID
 	req LLMRequest
 }
 
@@ -26,8 +26,8 @@ func newRecordingLLMRequester(buffer int) *recordingLLMRequester {
 	return &recordingLLMRequester{ch: make(chan llmRequestCall, buffer)}
 }
 
-func (r *recordingLLMRequester) RequestLLM(_ context.Context, aid AgentID, tid task.TaskID, req LLMRequest) error {
-	call := llmRequestCall{aid: aid, tid: tid, req: req}
+func (r *recordingLLMRequester) RequestLLM(_ context.Context, aid AgentID, sid session.ID, req LLMRequest) error {
+	call := llmRequestCall{aid: aid, sid: sid, req: req}
 	r.mu.Lock()
 	r.calls = append(r.calls, call)
 	r.mu.Unlock()

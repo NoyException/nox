@@ -202,7 +202,7 @@ This keeps recent dialogue and recent action history mixed by turn, not split by
 
 Current active state must be built only from live state:
 
-- focus task
+- focus session
 - child status
 - parse errors
 - `ActionSnapshots`
@@ -359,7 +359,7 @@ Rules:
 
 Rules:
 
-- include task graph changes, accepted patches, stable tool findings, and durable failures that still constrain work
+- include session graph changes, accepted patches, stable tool findings, and durable failures that still constrain work
 - do not include stale read bodies, obsolete terminal logs, or ephemeral in-progress state
 - this section should be primarily system-produced, even if an LLM later helps rephrase it
 
@@ -430,7 +430,7 @@ This includes:
 - stale / superseded markers
 - pin line retention and stale filtering
 - terminal same-pid supersede rules
-- task graph mutations
+- session graph mutations
 - current-vs-obsolete action facts
 
 System compression should remain the source of truth for execution facts.
@@ -444,7 +444,7 @@ The preferred input is:
 - durable deltas
 - current durable state
 
-The LLM must not be asked to summarize raw tool output, patch bodies, task graph diffs, or current snapshot state.
+The LLM must not be asked to summarize raw tool output, patch bodies, session graph diffs, or current snapshot state.
 
 ## Hot Window Policy
 

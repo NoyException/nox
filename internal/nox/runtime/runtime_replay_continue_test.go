@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *testing.T) {
@@ -22,11 +22,11 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	}
 	defer func() { _ = rt1.Close() }()
 
-	a, err := rt1.CreateTask(ctx, "A", nil)
+	a, err := rt1.CreateWorkerSession(ctx, "A", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = rt1.CreateTask(ctx, "B", []task.TaskID{a})
+	_, err = rt1.CreateWorkerSession(ctx, "B", []session.ID{a})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,13 +46,13 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 		t.Fatal(err)
 	}
 
-	// Create another task after replay; ID should be >2 (monotonic).
-	c, err := rt2.CreateTask(ctx, "C", nil)
+	// Create another session after replay; ID should be >2 (monotonic).
+	c, err := rt2.CreateWorkerSession(ctx, "C", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c <= 2 {
-		t.Fatalf("expected task id > 2 after replay, got %d", c)
+		t.Fatalf("expected session id > 2 after replay, got %d", c)
 	}
 
 	for i := 0; i < 3; i++ {
@@ -61,7 +61,7 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	}
 	_ = rt2.Close()
 
-	// Replay the continuation log and ensure task C exists.
+	// Replay the continuation log and ensure session C exists.
 	rt3, err := newRuntimeForTest(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +73,6 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 		t.Fatal(err)
 	}
 	if _, ok := s3.Graph.Get(c); !ok {
-		t.Fatalf("expected replay of continuation log to include task %d", c)
+		t.Fatalf("expected replay of continuation log to include session %d", c)
 	}
 }

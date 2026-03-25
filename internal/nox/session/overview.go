@@ -1,17 +1,17 @@
-package task
+package session
 
 import "github.com/nox/internal/nox/llmreply"
 
 type Overview struct {
-	Graph         *Graph                     `json:"graph"`
-	AgentStatuses map[TaskID]llmreply.Status `json:"agent_statuses"`
+	Graph         *Graph                 `json:"graph"`
+	AgentStatuses map[ID]llmreply.Status `json:"agent_statuses"`
 }
 
-func (o Overview) DisplayStatus(tid TaskID) string {
+func (o Overview) DisplayStatus(sid ID) string {
 	if o.Graph == nil {
 		return ""
 	}
-	t, ok := o.Graph.Get(tid)
+	t, ok := o.Graph.Get(sid)
 	if !ok {
 		return ""
 	}
@@ -21,7 +21,7 @@ func (o Overview) DisplayStatus(tid TaskID) string {
 	if o.AgentStatuses == nil {
 		return string(t.Status)
 	}
-	s, ok := o.AgentStatuses[tid]
+	s, ok := o.AgentStatuses[sid]
 	if !ok || s.State == "" {
 		return string(t.Status)
 	}
@@ -30,5 +30,5 @@ func (o Overview) DisplayStatus(tid TaskID) string {
 
 type OverviewProvider interface {
 	Overview() *Overview
-	UpdateAgentStatus(tid TaskID, status llmreply.Status, blocked bool) error
+	UpdateAgentStatus(sid ID, status llmreply.Status, blocked bool) error
 }

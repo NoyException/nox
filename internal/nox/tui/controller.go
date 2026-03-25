@@ -3,21 +3,21 @@ package tui
 import (
 	"context"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 // Controller is the minimal control surface the TUI needs.
 // It lets us keep UI decoupled from runtime.
 type Controller interface {
-	SayTask(ctx context.Context, tid task.TaskID, message string) error
-	ContinueTask(ctx context.Context, tid task.TaskID) error
-	CreateSession(ctx context.Context, summary string, role task.Role, providerName string, model string) (task.TaskID, error)
+	SaySession(ctx context.Context, sid session.ID, message string) error
+	ContinueSession(ctx context.Context, sid session.ID) error
+	CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error)
 	SyncProviders() error
-	PatchTask(ctx context.Context, tid task.TaskID, patch task.Patch) error
-	StopTask(ctx context.Context, tid task.TaskID, reason string) error
-	KillTask(ctx context.Context, tid task.TaskID, reason string) error
-	ApproveUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error
-	RejectUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error
-	CheckTask(ctx context.Context, tid task.TaskID) error
-	CompressTask(ctx context.Context, tid task.TaskID, targetTokens int) error
+	PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error // TODO: Deprecated
+	StopSession(ctx context.Context, sid session.ID, reason string) error
+	KillSession(ctx context.Context, sid session.ID, reason string) error
+	CheckSession(ctx context.Context, sid session.ID) error
+	CompressSession(ctx context.Context, sid session.ID, targetTokens int) error
+	ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error
+	RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error
 }

@@ -1,10 +1,10 @@
 package agent
 
-func markTaskTreeStatusUpdate(lc *LocalContext) {
+func markSessionTreeStatusUpdate(lc *LocalContext) {
 	if lc == nil {
 		return
 	}
-	lc.StatusUpdates.TaskTree = true
+	lc.StatusUpdates.Sessions = true
 }
 
 func markDurableStatusUpdate(lc *LocalContext) {

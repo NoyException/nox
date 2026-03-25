@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"github.com/rivo/tview"
 )
 
@@ -76,7 +76,7 @@ type CmdLogEntry struct {
 	Key  string
 	// Level is used primarily for CmdLogRuntime. For other kinds it can stay 0.
 	Level     LogLevel
-	Tid       task.TaskID // 0 means not task-bound
+	SID       session.ID // 0 means not session-bound
 	Text      string
 	Discarded bool
 
@@ -179,9 +179,9 @@ func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 		}
 	}
 
-	tid := "-"
-	if e.Tid != 0 {
-		tid = fmt.Sprintf("%d", e.Tid)
+	sid := "-"
+	if e.SID != 0 {
+		sid = fmt.Sprintf("%d", e.SID)
 	}
 
 	kind := string(e.Kind)
@@ -194,7 +194,7 @@ func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 		kind = "pending"
 	}
 
-	header := fmt.Sprintf("%s%s[-] %s [gray]s=%s[-] ", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, tid)
+	header := fmt.Sprintf("%s%s[-] %s [gray]s=%s[-] ", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, sid)
 	body := formatCmdLogBody(e)
 	if body == "" {
 		body = tview.Escape("(empty)")

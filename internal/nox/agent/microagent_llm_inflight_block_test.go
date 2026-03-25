@@ -9,7 +9,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
@@ -24,7 +24,7 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.tid != 1 || len(call.req.Messages) == 0 {
+		if call.aid != 1 || call.sid != 1 || len(call.req.Messages) == 0 {
 			t.Fatalf("expected initial llm request, got %+v", call)
 		}
 	case <-time.After(800 * time.Millisecond):
@@ -67,7 +67,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	if len(calls) == 0 || strings.TrimSpace(calls[0].req.RequestID) == "" {
 		t.Fatalf("expected recorded llm request id, got %#v", calls)
 	}
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: reply("<working_memory>\nuncertainty resolved; continue the planned patch now and verify the outcome next turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>resumed after llm response</summary>\n</status>\n<speech>the response removed the temporary uncertainty, so execution can continue immediately with the next planned step</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"llm response received\")")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: reply("<working_memory>\nuncertainty resolved; continue the planned patch now and verify the outcome next turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>resumed after llm response</summary>\n</status>\n<speech>the response removed the temporary uncertainty, so execution can continue immediately with the next planned step</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"llm response received\")")})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.local.SelfStatus.Target == "resumed after llm response" && len(requester.Calls()) >= 2 {
@@ -98,8 +98,8 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: "agent:1:task:1:req:999",
-		Text:      reply("<working_memory>\nwrong response\n</working_memory>\n<status>\n<state>working</state>\n<summary>wrong</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"wrong\")"),
+		RequestID: "agent:1:session:1:req:999",
+		Text:      reply("<working_memory>\nwrong response\n</working_memory>\n<status>\n<state>working</state>\n<summary>wrong</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"wrong\")"),
 	})}
 	time.Sleep(100 * time.Millisecond)
 	if !a.llmInFlight {
@@ -108,7 +108,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
-		Text:      reply("<working_memory>\ncorrect response\n</working_memory>\n<status>\n<state>working</state>\n<summary>correct</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"correct\")"),
+		Text:      reply("<working_memory>\ncorrect response\n</working_memory>\n<status>\n<state>working</state>\n<summary>correct</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"correct\")"),
 	})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -356,12 +356,12 @@ func TestAgent_ContinueWhileRunning_IsIgnored(t *testing.T) {
 func TestAgent_AbortedRecovery_DoesNotRedeliverEarlierPendingSay(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	provider := &recordingOverviewProvider{
-		overview: &task.Overview{
-			Graph:         task.NewGraph(),
-			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		overview: &session.Overview{
+			Graph:         session.NewGraph(),
+			AgentStatuses: map[session.ID]llmreply.Status{},
 		},
 	}
-	_ = provider.overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	a := NewAgentWithTools(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -424,12 +424,12 @@ func TestAgent_AbortedRecovery_DoesNotRedeliverEarlierPendingSay(t *testing.T) {
 func TestAgent_ContinueBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	provider := &recordingOverviewProvider{
-		overview: &task.Overview{
-			Graph:         task.NewGraph(),
-			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		overview: &session.Overview{
+			Graph:         session.NewGraph(),
+			AgentStatuses: map[session.ID]llmreply.Status{},
 		},
 	}
-	_ = provider.overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	a := NewAgentWithTools(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -551,7 +551,7 @@ func TestAgent_Stop_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *test
 		t.Fatal("expected initial llm request")
 	}
 
-	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on stop.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\ntask.patch(task_id=1, note=\"accepted reply\")")
+	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on stop.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"accepted reply\")")
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
 		Text:      replyText,

@@ -1,4 +1,4 @@
-package task
+package session
 
 import (
 	"testing"
@@ -6,15 +6,15 @@ import (
 	"github.com/nox/internal/nox/llmreply"
 )
 
-func TestOverviewDisplayStatus_OnlyOverridesRunningTasks(t *testing.T) {
+func TestOverviewDisplayStatus_OnlyOverridesRunningSessions(t *testing.T) {
 	g := NewGraph()
-	_ = g.Add(&Task{ID: 1, Status: StatusPending, Summary: "pending"})
-	_ = g.Add(&Task{ID: 2, Status: StatusFinished, Summary: "finished"})
-	_ = g.Add(&Task{ID: 3, Status: StatusAborted, Summary: "aborted"})
+	_ = g.Add(&Session{ID: 1, Status: StatusPending, Summary: "pending"})
+	_ = g.Add(&Session{ID: 2, Status: StatusFinished, Summary: "finished"})
+	_ = g.Add(&Session{ID: 3, Status: StatusAborted, Summary: "aborted"})
 
 	o := Overview{
 		Graph: g,
-		AgentStatuses: map[TaskID]llmreply.Status{
+		AgentStatuses: map[ID]llmreply.Status{
 			1: {State: llmreply.StateIdle},
 			2: {State: llmreply.StateRequestDecision},
 			3: {State: llmreply.StateIdle},
@@ -22,25 +22,25 @@ func TestOverviewDisplayStatus_OnlyOverridesRunningTasks(t *testing.T) {
 	}
 
 	if got := o.DisplayStatus(1); got != "pending" {
-		t.Fatalf("pending task display = %q, want pending", got)
+		t.Fatalf("pending session display = %q, want pending", got)
 	}
 	if got := o.DisplayStatus(2); got != "finished" {
-		t.Fatalf("finished task display = %q, want finished", got)
+		t.Fatalf("finished session display = %q, want finished", got)
 	}
 	if got := o.DisplayStatus(3); got != "aborted" {
-		t.Fatalf("aborted task display = %q, want aborted", got)
+		t.Fatalf("aborted session display = %q, want aborted", got)
 	}
 }
 
 func TestOverviewDisplayStatus_OverridesRunningWithAgentState(t *testing.T) {
 	g := NewGraph()
-	_ = g.Add(&Task{ID: 1, Status: StatusRunning, Summary: "idle child"})
-	_ = g.Add(&Task{ID: 2, Status: StatusRunning, Summary: "decision child"})
-	_ = g.Add(&Task{ID: 3, Status: StatusRunning, Summary: "working child"})
+	_ = g.Add(&Session{ID: 1, Status: StatusRunning, Summary: "idle child"})
+	_ = g.Add(&Session{ID: 2, Status: StatusRunning, Summary: "decision child"})
+	_ = g.Add(&Session{ID: 3, Status: StatusRunning, Summary: "working child"})
 
 	o := Overview{
 		Graph: g,
-		AgentStatuses: map[TaskID]llmreply.Status{
+		AgentStatuses: map[ID]llmreply.Status{
 			1: {State: llmreply.StateIdle},
 			2: {State: llmreply.StateRequestDecision},
 			3: {State: llmreply.StateWorking},

@@ -7,7 +7,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T) {
@@ -82,7 +82,7 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}, 1, lc)
+	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}, 1, lc)
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}
@@ -156,12 +156,12 @@ func TestCompressTurnBundleHistory_AccountsForFixedPromptMessages(t *testing.T) 
 
 func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) {
 	large := strings.Repeat("very long history payload ", 500)
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 	a := NewAgentWithTools(
 		1,
 		1,
-		staticOverviewProvider{overview: &task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{}}},
+		staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.Status{}}},
 		CompressionConfig{HistoryTriggerTokenBudget: 2000, HistoryTargetTokenBudget: 800},
 	)
 	a.local = LocalContext{

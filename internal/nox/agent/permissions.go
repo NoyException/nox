@@ -7,7 +7,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type PermissionGroup string
@@ -21,7 +21,7 @@ const (
 	PermissionGroupLog     PermissionGroup = "log"
 	PermissionGroupQuota   PermissionGroup = "quota"
 	PermissionGroupCode    PermissionGroup = "code"
-	PermissionGroupTask    PermissionGroup = "task"
+	PermissionGroupSession PermissionGroup = "session"
 	PermissionGroupDurable PermissionGroup = "durable"
 	PermissionGroupTerm    PermissionGroup = "term"
 	PermissionGroupControl PermissionGroup = "control"
@@ -35,19 +35,19 @@ type PermissionGroups struct {
 	allowed map[PermissionGroup]struct{}
 }
 
-func defaultPermissionGroupForTaskRole(role task.Role) DefaultPermissionGroup {
+func defaultPermissionGroupForSessionRole(role session.Role) DefaultPermissionGroup {
 	switch role.Normalize() {
-	case task.RoleReviewer:
+	case session.RoleReviewer:
 		return DefaultPermissionGroupReviewer
-	case task.RoleSupervisor:
+	case session.RoleSupervisor:
 		return DefaultPermissionGroupSupervisor
 	default:
 		return DefaultPermissionGroupWorker
 	}
 }
 
-func NewPermissionGroupsForTaskRole(role task.Role, tools *tool.Registry) *PermissionGroups {
-	return NewPermissionGroupsForRole(defaultPermissionGroupForTaskRole(role), tools)
+func NewPermissionGroupsForSessionRole(role session.Role, tools *tool.Registry) *PermissionGroups {
+	return NewPermissionGroupsForRole(defaultPermissionGroupForSessionRole(role), tools)
 }
 
 func NewPermissionGroupsForRole(role DefaultPermissionGroup, tools *tool.Registry) *PermissionGroups {
@@ -59,10 +59,10 @@ func NewPermissionGroupsForRole(role DefaultPermissionGroup, tools *tool.Registr
 	groups.Allow(PermissionGroupDurable)
 	switch role {
 	case DefaultPermissionGroupSupervisor:
-		groups.Allow(PermissionGroupTask)
+		groups.Allow(PermissionGroupSession)
 		groups.Allow(PermissionGroupControl)
 	case DefaultPermissionGroupReviewer:
-		// reviewer intentionally has no code/task/control permissions.
+		// reviewer intentionally has no code/session/control permissions.
 	default:
 		groups.Allow(PermissionGroupCode)
 	}
@@ -157,8 +157,8 @@ func permissionGroupForAction(act action.Action) (PermissionGroup, error) {
 		return PermissionGroupTerm, nil
 	case action.KindApplyPatch:
 		return PermissionGroupCode, nil
-	case action.KindTask:
-		return PermissionGroupTask, nil
+	case action.KindSession:
+		return PermissionGroupSession, nil
 	case action.KindDurable:
 		return PermissionGroupDurable, nil
 	case action.KindSay, action.KindStop, action.KindKill:
@@ -237,21 +237,21 @@ func (g *PermissionGroups) ValidateAction(act action.Action) error {
 			return fmt.Errorf("apply_patch.content is empty")
 		}
 		return nil
-	case action.KindTask:
-		if act.Task == nil {
-			return fmt.Errorf("task payload is nil")
+	case action.KindSession:
+		if act.Session == nil {
+			return fmt.Errorf("session payload is nil")
 		}
-		switch strings.TrimSpace(act.Task.Method) {
+		switch strings.TrimSpace(act.Session.Method) {
 		case "add_child":
-			if strings.TrimSpace(act.Task.Summary) == "" {
-				return fmt.Errorf("task add_child summary is empty")
+			if strings.TrimSpace(act.Session.Summary) == "" {
+				return fmt.Errorf("session add_child summary is empty")
 			}
 		case "patch", "delete":
-			if act.Task.TaskID == 0 {
-				return fmt.Errorf("task %s task_id is 0", strings.TrimSpace(act.Task.Method))
+			if act.Session.SessionID == 0 {
+				return fmt.Errorf("session %s session_id is 0", strings.TrimSpace(act.Session.Method))
 			}
 		default:
-			return fmt.Errorf("task.method is invalid")
+			return fmt.Errorf("session.method is invalid")
 		}
 		return nil
 	case action.KindDurable:
@@ -266,24 +266,24 @@ func (g *PermissionGroups) ValidateAction(act action.Action) error {
 		if act.Say == nil || strings.TrimSpace(act.Say.Message) == "" {
 			return fmt.Errorf("say.message is empty")
 		}
-		if act.Say.TargetTaskID == 0 {
-			return fmt.Errorf("say.target_task_id is 0")
+		if act.Say.TargetSessionID == 0 {
+			return fmt.Errorf("say.target_session_id is 0")
 		}
 		return nil
 	case action.KindStop:
 		if act.Stop == nil {
 			return fmt.Errorf("stop payload is nil")
 		}
-		if act.Stop.TargetTaskID == 0 {
-			return fmt.Errorf("stop.target_task_id is 0")
+		if act.Stop.TargetSessionID == 0 {
+			return fmt.Errorf("stop.target_session_id is 0")
 		}
 		return nil
 	case action.KindKill:
 		if act.Kill == nil {
 			return fmt.Errorf("kill payload is nil")
 		}
-		if act.Kill.TargetTaskID == 0 {
-			return fmt.Errorf("kill.target_task_id is 0")
+		if act.Kill.TargetSessionID == 0 {
+			return fmt.Errorf("kill.target_session_id is 0")
 		}
 		return nil
 	default:

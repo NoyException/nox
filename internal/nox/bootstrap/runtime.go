@@ -12,19 +12,19 @@ import (
 	llmmock "github.com/nox/internal/nox/llm/mock"
 	"github.com/nox/internal/nox/llm/openai"
 	"github.com/nox/internal/nox/runtime"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
-type GraphTaskSpec struct {
-	ID         task.TaskID
-	Role       task.Role
+type GraphSessionSpec struct {
+	ID         session.ID
+	Role       session.Role
 	Summary    string
-	Deps       []task.TaskID
-	Priority   task.Priority
+	Deps       []session.ID
+	Priority   session.Priority
 	Acceptance string
 	Notes      []string
-	Scope      task.Scope
-	Parent     *task.TaskID
+	Scope      session.Scope
+	Parent     *session.ID
 	Splittable *bool
 }
 
@@ -32,11 +32,11 @@ type BootstrapSpec struct {
 	// RootSummary is used when the graph is empty.
 	RootSummary string
 
-	// GraphTasks, if non-empty, are created instead of the default root task.
-	GraphTasks []GraphTaskSpec
+	// GraphSessions, if non-empty, are created instead of the default root session.
+	GraphSessions []GraphSessionSpec
 }
 
-// BootstrapRuntime imports any preconfigured graph tasks.
+// BootstrapRuntime imports any preconfigured graph sessions.
 //
 // It intentionally does not create a default root session when the graph is
 // empty; the TUI now exposes an explicit "+ new session" entry for that flow.
@@ -45,15 +45,15 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 		return fmt.Errorf("bootstrap: runtime is nil")
 	}
 
-	if len(spec.GraphTasks) > 0 {
-		for _, t := range spec.GraphTasks {
-			createdID, err := rt.CreateTaskWithIDDetailedAs(ctx, t.ID, t.Summary, t.Deps, t.Parent, t.Splittable, t.Role)
+	if len(spec.GraphSessions) > 0 {
+		for _, t := range spec.GraphSessions {
+			createdID, err := rt.CreateSessionWithIDDetailedAs(ctx, t.ID, t.Summary, t.Deps, t.Parent, t.Splittable, t.Role)
 			if err != nil {
 				return err
 			}
 
 			if t.Priority != "" || t.Acceptance != "" || len(t.Notes) > 0 || len(t.Scope.Paths) > 0 || t.Scope.Perms != "" || t.Scope.Network != "" || t.Splittable != nil {
-				p := task.Patch{}
+				p := session.Patch{}
 				if t.Priority != "" {
 					pr := t.Priority
 					p.Priority = &pr
@@ -72,7 +72,7 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 				if len(t.Notes) > 0 {
 					p.AppendNotes = append(p.AppendNotes, t.Notes...)
 				}
-				if err := rt.PatchTask(ctx, createdID, p); err != nil {
+				if err := rt.PatchSession(ctx, createdID, p); err != nil {
 					return err
 				}
 			}

@@ -8,10 +8,10 @@ import (
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
-func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummaryForNonFinishedStates(t *testing.T) {
+func TestRuntime_UpdateAgentStatus_DoesNotMutateSessionStateOrSummaryForNonFinishedStates(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -19,16 +19,16 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummaryForNonFinished
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
 		t.Fatal(err)
 	}
-	before, ok := rt.TaskByID(tid)
+	before, ok := rt.SessionByID(tid)
 	if !ok {
-		t.Fatalf("missing task")
+		t.Fatalf("missing session")
 	}
 	beforeSummary := before.Summary
 	beforeStatus := before.Status
@@ -37,22 +37,22 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateTaskStateOrSummaryForNonFinished
 		t.Fatal(err)
 	}
 
-	after, ok := rt.TaskByID(tid)
+	after, ok := rt.SessionByID(tid)
 	if !ok {
-		t.Fatalf("missing task after status update")
+		t.Fatalf("missing session after status update")
 	}
 	if after.Status != beforeStatus {
-		t.Fatalf("task status changed from %s to %s", beforeStatus, after.Status)
+		t.Fatalf("session status changed from %s to %s", beforeStatus, after.Status)
 	}
 	if after.Summary != beforeSummary {
-		t.Fatalf("task summary changed from %q to %q", beforeSummary, after.Summary)
+		t.Fatalf("session summary changed from %q to %q", beforeSummary, after.Summary)
 	}
-	if after.Status == task.StatusAborted {
-		t.Fatalf("agent status update must not mark task aborted")
+	if after.Status == session.StatusAborted {
+		t.Fatalf("agent status update must not mark session aborted")
 	}
 }
 
-func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(t *testing.T) {
+func TestRuntime_UpdateAgentStatus_FinishedTransitionsSessionAndReopensOnLaterWork(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -60,7 +60,7 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,18 +73,18 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 
 	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
 		State:  llmreply.StateFinished,
-		Target: "task complete",
-		Speech: "Implemented the requested task. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
+		Target: "session complete",
+		Speech: "Implemented the requested session. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
 	}, true); err != nil {
 		t.Fatal(err)
 	}
 
-	finishedTask, ok := rt.TaskByID(tid)
+	finishedSession, ok := rt.SessionByID(tid)
 	if !ok {
-		t.Fatalf("missing task after finished status")
+		t.Fatalf("missing session after finished status")
 	}
-	if finishedTask.Status != task.StatusFinished {
-		t.Fatalf("task status=%s, want %s", finishedTask.Status, task.StatusFinished)
+	if finishedSession.Status != session.StatusFinished {
+		t.Fatalf("session status=%s, want %s", finishedSession.Status, session.StatusFinished)
 	}
 	if got := rt.RunningAgentCount(); got != 0 {
 		t.Fatalf("running agents=%d, want 0 after finished", got)
@@ -93,17 +93,17 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsTaskAndReopensOnLaterWork(
 	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
 		State:  llmreply.StateWorking,
 		Target: "reworking after acceptance feedback",
-		Speech: "Reopening the task after feedback and continuing with the next change.",
+		Speech: "Reopening the session after feedback and continuing with the next change.",
 	}, false); err != nil {
 		t.Fatal(err)
 	}
 
-	reopenedTask, ok := rt.TaskByID(tid)
+	reopenedSession, ok := rt.SessionByID(tid)
 	if !ok {
-		t.Fatalf("missing task after reopen")
+		t.Fatalf("missing session after reopen")
 	}
-	if reopenedTask.Status != task.StatusRunning {
-		t.Fatalf("task status=%s, want %s", reopenedTask.Status, task.StatusRunning)
+	if reopenedSession.Status != session.StatusRunning {
+		t.Fatalf("session status=%s, want %s", reopenedSession.Status, session.StatusRunning)
 	}
 	if got := rt.RunningAgentCount(); got != 1 {
 		t.Fatalf("running agents=%d, want 1 after reopen", got)
@@ -126,7 +126,7 @@ func TestRuntime_EmitAgentSpeech_EmitsDedicatedEvent(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestRuntime_UpdateAgentStatus_StripsSpeechFromStatusEvent(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "task summary", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,10 +257,10 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 	}
 	var found bool
 	for _, evt := range evts {
-		if evt.Type != event.TypeStatusUpdated || evt.TaskID == nil || evt.AgentID == nil {
+		if evt.Type != event.TypeStatusUpdated || evt.SessionID == nil || evt.AgentID == nil {
 			continue
 		}
-		if *evt.TaskID != uint64(tid) || *evt.AgentID != uint64(aid) {
+		if *evt.SessionID != uint64(tid) || *evt.AgentID != uint64(aid) {
 			continue
 		}
 		var status event.StatusUpdatedPayload

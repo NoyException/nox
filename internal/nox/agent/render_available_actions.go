@@ -106,17 +106,17 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("- If patching the same file fails twice consecutively, stop retrying and re-read the relevant content range using `fs.read(...)` until sufficient context is gathered.")
 	}
 
-	if allowPermission(permissionGroups, PermissionGroupTask) {
-		b.WriteString("\n### task\n")
-		b.WriteString("Use `task` to create or reshape real subproblems that should live in the task tree and can later run as their own child agents.\n")
-		b.WriteString("Do not create a child task for small, linear work you can just finish in the current script.\n")
+	if allowPermission(permissionGroups, PermissionGroupSession) {
+		b.WriteString("\n### session\n")
+		b.WriteString("Use `session` to create or reshape real subproblems that should live in the session tree and can later run as their own child agents.\n")
+		b.WriteString("Do not create a child session for small, linear work you can just finish in the current script.\n")
 		b.WriteString("`priority` accepts `P0`, `P1`, `P2`, `P3`: lower number = higher urgency; `P2` is the default normal priority.\n")
-		b.WriteString("`deps` is a list of task ids that must finish before the task can run.\n")
+		b.WriteString("`deps` is a list of session ids that must finish before the session can run.\n")
 		b.WriteString("`scope` is a dict with `paths: list[str]`, `perms: \"ro\"|\"rw\"|\"exec\"`, and `network: \"deny\"|\"allow\"`.\n")
-		b.WriteString("`splittable=True` means the task may be further decomposed into child tasks later; use `False` for leaf execution work.\n")
-		b.WriteString("- `task.add_child(summary: str, acceptance: str = \"\", priority: str = \"P2\", deps: list[int] | None = None, scope: dict | None = None, splittable: bool | None = None) -> (task_id: int, err: str)`: creates a new child task under the current focus task.\n")
-		b.WriteString("- `task.patch(task_id: int, summary: str | None = None, acceptance: str | None = None, priority: str | None = None, deps: list[int] | None = None, scope: dict | None = None, note: str | None = None, splittable: bool | None = None) -> err: str`: updates mutable fields on an existing task.\n")
-		b.WriteString("- `task.delete(task_id: int) -> err: str`: requests deletion of the specified task when runtime rules allow it.\n")
+		b.WriteString("`splittable=True` means the session may be further decomposed into child sessions later; use `False` for leaf execution work.\n")
+		b.WriteString("- `session.add_child(summary: str, acceptance: str = \"\", priority: str = \"P2\", deps: list[int] | None = None, scope: dict | None = None, splittable: bool | None = None) -> (session_id: int, err: str)`: creates a new child session under the current focus session.\n")
+		b.WriteString("- `session.patch(session_id: int, summary: str | None = None, acceptance: str | None = None, priority: str | None = None, deps: list[int] | None = None, scope: dict | None = None, note: str | None = None, splittable: bool | None = None) -> err: str`: updates mutable fields on an existing session.\n")
+		b.WriteString("- `session.delete(session_id: int) -> err: str`: requests deletion of the specified session when runtime rules allow it.\n")
 	}
 
 	if allowPermission(permissionGroups, PermissionGroupTerm) {
@@ -147,12 +147,12 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("- `quota.used(name: str) -> int`: accepts either a method name or a group name, and returns the shared consumed count.\n")
 		b.WriteString("- `quota.remaining(name: str) -> int | None`: accepts either a method name or a group name, and returns the shared remaining budget.\n")
 		b.WriteString("- `quota.methods() -> list[str]`: returns supported method names such as `fs.grep`, `fs.match_context`, `code.apply_patch`, `term.exec`, and `control.say`.\n")
-		b.WriteString("- `quota.groups() -> list[str]`: returns shared quota groups such as `read_only`, `edit`, `task_graph`, `durable_memory`, `dangerous`, and `control`.\n")
+		b.WriteString("- `quota.groups() -> list[str]`: returns shared quota groups such as `read_only`, `edit`, `session_graph`, `durable_memory`, `dangerous`, and `control`.\n")
 		b.WriteString("Quota groups:\n")
 		b.WriteString("- When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.\n")
 		b.WriteString("- `read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.\n")
 		b.WriteString("- `edit`: limit `8`; shared by all `code.*` methods\n")
-		b.WriteString("- `task_graph`: limit `6`; shared by all `task.*` methods\n")
+		b.WriteString("- `session_graph`: limit `6`; shared by all `session.*` methods\n")
 		b.WriteString("- `durable_memory`: limit `8`; shared by all `durable.*` methods\n")
 		b.WriteString("- `dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`\n")
 		b.WriteString("- `control`: limit `4`; shared by all `control.*` methods\n")

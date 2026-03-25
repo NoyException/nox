@@ -59,9 +59,9 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(3)
 	reqEvt := event.Event{
-		TS:     time.Unix(9, 0),
-		Type:   event.TypeLLMRequested,
-		TaskID: &tid,
+		TS:        time.Unix(9, 0),
+		Type:      event.TypeLLMRequested,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
 			RequestID: "r1",
 			Provider:  "mock",
@@ -74,9 +74,9 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	}
 	proj.Apply(reqEvt)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeLLMResponded,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
 			RequestID:   "r1",
 			Provider:    "mock",
@@ -115,9 +115,9 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 	proj := NewProjection(10, 10)
 	tid := uint64(3)
 	reqEvt := event.Event{
-		TS:     time.Unix(9, 0),
-		Type:   event.TypeLLMRequested,
-		TaskID: &tid,
+		TS:        time.Unix(9, 0),
+		Type:      event.TypeLLMRequested,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
 			RequestID: "r2",
 			Provider:  "mock",
@@ -129,9 +129,9 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 	}
 	proj.Apply(reqEvt)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeLLMResponded,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
 			RequestID: "r2",
 			Provider:  "mock",
@@ -141,7 +141,7 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 				"<status>\n<state>working</state>\n<summary>ok</summary>\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
 				"<script>\n" +
-				"task.patch(task_id=1, note=\"first\")\n" +
+				"session.patch(session_id=1, note=\"first\")\n" +
 				"</script>\n" +
 				"</reply>\n" +
 				"<reply>\n" +
@@ -157,7 +157,7 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 	if got, want := len(entries), 1; got != want {
 		t.Fatalf("len=%d want=%d", got, want)
 	}
-	if !strings.Contains(entries[0].Reply, "task.patch(task_id=1, note=\"first\")") {
+	if !strings.Contains(entries[0].Reply, "session.patch(session_id=1, note=\"first\")") {
 		t.Fatalf("reply=%q", entries[0].Reply)
 	}
 	if strings.Contains(entries[0].Reply, "[red]Ignored tail") {
@@ -172,9 +172,9 @@ func TestEventToCmdLogEntries_LLMResponded_MarksAbnormalReply(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(3)
 	reqEvt := event.Event{
-		TS:     time.Unix(9, 0),
-		Type:   event.TypeLLMRequested,
-		TaskID: &tid,
+		TS:        time.Unix(9, 0),
+		Type:      event.TypeLLMRequested,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
 			RequestID: "r3",
 			Provider:  "mock",
@@ -186,9 +186,9 @@ func TestEventToCmdLogEntries_LLMResponded_MarksAbnormalReply(t *testing.T) {
 	}
 	proj.Apply(reqEvt)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeLLMResponded,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
 			RequestID: "r3",
 			Provider:  "mock",
@@ -217,9 +217,9 @@ func TestEventToCmdLogEntries_LLMResponded_MarksIgnoredOuterContent(t *testing.T
 	proj := NewProjection(10, 10)
 	tid := uint64(3)
 	reqEvt := event.Event{
-		TS:     time.Unix(9, 0),
-		Type:   event.TypeLLMRequested,
-		TaskID: &tid,
+		TS:        time.Unix(9, 0),
+		Type:      event.TypeLLMRequested,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
 			RequestID: "r4",
 			Provider:  "mock",
@@ -231,9 +231,9 @@ func TestEventToCmdLogEntries_LLMResponded_MarksIgnoredOuterContent(t *testing.T
 	}
 	proj.Apply(reqEvt)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeLLMResponded,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
 			RequestID: "r4",
 			Provider:  "mock",
@@ -260,9 +260,9 @@ func TestCmdLog_LLMRespondedSameRequestID_ReplacesExistingEntry(t *testing.T) {
 	log := NewCmdLog(10)
 	tid := uint64(3)
 	reqEvt := event.Event{
-		TS:     time.Unix(9, 0),
-		Type:   event.TypeLLMRequested,
-		TaskID: &tid,
+		TS:        time.Unix(9, 0),
+		Type:      event.TypeLLMRequested,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
 			RequestID: "r1",
 			Provider:  "mock",
@@ -275,9 +275,9 @@ func TestCmdLog_LLMRespondedSameRequestID_ReplacesExistingEntry(t *testing.T) {
 	proj.Apply(reqEvt)
 
 	evt1 := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeLLMResponded,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
 			RequestID:   "r1",
 			Provider:    "mock",
@@ -292,9 +292,9 @@ func TestCmdLog_LLMRespondedSameRequestID_ReplacesExistingEntry(t *testing.T) {
 	}
 
 	evt2 := event.Event{
-		TS:     time.Unix(11, 0),
-		Type:   event.TypeLLMResponded,
-		TaskID: &tid,
+		TS:        time.Unix(11, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
 			RequestID:   "r1",
 			Provider:    "mock",
@@ -322,7 +322,7 @@ func TestCmdLog_LLMRespondedSameRequestID_ReplacesExistingEntry(t *testing.T) {
 
 func TestEventToCmdLogEntries_IrrelevantEvent(t *testing.T) {
 	proj := NewProjection(10, 10)
-	evt := event.Event{TS: time.Unix(10, 0), Type: event.TypeTaskCreated}
+	evt := event.Event{TS: time.Unix(10, 0), Type: event.TypeSessionCreated}
 	entries := proj.EventToCmdLogEntries(evt)
 	if len(entries) != 0 {
 		t.Fatalf("expected no entries, got %#v", entries)
@@ -333,9 +333,9 @@ func TestEventToCmdLogEntries_AgentSpokeProducesChatEntry(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeAgentSpoke,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeAgentSpoke,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.AgentSpokePayload{
 			Speech: "need parent choice now",
 		}),
@@ -359,9 +359,9 @@ func TestEventToCmdLogEntries_TerminalPreviewShowsFullCommand(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(5)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeActionProgress,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
 			ActionID: 11,
 			Kind:     string(action.KindTerminal),
@@ -395,9 +395,9 @@ func TestEventToCmdLogEntries_ActionProgressErrorUsesFirstLineAndKeepsDetail(t *
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeActionProgress,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
 			ActionID: 9,
 			Name:     "apply_patch",
@@ -421,9 +421,9 @@ func TestEventToCmdLogEntries_ApplyPatchSuccessShowsFilesAndDiffDetail(t *testin
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeActionProgress,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
 			ActionID: 9,
 			Kind:     "apply_patch",
@@ -462,9 +462,9 @@ func TestEventToCmdLogEntries_ApplyPatchPartialFailureShowsPerFileEntries(t *tes
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
 	evt := event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeActionProgress,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
 			ActionID: 9,
 			Kind:     "apply_patch",
@@ -502,10 +502,10 @@ func TestProjection_ApplyIfNew_DedupesRepeatedSeqForLogs(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)
 	evt := event.Event{
-		Seq:    3,
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeStatusUpdated,
-		TaskID: &tid,
+		Seq:       3,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeStatusUpdated,
+		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 			Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting", Speech: "single speech"},
 		}),
@@ -549,7 +549,7 @@ func TestFormatCmdLogEntryLines_PendingUsesPendingKindAndBody(t *testing.T) {
 	entry := CmdLogEntry{
 		TS:   time.Unix(10, 0),
 		Kind: CmdLogPending,
-		Tid:  3,
+		SID:  3,
 		Text: "queued user message",
 	}
 	lines := FormatCmdLogEntryLines(entry, 120)
@@ -569,7 +569,7 @@ func TestFormatCmdLogEntryLines_DiscardedReplyUsesChatLayoutWithGrayStrike(t *te
 	entry := CmdLogEntry{
 		TS:        time.Unix(10, 0),
 		Kind:      CmdLogReply,
-		Tid:       3,
+		SID:       3,
 		Text:      "User: queued user message",
 		Discarded: true,
 	}
@@ -677,7 +677,7 @@ func TestFormatCmdLogEntryLines_DoesNotEmitVisualBlankLinesForEscapedHint(t *tes
 	e := CmdLogEntry{
 		TS:   time.Unix(10, 0),
 		Kind: CmdLogHint,
-		Text: "Dangerous tools: APPROVE <tid> <action_id|ALL> [reason] | REJECT <tid> <action_id|ALL> [reason]",
+		Text: "Dangerous tools: APPROVE <sid> <action_id|ALL> [reason] | REJECT <sid> <action_id|ALL> [reason]",
 	}
 	lines := FormatCmdLogEntryLines(e, 40)
 	for i, line := range lines {
@@ -690,7 +690,7 @@ func TestFormatCmdLogEntryLines_DoesNotEmitVisualBlankLinesForEscapedHint(t *tes
 func TestBuildCmdLogPreviewTabs_LLMKeepsPromptTabAndPlainReplyTab(t *testing.T) {
 	entry := CmdLogEntry{
 		Kind:   CmdLogLLM,
-		Detail: "task_id: 7",
+		Detail: "session_id: 7",
 		Prompt: "[system]\nfirst prompt block",
 		Reply:  "# heading\n<reply>\n<body>raw</body>\n</reply>",
 	}

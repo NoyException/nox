@@ -1,40 +1,40 @@
-package task
+package session
 
 import (
 	"fmt"
 	"slices"
 )
 
-// Graph combines a semantic Task Tree (parent/children) and an execution-dependency DAG (Deps).
+// Graph combines a semantic Session Tree (parent/children) and an execution-dependency DAG (Deps).
 //
 // The DAG must remain acyclic. Any patch introducing cycles must be rejected.
 type Graph struct {
-	Tasks map[TaskID]*Task
+	Sessions map[ID]*Session
 }
 
 func NewGraph() *Graph {
-	return &Graph{Tasks: map[TaskID]*Task{}}
+	return &Graph{Sessions: map[ID]*Session{}}
 }
 
-func (g *Graph) Get(id TaskID) (*Task, bool) {
-	t, ok := g.Tasks[id]
+func (g *Graph) Get(id ID) (*Session, bool) {
+	t, ok := g.Sessions[id]
 	return t, ok
 }
 
-func (g *Graph) Add(t *Task) error {
+func (g *Graph) Add(t *Session) error {
 	if t == nil {
-		return fmt.Errorf("task is nil")
+		return fmt.Errorf("session is nil")
 	}
 	if t.ID == 0 {
-		return fmt.Errorf("task id is 0")
+		return fmt.Errorf("session id is 0")
 	}
-	if _, exists := g.Tasks[t.ID]; exists {
-		return fmt.Errorf("task %d already exists", t.ID)
+	if _, exists := g.Sessions[t.ID]; exists {
+		return fmt.Errorf("session %d already exists", t.ID)
 	}
 	cp := *t
-	g.Tasks[t.ID] = &cp
+	g.Sessions[t.ID] = &cp
 	if err := g.ValidateAcyclic(); err != nil {
-		delete(g.Tasks, t.ID)
+		delete(g.Sessions, t.ID)
 		return err
 	}
 	return nil
@@ -44,16 +44,16 @@ type Patch struct {
 	Summary     *string   `json:"summary,omitempty"`
 	Acceptance  *string   `json:"acceptance,omitempty"`
 	Priority    *Priority `json:"priority,omitempty"`
-	Deps        *[]TaskID `json:"deps,omitempty"`
+	Deps        *[]ID     `json:"deps,omitempty"`
 	Scope       *Scope    `json:"scope,omitempty"`
 	Splittable  *bool     `json:"splittable,omitempty"`
 	AppendNotes []string  `json:"append_notes,omitempty"`
 }
 
-func (g *Graph) PatchTask(id TaskID, p Patch) error {
-	t, ok := g.Tasks[id]
+func (g *Graph) PatchSession(id ID, p Patch) error {
+	t, ok := g.Sessions[id]
 	if !ok {
-		return fmt.Errorf("unknown task %d", id)
+		return fmt.Errorf("unknown session %d", id)
 	}
 	before := *t
 
@@ -68,7 +68,7 @@ func (g *Graph) PatchTask(id TaskID, p Patch) error {
 	}
 	if p.Deps != nil {
 		// replace deps
-		deps := make([]TaskID, 0, len(*p.Deps))
+		deps := make([]ID, 0, len(*p.Deps))
 		deps = append(deps, (*p.Deps)...)
 		t.Deps = deps
 	}
@@ -97,21 +97,21 @@ func (g *Graph) ValidateAcyclic() error {
 		gray  = 1
 		black = 2
 	)
-	color := map[TaskID]int{}
-	var visit func(TaskID) error
-	visit = func(id TaskID) error {
+	color := map[ID]int{}
+	var visit func(ID) error
+	visit = func(id ID) error {
 		s := color[id]
 		if s == gray {
-			return fmt.Errorf("deps cycle detected at task %d", id)
+			return fmt.Errorf("deps cycle detected at session %d", id)
 		}
 		if s == black {
 			return nil
 		}
 		color[id] = gray
-		t, ok := g.Tasks[id]
+		t, ok := g.Sessions[id]
 		if ok {
 			for _, dep := range t.Deps {
-				if _, exists := g.Tasks[dep]; !exists {
+				if _, exists := g.Sessions[dep]; !exists {
 					// Unknown deps are allowed at graph-level; readiness checks will handle it.
 					continue
 				}
@@ -124,7 +124,7 @@ func (g *Graph) ValidateAcyclic() error {
 		return nil
 	}
 
-	for id := range g.Tasks {
+	for id := range g.Sessions {
 		if color[id] == white {
 			if err := visit(id); err != nil {
 				return err
@@ -135,12 +135,12 @@ func (g *Graph) ValidateAcyclic() error {
 }
 
 // DepsFinished returns true if all deps exist and are finished.
-func (g *Graph) DepsFinished(t *Task) bool {
+func (g *Graph) DepsFinished(t *Session) bool {
 	if t == nil {
 		return false
 	}
 	for _, depID := range t.Deps {
-		dep, ok := g.Tasks[depID]
+		dep, ok := g.Sessions[depID]
 		if !ok {
 			return false
 		}
@@ -151,22 +151,22 @@ func (g *Graph) DepsFinished(t *Task) bool {
 	return true
 }
 
-func (g *Graph) AddChild(parentID TaskID, child *Task) error {
+func (g *Graph) AddChild(parentID ID, child *Session) error {
 	if g == nil {
 		return fmt.Errorf("graph is nil")
 	}
-	parent, ok := g.Tasks[parentID]
+	parent, ok := g.Sessions[parentID]
 	if !ok {
-		return fmt.Errorf("unknown parent task %d", parentID)
+		return fmt.Errorf("unknown parent session %d", parentID)
 	}
 	if child == nil {
-		return fmt.Errorf("child task is nil")
+		return fmt.Errorf("child session is nil")
 	}
 	if child.Parent != nil && *child.Parent != parentID {
-		return fmt.Errorf("child task %d parent mismatch", child.ID)
+		return fmt.Errorf("child session %d parent mismatch", child.ID)
 	}
-	if _, exists := g.Tasks[child.ID]; exists {
-		return fmt.Errorf("task %d already exists", child.ID)
+	if _, exists := g.Sessions[child.ID]; exists {
+		return fmt.Errorf("session %d already exists", child.ID)
 	}
 	cp := *child
 	cp.Parent = &parentID
@@ -179,31 +179,31 @@ func (g *Graph) AddChild(parentID TaskID, child *Task) error {
 	return nil
 }
 
-func (g *Graph) DeleteTask(id TaskID) error {
+func (g *Graph) DeleteSession(id ID) error {
 	if g == nil {
 		return fmt.Errorf("graph is nil")
 	}
-	t, ok := g.Tasks[id]
+	t, ok := g.Sessions[id]
 	if !ok {
-		return fmt.Errorf("unknown task %d", id)
+		return fmt.Errorf("unknown session %d", id)
 	}
 	if len(t.Children) > 0 {
-		return fmt.Errorf("task %d still has child tasks", id)
+		return fmt.Errorf("session %d still has child sessions", id)
 	}
-	for otherID, other := range g.Tasks {
+	for otherID, other := range g.Sessions {
 		if otherID == id || other == nil {
 			continue
 		}
 		if slices.Contains(other.Deps, id) {
-			return fmt.Errorf("task %d is still depended on by task %d", id, otherID)
+			return fmt.Errorf("session %d is still depended on by session %d", id, otherID)
 		}
 	}
 	if t.Parent != nil {
-		if parent, ok := g.Tasks[*t.Parent]; ok && parent != nil {
-			parent.Children = slices.DeleteFunc(parent.Children, func(childID TaskID) bool { return childID == id || childID == 0 })
+		if parent, ok := g.Sessions[*t.Parent]; ok && parent != nil {
+			parent.Children = slices.DeleteFunc(parent.Children, func(childID ID) bool { return childID == id || childID == 0 })
 		}
 	}
-	delete(g.Tasks, id)
+	delete(g.Sessions, id)
 	return nil
 }
 
@@ -212,20 +212,20 @@ func (g *Graph) Clone() *Graph {
 	if g == nil {
 		return out
 	}
-	for id, t := range g.Tasks {
+	for id, t := range g.Sessions {
 		if t == nil {
 			continue
 		}
 		cp := *t
 		cp.Scope.Paths = append([]string(nil), t.Scope.Paths...)
-		cp.Deps = append([]TaskID(nil), t.Deps...)
-		cp.Children = append([]TaskID(nil), t.Children...)
+		cp.Deps = append([]ID(nil), t.Deps...)
+		cp.Children = append([]ID(nil), t.Children...)
 		cp.Notes = append([]string(nil), t.Notes...)
 		if t.Parent != nil {
 			pid := *t.Parent
 			cp.Parent = &pid
 		}
-		out.Tasks[id] = &cp
+		out.Sessions[id] = &cp
 	}
 	return out
 }

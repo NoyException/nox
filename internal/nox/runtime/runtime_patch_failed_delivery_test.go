@@ -17,7 +17,7 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,12 +27,12 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	}
 
 	act := action.Action{
-		Kind:    action.KindTask,
-		RawText: "task.patch(task_id=1, scope={\"paths\": \"not-an-array\"})",
-		Task: &action.TaskPayload{
-			Method: "patch",
-			TaskID: uint64(tid),
-			Scope:  map[string]any{"paths": "not-an-array"},
+		Kind:    action.KindSession,
+		RawText: "session.patch(session_id=1, scope={\"paths\": \"not-an-array\"})",
+		Session: &action.SessionPayload{
+			Method:    "patch",
+			SessionID: uint64(tid),
+			Scope:     map[string]any{"paths": "not-an-array"},
 		},
 	}
 	if err := rt.HandleAction(ctx, aid, tid, act); err != nil {

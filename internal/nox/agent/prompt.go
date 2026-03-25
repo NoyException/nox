@@ -10,7 +10,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 const maxScriptHistoryWindowTokens = 10000
@@ -45,10 +45,10 @@ type scriptHistoryEntry struct {
 
 // BuildSystemPrompt constructs the system message.
 // It should only describe identity and execution environment.
-func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *PermissionGroups, _ *tool.Registry) string {
+func BuildSystemPrompt(_ *session.Overview, _ session.ID, _ LocalContext, _ *PermissionGroups, _ *tool.Registry) string {
 	var b strings.Builder
 	b.WriteString("You are an agent in the nox kernel.\n")
-	b.WriteString("Your job is to decide the next script step that makes progress on that task.\n\n")
+	b.WriteString("Your job is to decide the next script step that makes progress.\n\n")
 	b.WriteString("## Environment:\n")
 	b.WriteString("- OS: ")
 	b.WriteString(runtime.GOOS)
@@ -59,15 +59,15 @@ func BuildSystemPrompt(_ *task.Overview, _ task.TaskID, _ LocalContext, _ *Permi
 }
 
 // BuildDeveloperContextPrompt constructs the stable developer context message.
-// It should describe stable task structure, but not volatile local history.
-func BuildDeveloperContextPrompt(overview *task.Overview, tid task.TaskID, lc LocalContext) string {
+// It should describe stable session structure, but not volatile local history.
+func BuildDeveloperContextPrompt(overview *session.Overview, sid session.ID) string {
 	var b strings.Builder
-	b.WriteString("## Task Tree\n")
-	b.WriteString(RenderTaskTree(overview, tid))
+	b.WriteString("## Session Tree\n")
+	b.WriteString(RenderSessionTree(overview, sid))
 	return b.String()
 }
 
-func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, lc LocalContext) string {
+func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
 	var sections []string
 
 	if block := renderCurrentDurableState(lc.DurableState); block != "" {
@@ -77,20 +77,20 @@ func BuildDeveloperCurrentStatePrompt(overview *task.Overview, tid task.TaskID, 
 		sections = append(sections, block)
 	}
 	_ = overview
-	_ = tid
+	_ = sid
 	if len(sections) == 0 {
 		return ""
 	}
 	return strings.Join(sections, "\n\n")
 }
 
-func BuildDeveloperStatusUpdatePrompt(overview *task.Overview, tid task.TaskID, lc LocalContext) string {
-	if !lc.TaskTreePrompted {
+func BuildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
+	if !lc.SessionTreePrompted {
 		return ""
 	}
 	sections := make([]string, 0, 3)
-	if lc.StatusUpdates.TaskTree {
-		if block := renderTaskTreeUpdate(overview, tid); block != "" {
+	if lc.StatusUpdates.Sessions {
+		if block := renderSessionsUpdate(overview, sid); block != "" {
 			sections = append(sections, block)
 		}
 	}
@@ -308,37 +308,37 @@ func consumePendingUserMessages(lc *LocalContext) []string {
 	return out
 }
 
-// RenderTaskTree returns a stable, readable tree view.
+// RenderSessionTree returns a stable, readable tree view.
 // For now this is a best-effort renderer over the in-memory graph.
-func RenderTaskTree(g *task.Overview, focus task.TaskID) string {
-	if g == nil || g.Graph.Tasks == nil {
-		return "(no tasks)"
+func RenderSessionTree(g *session.Overview, focus session.ID) string {
+	if g == nil || g.Graph.Sessions == nil {
+		return "(no sessions)"
 	}
 
 	// Find roots by parent pointer.
-	tasks := make([]*task.Task, 0, len(g.Graph.Tasks))
-	for _, t := range g.Graph.Tasks {
-		tasks = append(tasks, t)
+	sessions := make([]*session.Session, 0, len(g.Graph.Sessions))
+	for _, t := range g.Graph.Sessions {
+		sessions = append(sessions, t)
 	}
 	// stable order
-	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
 
-	visibleIDs := map[task.TaskID]bool{focus: true}
-	for _, t := range tasks {
+	visibleIDs := map[session.ID]bool{focus: true}
+	for _, t := range sessions {
 		if t.Parent != nil && *t.Parent == focus {
 			visibleIDs[t.ID] = true
 		}
 	}
-	if ft, ok := g.Graph.Tasks[focus]; ok {
+	if ft, ok := g.Graph.Sessions[focus]; ok {
 		for _, childID := range ft.Children {
 			visibleIDs[childID] = true
 		}
 	}
 
 	// MVP: if the graph isn't wired as a tree yet (no parent/children pointers),
-	// render a stable linear list so the focused task is still visible.
+	// render a stable linear list so the focused session is still visible.
 	allNoTree := true
-	for _, t := range tasks {
+	for _, t := range sessions {
 		if t.Parent != nil || len(t.Children) > 0 {
 			allNoTree = false
 			break
@@ -346,22 +346,22 @@ func RenderTaskTree(g *task.Overview, focus task.TaskID) string {
 	}
 	if allNoTree {
 		var fb strings.Builder
-		for _, t := range tasks {
-			fb.WriteString(renderTaskLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
+		for _, t := range sessions {
+			fb.WriteString(renderSessionLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
 			fb.WriteString("\n")
 		}
 		return strings.TrimRight(fb.String(), "\n")
 	}
 
-	isChild := map[task.TaskID]bool{}
-	for _, t := range tasks {
+	isChild := map[session.ID]bool{}
+	for _, t := range sessions {
 		for _, c := range t.Children {
 			isChild[c] = true
 		}
 	}
 
-	roots := make([]*task.Task, 0)
-	for _, t := range tasks {
+	roots := make([]*session.Session, 0)
+	for _, t := range sessions {
 		if t.Parent != nil {
 			continue
 		}
@@ -372,17 +372,17 @@ func RenderTaskTree(g *task.Overview, focus task.TaskID) string {
 		roots = append(roots, t)
 	}
 	if len(roots) == 0 {
-		// Fallback: render all tasks linearly.
+		// Fallback: render all sessions linearly.
 		var fb strings.Builder
-		for _, t := range tasks {
-			fb.WriteString(renderTaskLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
+		for _, t := range sessions {
+			fb.WriteString(renderSessionLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
 			fb.WriteString("\n")
 		}
 		return strings.TrimRight(fb.String(), "\n")
 	}
 
-	childrenOf := map[task.TaskID][]*task.Task{}
-	for _, t := range tasks {
+	childrenOf := map[session.ID][]*session.Session{}
+	for _, t := range sessions {
 		if t.Parent != nil {
 			childrenOf[*t.Parent] = append(childrenOf[*t.Parent], t)
 		}
@@ -394,9 +394,9 @@ func RenderTaskTree(g *task.Overview, focus task.TaskID) string {
 	}
 
 	var b strings.Builder
-	var walk func(t *task.Task, depth int)
-	walk = func(t *task.Task, depth int) {
-		b.WriteString(renderTaskLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, depth))
+	var walk func(t *session.Session, depth int)
+	walk = func(t *session.Session, depth int) {
+		b.WriteString(renderSessionLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, depth))
 		b.WriteString("\n")
 		for _, c := range childrenOf[t.ID] {
 			walk(c, depth+1)
@@ -408,7 +408,7 @@ func RenderTaskTree(g *task.Overview, focus task.TaskID) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func renderTaskLine(t *task.Task, focus task.TaskID, status string, visibleIDs map[task.TaskID]bool, depth int) string {
+func renderSessionLine(t *session.Session, focus session.ID, status string, visibleIDs map[session.ID]bool, depth int) string {
 	if t == nil {
 		return ""
 	}
@@ -431,7 +431,7 @@ func oneLine(s string) string {
 	return s
 }
 
-func RenderLocalContext(overview *task.Overview, focus task.TaskID, lc LocalContext) string {
+func RenderLocalContext(overview *session.Overview, focus session.ID, lc LocalContext) string {
 	sections := make([]string, 0, 7)
 
 	if self := renderStatusBlock("Self Status", lc.SelfStatus); self != "" {
@@ -606,21 +606,21 @@ func renderStatusBlock(title string, st llmreply.Status) string {
 	return b.String()
 }
 
-func renderTaskTreeStatusUpdate(overview *task.Overview, focus task.TaskID) string {
-	rendered := strings.TrimSpace(RenderTaskTree(overview, focus))
-	if rendered == "" || rendered == "(no tasks)" {
+func renderSessionsStatusUpdate(overview *session.Overview, focus session.ID) string {
+	rendered := strings.TrimSpace(RenderSessionTree(overview, focus))
+	if rendered == "" || rendered == "(no sessions)" {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("### Task Tree Status")
+	b.WriteString("### Session Tree Status")
 	b.WriteString("\n")
 	b.WriteString(rendered)
 	return b.String()
 }
 
-func renderTaskTreeStatusUpdateBlock(overview *task.Overview, focus task.TaskID) string {
+func renderSessionsUpdateBlock(overview *session.Overview, focus session.ID) string {
 	sections := make([]string, 0, 2)
-	if block := renderTaskTreeStatusUpdate(overview, focus); block != "" {
+	if block := renderSessionsStatusUpdate(overview, focus); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderOverviewChildStatusesWithTitle(overview, focus, "Current Child Status"); block != "" {
@@ -629,12 +629,12 @@ func renderTaskTreeStatusUpdateBlock(overview *task.Overview, focus task.TaskID)
 	return strings.Join(sections, "\n\n")
 }
 
-func renderTaskTreeUpdate(overview *task.Overview, focus task.TaskID) string {
-	block := strings.TrimSpace(renderTaskTreeStatusUpdateBlock(overview, focus))
+func renderSessionsUpdate(overview *session.Overview, focus session.ID) string {
+	block := strings.TrimSpace(renderSessionsUpdateBlock(overview, focus))
 	if block == "" {
 		return ""
 	}
-	return "# Task Tree Update\n" + block
+	return "# Session Tree Update\n" + block
 }
 
 func renderCurrentDurableState(state DurableState) string {
@@ -758,8 +758,8 @@ func renderPlanUpdate(state PlanState) string {
 	return "# Plan Update\n" + block
 }
 
-func BuildConversationHistoryMessages(overview *task.Overview, tid task.TaskID, lc LocalContext) []LLMMessage {
-	return buildHistoryMessagesFromBundles(overview, tid, lc)
+func BuildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext) []LLMMessage {
+	return buildHistoryMessagesFromBundles(overview, sid, lc)
 }
 
 func latestAssistantBundleTurn(bundles []TurnBundle) uint64 {
@@ -799,11 +799,11 @@ func renderTurnTranscript(bundle TurnBundle) (string, string) {
 	return "Assistant transcript: " + speech, "developer"
 }
 
-func renderTurnHistoryUpdates(overview *task.Overview, tid task.TaskID, bundle TurnBundle, lc LocalContext) string {
+func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext) string {
 	parseErrorsBlock := renderTurnParseErrors(bundle.ParseErrors)
 	windows := renderScriptHistoryWindows(bundle.ActionEvents)
 	patches := summarizeTurnPatchUpdates(bundle.ActionEvents)
-	statusUpdates := renderTurnHistoryStatusUpdates(overview, tid, bundle, lc)
+	statusUpdates := renderTurnHistoryStatusUpdates(overview, sid, bundle, lc)
 	if isPurePendingUserTurn(bundle) {
 		return ""
 	}
@@ -836,7 +836,7 @@ func isPurePendingUserTurn(bundle TurnBundle) bool {
 	if len(bundle.ParseErrors) > 0 || len(bundle.ActionEvents) > 0 || len(bundle.DurableDeltas) > 0 {
 		return false
 	}
-	for _, block := range []string{bundle.PatchUpdate, bundle.TaskTreeUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
+	for _, block := range []string{bundle.PatchUpdate, bundle.SessionsUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
 		if strings.TrimSpace(block) != "" {
 			return false
 		}
@@ -844,11 +844,11 @@ func isPurePendingUserTurn(bundle TurnBundle) bool {
 	return true
 }
 
-func renderTurnHistoryStatusUpdates(overview *task.Overview, tid task.TaskID, bundle TurnBundle, lc LocalContext) string {
+func renderTurnHistoryStatusUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext) string {
 	sections := storedTurnHistoryStatusUpdates(bundle)
 	if bundle.Turn != 0 && bundle.Turn == lc.CurrentTurn {
-		if bundle.TaskTreeUpdate == "" && lc.StatusUpdates.TaskTree {
-			if block := renderTaskTreeHistoryUpdate(overview, tid); block != "" {
+		if bundle.SessionsUpdate == "" && lc.StatusUpdates.Sessions {
+			if block := renderSessionTreeHistoryUpdate(overview, sid); block != "" {
 				sections = append(sections, block)
 			}
 		}
@@ -885,12 +885,12 @@ func renderHistoryStatusUpdateSection(title, block, trimHeading string) string {
 	return title + "\n" + block
 }
 
-func renderTaskTreeHistoryUpdate(overview *task.Overview, tid task.TaskID) string {
-	block := strings.TrimSpace(renderTaskTreeStatusUpdateBlock(overview, tid))
+func renderSessionTreeHistoryUpdate(overview *session.Overview, sid session.ID) string {
+	block := strings.TrimSpace(renderSessionsUpdateBlock(overview, sid))
 	if block == "" {
 		return ""
 	}
-	return "## Task Tree Update\n" + block
+	return "## Session Tree Update\n" + block
 }
 
 func renderDurableHistoryUpdate(state DurableState) string {
@@ -903,7 +903,7 @@ func renderPlanHistoryUpdate(state PlanState) string {
 
 func storedTurnHistoryStatusUpdates(bundle TurnBundle) []string {
 	sections := make([]string, 0, 4)
-	for _, block := range []string{bundle.PatchUpdate, bundle.TaskTreeUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
+	for _, block := range []string{bundle.PatchUpdate, bundle.SessionsUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
 		if block = strings.TrimSpace(block); block != "" {
 			sections = append(sections, block)
 		}
@@ -947,16 +947,16 @@ func renderPatchUpdateBlock(patches []string) string {
 	return b.String()
 }
 
-func captureCurrentTurnHistoryStatusUpdates(overview *task.Overview, tid task.TaskID, lc *LocalContext) {
-	if lc == nil || lc.CurrentTurn == 0 || !lc.TaskTreePrompted {
+func captureCurrentTurnHistoryStatusUpdates(overview *session.Overview, sid session.ID, lc *LocalContext) {
+	if lc == nil || lc.CurrentTurn == 0 || !lc.SessionTreePrompted {
 		return
 	}
 	idx := ensureTurnBundleIndex(lc, lc.CurrentTurn)
 	if idx < 0 {
 		return
 	}
-	if lc.StatusUpdates.TaskTree {
-		lc.TurnBundles[idx].TaskTreeUpdate = renderTaskTreeHistoryUpdate(overview, tid)
+	if lc.StatusUpdates.Sessions {
+		lc.TurnBundles[idx].SessionsUpdate = renderSessionTreeHistoryUpdate(overview, sid)
 	}
 	if lc.StatusUpdates.Durable {
 		lc.TurnBundles[idx].DurableUpdate = renderDurableHistoryUpdate(lc.DurableState)
@@ -1832,11 +1832,11 @@ func renderTurnActionUpdates(bundle TurnBundle, lc LocalContext) string {
 	return renderTurnHistoryUpdates(nil, 0, bundle, lc)
 }
 
-func renderOverviewChildStatuses(overview *task.Overview, focus task.TaskID) string {
+func renderOverviewChildStatuses(overview *session.Overview, focus session.ID) string {
 	return renderOverviewChildStatusesWithTitle(overview, focus, "Child Status")
 }
 
-func renderOverviewChildStatusesWithTitle(overview *task.Overview, focus task.TaskID, title string) string {
+func renderOverviewChildStatusesWithTitle(overview *session.Overview, focus session.ID, title string) string {
 	if overview == nil || overview.Graph == nil {
 		return ""
 	}
@@ -1845,10 +1845,10 @@ func renderOverviewChildStatusesWithTitle(overview *task.Overview, focus task.Ta
 		return ""
 	}
 	if len(ft.Children) == 0 {
-		return "### " + title + "\n(no child tasks yet)"
+		return "### " + title + "\n(no child sessions yet)"
 	}
 
-	childIDs := append([]task.TaskID(nil), ft.Children...)
+	childIDs := append([]session.ID(nil), ft.Children...)
 	sort.Slice(childIDs, func(i, j int) bool { return childIDs[i] < childIDs[j] })
 
 	var b strings.Builder
@@ -1863,7 +1863,7 @@ func renderOverviewChildStatusesWithTitle(overview *task.Overview, focus task.Ta
 		if target := oneLine(ct.Summary); target != "" {
 			parts = append(parts, fmt.Sprintf("target=%s", target))
 		}
-		b.WriteString("\n- task ")
+		b.WriteString("\n- session ")
 		b.WriteString(fmt.Sprintf("%d", cid))
 		b.WriteString(": ")
 		b.WriteString(strings.Join(parts, "; "))

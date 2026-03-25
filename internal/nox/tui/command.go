@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type CommandKind string
@@ -29,23 +29,23 @@ const (
 
 type Command struct {
 	Kind         CommandKind
-	TaskID       task.TaskID
+	SID          session.ID
 	Text         string
-	Patch        *task.Patch
+	Patch        *session.Patch
 	ActionID     uint64
 	TargetTokens int
 }
 
-func ParseCommandInContext(input string, defaultTaskID task.TaskID) (Command, error) {
+func ParseCommandInContext(input string, defaultSessionID session.ID) (Command, error) {
 	in := strings.TrimSpace(input)
 	if in == "" {
 		return Command{}, fmt.Errorf("empty command")
 	}
 	if !strings.HasPrefix(in, "/") {
-		if defaultTaskID == 0 {
+		if defaultSessionID == 0 {
 			return Command{}, fmt.Errorf("no selected session for SAY input")
 		}
-		return Command{Kind: CmdSAY, TaskID: defaultTaskID, Text: in}, nil
+		return Command{Kind: CmdSAY, SID: defaultSessionID, Text: in}, nil
 	}
 	in = strings.TrimSpace(in[1:])
 	if in == "" {
@@ -57,16 +57,16 @@ func ParseCommandInContext(input string, defaultTaskID task.TaskID) (Command, er
 		return Command{}, fmt.Errorf("empty command")
 	}
 	kind := CommandKind(strings.ToUpper(strings.TrimSpace(parts[0])))
-	if defaultTaskID != 0 {
-		if cmd, ok, parseErr := parseCommandUsingSelectedTask(kind, parts, defaultTaskID); ok {
+	if defaultSessionID != 0 {
+		if cmd, ok, parseErr := parseCommandUsingSelectedSession(kind, parts, defaultSessionID); ok {
 			return cmd, parseErr
 		}
 	}
 	return ParseCommand(in)
 }
 
-func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTaskID task.TaskID) (Command, bool, error) {
-	cmd := Command{Kind: kind, TaskID: defaultTaskID}
+func parseCommandUsingSelectedSession(kind CommandKind, parts []string, defaultSessionID session.ID) (Command, bool, error) {
+	cmd := Command{Kind: kind, SID: defaultSessionID}
 	rest := ""
 	if len(parts) >= 2 {
 		rest = strings.TrimSpace(parts[1])
@@ -88,7 +88,7 @@ func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTask
 		if len(parts) != 1 {
 			return Command{}, true, fmt.Errorf("CONTINUE does not accept arguments")
 		}
-		return Command{Kind: CmdCONTINUE, TaskID: defaultTaskID}, true, nil
+		return Command{Kind: CmdCONTINUE, SID: defaultSessionID}, true, nil
 	case CmdSAY:
 		if len(parts) >= 3 && isDecimalToken(rest) {
 			return Command{}, false, nil
@@ -105,7 +105,7 @@ func parseCommandUsingSelectedTask(kind CommandKind, parts []string, defaultTask
 		if len(rest) > 256*1024 {
 			return Command{}, true, fmt.Errorf("patch json too large (%d bytes)", len(rest))
 		}
-		var p task.Patch
+		var p session.Patch
 		if err := json.Unmarshal([]byte(rest), &p); err != nil {
 			return Command{}, true, fmt.Errorf("invalid patch json: %w", err)
 		}
@@ -189,11 +189,11 @@ func ParseCommand(input string) (Command, error) {
 	}
 
 	kind := strings.ToUpper(parts[0])
-	tid64, err := strconv.ParseUint(parts[1], 10, 64)
+	sid64, err := strconv.ParseUint(parts[1], 10, 64)
 	if err != nil {
 		return Command{}, fmt.Errorf("invalid session id: %w", err)
 	}
-	cmd := Command{Kind: CommandKind(kind), TaskID: task.TaskID(tid64)}
+	cmd := Command{Kind: CommandKind(kind), SID: session.ID(sid64)}
 
 	rest := ""
 	if len(parts) >= 3 {
@@ -236,7 +236,7 @@ func ParseCommand(input string) (Command, error) {
 		if len(rest) > 256*1024 {
 			return Command{}, fmt.Errorf("patch json too large (%d bytes)", len(rest))
 		}
-		var p task.Patch
+		var p session.Patch
 		if err := json.Unmarshal([]byte(rest), &p); err != nil {
 			return Command{}, fmt.Errorf("invalid patch json: %w", err)
 		}

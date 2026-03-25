@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 const (
@@ -105,7 +105,7 @@ func compressTurnBundle(bundle TurnBundle) TurnBundle {
 	return TurnBundle{
 		Turn:           bundle.Turn,
 		PatchUpdate:    compressedTurnPatchUpdate(bundle),
-		TaskTreeUpdate: strings.TrimSpace(bundle.TaskTreeUpdate),
+		SessionsUpdate: strings.TrimSpace(bundle.SessionsUpdate),
 		DurableUpdate:  strings.TrimSpace(bundle.DurableUpdate),
 		PlanUpdate:     strings.TrimSpace(bundle.PlanUpdate),
 		DurableDeltas:  cloneDurableDeltas(bundle.DurableDeltas),
@@ -129,7 +129,7 @@ func estimatePromptTokenUsage(fixedMessages []LLMMessage, bundles []TurnBundle) 
 	return estimated
 }
 
-func buildHistoryMessagesFromBundles(overview *task.Overview, tid task.TaskID, lc LocalContext) []LLMMessage {
+func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext) []LLMMessage {
 	if len(lc.TurnBundles) == 0 {
 		return nil
 	}
@@ -153,7 +153,7 @@ func buildHistoryMessagesFromBundles(overview *task.Overview, tid task.TaskID, l
 		}
 		historyLC := lc
 		historyLC.TurnBundles = sorted
-		if updates := renderTurnHistoryUpdates(overview, tid, bundle, historyLC); updates != "" {
+		if updates := renderTurnHistoryUpdates(overview, sid, bundle, historyLC); updates != "" {
 			msgs = append(msgs, LLMMessage{Role: "developer", Content: updates})
 		}
 		if receipt := renderTurnSpeechReceipt(bundle); receipt != "" {

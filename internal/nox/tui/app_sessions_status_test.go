@@ -10,7 +10,7 @@ import (
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"github.com/rivo/tview"
 )
 
@@ -18,102 +18,108 @@ type noopController struct{}
 
 func (noopController) SyncProviders() error { return nil }
 
-func (noopController) SayTask(_ context.Context, _ task.TaskID, _ string) error { return nil }
-func (noopController) ContinueTask(_ context.Context, _ task.TaskID) error      { return nil }
-func (noopController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
+func (noopController) SaySession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (noopController) ContinueSession(_ context.Context, _ session.ID) error      { return nil }
+func (noopController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
 	return 0, nil
 }
-func (noopController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error { return nil }
-func (noopController) StopTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
-func (noopController) KillTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
-func (noopController) ApproveUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+func (noopController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
 	return nil
 }
-func (noopController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+func (noopController) StopSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (noopController) KillSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (noopController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }
-func (noopController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
-func (noopController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
+func (noopController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (noopController) CheckSession(_ context.Context, _ session.ID) error { return nil }
+func (noopController) CompressSession(_ context.Context, _ session.ID, _ int) error {
 	return nil
 }
 
 type createSessionController struct {
-	createdID task.TaskID
+	createdID session.ID
 }
 
 func (createSessionController) SyncProviders() error { return nil }
 
 type sayController struct {
-	tid     task.TaskID
+	sid     session.ID
 	message string
 }
 
 func (s *sayController) SyncProviders() error { return nil }
 
-func (c createSessionController) SayTask(_ context.Context, _ task.TaskID, _ string) error {
+func (c createSessionController) SaySession(_ context.Context, _ session.ID, _ string) error {
 	return nil
 }
-func (c createSessionController) ContinueTask(_ context.Context, _ task.TaskID) error { return nil }
-func (c createSessionController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
+func (c createSessionController) ContinueSession(_ context.Context, _ session.ID) error {
+	return nil
+}
+func (c createSessionController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
 	return c.createdID, nil
 }
-func (c createSessionController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error {
+func (c createSessionController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
 	return nil
 }
-func (c createSessionController) StopTask(_ context.Context, _ task.TaskID, _ string) error {
+func (c createSessionController) StopSession(_ context.Context, _ session.ID, _ string) error {
 	return nil
 }
-func (c createSessionController) KillTask(_ context.Context, _ task.TaskID, _ string) error {
+func (c createSessionController) KillSession(_ context.Context, _ session.ID, _ string) error {
 	return nil
 }
-func (c createSessionController) ApproveUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+func (c createSessionController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }
-func (c createSessionController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+func (c createSessionController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }
-func (c createSessionController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
-func (c createSessionController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
+func (c createSessionController) CheckSession(_ context.Context, _ session.ID) error { return nil }
+func (c createSessionController) CompressSession(_ context.Context, _ session.ID, _ int) error {
 	return nil
 }
 
-func (c *sayController) SayTask(_ context.Context, tid task.TaskID, message string) error {
-	c.tid = tid
+func (c *sayController) SaySession(_ context.Context, sid session.ID, message string) error {
+	c.sid = sid
 	c.message = message
 	return nil
 }
-func (*sayController) ContinueTask(_ context.Context, _ task.TaskID) error { return nil }
-func (*sayController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
+func (*sayController) ContinueSession(_ context.Context, _ session.ID) error { return nil }
+func (*sayController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
 	return 0, nil
 }
-func (*sayController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error { return nil }
-func (*sayController) StopTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
-func (*sayController) KillTask(_ context.Context, _ task.TaskID, _ string) error      { return nil }
-func (*sayController) ApproveUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+func (*sayController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
 	return nil
 }
-func (*sayController) RejectUserTool(_ context.Context, _ task.TaskID, _ uint64, _ string) error {
+func (*sayController) StopSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (*sayController) KillSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (*sayController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }
-func (*sayController) CheckTask(_ context.Context, _ task.TaskID) error { return nil }
-func (*sayController) CompressTask(_ context.Context, _ task.TaskID, _ int) error {
+func (*sayController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (*sayController) CheckSession(_ context.Context, _ session.ID) error { return nil }
+func (*sayController) CompressSession(_ context.Context, _ session.ID, _ int) error {
 	return nil
 }
 
-func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
+func TestApp_RefreshLeftShowsSessionStatusInlineInMainText(t *testing.T) {
 	proj := NewProjection(10, 10)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusAborted})
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "root", Status: session.StatusAborted})
 	app := NewApp(noopController{}, proj)
 
 	app.refreshLeft()
 
-	cell := app.tasks.GetCell(1, 0)
+	cell := app.sessions.GetCell(1, 0)
 	if cell == nil {
-		t.Fatal("expected task cell")
+		t.Fatal("expected session cell")
 	}
 	main := cell.Text
 	if main == "" {
-		t.Fatal("expected task main text")
+		t.Fatal("expected session main text")
 	}
 	if !strings.Contains(main, "1 (aborted)") {
 		t.Fatalf("main text = %q, want inline status", main)
@@ -125,16 +131,16 @@ func TestApp_RefreshLeftShowsTaskStatusInlineInMainText(t *testing.T) {
 
 func TestApp_RefreshLeftShowsProjectedSummaryInSecondColumn(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(1)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+	sid := uint64(1)
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "root", Status: session.StatusRunning})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, SessionID: &sid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 		Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting for parent"},
 	})})
 	app := NewApp(noopController{}, proj)
 
 	app.refreshLeft()
 
-	cell := app.tasks.GetCell(1, 1)
+	cell := app.sessions.GetCell(1, 1)
 	if cell == nil {
 		t.Fatal("expected summary cell")
 	}
@@ -145,7 +151,7 @@ func TestApp_RefreshLeftShowsProjectedSummaryInSecondColumn(t *testing.T) {
 
 func TestApp_NewAppRendersNewSessionEntryAtTop(t *testing.T) {
 	app := NewApp(noopController{}, NewProjection(10, 10))
-	cell := app.tasks.GetCell(0, 0)
+	cell := app.sessions.GetCell(0, 0)
 	if cell == nil {
 		t.Fatal("expected new session cell")
 	}
@@ -156,7 +162,7 @@ func TestApp_NewAppRendersNewSessionEntryAtTop(t *testing.T) {
 
 func TestApp_NewAppFocusesSessionsTable(t *testing.T) {
 	app := NewApp(noopController{}, NewProjection(10, 10))
-	if app.ui.GetFocus() != app.tasks {
+	if app.ui.GetFocus() != app.sessions {
 		t.Fatal("expected sessions table focus on startup")
 	}
 }
@@ -212,43 +218,43 @@ func TestApp_HandleCommand_CompressDoesNotAppendSuccessLog(t *testing.T) {
 
 func TestApp_RefreshCmdLogView_FiltersEntriesBySelectedSession(t *testing.T) {
 	proj := NewProjection(10, 10)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "one"})
-	_ = proj.graph.Add(&task.Task{ID: 2, Summary: "two"})
-	proj.SelectTask(1)
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "one"})
+	_ = proj.graph.Add(&session.Session{ID: 2, Summary: "two"})
+	proj.SelectSession(1)
 	app := NewApp(noopController{}, proj)
-	app.proj.SelectTask(1)
+	app.proj.SelectSession(1)
 
 	app.cmdlog = NewCmdLog(20)
-	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
-	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 2, Text: "session two"})
-	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogRuntime, Tid: 0, Text: "global"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, SID: 1, Text: "session one"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, SID: 2, Text: "session two"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogRuntime, SID: 0, Text: "global"})
 
 	app.refreshCmdLogView()
 
 	if len(app.cmdlogItems) != 1 {
 		t.Fatalf("visible items=%d want 1; items=%#v", len(app.cmdlogItems), app.cmdlogItems)
 	}
-	if app.cmdlogItems[0].Tid != 1 || app.cmdlogItems[0].Text != "session one" {
+	if app.cmdlogItems[0].SID != 1 || app.cmdlogItems[0].Text != "session one" {
 		t.Fatalf("visible item=%#v", app.cmdlogItems[0])
 	}
 }
 
-func TestParseTaskIDFromMain_ExtractsNestedTaskID(t *testing.T) {
-	if got := parseTaskIDFromMain("prefix 42 [yellow](working)[-] child"); got != 42 {
+func TestParseSessionIDFromMain_ExtractsNestedSessionID(t *testing.T) {
+	if got := parseSessionIDFromMain("prefix 42 [yellow](working)[-] child"); got != 42 {
 		t.Fatalf("got %d want 42", got)
 	}
 }
 
-func TestProjection_SnapshotTasksTreeLines_UsesTreeStyleBranches(t *testing.T) {
+func TestProjection_SnapshotSessionsTreeLines_UsesTreeStyleBranches(t *testing.T) {
 	proj := NewProjection(10, 10)
-	rootID := task.TaskID(1)
-	_ = proj.graph.Add(&task.Task{ID: rootID, Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{2, 3}})
-	_ = proj.graph.Add(&task.Task{ID: 2, Parent: &rootID, Summary: "child-a", Status: task.StatusPending})
-	_ = proj.graph.Add(&task.Task{ID: 3, Parent: &rootID, Summary: "child-b", Status: task.StatusPending, Children: []task.TaskID{4}})
-	childBID := task.TaskID(3)
-	_ = proj.graph.Add(&task.Task{ID: 4, Parent: &childBID, Summary: "grandchild", Status: task.StatusFinished})
+	roosid := session.ID(1)
+	_ = proj.graph.Add(&session.Session{ID: roosid, Summary: "root", Status: session.StatusRunning, Children: []session.ID{2, 3}})
+	_ = proj.graph.Add(&session.Session{ID: 2, Parent: &roosid, Summary: "child-a", Status: session.StatusPending})
+	_ = proj.graph.Add(&session.Session{ID: 3, Parent: &roosid, Summary: "child-b", Status: session.StatusPending, Children: []session.ID{4}})
+	childBID := session.ID(3)
+	_ = proj.graph.Add(&session.Session{ID: 4, Parent: &childBID, Summary: "grandchild", Status: session.StatusFinished})
 
-	lines := proj.SnapshotTasksTreeLines()
+	lines := proj.SnapshotSessionsTreeLines()
 	want := []string{
 		"1 [white](running)[-] [gray]worker[-]",
 		"├── 2 [white](pending)[-]",
@@ -267,77 +273,77 @@ func TestProjection_SnapshotTasksTreeLines_UsesTreeStyleBranches(t *testing.T) {
 
 func TestApp_GlobalTabReturnsToInputBeforeSessions(t *testing.T) {
 	app := NewApp(noopController{}, NewProjection(10, 10))
-	app.ui.SetFocus(app.tasks)
+	app.ui.SetFocus(app.sessions)
 	app.focusNextPane()
 	if app.ui.GetFocus() != app.input {
 		t.Fatal("expected input focus after sessions")
 	}
 	app.focusNextPane()
-	if app.ui.GetFocus() != app.tasks {
+	if app.ui.GetFocus() != app.sessions {
 		t.Fatal("expected sessions focus after input")
 	}
 }
 
 func TestApp_CreateSessionDialogSelectsCreatedSession(t *testing.T) {
 	proj := NewProjection(10, 10)
-	_ = proj.graph.Add(&task.Task{ID: 42, Role: task.RoleWorker, Summary: "created", Status: task.StatusPending})
+	_ = proj.graph.Add(&session.Session{ID: 42, Role: session.RoleWorker, Summary: "created", Status: session.StatusPending})
 	app := NewApp(createSessionController{createdID: 42}, proj)
 	app.cmdlog = NewCmdLog(20)
-	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
-	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 42, Text: "session forty-two"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, SID: 1, Text: "session one"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, SID: 42, Text: "session forty-two"})
 
-	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker, "", ""); err != nil {
+	if err := app.createSessionAndSelect(context.Background(), session.RoleWorker, "", ""); err != nil {
 		t.Fatalf("createSessionAndSelect() error = %v", err)
 	}
 
-	if got := proj.SelectedTask(); got != 42 {
-		t.Fatalf("selected task=%d want 42", got)
+	if got := proj.SelectedSession(); got != 42 {
+		t.Fatalf("selected session=%d want 42", got)
 	}
 	if got := app.ui.GetFocus(); got != app.input {
 		t.Fatalf("focus = %T want input", got)
 	}
-	row, _ := app.tasks.GetSelection()
+	row, _ := app.sessions.GetSelection()
 	if row != 1 {
 		t.Fatalf("selected row=%d want 1", row)
 	}
-	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].Tid != 42 {
-		t.Fatalf("visible cmdlog items=%#v want only task 42", app.cmdlogItems)
+	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].SID != 42 {
+		t.Fatalf("visible cmdlog items=%#v want only session 42", app.cmdlogItems)
 	}
 }
 
-func TestApp_CreateSessionDialogSelectsCreatedSessionAfterTaskAppears(t *testing.T) {
+func TestApp_CreateSessionDialogSelectsCreatedSessionAfterSessionAppears(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(createSessionController{createdID: 42}, proj)
 	app.cmdlog = NewCmdLog(20)
-	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
-	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 42, Text: "session forty-two"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, SID: 1, Text: "session one"})
+	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, SID: 42, Text: "session forty-two"})
 
-	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker, "", ""); err != nil {
+	if err := app.createSessionAndSelect(context.Background(), session.RoleWorker, "", ""); err != nil {
 		t.Fatalf("createSessionAndSelect() error = %v", err)
 	}
-	if got := proj.SelectedTask(); got != 42 {
-		t.Fatalf("selected task=%d want 42", got)
+	if got := proj.SelectedSession(); got != 42 {
+		t.Fatalf("selected session=%d want 42", got)
 	}
 	if got := app.ui.GetFocus(); got != app.input {
 		t.Fatalf("focus = %T want input", got)
 	}
-	row, _ := app.tasks.GetSelection()
+	row, _ := app.sessions.GetSelection()
 	if row != 0 {
-		t.Fatalf("selected row before task appears=%d want 0", row)
+		t.Fatalf("selected row before session appears=%d want 0", row)
 	}
 
-	_ = proj.graph.Add(&task.Task{ID: 42, Role: task.RoleWorker, Summary: "created", Status: task.StatusPending})
+	_ = proj.graph.Add(&session.Session{ID: 42, Role: session.RoleWorker, Summary: "created", Status: session.StatusPending})
 	app.refreshLeft()
 
-	row, _ = app.tasks.GetSelection()
+	row, _ = app.sessions.GetSelection()
 	if row != 1 {
-		t.Fatalf("selected row after task appears=%d want 1", row)
+		t.Fatalf("selected row after session appears=%d want 1", row)
 	}
-	if got := app.pendingSelectedTask; got != 0 {
-		t.Fatalf("pendingSelectedTask=%d want 0", got)
+	if got := app.pendingSelectedSession; got != 0 {
+		t.Fatalf("pendingSelectedSession=%d want 0", got)
 	}
-	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].Tid != 42 {
-		t.Fatalf("visible cmdlog items after task appears=%#v want only task 42", app.cmdlogItems)
+	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].SID != 42 {
+		t.Fatalf("visible cmdlog items after session appears=%#v want only session 42", app.cmdlogItems)
 	}
 }
 
@@ -635,8 +641,8 @@ func TestMarshalProvidersTOML_PreservesInputOrder(t *testing.T) {
 
 func TestApp_SubmitInputSendsMultilineMessage(t *testing.T) {
 	proj := NewProjection(10, 10)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 	ctrl := &sayController{}
 	app := NewApp(ctrl, proj)
 
@@ -644,8 +650,8 @@ func TestApp_SubmitInputSendsMultilineMessage(t *testing.T) {
 	app.refreshInputHeight()
 	app.submitInput()
 
-	if ctrl.tid != 7 {
-		t.Fatalf("sent tid=%d want 7", ctrl.tid)
+	if ctrl.sid != 7 {
+		t.Fatalf("sent sid=%d want 7", ctrl.sid)
 	}
 	if ctrl.message != "hello\nworld" {
 		t.Fatalf("sent message=%q", ctrl.message)
@@ -727,17 +733,17 @@ func TestTUIHelpLines_MentionsEnterToSendAndAltEnterForNewline(t *testing.T) {
 	}
 }
 
-func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *testing.T) {
+func TestProjection_SnapshotSessionsTreeLines_OverridesRunningWithAgentState(t *testing.T) {
 	proj := NewProjection(10, 10)
-	rootID := uint64(1)
+	roosid := uint64(1)
 	childID := uint64(2)
-	_ = proj.graph.Add(&task.Task{ID: task.TaskID(rootID), Role: task.RoleWorker, Summary: "root", Status: task.StatusRunning, Children: []task.TaskID{task.TaskID(childID)}})
-	_ = proj.graph.Add(&task.Task{ID: task.TaskID(childID), Parent: uint64TaskIDPtr(rootID), Summary: "child", Status: task.StatusRunning})
+	_ = proj.graph.Add(&session.Session{ID: session.ID(roosid), Role: session.RoleWorker, Summary: "root", Status: session.StatusRunning, Children: []session.ID{session.ID(childID)}})
+	_ = proj.graph.Add(&session.Session{ID: session.ID(childID), Parent: uint64SessionIDPtr(roosid), Summary: "child", Status: session.StatusRunning})
 
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &rootID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}})})
-	proj.Apply(event.Event{Seq: 2, Type: event.TypeStatusUpdated, TaskID: &childID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateRequestDecision, Target: "needs approval"}})})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, SessionID: &roosid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}})})
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeStatusUpdated, SessionID: &childID, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateRequestDecision, Target: "needs approval"}})})
 
-	lines := proj.SnapshotTasksTreeLines()
+	lines := proj.SnapshotSessionsTreeLines()
 	want := []string{
 		"1 [blue](idle)[-] [gray]worker[-]",
 		"└── 2 [magenta](request_decision)[-]",
@@ -752,13 +758,13 @@ func TestProjection_SnapshotTasksTreeLines_OverridesRunningWithAgentState(t *tes
 	}
 }
 
-func TestProjection_SnapshotTasksTreeLines_WorkingAgentStateDisplaysWorking(t *testing.T) {
+func TestProjection_SnapshotSessionsTreeLines_WorkingAgentStateDisplaysWorking(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(1)
-	_ = proj.graph.Add(&task.Task{ID: 1, Role: task.RoleWorker, Summary: "root", Status: task.StatusRunning})
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateWorking, Target: "actively progressing"}})})
+	sid := uint64(1)
+	_ = proj.graph.Add(&session.Session{ID: 1, Role: session.RoleWorker, Summary: "root", Status: session.StatusRunning})
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, SessionID: &sid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{Status: llmreply.Status{State: llmreply.StateWorking, Target: "actively progressing"}})})
 
-	lines := proj.SnapshotTasksTreeLines()
+	lines := proj.SnapshotSessionsTreeLines()
 	if len(lines) != 1 {
 		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
 	}
@@ -769,17 +775,17 @@ func TestProjection_SnapshotTasksTreeLines_WorkingAgentStateDisplaysWorking(t *t
 
 func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(1)
-	_ = proj.graph.Add(&task.Task{ID: 1, Role: task.RoleWorker, Summary: "root", Status: task.StatusRunning})
+	sid := uint64(1)
+	_ = proj.graph.Add(&session.Session{ID: 1, Role: session.RoleWorker, Summary: "root", Status: session.StatusRunning})
 
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, SessionID: &sid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 		Status: llmreply.Status{State: llmreply.StateWorking, Target: "actively progressing"},
 	})})
-	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionStart, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionStartPayload{
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeActionStart, SessionID: &sid, Payload: event.MustMarshalPayload(event.ActionStartPayload{
 		Kind: string(action.KindFilesystem),
 		Name: "filesystem",
 	})})
-	proj.Apply(event.Event{Seq: 3, Type: event.TypeActionProgress, TaskID: &tid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+	proj.Apply(event.Event{Seq: 3, Type: event.TypeActionProgress, SessionID: &sid, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
 		Kind:      string(action.KindFilesystem),
 		Name:      "filesystem",
 		Status:    "completed",
@@ -787,7 +793,7 @@ func TestProjection_NonStatusActionsDoNotClearAgentStatus(t *testing.T) {
 		RenderKey: "dir:.",
 	})})
 
-	lines := proj.SnapshotTasksTreeLines()
+	lines := proj.SnapshotSessionsTreeLines()
 	if len(lines) != 1 {
 		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
 	}
@@ -915,18 +921,18 @@ func TestApp_AppendCmdLogNoRefresh_AppendsTailRowsWithoutFullRebuild(t *testing.
 
 func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(1)
+	sid := uint64(1)
 	aid := uint64(11)
-	_ = proj.graph.Add(&task.Task{ID: 1, Summary: "root", Status: task.StatusRunning})
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "root", Status: session.StatusRunning})
 
-	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, TaskID: &tid, AgentID: &aid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeStatusUpdated, SessionID: &sid, Agensid: &aid, Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 		Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"},
 	})})
-	proj.Apply(event.Event{Seq: 2, Type: event.TypeAgentExit, TaskID: &tid, AgentID: &aid, Payload: event.MustMarshalPayload(event.AgentExitPayload{
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeAgentExit, SessionID: &sid, Agensid: &aid, Payload: event.MustMarshalPayload(event.AgentExitPayload{
 		Reason: "finished turn",
 	})})
 
-	lines := proj.SnapshotTasksTreeLines()
+	lines := proj.SnapshotSessionsTreeLines()
 	if len(lines) != 1 {
 		t.Fatalf("len(lines)=%d want 1; lines=%v", len(lines), lines)
 	}
@@ -937,11 +943,11 @@ func TestProjection_AgentLifecycleClearsProjectedStatus(t *testing.T) {
 
 func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
+	sid := uint64(7)
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: &tid,
+		Seq:       1,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 7,
 			Tool:     "terminal",
@@ -957,7 +963,7 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 	if len(items) != 1 {
 		t.Fatalf("len(items)=%d want 1", len(items))
 	}
-	if items[0].TaskID != 7 || items[0].ActionID != 7 || items[0].Tool != "terminal" {
+	if items[0].SessionID != 7 || items[0].ActionID != 7 || items[0].Tool != "terminal" {
 		t.Fatalf("unexpected pending approval: %+v", items[0])
 	}
 	if items[0].Action != `execute in pid=1001: "dir"` {
@@ -965,9 +971,9 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 	}
 
 	proj.Apply(event.Event{
-		Seq:    2,
-		Type:   event.TypeUserApprovalGranted,
-		TaskID: &tid,
+		Seq:       2,
+		Type:      event.TypeUserApprovalGranted,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{
 			ActionID: 7,
 			Tool:     "terminal",
@@ -978,9 +984,9 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 	}
 
 	proj.Apply(event.Event{
-		Seq:    3,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: &tid,
+		Seq:       3,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 8,
 			Tool:     "terminal",
@@ -988,9 +994,9 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 		}),
 	})
 	proj.Apply(event.Event{
-		Seq:    4,
-		Type:   event.TypeUserApprovalRejected,
-		TaskID: &tid,
+		Seq:       4,
+		Type:      event.TypeUserApprovalRejected,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{
 			ActionID: 8,
 			Tool:     "terminal",
@@ -1004,9 +1010,9 @@ func TestProjection_PendingApprovalsAddedAndClearedByApprovalEvents(t *testing.T
 func TestProjection_SnapshotPendingApprovalsPreservesQueueOrder(t *testing.T) {
 	proj := NewProjection(10, 10)
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: uint64Ptr(8),
+		Seq:       1,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: uint64Ptr(8),
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 10,
 			Tool:     "terminal",
@@ -1014,9 +1020,9 @@ func TestProjection_SnapshotPendingApprovalsPreservesQueueOrder(t *testing.T) {
 		}),
 	})
 	proj.Apply(event.Event{
-		Seq:    2,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: uint64Ptr(9),
+		Seq:       2,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: uint64Ptr(9),
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 20,
 			Tool:     "filesystem",
@@ -1034,21 +1040,21 @@ func TestProjection_SnapshotPendingApprovalsPreservesQueueOrder(t *testing.T) {
 
 func TestProjection_PermissionRequestedAppearsInPendingApprovals(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
+	sid := uint64(7)
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypePermissionRequested,
-		TaskID: &tid,
+		Seq:       1,
+		Type:      event.TypePermissionRequested,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
 			ActionID: 9,
 			Tool:     "apply_patch",
 			Reason:   "write access denied by scope",
 			Target:   "supervisor",
 			Input:    map[string]any{"targets": []string{"foo.txt", "bar.txt"}},
-			RequestedScope: task.Scope{
+			RequestedScope: session.Scope{
 				Paths:   []string{"foo.txt", "bar.txt"},
-				Perms:   task.ScopeRW,
-				Network: task.NetworkDeny,
+				Perms:   session.ScopeRW,
+				Network: session.NetworkDeny,
 			},
 		}),
 	})
@@ -1065,9 +1071,9 @@ func TestProjection_PermissionRequestedAppearsInPendingApprovals(t *testing.T) {
 	}
 
 	proj.Apply(event.Event{
-		Seq:    2,
-		Type:   event.TypePermissionGranted,
-		TaskID: &tid,
+		Seq:       2,
+		Type:      event.TypePermissionGranted,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.PermissionGrantedPayload{
 			ActionID: 9,
 			Tool:     "apply_patch",
@@ -1082,9 +1088,9 @@ func TestApp_RenderPendingApprovalsUsesImplicitCommandsAndClearsWhenResolved(t *
 	proj := NewProjection(10, 10)
 	app := NewApp(noopController{}, proj)
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: uint64Ptr(3),
+		Seq:       1,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: uint64Ptr(3),
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 3,
 			Tool:     "terminal",
@@ -1121,9 +1127,9 @@ func TestApp_RenderPendingApprovalsUsesImplicitCommandsAndClearsWhenResolved(t *
 	}
 
 	proj.Apply(event.Event{
-		Seq:    2,
-		Type:   event.TypeUserApprovalRejected,
-		TaskID: uint64Ptr(3),
+		Seq:       2,
+		Type:      event.TypeUserApprovalRejected,
+		SessionID: uint64Ptr(3),
 		Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{
 			ActionID: 3,
 			Tool:     "terminal",
@@ -1142,19 +1148,19 @@ func TestApp_RenderPendingApprovalsPermissionUsesSameCommands(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(noopController{}, proj)
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypePermissionRequested,
-		TaskID: uint64Ptr(4),
+		Seq:       1,
+		Type:      event.TypePermissionRequested,
+		SessionID: uint64Ptr(4),
 		Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
 			ActionID: 11,
 			Tool:     "apply_patch",
 			Reason:   "write access denied by scope",
 			Target:   "supervisor",
 			Input:    map[string]any{"targets": []string{"foo.txt"}},
-			RequestedScope: task.Scope{
+			RequestedScope: session.Scope{
 				Paths:   []string{"foo.txt"},
-				Perms:   task.ScopeRW,
-				Network: task.NetworkDeny,
+				Perms:   session.ScopeRW,
+				Network: session.NetworkDeny,
 			},
 		}),
 	})
@@ -1183,11 +1189,11 @@ func TestApp_RenderPendingApprovalsPermissionUsesSameCommands(t *testing.T) {
 
 func TestProjection_CodeMoveApprovalSummaryUsesFromTo(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(12)
+	sid := uint64(12)
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: &tid,
+		Seq:       1,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 21,
 			Tool:     "code_move",
@@ -1211,9 +1217,9 @@ func TestApp_RenderPendingApprovalsCodeMoveOmitsActionPrefix(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(noopController{}, proj)
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: uint64Ptr(5),
+		Seq:       1,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: uint64Ptr(5),
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 31,
 			Tool:     "code_move",
@@ -1251,9 +1257,9 @@ func TestApp_RenderPendingApprovalsAdjustsTemporaryPanelHeight(t *testing.T) {
 	}
 
 	proj.Apply(event.Event{
-		Seq:    1,
-		Type:   event.TypeUserApprovalRequested,
-		TaskID: uint64Ptr(9),
+		Seq:       1,
+		Type:      event.TypeUserApprovalRequested,
+		SessionID: uint64Ptr(9),
 		Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{
 			ActionID: 9,
 			Tool:     "filesystem",
@@ -1267,9 +1273,9 @@ func TestApp_RenderPendingApprovalsAdjustsTemporaryPanelHeight(t *testing.T) {
 	}
 
 	proj.Apply(event.Event{
-		Seq:    2,
-		Type:   event.TypeUserApprovalGranted,
-		TaskID: uint64Ptr(9),
+		Seq:       2,
+		Type:      event.TypeUserApprovalGranted,
+		SessionID: uint64Ptr(9),
 		Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{
 			ActionID: 9,
 			Tool:     "filesystem",
@@ -1282,7 +1288,7 @@ func TestApp_RenderPendingApprovalsAdjustsTemporaryPanelHeight(t *testing.T) {
 }
 
 func uint64Ptr(v uint64) *uint64 { return &v }
-func uint64TaskIDPtr(id uint64) *task.TaskID {
-	tid := task.TaskID(id)
-	return &tid
+func uint64SessionIDPtr(id uint64) *session.ID {
+	sid := session.ID(id)
+	return &sid
 }

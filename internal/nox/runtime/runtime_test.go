@@ -101,7 +101,7 @@ func TestNewWithConfig_AllowsOverridingHistoryCompressionBudgets(t *testing.T) {
 	}
 }
 
-func TestCreateTask_DefaultScopeUsesWorkspaceRootWritable(t *testing.T) {
+func TestCreateSession_DefaultScopeUsesWorkspaceRootWritable(t *testing.T) {
 	dir := t.TempDir()
 	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
 	if err != nil {
@@ -109,13 +109,13 @@ func TestCreateTask_DefaultScopeUsesWorkspaceRootWritable(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
-	tsk, ok := rt.TaskByID(tid)
+	tsk, ok := rt.SessionByID(tid)
 	if !ok {
-		t.Fatal("expected task in graph")
+		t.Fatal("expected session in graph")
 	}
 	if len(tsk.Scope.Paths) != 1 || tsk.Scope.Paths[0] != dir {
 		t.Fatalf("scope paths = %#v, want [%q]", tsk.Scope.Paths, dir)
@@ -133,9 +133,9 @@ func TestHandleAction_FilesystemListUsesConfiguredWorkspaceRoot(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -171,9 +171,9 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {
@@ -182,9 +182,9 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewFilesystemAction(action.FilesystemPayload{Method: "list", Path: "."})); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
-	tsk, ok := rt.TaskByID(tid)
+	tsk, ok := rt.SessionByID(tid)
 	if !ok {
-		t.Fatal("expected task in graph")
+		t.Fatal("expected session in graph")
 	}
 	if tsk.Status == "blocked" {
 		t.Fatalf("filesystem tool should not be blocked by network deny")
@@ -200,9 +200,9 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(context.Background(), "t", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), tid)
 	if err != nil {

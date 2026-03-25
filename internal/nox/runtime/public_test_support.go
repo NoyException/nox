@@ -9,11 +9,11 @@ import (
 	agentpkg "github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
-func (r *Runtime) HandleAction(ctx context.Context, aid agentpkg.AgentID, tid task.TaskID, act action.Action) error {
-	return r.handleAction(ctx, aid, tid, act)
+func (r *Runtime) HandleAction(ctx context.Context, aid agentpkg.AgentID, sid session.ID, act action.Action) error {
+	return r.handleAction(ctx, aid, sid, act)
 }
 
 func (r *Runtime) ReplaceActionRegistry(registry *action.Registry) {
@@ -30,11 +30,11 @@ func (r *Runtime) DetachedActionRecord(actionID uint64) (protocol.DetachedAction
 	return r.actions.DetachedActions().Get(actionID)
 }
 
-func (r *Runtime) AgentForTask(tid task.TaskID) (agentpkg.AgentID, bool) {
+func (r *Runtime) AgentForSession(sid session.ID) (agentpkg.AgentID, bool) {
 	if r == nil || r.store == nil {
 		return 0, false
 	}
-	return r.store.AgentForTask(tid)
+	return r.store.AgentForSession(sid)
 }
 
 func (r *Runtime) RegisterAgentMailbox(aid agentpkg.AgentID, ch chan event.Event) {

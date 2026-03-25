@@ -25,7 +25,7 @@ const (
 
 	starlarkQuotaReadOnly = 16
 	starlarkQuotaEdit     = 8
-	starlarkQuotaTask     = 6
+	starlarkQuotaSession  = 6
 	starlarkQuotaDurable  = 8
 	starlarkQuotaDanger   = 1
 	starlarkQuotaControl  = 4
@@ -104,7 +104,7 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 			Visibility:    string(inv.Spec.Visibility),
 			ClosePolicy:   string(inv.Spec.ClosePolicy),
 		}
-		_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
+		_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.SessionID, &inv.AgentID, payload)
 		inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
 		inv.EmitEnd(ctx, inv.ActionID, "starlark", "error", true)
 		return nil
@@ -135,7 +135,7 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 		Visibility:    string(inv.Spec.Visibility),
 		ClosePolicy:   string(inv.Spec.ClosePolicy),
 	}
-	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.SessionID, &inv.AgentID, payload)
 	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
 	inv.EmitEnd(ctx, inv.ActionID, "starlark", "ok", true)
 	return nil
@@ -174,8 +174,8 @@ func starlarkQuotaGroupForMethod(name string) string {
 		return "read_only"
 	case "code.apply_patch", "code.transcode":
 		return "edit"
-	case "task.add_child", "task.patch", "task.delete":
-		return "task_graph"
+	case "session.add_child", "session.patch", "session.delete":
+		return "session_graph"
 	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return "durable_memory"
 	case "term.run", "term.write", "term.exec":
@@ -193,8 +193,8 @@ func starlarkQuotaLimitForGroup(name string) int {
 		return starlarkQuotaReadOnly
 	case "edit":
 		return starlarkQuotaEdit
-	case "task_graph":
-		return starlarkQuotaTask
+	case "session_graph":
+		return starlarkQuotaSession
 	case "durable_memory":
 		return starlarkQuotaDurable
 	case "dangerous":
@@ -224,8 +224,8 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 		return agent.PermissionGroupQuota
 	case "code.apply_patch", "code.move", "code.transcode":
 		return agent.PermissionGroupCode
-	case "task.add_child", "task.patch", "task.delete":
-		return agent.PermissionGroupTask
+	case "session.add_child", "session.patch", "session.delete":
+		return agent.PermissionGroupSession
 	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return agent.PermissionGroupDurable
 	case "term.run", "term.exec", "term.write", "term.wait", "term.tail", "term.status", "term.cancel":
@@ -247,7 +247,7 @@ func permissionGroupsForInvocation(inv protocol.Invocation) *agent.PermissionGro
 	groups.Allow(agent.PermissionGroupLog)
 	groups.Allow(agent.PermissionGroupQuota)
 	groups.Allow(agent.PermissionGroupDurable)
-	groups.Allow(agent.PermissionGroupTask)
+	groups.Allow(agent.PermissionGroupSession)
 	groups.Allow(agent.PermissionGroupControl)
 	groups.Allow(agent.PermissionGroupFS)
 	groups.Allow(agent.PermissionGroupCode)
@@ -596,8 +596,8 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupCode) {
 		out["code"] = &starlarkstruct.Module{Name: "code", Members: s.codeModule()}
 	}
-	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupTask) {
-		out["task"] = &starlarkstruct.Module{Name: "task", Members: s.taskModule()}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupSession) {
+		out["session"] = &starlarkstruct.Module{Name: "session", Members: s.sessionModule()}
 	}
 	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupDurable) {
 		out["durable"] = &starlarkstruct.Module{Name: "durable", Members: s.durableModule()}
@@ -711,11 +711,11 @@ func (s *scriptExecutor) codeModule() starlark.StringDict {
 	}
 }
 
-func (s *scriptExecutor) taskModule() starlark.StringDict {
+func (s *scriptExecutor) sessionModule() starlark.StringDict {
 	return starlark.StringDict{
-		"add_child": starlark.NewBuiltin("task.add_child", s.builtinTaskAddChild),
-		"patch":     starlark.NewBuiltin("task.patch", s.builtinTaskPatch),
-		"delete":    starlark.NewBuiltin("task.delete", s.builtinTaskDelete),
+		"add_child": starlark.NewBuiltin("session.add_child", s.builtinSessionAddChild),
+		"patch":     starlark.NewBuiltin("session.patch", s.builtinSessionPatch),
+		"delete":    starlark.NewBuiltin("session.delete", s.builtinSessionDelete),
 	}
 }
 

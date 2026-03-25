@@ -10,14 +10,14 @@ import (
 type Seq uint64
 
 type Event struct {
-	Seq     Seq             `json:"seq"`
-	ID      string          `json:"id"`
-	TS      time.Time       `json:"ts"`
-	Type    string          `json:"type"`
-	Actor   string          `json:"actor"`
-	TaskID  *uint64         `json:"task_id,omitempty"`
-	AgentID *uint64         `json:"agent_id,omitempty"`
-	Payload json.RawMessage `json:"payload,omitempty"`
+	Seq       Seq             `json:"seq"`
+	ID        string          `json:"id"`
+	TS        time.Time       `json:"ts"`
+	Type      string          `json:"type"`
+	Actor     string          `json:"actor"`
+	SessionID *uint64         `json:"session_id,omitempty"`
+	AgentID   *uint64         `json:"agent_id,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
 }
 
 // Helper for structured payload encoding.
@@ -30,11 +30,11 @@ func MustMarshalPayload(v any) json.RawMessage {
 }
 
 const (
-	TypeTaskCreated           = "task_created"
-	TypeTaskDeleted           = "task_deleted"
-	TypeTaskStatusChanged     = "task_status_changed"
-	TypeTaskApprovalBlocked   = "task_blocked"
-	TypeTaskApprovalUnblocked = "task_unblocked"
+	TypeSessionCreated           = "session_created"
+	TypeSessionDeleted           = "session_deleted"
+	TypeSessionStatusChanged     = "session_status_changed"
+	TypeSessionApprovalBlocked   = "session_blocked"
+	TypeSessionApprovalUnblocked = "session_unblocked"
 
 	TypeAgentDiagnosticRequested  = "agent_diagnostic_requested"
 	TypeAgentCompressionRequested = "agent_compression_requested"
@@ -82,33 +82,33 @@ const (
 	TypeLLMResultReady = "llm_result_ready"
 )
 
-type TaskCreatedPayload struct {
-	TaskID   uint64 `json:"task_id"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
+type SessionCreatedPayload struct {
+	SessionID uint64 `json:"session_id"`
+	Provider  string `json:"provider,omitempty"`
+	Model     string `json:"model,omitempty"`
 }
 
-type TaskDeletedPayload struct {
-	TaskID uint64 `json:"task_id"`
+type SessionDeletedPayload struct {
+	SessionID uint64 `json:"session_id"`
 }
 
-type TaskStatusChangedPayload struct {
+type SessionStatusChangedPayload struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 }
 
-type TaskApprovalBlockedPayload struct {
-	Reason       string `json:"reason"`
-	SourceTaskID uint64 `json:"source_task_id,omitempty"`
+type SessionApprovalBlockedPayload struct {
+	Reason          string `json:"reason"`
+	SourceSessionID uint64 `json:"source_session_id,omitempty"`
 }
 
-type TaskApprovalUnblockedPayload struct {
-	Reason       string `json:"reason"`
-	SourceTaskID uint64 `json:"source_task_id,omitempty"`
+type SessionApprovalUnblockedPayload struct {
+	Reason          string `json:"reason"`
+	SourceSessionID uint64 `json:"source_session_id,omitempty"`
 }
 
 type AgentSpawnedPayload struct {
-	TaskID uint64 `json:"task_id"`
+	SessionID uint64 `json:"session_id"`
 }
 
 type AgentExitPayload struct {
@@ -187,18 +187,18 @@ type AskRequestedPayload struct {
 }
 
 type SayRequestedPayload struct {
-	TargetTaskID uint64 `json:"target_task_id,omitempty"`
-	Message      string `json:"message"`
+	TargetSessionID uint64 `json:"target_session_id,omitempty"`
+	Message         string `json:"message"`
 }
 
 type ContinueRequestedPayload struct {
-	TargetTaskID uint64 `json:"target_task_id,omitempty"`
+	TargetSessionID uint64 `json:"target_session_id,omitempty"`
 }
 
 type SayDiscardedPayload struct {
-	TargetTaskID uint64 `json:"target_task_id,omitempty"`
-	Message      string `json:"message,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	TargetSessionID uint64 `json:"target_session_id,omitempty"`
+	Message         string `json:"message,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 type StopRequestedPayload struct {
@@ -222,7 +222,7 @@ type PermissionRequestedPayload struct {
 }
 
 // PermissionGrantedPayload is emitted when the permission queue approves a request.
-// Runtime should unblock the task and continue execution.
+// Runtime should unblock the session and continue execution.
 type PermissionGrantedPayload struct {
 	Reason string `json:"reason"`
 	// GrantedScope is the scope that was approved.

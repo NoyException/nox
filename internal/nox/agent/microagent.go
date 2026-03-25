@@ -12,20 +12,20 @@ import (
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"go.uber.org/zap"
 )
 
 type AgentID uint64
 
-// MicroAgent is an actor bound to exactly one task.
+// MicroAgent is an actor bound to exactly one session.
 // It receives events via Mailbox() and emits actions via a callback.
 //
 // ECS direction: Agent is primarily data + a cheap event-react loop.
 // Prompt/messages for LLM are assembled by Runtime.
 type MicroAgent interface {
 	ID() AgentID
-	TaskID() task.TaskID
+	SessionID() session.ID
 	Mailbox() chan<- event.Event
 	Status() llmreply.Status
 	Run(ctx context.Context, emit func(action.Action))
@@ -42,7 +42,7 @@ type LLMRequest struct {
 }
 
 type LLMRequester interface {
-	RequestLLM(ctx context.Context, aid AgentID, tid task.TaskID, req LLMRequest) error
+	RequestLLM(ctx context.Context, aid AgentID, sid session.ID, req LLMRequest) error
 }
 
 type actionSnapshotUpdater interface {
@@ -54,13 +54,13 @@ type detachedActionCanceler interface {
 }
 
 type speechPublisher interface {
-	EmitAgentSpeech(tid task.TaskID, speech string) error
+	EmitAgentSpeech(sid session.ID, speech string) error
 }
 
 type sayDeliveryPublisher interface {
-	EmitSayDelivered(tid task.TaskID, message string) error
-	EmitSayDiscarded(tid task.TaskID, message string, reason string) error
-	EmitContinueDelivered(tid task.TaskID) error
+	EmitSayDelivered(sid session.ID, message string) error
+	EmitSayDiscarded(sid session.ID, message string, reason string) error
+	EmitContinueDelivered(sid session.ID) error
 }
 
 // Agent is the unified MicroAgent implementation.
@@ -68,9 +68,9 @@ type sayDeliveryPublisher interface {
 // It runs a cheap loop by default (reacting to events, maintaining tiny local state).
 // Runtime owns prompt generation + LLM scheduling; reasoning results are delivered back as events.
 type Agent struct {
-	id     AgentID
-	taskID task.TaskID
-	mb     chan event.Event
+	id        AgentID
+	sessionID session.ID
+	mb        chan event.Event
 
 	tools            *tool.Registry
 	permissionGroups *PermissionGroups
@@ -85,7 +85,7 @@ type Agent struct {
 	wakeDeadline    time.Time
 	blockedWakeFor  time.Duration
 
-	overviewProvider task.OverviewProvider
+	overviewProvider session.OverviewProvider
 	llmRequester     LLMRequester
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
@@ -107,7 +107,7 @@ type Agent struct {
 	localMu sync.RWMutex
 
 	pendingApprovalActionIDs             map[uint64]struct{}
-	pendingDescendantBlockers            map[task.TaskID]struct{}
+	pendingDescendantBlockers            map[session.ID]struct{}
 	pendingActionIDs                     map[uint64]struct{}
 	historyCompressionTriggerTokenBudget int
 	historyCompressionTargetTokenBudget  int
@@ -119,24 +119,24 @@ type CompressionConfig struct {
 }
 
 // NewAgent creates a unified agent.
-func NewAgent(id AgentID, taskID task.TaskID, overviewProvider ...task.OverviewProvider) *Agent {
-	var provider task.OverviewProvider
+func NewAgent(id AgentID, sessionID session.ID, overviewProvider ...session.OverviewProvider) *Agent {
+	var provider session.OverviewProvider
 	if len(overviewProvider) > 0 {
 		provider = overviewProvider[0]
 	}
-	return NewAgentWithTools(id, taskID, provider)
+	return NewAgentWithTools(id, sessionID, provider)
 }
 
 // NewAgentWithTools wires the tool registry for prompt rendering.
 // Passing nil keeps the agent functional but with a reduced prompt.
-func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
-	var provider task.OverviewProvider
+func NewAgentWithTools(id AgentID, sessionID session.ID, args ...any) *Agent {
+	var provider session.OverviewProvider
 	var tools *tool.Registry
 	var llmRequester LLMRequester
 	compressionTriggerBudget := DefaultHistoryCompressionTriggerTokenBudget()
 	compressionTargetBudget := DefaultHistoryCompressionTargetTokenBudget()
 	for _, arg := range args {
-		if v, ok := arg.(task.OverviewProvider); ok {
+		if v, ok := arg.(session.OverviewProvider); ok {
 			provider = v
 		}
 		if v, ok := arg.(LLMRequester); ok {
@@ -159,10 +159,10 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 	}
 	return &Agent{
 		id:               id,
-		taskID:           taskID,
+		sessionID:        sessionID,
 		mb:               make(chan event.Event, 64),
 		tools:            tools,
-		permissionGroups: NewPermissionGroupsForTaskRole(task.RoleWorker, tools),
+		permissionGroups: NewPermissionGroupsForSessionRole(session.RoleWorker, tools),
 		blocked:          true,
 		statusBlocked:    true,
 		overviewProvider: provider,
@@ -175,7 +175,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 		hasPublishedStatus:                   true,
 		pendingContinueDelivery:              false,
 		pendingApprovalActionIDs:             map[uint64]struct{}{},
-		pendingDescendantBlockers:            map[task.TaskID]struct{}{},
+		pendingDescendantBlockers:            map[session.ID]struct{}{},
 		pendingActionIDs:                     map[uint64]struct{}{},
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
@@ -183,7 +183,7 @@ func NewAgentWithTools(id AgentID, taskID task.TaskID, args ...any) *Agent {
 }
 
 func (a *Agent) ID() AgentID                 { return a.id }
-func (a *Agent) TaskID() task.TaskID         { return a.taskID }
+func (a *Agent) SessionID() session.ID       { return a.sessionID }
 func (a *Agent) Mailbox() chan<- event.Event { return a.mb }
 func (a *Agent) Status() llmreply.Status {
 	a.localMu.RLock()
@@ -197,19 +197,19 @@ func (a *Agent) LocalContextSnapshot() LocalContext {
 	return cloneLocalContext(a.local)
 }
 
-func (a *Agent) overview() *task.Overview {
+func (a *Agent) overview() *session.Overview {
 	if a.overviewProvider != nil {
 		if overview := a.overviewProvider.Overview(); overview != nil {
 			if overview.Graph == nil {
-				overview.Graph = task.NewGraph()
+				overview.Graph = session.NewGraph()
 			}
 			if overview.AgentStatuses == nil {
-				overview.AgentStatuses = map[task.TaskID]llmreply.Status{}
+				overview.AgentStatuses = map[session.ID]llmreply.Status{}
 			}
 			return overview
 		}
 	}
-	return &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}
+	return &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}
 }
 
 func (a *Agent) publishStatus(blocked bool) {
@@ -224,7 +224,7 @@ func (a *Agent) publishStatus(blocked bool) {
 	a.lastPublishedStatus = status
 	a.lastPublishedBlocked = blocked
 	a.hasPublishedStatus = true
-	_ = a.overviewProvider.UpdateAgentStatus(a.taskID, status, blocked)
+	_ = a.overviewProvider.UpdateAgentStatus(a.sessionID, status, blocked)
 }
 
 func (a *Agent) publishSpeech(speech string) {
@@ -236,7 +236,7 @@ func (a *Agent) publishSpeech(speech string) {
 		return
 	}
 	if publisher, ok := a.overviewProvider.(speechPublisher); ok {
-		_ = publisher.EmitAgentSpeech(a.taskID, speech)
+		_ = publisher.EmitAgentSpeech(a.sessionID, speech)
 	}
 }
 
@@ -244,17 +244,17 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	sys, devPolicy, devContext, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
 	if pub, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
 		if a.pendingContinueDelivery {
-			_ = pub.EmitContinueDelivered(a.taskID)
+			_ = pub.EmitContinueDelivered(a.sessionID)
 			a.pendingContinueDelivery = false
 		}
 		for _, msg := range consumePendingUserMessages(&a.local) {
-			_ = pub.EmitSayDelivered(a.taskID, msg)
+			_ = pub.EmitSayDelivered(a.sessionID, msg)
 		}
 	}
-	captureCurrentTurnHistoryStatusUpdates(a.overview(), a.taskID, &a.local)
-	history := BuildConversationHistoryMessages(a.overview(), a.taskID, a.local)
+	captureCurrentTurnHistoryStatusUpdates(a.overview(), a.sessionID, &a.local)
+	history := BuildConversationHistoryMessages(a.overview(), a.sessionID, a.local)
 	a.local.LLMParseErrors = nil
-	a.local.TaskTreePrompted = true
+	a.local.SessionTreePrompted = true
 	a.local.StatusUpdates = StatusUpdateState{}
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
@@ -306,10 +306,10 @@ func discardAllPendingUserMessages(lc *LocalContext) []string {
 func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
 	a.refreshPermissionGroups()
 	a.refreshActionSnapshots(ctx)
-	sys := BuildSystemPrompt(a.overview(), a.taskID, a.local, a.permissionGroups, a.tools)
+	sys := BuildSystemPrompt(a.overview(), a.sessionID, a.local, a.permissionGroups, a.tools)
 	devPolicy := BuildDeveloperPolicyPrompt(a.permissionGroups)
-	devContext := BuildDeveloperContextPrompt(a.overview(), a.taskID, a.local)
-	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.taskID, a.local)
+	devContext := BuildDeveloperContextPrompt(a.overview(), a.sessionID)
+	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.sessionID, a.local)
 	devReturn := BuildDeveloperReturnFormatPrompt(hasPendingUserMessages(a.local))
 	fixed := nonEmptyPromptMessages(
 		LLMMessage{Role: "system", Content: sys},
@@ -373,7 +373,7 @@ func nonEmptyPromptMessages(msgs ...LLMMessage) []LLMMessage {
 
 func (a *Agent) nextLLMRequestID() string {
 	a.nextLLMRequestSeq++
-	return fmt.Sprintf("agent:%d:task:%d:req:%d", a.id, a.taskID, a.nextLLMRequestSeq)
+	return fmt.Sprintf("agent:%d:session:%d:req:%d", a.id, a.sessionID, a.nextLLMRequestSeq)
 }
 
 func (a *Agent) reasoningTurnForIncomingUserSay() uint64 {
@@ -414,8 +414,8 @@ func parseAgentLLMRequestSeq(requestID string) (uint64, bool) {
 	if requestID == "" {
 		return 0, false
 	}
-	var aid, tid, seq uint64
-	if _, err := fmt.Sscanf(requestID, "agent:%d:task:%d:req:%d", &aid, &tid, &seq); err != nil || seq == 0 {
+	var aid, sid, seq uint64
+	if _, err := fmt.Sscanf(requestID, "agent:%d:session:%d:req:%d", &aid, &sid, &seq); err != nil || seq == 0 {
 		return 0, false
 	}
 	return seq, true
@@ -830,13 +830,13 @@ func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
 
 func (a *Agent) refreshPermissionGroups() {
 	o := a.overview()
-	role := task.RoleWorker
-	base := NewPermissionGroupsForTaskRole(role, a.tools)
-	if t, ok := o.Graph.Get(a.taskID); ok {
-		base = NewPermissionGroupsForTaskRole(t.Role.Normalize(), a.tools)
+	role := session.RoleWorker
+	base := NewPermissionGroupsForSessionRole(role, a.tools)
+	if t, ok := o.Graph.Get(a.sessionID); ok {
+		base = NewPermissionGroupsForSessionRole(t.Role.Normalize(), a.tools)
 	}
-	if t, ok := o.Graph.Get(a.taskID); ok && !t.Splittable {
-		base.Deny(PermissionGroupTask)
+	if t, ok := o.Graph.Get(a.sessionID); ok && !t.Splittable {
+		base.Deny(PermissionGroupSession)
 		base.Deny(PermissionGroupControl)
 	}
 	a.permissionGroups = base
@@ -965,16 +965,16 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 		a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
 		refreshBlocked()
 	}
-	addDescendantApprovalBlock := func(sourceTaskID task.TaskID) {
-		if sourceTaskID != 0 && sourceTaskID != a.taskID {
-			a.pendingDescendantBlockers[sourceTaskID] = struct{}{}
+	addDescendantApprovalBlock := func(sourceSessionID session.ID) {
+		if sourceSessionID != 0 && sourceSessionID != a.sessionID {
+			a.pendingDescendantBlockers[sourceSessionID] = struct{}{}
 		}
 		a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
 		refreshBlocked()
 	}
-	removeDescendantApprovalBlock := func(sourceTaskID task.TaskID) {
-		if sourceTaskID != 0 {
-			delete(a.pendingDescendantBlockers, sourceTaskID)
+	removeDescendantApprovalBlock := func(sourceSessionID session.ID) {
+		if sourceSessionID != 0 {
+			delete(a.pendingDescendantBlockers, sourceSessionID)
 		}
 		refreshBlocked()
 	}
@@ -1042,7 +1042,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.pendingPreempt = true
 					return
 				}
-				if a.taskID == 0 {
+				if a.sessionID == 0 {
 					a.pendingPreempt = true
 					setWakeMin(250 * time.Millisecond)
 					return
@@ -1056,7 +1056,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				req := a.buildLLMRequest(ctx)
 				req.RequestID = a.nextLLMRequestID()
 				a.activeLLMRequestID = req.RequestID
-				_ = a.llmRequester.RequestLLM(ctx, a.id, a.taskID, req)
+				_ = a.llmRequester.RequestLLM(ctx, a.id, a.sessionID, req)
 			}()
 			continue
 
@@ -1214,20 +1214,20 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
 						removeApprovalBlock(p.ActionID)
 					}
-				case event.TypeTaskApprovalBlocked:
-					var p event.TaskApprovalBlockedPayload
+				case event.TypeSessionApprovalBlocked:
+					var p event.SessionApprovalBlockedPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
-						addDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
-						markTaskTreeStatusUpdate(&a.local)
+						addDescendantApprovalBlock(session.ID(p.SourceSessionID))
+						markSessionTreeStatusUpdate(&a.local)
 					}
-				case event.TypeTaskApprovalUnblocked:
-					var p event.TaskApprovalUnblockedPayload
+				case event.TypeSessionApprovalUnblocked:
+					var p event.SessionApprovalUnblockedPayload
 					if err := json.Unmarshal(e.Payload, &p); err == nil {
-						removeDescendantApprovalBlock(task.TaskID(p.SourceTaskID))
-						markTaskTreeStatusUpdate(&a.local)
+						removeDescendantApprovalBlock(session.ID(p.SourceSessionID))
+						markSessionTreeStatusUpdate(&a.local)
 					}
-				case event.TypeStatusUpdated, event.TypeTaskStatusChanged, event.TypeTaskCreated, event.TypeTaskDeleted, event.TypePatchApplied, event.TypePatchRejected:
-					markTaskTreeStatusUpdate(&a.local)
+				case event.TypeStatusUpdated, event.TypeSessionStatusChanged, event.TypeSessionCreated, event.TypeSessionDeleted, event.TypePatchApplied, event.TypePatchRejected:
+					markSessionTreeStatusUpdate(&a.local)
 
 				case event.TypeActionProgress:
 					var p event.ActionProgressPayload
@@ -1271,8 +1271,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						if applyPlanUpdateOutput(&a.local, p) {
 							preempt = true
 						}
-						if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindTask)) {
-							markTaskTreeStatusUpdate(&a.local)
+						if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindSession)) {
+							markSessionTreeStatusUpdate(&a.local)
 							preempt = true
 						}
 						if item, ok := actionEventFromProgress(p); ok {
@@ -1371,7 +1371,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 					replyText := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
 					if replyText == "" {
-						a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same task context."}
+						a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same session context."}
 						a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "LLM returned empty response; retrying"}
 						setStatusBlocked(false)
 						a.publishStatus(a.blocked)
@@ -1403,7 +1403,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					if parsed.Status.State == llmreply.StateRequestDecision {
 						if publisher, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
 							for _, msg := range discardAllPendingUserMessages(&a.local) {
-								_ = publisher.EmitSayDiscarded(a.taskID, msg, "assistant requested user decision")
+								_ = publisher.EmitSayDiscarded(a.sessionID, msg, "assistant requested user decision")
 							}
 						} else {
 							_ = discardAllPendingUserMessages(&a.local)

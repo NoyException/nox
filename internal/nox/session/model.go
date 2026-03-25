@@ -1,10 +1,10 @@
-package task
+package session
 
-// TaskID is a stable identifier for tasks.
+// ID is a stable identifier for sessions.
 //
 // For the skeleton we keep it as uint64 for readability in logs/tests.
 // It can be swapped to UUID later without changing higher-level concepts.
-type TaskID uint64
+type ID uint64
 
 type Status string
 
@@ -41,14 +41,14 @@ const (
 
 type Scope struct {
 	// Paths are workspace-relative or absolute paths whose subtree is elevated to write access.
-	// New tasks default to project-root write access, while VCS directories still require explicit scope elevation.
+	// New sessions default to project-root write access, while VCS directories still require explicit scope elevation.
 	Paths   []string     `json:"paths"`
 	Perms   ScopePerms   `json:"perms"`
 	Network ScopeNetwork `json:"network"`
 }
 
-type Task struct {
-	ID         TaskID   `json:"id"`
+type Session struct {
+	ID         ID       `json:"id"`
 	Role       Role     `json:"role,omitempty"`
 	Provider   string   `json:"provider,omitempty"`
 	Model      string   `json:"model,omitempty"`
@@ -57,9 +57,9 @@ type Task struct {
 	Summary    string   `json:"summary"`
 	Acceptance string   `json:"acceptance"`
 	Scope      Scope    `json:"scope"`
-	Deps       []TaskID `json:"deps"`
-	Parent     *TaskID  `json:"parent"`
-	Children   []TaskID `json:"children"`
+	Deps       []ID     `json:"deps"`
+	Parent     *ID      `json:"parent"`
+	Children   []ID     `json:"children"`
 	Splittable bool     `json:"splittable"`
 	Notes      []string `json:"notes"`
 }

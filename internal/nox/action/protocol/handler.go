@@ -11,11 +11,11 @@ import (
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type EventSink struct {
-	Emit         func(ctx context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error)
+	Emit         func(ctx context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error)
 	DeliverAgent func(agent.AgentID, event.Event)
 }
 
@@ -29,7 +29,7 @@ type Invocation struct {
 	DetachedActions *DetachedActionManager
 	DispatchAction  func(context.Context, action.Action) error
 	AgentID         agent.AgentID
-	TaskID          task.TaskID
+	SessionID       session.ID
 	ActionID        uint64
 	Action          action.Action
 	Spec            action.Spec
@@ -52,10 +52,10 @@ const (
 )
 
 type PermissionRequest struct {
-	TaskID        task.TaskID
+	SessionID     session.ID
 	AgentID       agent.AgentID
 	Reason        string
-	Scope         task.Scope
+	Scope         session.Scope
 	Input         map[string]any
 	Target        PermissionTarget
 	ActionRequest *action.ActionRequest
@@ -65,7 +65,7 @@ type DetachedActionRecord struct {
 	ActionID  uint64
 	Kind      action.ActionKind
 	Spec      action.Spec
-	TaskID    task.TaskID
+	SessionID session.ID
 	AgentID   agent.AgentID
 	Name      string
 	Tool      tool.Detached
@@ -325,7 +325,7 @@ func (inv Invocation) EmitStart(ctx context.Context, actionID uint64, name strin
 		Visibility:    string(inv.Spec.Visibility),
 		ClosePolicy:   string(inv.Spec.ClosePolicy),
 	}
-	_, _ = inv.Events.Emit(ctx, event.TypeActionStart, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	_, _ = inv.Events.Emit(ctx, event.TypeActionStart, "runtime", &inv.SessionID, &inv.AgentID, payload)
 	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(payload)})
 }
 
@@ -353,7 +353,7 @@ func (inv Invocation) EmitProgress(ctx context.Context, actionID uint64, name st
 		Visibility:    string(inv.Spec.Visibility),
 		ClosePolicy:   string(inv.Spec.ClosePolicy),
 	}
-	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.SessionID, &inv.AgentID, payload)
 	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
 }
 
@@ -376,7 +376,7 @@ func (inv Invocation) EmitResult(ctx context.Context, actionID uint64, name, sum
 	if evtPayload.RenderKey == "" {
 		evtPayload.RenderKey = string(inv.Action.Kind)
 	}
-	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, evtPayload)
+	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.SessionID, &inv.AgentID, evtPayload)
 	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(evtPayload)})
 }
 
@@ -405,7 +405,7 @@ func (inv Invocation) EmitFailedWithOutput(ctx context.Context, actionID uint64,
 	if payload.RenderKey == "" {
 		payload.RenderKey = name
 	}
-	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.SessionID, &inv.AgentID, payload)
 	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
 	if actionID == 0 {
 		inv.EmitEnd(ctx, 0, FirstNonEmpty(name, string(inv.Action.Kind)), "error", true)
@@ -413,7 +413,7 @@ func (inv Invocation) EmitFailedWithOutput(ctx context.Context, actionID uint64,
 }
 
 func (inv Invocation) EmitTimeout(ctx context.Context, actionID uint64, name, reason string) {
-	_, _ = inv.Events.Emit(ctx, event.TypeActionTimeout, "runtime", &inv.TaskID, &inv.AgentID, event.ActionTimeoutPayload{
+	_, _ = inv.Events.Emit(ctx, event.TypeActionTimeout, "runtime", &inv.SessionID, &inv.AgentID, event.ActionTimeoutPayload{
 		Kind:     string(inv.Action.Kind),
 		ActionID: actionID,
 		Name:     name,
@@ -428,7 +428,7 @@ func (inv Invocation) EmitEnd(ctx context.Context, actionID uint64, name, status
 		Name:     name,
 		Status:   status,
 	}
-	_, _ = inv.Events.Emit(ctx, event.TypeActionEnd, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	_, _ = inv.Events.Emit(ctx, event.TypeActionEnd, "runtime", &inv.SessionID, &inv.AgentID, payload)
 	if deliver {
 		inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(payload)})
 	}
@@ -506,7 +506,7 @@ func EmitDetachedProgress(ctx context.Context, sink EventSink, rec DetachedActio
 		Visibility:    string(rec.Spec.Visibility),
 		ClosePolicy:   string(rec.Spec.ClosePolicy),
 	}
-	_, _ = sink.Emit(ctx, event.TypeActionProgress, "runtime", &rec.TaskID, &rec.AgentID, payload)
+	_, _ = sink.Emit(ctx, event.TypeActionProgress, "runtime", &rec.SessionID, &rec.AgentID, payload)
 	sink.DeliverAgent(rec.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
 }
 
@@ -524,6 +524,6 @@ func EmitDetachedEnd(ctx context.Context, sink EventSink, rec DetachedActionReco
 		Name:     rec.Name,
 		Status:   status,
 	}
-	_, _ = sink.Emit(ctx, event.TypeActionEnd, "runtime", &rec.TaskID, &rec.AgentID, payload)
+	_, _ = sink.Emit(ctx, event.TypeActionEnd, "runtime", &rec.SessionID, &rec.AgentID, payload)
 	sink.DeliverAgent(rec.AgentID, event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(payload)})
 }

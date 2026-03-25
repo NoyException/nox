@@ -25,7 +25,7 @@ func TestFormatDiagnosticSnapshot_IsHumanReadable(t *testing.T) {
 	})
 
 	wants := []string{
-		"request_id=req-1 task=7 agent=11",
+		"request_id=req-1 session=7 agent=11",
 		"state: blocked=true, status_blocked=true, approval_blocked=false, llm_in_flight=true, wake_scheduled=true, wake_paused=true, wake_remaining=1500ms",
 		"self: idle - waiting for parent",
 		"llm_parse_error: missing `state:` line",

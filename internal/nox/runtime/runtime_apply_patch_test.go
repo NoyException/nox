@@ -12,7 +12,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
@@ -28,15 +28,15 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, tid, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, tid, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRW,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -106,15 +106,15 @@ func TestRuntime_ApplyPatch_EmitsStructuredSuccessOutput(t *testing.T) {
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, tid, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, tid, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRW,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -180,15 +180,15 @@ func TestRuntime_ApplyPatch_EmitsFailureLocationOutput(t *testing.T) {
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, tid, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, tid, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRW,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -263,15 +263,15 @@ func TestRuntime_ApplyPatch_PartialFailureStillReportsAppliedFiles(t *testing.T)
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, tid, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, tid, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRW,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -336,15 +336,15 @@ func TestRuntime_ApplyPatch_InvalidPatchStillReturnsTopLevelError(t *testing.T) 
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, tid, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, tid, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRW,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -400,15 +400,15 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	tid, err := rt.CreateTask(ctx, "patch files", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, tid, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, tid, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRO,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRO,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -495,29 +495,29 @@ func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	parentID, err := rt.CreateTask(ctx, "parent", nil)
+	parentID, err := rt.CreateWorkerSession(ctx, "parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, parentID, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, parentID, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRW,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	childID, err := rt.CreateChildTask(ctx, parentID, "child", nil, false)
+	childID, err := rt.CreateChildSession(ctx, parentID, "child", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, childID, task.Patch{
-		Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, childID, session.Patch{
+		Scope: &session.Scope{
 			Paths:   []string{"."},
-			Perms:   task.ScopeRO,
-			Network: task.NetworkDeny,
+			Perms:   session.ScopeRO,
+			Network: session.NetworkDeny,
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -573,7 +573,7 @@ func TestRuntime_ApproveAll_ApprovesMixedApplyPatchAndTerminalRequests(t *testin
 	defer func() { _ = rt.Close() }()
 
 	ctx := context.Background()
-	tid, err := rt.CreateTask(ctx, "mixed approvals", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "mixed approvals", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

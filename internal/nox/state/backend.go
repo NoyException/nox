@@ -7,8 +7,8 @@ import (
 
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/session"
 	"github.com/nox/internal/nox/store"
-	"github.com/nox/internal/nox/task"
 )
 
 type Backend struct {
@@ -40,7 +40,7 @@ func (b *Backend) Seq() event.Seq {
 	return b.seq
 }
 
-func (b *Backend) Emit(typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
+func (b *Backend) Emit(typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
 	b.mu.Lock()
 	b.seq++
 	seq := b.seq
@@ -49,8 +49,8 @@ func (b *Backend) Emit(typ, actor string, taskID *task.TaskID, agentID *agent.Ag
 	b.mu.Unlock()
 
 	var tid *uint64
-	if taskID != nil {
-		v := uint64(*taskID)
+	if sid != nil {
+		v := uint64(*sid)
 		tid = &v
 	}
 	var aid *uint64
@@ -60,14 +60,14 @@ func (b *Backend) Emit(typ, actor string, taskID *task.TaskID, agentID *agent.Ag
 	}
 
 	evt := event.Event{
-		Seq:     seq,
-		ID:      fmt.Sprintf("%d", seq),
-		TS:      time.Now(),
-		Type:    typ,
-		Actor:   actor,
-		TaskID:  tid,
-		AgentID: aid,
-		Payload: event.MustMarshalPayload(payload),
+		Seq:       seq,
+		ID:        fmt.Sprintf("%d", seq),
+		TS:        time.Now(),
+		Type:      typ,
+		Actor:     actor,
+		SessionID: tid,
+		AgentID:   aid,
+		Payload:   event.MustMarshalPayload(payload),
 	}
 	if err := log.Append(evt); err != nil {
 		return event.Event{}, err

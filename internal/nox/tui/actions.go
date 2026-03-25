@@ -1,34 +1,10 @@
 package tui
 
 import (
-	"fmt"
-	"strings"
 	"sync"
-	"time"
 
 	log "github.com/nox/internal/nox/action/log"
-	"github.com/nox/internal/nox/task"
 )
-
-func FormatActionEntryOneLine(e log.Entry) string {
-	ts := e.TS
-	if ts.IsZero() {
-		ts = time.Now()
-	}
-	tid := "-"
-	if e.TaskID != 0 {
-		tid = fmt.Sprintf("%d", e.TaskID)
-	}
-	aid := "-"
-	if e.AgentID != 0 {
-		aid = fmt.Sprintf("%d", e.AgentID)
-	}
-	msg := strings.TrimSpace(e.Text)
-	if msg != "" {
-		msg = " | " + msg
-	}
-	return fmt.Sprintf("%s  %-8s t=%s a=%s%s", ts.Format("15:04:05"), string(e.Kind), tid, aid, msg)
-}
 
 type ActionBuffer struct {
 	mu    sync.RWMutex
@@ -61,8 +37,4 @@ func (b *ActionBuffer) Snapshot() []log.Entry {
 	out := make([]log.Entry, len(b.items))
 	copy(out, b.items)
 	return out
-}
-
-func matchesActionTask(e log.Entry, selected task.TaskID) bool {
-	return selected != 0 && e.TaskID == selected
 }

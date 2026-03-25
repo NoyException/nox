@@ -19,9 +19,9 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/session"
 	"github.com/nox/internal/nox/state"
 	"github.com/nox/internal/nox/store"
-	"github.com/nox/internal/nox/task"
 )
 
 type Runtime struct {
@@ -36,12 +36,12 @@ type Runtime struct {
 	agentConfig noxconfig.Agent
 
 	actions protocol.Engine
-	nextTID task.TaskID
+	nextSID session.ID
 	nextAID agent.AgentID
 
 	agents        map[agent.AgentID]context.CancelFunc
 	agentObjs     map[agent.AgentID]agent.MicroAgent
-	agentStatuses map[task.TaskID]llmreply.Status
+	agentStatuses map[session.ID]llmreply.Status
 	runningAgents int
 
 	llms               *llm.Registry
@@ -50,7 +50,7 @@ type Runtime struct {
 	llmDefaultProvType llm.ProviderType
 	llmDefaultModel    string
 	llmStream          bool
-	sessionProviders   map[task.TaskID]sessionLLMConfig
+	sessionProviders   map[session.ID]sessionLLMConfig
 
 	historyCompressionTriggerTokenBudget int
 	historyCompressionTargetTokenBudget  int
@@ -72,32 +72,32 @@ type sessionLLMConfig struct {
 	Model        string
 }
 
-func (r *Runtime) Overview() *task.Overview {
-	graph := task.NewGraph()
+func (r *Runtime) Overview() *session.Overview {
+	graph := session.NewGraph()
 	if r != nil && r.store != nil && r.store.Graph != nil {
 		graph = r.store.Graph.Clone()
 	}
-	agentStatuses := make(map[task.TaskID]llmreply.Status)
+	agentStatuses := make(map[session.ID]llmreply.Status)
 	if r != nil {
 		r.mu.Lock()
-		for tid, st := range r.agentStatuses {
-			agentStatuses[tid] = st
+		for sid, st := range r.agentStatuses {
+			agentStatuses[sid] = st
 		}
 		r.mu.Unlock()
 	}
-	return &task.Overview{
+	return &session.Overview{
 		Graph:         graph,
 		AgentStatuses: agentStatuses,
 	}
 }
 
 type permissionRequest struct {
-	TaskID  task.TaskID
-	AgentID agent.AgentID
-	Reason  string
-	Scope   task.Scope
-	Input   map[string]any
-	Target  protocol.PermissionTarget
+	SessionID session.ID
+	AgentID   agent.AgentID
+	Reason    string
+	Scope     session.Scope
+	Input     map[string]any
+	Target    protocol.PermissionTarget
 
 	// Optional: a pending action invocation to resume once permission is granted.
 	ActionRequest *action.ActionRequest
@@ -172,15 +172,15 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		agentConfig:                          agentCfg,
 		agents:                               map[agent.AgentID]context.CancelFunc{},
 		agentObjs:                            map[agent.AgentID]agent.MicroAgent{},
-		agentStatuses:                        map[task.TaskID]llmreply.Status{},
-		nextTID:                              1,
+		agentStatuses:                        map[session.ID]llmreply.Status{},
+		nextSID:                              1,
 		nextAID:                              1,
 		llms:                                 llmReg,
 		llmDefaultProvName:                   defProvName,
 		llmDefaultProvType:                   defProvType,
 		llmDefaultModel:                      defModel,
 		llmStream:                            defStream,
-		sessionProviders:                     map[task.TaskID]sessionLLMConfig{},
+		sessionProviders:                     map[session.ID]sessionLLMConfig{},
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
 		replayNoLLM:                          false,
@@ -242,16 +242,16 @@ func (r *Runtime) SyncProviders() error {
 	return nil
 }
 
-func (r *Runtime) emit(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
-	evt, err := r.state.Emit(typ, actor, taskID, agentID, payload)
+func (r *Runtime) emit(_ context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
+	evt, err := r.state.Emit(typ, actor, sid, agentID, payload)
 	if err == nil {
 		r.publishEvent(evt)
 	}
 	return evt, err
 }
 
-func (r *Runtime) emitAndDeliver(ctx context.Context, aid agent.AgentID, typ string, actor string, tid task.TaskID, payload any) error {
-	evt, err := r.emit(ctx, typ, actor, &tid, &aid, payload)
+func (r *Runtime) emitAndDeliver(ctx context.Context, aid agent.AgentID, typ string, actor string, sid session.ID, payload any) error {
+	evt, err := r.emit(ctx, typ, actor, &sid, &aid, payload)
 	if err != nil {
 		return err
 	}
@@ -259,7 +259,7 @@ func (r *Runtime) emitAndDeliver(ctx context.Context, aid agent.AgentID, typ str
 	return nil
 }
 
-func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blocked bool) error {
+func (r *Runtime) UpdateAgentStatus(sid session.ID, status llmreply.Status, blocked bool) error {
 	if r == nil {
 		return nil
 	}
@@ -267,22 +267,22 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 	status.Speech = ""
 	var aid agent.AgentID
 	var prev llmreply.Status
-	var currentTaskStatus task.Status
-	var hasTask bool
-	var transitionTo task.Status
+	var currentSessionStatus session.Status
+	var hasSession bool
+	var transitionTo session.Status
 	shouldTransition := false
 	adjustRunningBy := 0
 	r.mu.Lock()
 	if r.agentStatuses == nil {
-		r.agentStatuses = map[task.TaskID]llmreply.Status{}
+		r.agentStatuses = map[session.ID]llmreply.Status{}
 	}
-	prev = r.agentStatuses[tid]
-	r.agentStatuses[tid] = status
+	prev = r.agentStatuses[sid]
+	r.agentStatuses[sid] = status
 	if r.store != nil {
-		aid, _ = r.store.AgentForTask(tid)
-		if t, ok := r.store.Graph.Get(tid); ok && t != nil {
-			currentTaskStatus = t.Status
-			hasTask = true
+		aid, _ = r.store.AgentForSession(sid)
+		if t, ok := r.store.Graph.Get(sid); ok && t != nil {
+			currentSessionStatus = t.Status
+			hasSession = true
 		}
 	}
 	if prev.State != llmreply.StateFinished && status.State == llmreply.StateFinished {
@@ -291,13 +291,13 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 	if prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished {
 		adjustRunningBy = 1
 	}
-	if hasTask && currentTaskStatus != task.StatusAborted {
+	if hasSession && currentSessionStatus != session.StatusAborted {
 		switch {
-		case status.State == llmreply.StateFinished && currentTaskStatus != task.StatusFinished:
-			transitionTo = task.StatusFinished
+		case status.State == llmreply.StateFinished && currentSessionStatus != session.StatusFinished:
+			transitionTo = session.StatusFinished
 			shouldTransition = true
-		case prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished && currentTaskStatus == task.StatusFinished:
-			transitionTo = task.StatusRunning
+		case prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished && currentSessionStatus == session.StatusFinished:
+			transitionTo = session.StatusRunning
 			shouldTransition = true
 		}
 	}
@@ -310,8 +310,8 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 	r.mu.Unlock()
 
 	if shouldTransition {
-		_, err := r.emit(context.Background(), event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
-			From: string(currentTaskStatus),
+		_, err := r.emit(context.Background(), event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
+			From: string(currentSessionStatus),
 			To:   string(transitionTo),
 		})
 		if err != nil {
@@ -319,7 +319,7 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 		}
 	}
 
-	_, err := r.emit(context.Background(), event.TypeStatusUpdated, "runtime", &tid, &aid, event.StatusUpdatedPayload{
+	_, err := r.emit(context.Background(), event.TypeStatusUpdated, "runtime", &sid, &aid, event.StatusUpdatedPayload{
 		Status:  status,
 		Blocked: blocked,
 	})
@@ -327,14 +327,14 @@ func (r *Runtime) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blo
 		return err
 	}
 	if speech != "" {
-		_, err = r.emit(context.Background(), event.TypeAgentSpoke, "runtime", &tid, &aid, event.AgentSpokePayload{
+		_, err = r.emit(context.Background(), event.TypeAgentSpoke, "runtime", &sid, &aid, event.AgentSpokePayload{
 			Speech: speech,
 		})
 	}
 	return err
 }
 
-func (r *Runtime) EmitAgentSpeech(tid task.TaskID, speech string) error {
+func (r *Runtime) EmitAgentSpeech(sid session.ID, speech string) error {
 	if r == nil {
 		return nil
 	}
@@ -345,38 +345,38 @@ func (r *Runtime) EmitAgentSpeech(tid task.TaskID, speech string) error {
 	var aid agent.AgentID
 	r.mu.Lock()
 	if r.store != nil {
-		aid, _ = r.store.AgentForTask(tid)
+		aid, _ = r.store.AgentForSession(sid)
 	}
 	r.mu.Unlock()
-	_, err := r.emit(context.Background(), event.TypeAgentSpoke, "runtime", &tid, &aid, event.AgentSpokePayload{
+	_, err := r.emit(context.Background(), event.TypeAgentSpoke, "runtime", &sid, &aid, event.AgentSpokePayload{
 		Speech: speech,
 	})
 	return err
 }
 
-func (r *Runtime) clearAgentStatus(tid task.TaskID) {
+func (r *Runtime) clearAgentStatus(sid session.ID) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	delete(r.agentStatuses, tid)
+	delete(r.agentStatuses, sid)
 	r.mu.Unlock()
 }
 
-func (r *Runtime) CreateTask(ctx context.Context, summary string, deps []task.TaskID) (task.TaskID, error) {
-	return r.CreateTaskAs(ctx, summary, deps, nil, nil, task.RoleWorker)
+func (r *Runtime) CreateWorkerSession(ctx context.Context, summary string, deps []session.ID) (session.ID, error) {
+	return r.CreateSessionAs(ctx, summary, deps, nil, nil, session.RoleWorker)
 }
 
-func (r *Runtime) CreateSession(ctx context.Context, summary string, role task.Role, providerName string, model string) (task.TaskID, error) {
-	tid, err := r.CreateTaskAs(ctx, summary, nil, nil, nil, role)
+func (r *Runtime) CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error) {
+	sid, err := r.CreateSessionAs(ctx, summary, nil, nil, nil, role)
 	if err != nil {
 		return 0, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	t, ok := r.store.Graph.Get(tid)
+	t, ok := r.store.Graph.Get(sid)
 	if !ok || t == nil {
-		return tid, nil
+		return sid, nil
 	}
 	providerName = strings.TrimSpace(providerName)
 	model = strings.TrimSpace(model)
@@ -396,52 +396,48 @@ func (r *Runtime) CreateSession(ctx context.Context, summary string, role task.R
 			providerType = llm.ProviderType(providerName)
 		}
 	}
-	r.sessionProviders[tid] = sessionLLMConfig{
+	r.sessionProviders[sid] = sessionLLMConfig{
 		ProviderName: providerName,
 		ProviderType: providerType,
 		Model:        model,
 	}
-	return tid, nil
+	return sid, nil
 }
 
-func (r *Runtime) CreateTaskDetailed(ctx context.Context, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool) (task.TaskID, error) {
-	return r.CreateTaskAs(ctx, summary, deps, parent, splittable, task.RoleWorker)
+func (r *Runtime) CreateSessionDetailed(ctx context.Context, summary string, deps []session.ID, parent *session.ID, splittable *bool) (session.ID, error) {
+	return r.CreateSessionAs(ctx, summary, deps, parent, splittable, session.RoleWorker)
 }
 
-func (r *Runtime) CreateTaskAs(ctx context.Context, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool, role task.Role) (task.TaskID, error) {
+func (r *Runtime) CreateSessionAs(ctx context.Context, summary string, deps []session.ID, parent *session.ID, splittable *bool, role session.Role) (session.ID, error) {
 	r.mu.Lock()
-	id := r.nextTID
-	r.nextTID++
+	id := r.nextSID
+	r.nextSID++
 	r.mu.Unlock()
-	return r.CreateTaskWithIDDetailedAs(ctx, id, summary, deps, parent, splittable, role)
+	return r.CreateSessionWithIDDetailedAs(ctx, id, summary, deps, parent, splittable, role)
 }
 
-// It updates nextTID to avoid future collisions.
-func (r *Runtime) CreateTaskWithID(ctx context.Context, id task.TaskID, summary string, deps []task.TaskID) (task.TaskID, error) {
-	return r.CreateTaskWithIDDetailedAs(ctx, id, summary, deps, nil, nil, task.RoleWorker)
+// It updates nextSID to avoid future collisions.
+func (r *Runtime) CreateSessionWithID(ctx context.Context, id session.ID, summary string, deps []session.ID) (session.ID, error) {
+	return r.CreateSessionWithIDDetailedAs(ctx, id, summary, deps, nil, nil, session.RoleWorker)
 }
 
-func (r *Runtime) CreateTaskWithIDDetailed(ctx context.Context, id task.TaskID, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool) (task.TaskID, error) {
-	return r.CreateTaskWithIDDetailedAs(ctx, id, summary, deps, parent, splittable, task.RoleWorker)
-}
-
-func (r *Runtime) CreateTaskWithIDDetailedAs(ctx context.Context, id task.TaskID, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool, role task.Role) (task.TaskID, error) {
+func (r *Runtime) CreateSessionWithIDDetailedAs(ctx context.Context, id session.ID, summary string, deps []session.ID, parent *session.ID, splittable *bool, role session.Role) (session.ID, error) {
 	if id == 0 {
-		return 0, fmt.Errorf("task id is 0")
+		return 0, fmt.Errorf("session id is 0")
 	}
 	if parent != nil {
 		if _, ok := r.store.Graph.Get(*parent); !ok {
-			return 0, fmt.Errorf("unknown parent task %d", *parent)
+			return 0, fmt.Errorf("unknown parent session %d", *parent)
 		}
 	}
 
 	r.mu.Lock()
-	if id >= r.nextTID {
-		r.nextTID = id + 1
+	if id >= r.nextSID {
+		r.nextSID = id + 1
 	}
 	r.mu.Unlock()
 
-	defaultScope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRW, Network: task.NetworkDeny}
+	defaultScope := session.Scope{Paths: []string{"."}, Perms: session.ScopeRW, Network: session.NetworkDeny}
 	if root := r.WorkspaceRoot(); root != "" {
 		defaultScope.Paths = []string{root}
 	}
@@ -449,61 +445,61 @@ func (r *Runtime) CreateTaskWithIDDetailedAs(ctx context.Context, id task.TaskID
 	if splittable != nil {
 		resolvedSplittable = *splittable
 	}
-	t := task.Task{
+	t := session.Session{
 		ID:         id,
 		Role:       role.Normalize(),
-		Priority:   task.P2,
-		Status:     task.StatusPending,
+		Priority:   session.P2,
+		Status:     session.StatusPending,
 		Summary:    summary,
 		Deps:       deps,
 		Parent:     parent,
 		Scope:      defaultScope,
 		Splittable: resolvedSplittable,
 	}
-	_, err := r.emit(ctx, event.TypeTaskCreated, "runtime", &id, nil, struct {
-		Task task.Task `json:"task"`
-	}{Task: t})
+	_, err := r.emit(ctx, event.TypeSessionCreated, "runtime", &id, nil, struct {
+		Session session.Session `json:"session"`
+	}{Session: t})
 	if err != nil {
 		return 0, err
 	}
 	return id, nil
 }
 
-func (r *Runtime) PatchTask(ctx context.Context, tid task.TaskID, patch task.Patch) error {
+func (r *Runtime) PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error {
 	// Emit requested for audit/replay friendliness.
-	_, _ = r.emit(ctx, event.TypePatchRequested, "runtime", &tid, nil, event.PatchRequestedPayload{Patch: patch})
+	_, _ = r.emit(ctx, event.TypePatchRequested, "runtime", &sid, nil, event.PatchRequestedPayload{Patch: patch})
 
 	// Validate against a snapshot copy so append-style fields are not applied twice.
 	snap := r.Snapshot().Graph
-	if err := snap.PatchTask(tid, patch); err != nil {
-		_, _ = r.emit(ctx, event.TypePatchRejected, "runtime", &tid, nil, event.PatchRejectedPayload{Patch: patch, Reason: err.Error()})
+	if err := snap.PatchSession(sid, patch); err != nil {
+		_, _ = r.emit(ctx, event.TypePatchRejected, "runtime", &sid, nil, event.PatchRejectedPayload{Patch: patch, Reason: err.Error()})
 		return err
 	}
 
 	// Persist as event so replay can re-apply.
-	_, err := r.emit(ctx, event.TypePatchApplied, "runtime", &tid, nil, event.PatchAppliedPayload{Patch: patch})
+	_, err := r.emit(ctx, event.TypePatchApplied, "runtime", &sid, nil, event.PatchAppliedPayload{Patch: patch})
 	if err != nil {
 		return err
 	}
 	return nil
 }
 
-func (r *Runtime) DeleteTask(ctx context.Context, tid task.TaskID) error {
-	if tid == 0 {
-		return fmt.Errorf("task id is 0")
+func (r *Runtime) DeleteSession(ctx context.Context, sid session.ID) error {
+	if sid == 0 {
+		return fmt.Errorf("session id is 0")
 	}
-	t, ok := r.store.Graph.Get(tid)
+	t, ok := r.store.Graph.Get(sid)
 	if !ok {
-		return fmt.Errorf("unknown task %d", tid)
+		return fmt.Errorf("unknown session %d", sid)
 	}
-	if t.Status == task.StatusRunning {
-		return fmt.Errorf("task %d is still working", tid)
+	if t.Status == session.StatusRunning {
+		return fmt.Errorf("session %d is still working", sid)
 	}
 	snap := r.Snapshot().Graph
-	if err := snap.DeleteTask(tid); err != nil {
+	if err := snap.DeleteSession(sid); err != nil {
 		return err
 	}
-	if aid, ok := r.store.AgentForTask(tid); ok {
+	if aid, ok := r.store.AgentForSession(sid); ok {
 		r.bus.Unregister(aid)
 		r.mu.Lock()
 		cancel := r.agents[aid]
@@ -514,131 +510,131 @@ func (r *Runtime) DeleteTask(ctx context.Context, tid task.TaskID) error {
 		delete(r.agentObjs, aid)
 		r.mu.Unlock()
 	}
-	r.clearAgentStatus(tid)
-	_, err := r.emit(ctx, event.TypeTaskDeleted, "runtime", &tid, nil, event.TaskDeletedPayload{TaskID: uint64(tid)})
+	r.clearAgentStatus(sid)
+	_, err := r.emit(ctx, event.TypeSessionDeleted, "runtime", &sid, nil, event.SessionDeletedPayload{SessionID: uint64(sid)})
 	return err
 }
 
-func (r *Runtime) SayTask(ctx context.Context, tid task.TaskID, message string) error {
+func (r *Runtime) SaySession(ctx context.Context, sid session.ID, message string) error {
 	if strings.TrimSpace(message) == "" {
 		return fmt.Errorf("say message is empty")
 	}
-	pl := event.SayRequestedPayload{TargetTaskID: uint64(tid), Message: message}
+	pl := event.SayRequestedPayload{TargetSessionID: uint64(sid), Message: message}
 
-	aid, ok := r.store.AgentForTask(tid)
+	aid, ok := r.store.AgentForSession(sid)
 	if !ok {
-		return fmt.Errorf("no agent bound to task %d", tid)
+		return fmt.Errorf("no agent bound to session %d", sid)
 	}
-	if t, ok := r.store.Graph.Get(tid); ok && t != nil && t.Status == task.StatusAborted {
-		if _, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
-			From: string(task.StatusAborted),
-			To:   string(task.StatusRunning),
+	if t, ok := r.store.Graph.Get(sid); ok && t != nil && t.Status == session.StatusAborted {
+		if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
+			From: string(session.StatusAborted),
+			To:   string(session.StatusRunning),
 		}); err != nil {
 			return err
 		}
 	}
-	return r.emitAndDeliver(ctx, aid, event.TypeSayRequested, "runtime", tid, pl)
+	return r.emitAndDeliver(ctx, aid, event.TypeSayRequested, "runtime", sid, pl)
 }
 
-func (r *Runtime) ContinueTask(ctx context.Context, tid task.TaskID) error {
-	pl := event.ContinueRequestedPayload{TargetTaskID: uint64(tid)}
+func (r *Runtime) ContinueSession(ctx context.Context, sid session.ID) error {
+	pl := event.ContinueRequestedPayload{TargetSessionID: uint64(sid)}
 
-	aid, ok := r.store.AgentForTask(tid)
+	aid, ok := r.store.AgentForSession(sid)
 	if !ok {
-		return fmt.Errorf("no agent bound to task %d", tid)
+		return fmt.Errorf("no agent bound to session %d", sid)
 	}
-	if t, ok := r.store.Graph.Get(tid); ok && t != nil && t.Status == task.StatusAborted {
-		if _, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
-			From: string(task.StatusAborted),
-			To:   string(task.StatusRunning),
+	if t, ok := r.store.Graph.Get(sid); ok && t != nil && t.Status == session.StatusAborted {
+		if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
+			From: string(session.StatusAborted),
+			To:   string(session.StatusRunning),
 		}); err != nil {
 			return err
 		}
 	}
-	return r.emitAndDeliver(ctx, aid, event.TypeContinueRequested, "runtime", tid, pl)
+	return r.emitAndDeliver(ctx, aid, event.TypeContinueRequested, "runtime", sid, pl)
 }
 
-func (r *Runtime) EmitSayDelivered(tid task.TaskID, message string) error {
+func (r *Runtime) EmitSayDelivered(sid session.ID, message string) error {
 	if r == nil {
 		return nil
 	}
-	pl := event.SayRequestedPayload{TargetTaskID: uint64(tid), Message: message}
+	pl := event.SayRequestedPayload{TargetSessionID: uint64(sid), Message: message}
 	var aid agent.AgentID
 	r.mu.Lock()
 	if r.store != nil {
-		aid, _ = r.store.AgentForTask(tid)
+		aid, _ = r.store.AgentForSession(sid)
 	}
 	r.mu.Unlock()
-	_, err := r.emit(context.Background(), event.TypeSayDelivered, "runtime", &tid, &aid, pl)
+	_, err := r.emit(context.Background(), event.TypeSayDelivered, "runtime", &sid, &aid, pl)
 	return err
 }
 
-func (r *Runtime) EmitSayDiscarded(tid task.TaskID, message string, reason string) error {
+func (r *Runtime) EmitSayDiscarded(sid session.ID, message string, reason string) error {
 	if r == nil {
 		return nil
 	}
 	pl := event.SayDiscardedPayload{
-		TargetTaskID: uint64(tid),
-		Message:      message,
-		Reason:       reason,
+		TargetSessionID: uint64(sid),
+		Message:         message,
+		Reason:          reason,
 	}
 	var aid agent.AgentID
 	r.mu.Lock()
 	if r.store != nil {
-		aid, _ = r.store.AgentForTask(tid)
+		aid, _ = r.store.AgentForSession(sid)
 	}
 	r.mu.Unlock()
-	_, err := r.emit(context.Background(), event.TypeSayDiscarded, "runtime", &tid, &aid, pl)
+	_, err := r.emit(context.Background(), event.TypeSayDiscarded, "runtime", &sid, &aid, pl)
 	return err
 }
 
-func (r *Runtime) EmitContinueDelivered(tid task.TaskID) error {
+func (r *Runtime) EmitContinueDelivered(sid session.ID) error {
 	if r == nil {
 		return nil
 	}
-	pl := event.ContinueRequestedPayload{TargetTaskID: uint64(tid)}
+	pl := event.ContinueRequestedPayload{TargetSessionID: uint64(sid)}
 	var aid agent.AgentID
 	r.mu.Lock()
 	if r.store != nil {
-		aid, _ = r.store.AgentForTask(tid)
+		aid, _ = r.store.AgentForSession(sid)
 	}
 	r.mu.Unlock()
-	_, err := r.emit(context.Background(), event.TypeContinueDelivered, "runtime", &tid, &aid, pl)
+	_, err := r.emit(context.Background(), event.TypeContinueDelivered, "runtime", &sid, &aid, pl)
 	return err
 }
 
-func (r *Runtime) StopTask(ctx context.Context, tid task.TaskID, reason string) error {
-	_, _ = r.emit(ctx, event.TypeStopRequested, "runtime", &tid, nil, event.StopRequestedPayload{Reason: reason})
+func (r *Runtime) StopSession(ctx context.Context, sid session.ID, reason string) error {
+	_, _ = r.emit(ctx, event.TypeStopRequested, "runtime", &sid, nil, event.StopRequestedPayload{Reason: reason})
 
 	from := ""
-	if t, ok := r.store.Graph.Get(tid); ok {
+	if t, ok := r.store.Graph.Get(sid); ok {
 		from = string(t.Status)
 	}
-	to := string(task.StatusAborted)
-	_, _ = r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, nil, event.TaskStatusChangedPayload{From: from, To: to})
-	r.clearAgentStatus(tid)
+	to := string(session.StatusAborted)
+	_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, nil, event.SessionStatusChangedPayload{From: from, To: to})
+	r.clearAgentStatus(sid)
 
-	if aid, ok := r.store.AgentForTask(tid); ok {
+	if aid, ok := r.store.AgentForSession(sid); ok {
 		// Graceful stop is resumable: keep the agent alive so CHECK and SAY still work.
 		r.bus.Deliver(aid, event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: reason})})
 	}
 
-	_, err := r.emit(ctx, event.TypeStopApplied, "runtime", &tid, nil, event.StopRequestedPayload{Reason: reason})
+	_, err := r.emit(ctx, event.TypeStopApplied, "runtime", &sid, nil, event.StopRequestedPayload{Reason: reason})
 	return err
 }
 
-func (r *Runtime) KillTask(ctx context.Context, tid task.TaskID, reason string) error {
-	_, _ = r.emit(ctx, event.TypeKillRequested, "runtime", &tid, nil, event.KillRequestedPayload{Reason: reason})
+func (r *Runtime) KillSession(ctx context.Context, sid session.ID, reason string) error {
+	_, _ = r.emit(ctx, event.TypeKillRequested, "runtime", &sid, nil, event.KillRequestedPayload{Reason: reason})
 
 	from := ""
-	if t, ok := r.store.Graph.Get(tid); ok {
+	if t, ok := r.store.Graph.Get(sid); ok {
 		from = string(t.Status)
 	}
-	to := string(task.StatusAborted)
-	_, _ = r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, nil, event.TaskStatusChangedPayload{From: from, To: to})
-	r.clearAgentStatus(tid)
+	to := string(session.StatusAborted)
+	_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, nil, event.SessionStatusChangedPayload{From: from, To: to})
+	r.clearAgentStatus(sid)
 
-	if aid, ok := r.store.AgentForTask(tid); ok {
+	if aid, ok := r.store.AgentForSession(sid); ok {
 		r.bus.Deliver(aid, event.Event{Type: event.TypeKillRequested, Payload: event.MustMarshalPayload(event.KillRequestedPayload{Reason: reason})})
 
 		r.bus.Unregister(aid)
@@ -655,23 +651,23 @@ func (r *Runtime) KillTask(ctx context.Context, tid task.TaskID, reason string) 
 		r.mu.Unlock()
 	}
 
-	_, err := r.emit(ctx, event.TypeKillApplied, "runtime", &tid, nil, event.KillRequestedPayload{Reason: reason})
+	_, err := r.emit(ctx, event.TypeKillApplied, "runtime", &sid, nil, event.KillRequestedPayload{Reason: reason})
 	return err
 }
 
-func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentID, error) {
-	// Enforce idempotency: one agent per task.
-	if aid, ok := r.store.AgentForTask(tid); ok && aid != 0 {
+func (r *Runtime) SpawnAgent(ctx context.Context, sid session.ID) (agent.AgentID, error) {
+	// Enforce idempotency: one agent per session.
+	if aid, ok := r.store.AgentForSession(sid); ok && aid != 0 {
 		return aid, nil
 	}
 
-	// Only pending tasks with finished deps should be spawned.
-	if t, ok := r.store.Graph.Get(tid); ok {
-		if t.Status != task.StatusPending {
-			return 0, fmt.Errorf("task %d is not spawnable (status=%s)", tid, t.Status)
+	// Only pending sessions with finished deps should be spawned.
+	if t, ok := r.store.Graph.Get(sid); ok {
+		if t.Status != session.StatusPending {
+			return 0, fmt.Errorf("session %d is not spawnable (status=%s)", sid, t.Status)
 		}
 		if !r.store.Graph.DepsFinished(t) {
-			return 0, fmt.Errorf("task %d is waiting on deps", tid)
+			return 0, fmt.Errorf("session %d is waiting on deps", sid)
 		}
 	}
 
@@ -686,13 +682,13 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 	r.runningAgents++
 	r.mu.Unlock()
 
-	// Transition task to running.
+	// Transition session to running.
 	from := ""
-	if t, ok := r.store.Graph.Get(tid); ok {
+	if t, ok := r.store.Graph.Get(sid); ok {
 		from = string(t.Status)
 	}
-	to := string(task.StatusRunning)
-	if _, err := r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{From: from, To: to}); err != nil {
+	to := string(session.StatusRunning)
+	if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{From: from, To: to}); err != nil {
 		// Rollback the runningAgents counter best-effort.
 		r.mu.Lock()
 		if r.runningAgents > 0 {
@@ -706,7 +702,7 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 	// Prompt/messages are assembled by the agent.
 	a := agent.NewAgentWithTools(
 		aid,
-		tid,
+		sid,
 		r,
 		r.tools,
 		agent.CompressionConfig{
@@ -729,22 +725,22 @@ func (r *Runtime) SpawnAgent(ctx context.Context, tid task.TaskID) (agent.AgentI
 	r.agents[aid] = cancel
 	r.mu.Unlock()
 
-	if _, err := r.emit(ctx, event.TypeAgentSpawned, "runtime", &tid, &aid, event.AgentSpawnedPayload{TaskID: uint64(tid)}); err != nil {
+	if _, err := r.emit(ctx, event.TypeAgentSpawned, "runtime", &sid, &aid, event.AgentSpawnedPayload{SessionID: uint64(sid)}); err != nil {
 		return 0, err
 	}
-	if err := r.UpdateAgentStatus(tid, a.Status(), true); err != nil {
+	if err := r.UpdateAgentStatus(sid, a.Status(), true); err != nil {
 		return 0, err
 	}
 
 	go a.Run(ctxA, func(act action.Action) {
-		_ = r.handleAction(context.Background(), aid, tid, act)
+		_ = r.handleAction(context.Background(), aid, sid, act)
 	})
 
 	return aid, nil
 }
 
 func (r *Runtime) enqueuePermission(req permissionRequest) {
-	before := r.approvalAncestorBlockState(req.TaskID)
+	before := r.approvalAncestorBlockState(req.SessionID)
 	r.permMu.Lock()
 	wasEmpty := len(r.permQueue) == 0
 	r.permQueue = append(r.permQueue, req)
@@ -752,14 +748,14 @@ func (r *Runtime) enqueuePermission(req permissionRequest) {
 	if wasEmpty {
 		r.emitPendingApproval(context.Background(), req)
 	}
-	r.updateAncestorApprovalBlockState(context.Background(), req.TaskID, before)
+	r.updateAncestorApprovalBlockState(context.Background(), req.SessionID, before)
 }
 
 func (r *Runtime) emitPendingApproval(ctx context.Context, req permissionRequest) {
 	if req.ActionRequest == nil {
 		return
 	}
-	tid := req.TaskID
+	sid := req.SessionID
 	aid := req.AgentID
 	toolName := actionRequestNameOf(req.ActionRequest)
 	payload := event.UserApprovalRequestedPayload{
@@ -772,7 +768,7 @@ func (r *Runtime) emitPendingApproval(ctx context.Context, req permissionRequest
 	if req.Target == protocol.PermissionTargetSupervisor {
 		payload.RequestedScope = req.Scope
 	}
-	_, _ = r.emit(ctx, event.TypeUserApprovalRequested, "runtime", &tid, &aid, payload)
+	_, _ = r.emit(ctx, event.TypeUserApprovalRequested, "runtime", &sid, &aid, payload)
 }
 
 func cloneRuntimeInput(in map[string]any) map[string]any {
@@ -786,12 +782,12 @@ func cloneRuntimeInput(in map[string]any) map[string]any {
 	return out
 }
 
-func (r *Runtime) nextPendingApprovalLocked(tid task.TaskID, aid agent.AgentID) (permissionRequest, bool) {
+func (r *Runtime) nextPendingApprovalLocked(sid session.ID, aid agent.AgentID) (permissionRequest, bool) {
 	for _, q := range r.permQueue {
 		if q.ActionRequest == nil {
 			continue
 		}
-		if tid != 0 && q.TaskID != tid {
+		if sid != 0 && q.SessionID != sid {
 			continue
 		}
 		if aid != 0 && q.AgentID != aid {
@@ -802,52 +798,52 @@ func (r *Runtime) nextPendingApprovalLocked(tid task.TaskID, aid agent.AgentID) 
 	return permissionRequest{}, false
 }
 
-func (r *Runtime) approvalAncestorBlockState(tid task.TaskID) map[task.TaskID]bool {
-	out := map[task.TaskID]bool{}
-	for _, ancestor := range r.ancestorTaskIDs(tid) {
+func (r *Runtime) approvalAncestorBlockState(sid session.ID) map[session.ID]bool {
+	out := map[session.ID]bool{}
+	for _, ancestor := range r.ancestorSessionIDs(sid) {
 		out[ancestor] = r.subtreeHasPendingApprovals(ancestor)
 	}
 	return out
 }
 
-func (r *Runtime) updateAncestorApprovalBlockState(ctx context.Context, source task.TaskID, before map[task.TaskID]bool) {
-	for _, ancestor := range r.ancestorTaskIDs(source) {
+func (r *Runtime) updateAncestorApprovalBlockState(ctx context.Context, source session.ID, before map[session.ID]bool) {
+	for _, ancestor := range r.ancestorSessionIDs(source) {
 		after := r.subtreeHasPendingApprovals(ancestor)
 		prev := before[ancestor]
 		if prev == after {
 			continue
 		}
-		aid, ok := r.store.AgentForTask(ancestor)
+		aid, ok := r.store.AgentForSession(ancestor)
 		if !ok || aid == 0 {
 			continue
 		}
 		if after {
-			payload := event.TaskApprovalBlockedPayload{Reason: "descendant waiting for approval", SourceTaskID: uint64(source)}
-			_, _ = r.emit(ctx, event.TypeTaskApprovalBlocked, "runtime", &ancestor, &aid, payload)
-			r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalBlocked, Payload: event.MustMarshalPayload(payload)})
+			payload := event.SessionApprovalBlockedPayload{Reason: "descendant waiting for approval", SourceSessionID: uint64(source)}
+			_, _ = r.emit(ctx, event.TypeSessionApprovalBlocked, "runtime", &ancestor, &aid, payload)
+			r.bus.Deliver(aid, event.Event{Type: event.TypeSessionApprovalBlocked, Payload: event.MustMarshalPayload(payload)})
 			continue
 		}
-		payload := event.TaskApprovalUnblockedPayload{Reason: "descendant approval cleared", SourceTaskID: uint64(source)}
-		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &ancestor, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
+		payload := event.SessionApprovalUnblockedPayload{Reason: "descendant approval cleared", SourceSessionID: uint64(source)}
+		_, _ = r.emit(ctx, event.TypeSessionApprovalUnblocked, "runtime", &ancestor, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeSessionApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
 	}
 }
 
-func (r *Runtime) subtreeHasPendingApprovals(root task.TaskID) bool {
+func (r *Runtime) subtreeHasPendingApprovals(root session.ID) bool {
 	r.permMu.Lock()
 	defer r.permMu.Unlock()
 	for _, q := range r.permQueue {
-		if q.TaskID == root || r.isDescendantTask(q.TaskID, root) {
+		if q.SessionID == root || r.isDescendantSession(q.SessionID, root) {
 			return true
 		}
 	}
 	return false
 }
 
-func (r *Runtime) ancestorTaskIDs(tid task.TaskID) []task.TaskID {
-	seen := map[task.TaskID]struct{}{}
-	out := make([]task.TaskID, 0, 4)
-	current := tid
+func (r *Runtime) ancestorSessionIDs(sid session.ID) []session.ID {
+	seen := map[session.ID]struct{}{}
+	out := make([]session.ID, 0, 4)
+	current := sid
 	for current != 0 {
 		t, ok := r.store.Graph.Get(current)
 		if !ok || t == nil || t.Parent == nil {
@@ -864,7 +860,7 @@ func (r *Runtime) ancestorTaskIDs(tid task.TaskID) []task.TaskID {
 	return out
 }
 
-func (r *Runtime) isDescendantTask(candidate, ancestor task.TaskID) bool {
+func (r *Runtime) isDescendantSession(candidate, ancestor session.ID) bool {
 	current := candidate
 	for current != 0 {
 		t, ok := r.store.Graph.Get(current)
@@ -880,10 +876,10 @@ func (r *Runtime) isDescendantTask(candidate, ancestor task.TaskID) bool {
 	return false
 }
 
-// GrantPermission is the minimal control-plane hook to resolve a blocked task.
-// MVP semantics: approve pending supervisor requests for (task,agent), update scope, and resume.
-func (r *Runtime) GrantPermission(ctx context.Context, tid task.TaskID, aid agent.AgentID, reason string, scope task.Scope) error {
-	before := r.approvalAncestorBlockState(tid)
+// GrantPermission is the minimal control-plane hook to resolve a blocked session.
+// MVP semantics: approve pending supervisor requests for (session,agent), update scope, and resume.
+func (r *Runtime) GrantPermission(ctx context.Context, sid session.ID, aid agent.AgentID, reason string, scope session.Scope) error {
+	before := r.approvalAncestorBlockState(sid)
 	type approvedRequest struct {
 		req permissionRequest
 	}
@@ -896,7 +892,7 @@ func (r *Runtime) GrantPermission(ctx context.Context, tid task.TaskID, aid agen
 			kept = append(kept, q)
 			continue
 		}
-		if q.TaskID != tid {
+		if q.SessionID != sid {
 			kept = append(kept, q)
 			continue
 		}
@@ -908,16 +904,16 @@ func (r *Runtime) GrantPermission(ctx context.Context, tid task.TaskID, aid agen
 	}
 	r.permQueue = kept
 	r.permMu.Unlock()
-	r.updateAncestorApprovalBlockState(ctx, tid, before)
+	r.updateAncestorApprovalBlockState(ctx, sid, before)
 	if len(approved) == 0 {
-		return fmt.Errorf("no pending supervisor permission for task %d", tid)
+		return fmt.Errorf("no pending supervisor permission for session %d", sid)
 	}
 
 	scopeReason := strings.TrimSpace(reason)
 	if scopeReason == "" {
 		scopeReason = "supervisor permission granted"
 	}
-	if err := r.PatchTask(ctx, tid, task.Patch{Scope: &scope}); err != nil {
+	if err := r.PatchSession(ctx, sid, session.Patch{Scope: &scope}); err != nil {
 		return err
 	}
 
@@ -929,27 +925,27 @@ func (r *Runtime) GrantPermission(ctx context.Context, tid task.TaskID, aid agen
 			ActionID:     actionRequestActionIDOf(resume),
 			Tool:         actionRequestNameOf(resume),
 		}
-		_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &tid, &aid, grantPayload)
+		_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &sid, &aid, grantPayload)
 		r.bus.Deliver(aid, event.Event{Type: event.TypePermissionGranted, Payload: event.MustMarshalPayload(grantPayload)})
 		if resume != nil {
-			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, sid, ar.Action, &ar) }(*resume)
 		}
 	}
-	if !r.subtreeHasPendingApprovals(tid) {
-		payload := event.TaskApprovalUnblockedPayload{Reason: scopeReason, SourceTaskID: uint64(tid)}
-		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
+	if !r.subtreeHasPendingApprovals(sid) {
+		payload := event.SessionApprovalUnblockedPayload{Reason: scopeReason, SourceSessionID: uint64(sid)}
+		_, _ = r.emit(ctx, event.TypeSessionApprovalUnblocked, "runtime", &sid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeSessionApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
 	}
 	return nil
 }
 
-func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error {
-	aid, ok := r.store.AgentForTask(tid)
+func (r *Runtime) ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	aid, ok := r.store.AgentForSession(sid)
 	if !ok {
-		return fmt.Errorf("no agent bound to task %d", tid)
+		return fmt.Errorf("no agent bound to session %d", sid)
 	}
 
-	before := r.approvalAncestorBlockState(tid)
+	before := r.approvalAncestorBlockState(sid)
 	type approvedRequest struct {
 		req permissionRequest
 	}
@@ -958,14 +954,14 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 	var hasNext bool
 	r.permMu.Lock()
 	kept := make([]permissionRequest, 0, len(r.permQueue))
-	current, hasCurrent := r.nextPendingApprovalLocked(tid, aid)
+	current, hasCurrent := r.nextPendingApprovalLocked(sid, aid)
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
 		if q.ActionRequest == nil {
 			kept = append(kept, q)
 			continue
 		}
-		if q.TaskID != tid {
+		if q.SessionID != sid {
 			kept = append(kept, q)
 			continue
 		}
@@ -984,11 +980,11 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 		approved = append(approved, approvedRequest{req: q})
 	}
 	r.permQueue = kept
-	next, hasNext = r.nextPendingApprovalLocked(tid, aid)
+	next, hasNext = r.nextPendingApprovalLocked(sid, aid)
 	r.permMu.Unlock()
-	r.updateAncestorApprovalBlockState(ctx, tid, before)
+	r.updateAncestorApprovalBlockState(ctx, sid, before)
 	if len(approved) == 0 {
-		return fmt.Errorf("no pending user approval for task %d", tid)
+		return fmt.Errorf("no pending user approval for session %d", sid)
 	}
 	if reason == "" {
 		reason = "approved"
@@ -1004,13 +1000,13 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 			if scopeReason == "" {
 				scopeReason = "supervisor permission granted"
 			}
-			if err := r.PatchTask(ctx, tid, task.Patch{Scope: &item.req.Scope}); err != nil {
+			if err := r.PatchSession(ctx, sid, session.Patch{Scope: &item.req.Scope}); err != nil {
 				return err
 			}
 			payload := event.PermissionGrantedPayload{Reason: scopeReason, GrantedScope: item.req.Scope, ActionID: resume.ActionID, Tool: toolName}
-			_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &tid, &aid, payload)
+			_, _ = r.emit(ctx, event.TypePermissionGranted, "runtime", &sid, &aid, payload)
 			r.bus.Deliver(aid, event.Event{Type: event.TypePermissionGranted, Payload: event.MustMarshalPayload(payload)})
-			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, sid, ar.Action, &ar) }(*resume)
 		default:
 			approvalReason := reason
 			if approvalReason == "" {
@@ -1019,19 +1015,19 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 				approvalReason = "user approved dangerous tool: " + approvalReason
 			}
 			payload := event.UserApprovalGrantedPayload{ActionID: resume.ActionID, Tool: toolName, Reason: strings.TrimSpace(approvalReason)}
-			_, _ = r.emit(ctx, event.TypeUserApprovalGranted, "runtime", &tid, &aid, payload)
+			_, _ = r.emit(ctx, event.TypeUserApprovalGranted, "runtime", &sid, &aid, payload)
 			r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(payload)})
-			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, tid, ar.Action, &ar) }(*resume)
+			go func(ar action.ActionRequest) { _ = r.dispatchAction(context.Background(), aid, sid, ar.Action, &ar) }(*resume)
 		}
 	}
-	if !r.subtreeHasPendingApprovals(tid) {
+	if !r.subtreeHasPendingApprovals(sid) {
 		unblockReason := reason
 		if unblockReason == "" {
 			unblockReason = "approval granted"
 		}
-		payload := event.TaskApprovalUnblockedPayload{Reason: unblockReason, SourceTaskID: uint64(tid)}
-		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
+		payload := event.SessionApprovalUnblockedPayload{Reason: unblockReason, SourceSessionID: uint64(sid)}
+		_, _ = r.emit(ctx, event.TypeSessionApprovalUnblocked, "runtime", &sid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeSessionApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
 	}
 	if hasNext {
 		r.emitPendingApproval(ctx, next)
@@ -1039,13 +1035,13 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID
 	return nil
 }
 
-func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error {
-	aid, ok := r.store.AgentForTask(tid)
+func (r *Runtime) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	aid, ok := r.store.AgentForSession(sid)
 	if !ok {
-		return fmt.Errorf("no agent bound to task %d", tid)
+		return fmt.Errorf("no agent bound to session %d", sid)
 	}
 
-	before := r.approvalAncestorBlockState(tid)
+	before := r.approvalAncestorBlockState(sid)
 	type rejectedRequest struct {
 		req permissionRequest
 	}
@@ -1054,14 +1050,14 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 	var hasNext bool
 	r.permMu.Lock()
 	kept := make([]permissionRequest, 0, len(r.permQueue))
-	current, hasCurrent := r.nextPendingApprovalLocked(tid, aid)
+	current, hasCurrent := r.nextPendingApprovalLocked(sid, aid)
 	for i := 0; i < len(r.permQueue); i++ {
 		q := r.permQueue[i]
 		if q.ActionRequest == nil {
 			kept = append(kept, q)
 			continue
 		}
-		if q.TaskID != tid {
+		if q.SessionID != sid {
 			kept = append(kept, q)
 			continue
 		}
@@ -1080,11 +1076,11 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 		rejects = append(rejects, rejectedRequest{req: q})
 	}
 	r.permQueue = kept
-	next, hasNext = r.nextPendingApprovalLocked(tid, aid)
+	next, hasNext = r.nextPendingApprovalLocked(sid, aid)
 	r.permMu.Unlock()
-	r.updateAncestorApprovalBlockState(ctx, tid, before)
+	r.updateAncestorApprovalBlockState(ctx, sid, before)
 	if len(rejects) == 0 {
-		return fmt.Errorf("no pending user approval for task %d", tid)
+		return fmt.Errorf("no pending user approval for session %d", sid)
 	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -1097,24 +1093,24 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 		toolName := actionRequestNameOf(reject)
 		switch item.req.Target {
 		case protocol.PermissionTargetSupervisor:
-			_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &tid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
+			_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &sid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
 			r.bus.Deliver(aid, event.Event{Type: event.TypePermissionRejected, Payload: event.MustMarshalPayload(event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
 		default:
-			_, _ = r.emit(ctx, event.TypeUserApprovalRejected, "runtime", &tid, &aid, event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
+			_, _ = r.emit(ctx, event.TypeUserApprovalRejected, "runtime", &sid, &aid, event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
 			r.bus.Deliver(aid, event.Event{Type: event.TypeUserApprovalRejected, Payload: event.MustMarshalPayload(event.UserApprovalRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
-			_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &tid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
+			_, _ = r.emit(ctx, event.TypePermissionRejected, "runtime", &sid, &aid, event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})
 			r.bus.Deliver(aid, event.Event{Type: event.TypePermissionRejected, Payload: event.MustMarshalPayload(event.PermissionRejectedPayload{ActionID: reject.ActionID, Tool: toolName, Reason: reason})})
 		}
 		payload := event.ActionProgressPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "errored", Summary: reason, RenderKey: fmt.Sprintf("%d", reject.ActionID)}
-		_, _ = r.emit(ctx, event.TypeActionProgress, "runtime", &tid, &aid, payload)
+		_, _ = r.emit(ctx, event.TypeActionProgress, "runtime", &sid, &aid, payload)
 		r.bus.Deliver(aid, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
-		_, _ = r.emit(ctx, event.TypeActionEnd, "runtime", &tid, &aid, event.ActionEndPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "error"})
+		_, _ = r.emit(ctx, event.TypeActionEnd, "runtime", &sid, &aid, event.ActionEndPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "error"})
 		r.bus.Deliver(aid, event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(event.ActionEndPayload{Kind: string(reject.Kind), ActionID: reject.ActionID, Name: toolName, Status: "error"})})
 	}
-	if !r.subtreeHasPendingApprovals(tid) {
-		payload := event.TaskApprovalUnblockedPayload{Reason: "user rejected dangerous tool", SourceTaskID: uint64(tid)}
-		_, _ = r.emit(ctx, event.TypeTaskApprovalUnblocked, "runtime", &tid, &aid, payload)
-		r.bus.Deliver(aid, event.Event{Type: event.TypeTaskApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
+	if !r.subtreeHasPendingApprovals(sid) {
+		payload := event.SessionApprovalUnblockedPayload{Reason: "user rejected dangerous tool", SourceSessionID: uint64(sid)}
+		_, _ = r.emit(ctx, event.TypeSessionApprovalUnblocked, "runtime", &sid, &aid, payload)
+		r.bus.Deliver(aid, event.Event{Type: event.TypeSessionApprovalUnblocked, Payload: event.MustMarshalPayload(payload)})
 	}
 	if hasNext {
 		r.emitPendingApproval(ctx, next)
@@ -1124,8 +1120,8 @@ func (r *Runtime) RejectUserTool(ctx context.Context, tid task.TaskID, actionID 
 
 type Snapshot struct {
 	Seq     event.Seq
-	Graph   task.Graph
-	Agents  map[agent.AgentID]task.TaskID
+	Graph   session.Graph
+	Agents  map[agent.AgentID]session.ID
 	Now     time.Time
 	LogPath string
 }
@@ -1136,15 +1132,15 @@ func (r *Runtime) Snapshot() Snapshot {
 	defer r.mu.Unlock()
 
 	// Copy graph
-	g := task.Graph{Tasks: map[task.TaskID]*task.Task{}}
-	for id, t := range r.store.Graph.Tasks {
+	g := session.Graph{Sessions: map[session.ID]*session.Session{}}
+	for id, t := range r.store.Graph.Sessions {
 		cp := *t
-		g.Tasks[id] = &cp
+		g.Sessions[id] = &cp
 	}
 
-	agents := map[agent.AgentID]task.TaskID{}
-	for aid, tid := range r.store.Agents {
-		agents[aid] = tid
+	agents := map[agent.AgentID]session.ID{}
+	for aid, sid := range r.store.Agents {
+		agents[aid] = sid
 	}
 
 	return Snapshot{
@@ -1156,10 +1152,10 @@ func (r *Runtime) Snapshot() Snapshot {
 }
 
 func (r *Runtime) initIDsFromStoreLocked() {
-	var maxT task.TaskID
-	for id := range r.store.Graph.Tasks {
-		if id > maxT {
-			maxT = id
+	var maxS session.ID
+	for id := range r.store.Graph.Sessions {
+		if id > maxS {
+			maxS = id
 		}
 	}
 	var maxA agent.AgentID
@@ -1168,8 +1164,8 @@ func (r *Runtime) initIDsFromStoreLocked() {
 			maxA = id
 		}
 	}
-	if maxT > 0 {
-		r.nextTID = maxT + 1
+	if maxS > 0 {
+		r.nextSID = maxS + 1
 	}
 	if maxA > 0 {
 		r.nextAID = maxA + 1
@@ -1185,7 +1181,7 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 
 	s := store.NewMemStore()
 	llmReplay := map[string]event.LLMRespondedPayload{}
-	agentStatuses := map[task.TaskID]llmreply.Status{}
+	agentStatuses := map[session.ID]llmreply.Status{}
 	var lastSeq event.Seq
 	for _, e := range evts {
 		if err := s.Apply(e); err != nil {
@@ -1202,16 +1198,16 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 				}
 			}
 		}
-		if e.TaskID != nil {
-			tid := task.TaskID(*e.TaskID)
+		if e.SessionID != nil {
+			sid := session.ID(*e.SessionID)
 			switch e.Type {
 			case event.TypeStatusUpdated:
 				var p event.StatusUpdatedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil && p.Status.State != "" {
-					agentStatuses[tid] = p.Status
+					agentStatuses[sid] = p.Status
 				}
-			case event.TypeAgentExit, event.TypeTaskStatusChanged:
-				delete(agentStatuses, tid)
+			case event.TypeAgentExit, event.TypeSessionStatusChanged:
+				delete(agentStatuses, sid)
 			}
 		}
 	}
@@ -1229,36 +1225,10 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	return s, nil
 }
 
-const defaultRootTaskSummary = "satisfy user requests; if none, wait for the user"
+const defaultRootSessionSummary = "satisfy user requests; if none, wait for the user"
 
-func DefaultRootTaskSummary() string {
-	return defaultRootTaskSummary
-}
-
-// EnsureRootTask creates a single root task when the graph is empty.
-//
-// This is meant for cold start: agents are always bound to tasks, so we need
-// a bootstrap task to attach the first agent to.
-//
-// Idempotent: if any task already exists, it does nothing.
-func (r *Runtime) EnsureRootTask(ctx context.Context, summary string) (task.TaskID, bool, error) {
-	if strings.TrimSpace(summary) == "" {
-		summary = defaultRootTaskSummary
-	}
-
-	r.mu.Lock()
-	empty := r.store == nil || r.store.Graph == nil || len(r.store.Graph.Tasks) == 0
-	r.mu.Unlock()
-
-	if !empty {
-		return 0, false, nil
-	}
-
-	id, err := r.CreateTask(ctx, summary, nil)
-	if err != nil {
-		return 0, false, err
-	}
-	return id, true, nil
+func DefaultRootSessionSummary() string {
+	return defaultRootSessionSummary
 }
 
 func (r *Runtime) SubscribeActions(buffer int) (<-chan log.Entry, func()) {
@@ -1374,14 +1344,14 @@ func errorsIsDeadlineExceeded(err error) bool {
 }
 
 func (r *Runtime) Tick(ctx context.Context) error {
-	for _, t := range r.store.ReadyTasks() {
-		if t.Status != task.StatusPending {
+	for _, t := range r.store.ReadySessions() {
+		if t.Status != session.StatusPending {
 			continue
 		}
 		if !r.store.Graph.DepsFinished(t) {
 			continue
 		}
-		if aid, ok := r.store.AgentForTask(t.ID); ok && aid != 0 {
+		if aid, ok := r.store.AgentForSession(t.ID); ok && aid != 0 {
 			continue
 		}
 		r.mu.Lock()
@@ -1397,34 +1367,34 @@ func (r *Runtime) Tick(ctx context.Context) error {
 	return r.state.Flush()
 }
 
-func (r *Runtime) CheckTask(_ context.Context, tid task.TaskID) error {
-	if tid == 0 {
-		return fmt.Errorf("task id is 0")
+func (r *Runtime) CheckSession(_ context.Context, sid session.ID) error {
+	if sid == 0 {
+		return fmt.Errorf("session id is 0")
 	}
-	if _, ok := r.store.Graph.Get(tid); !ok {
-		return fmt.Errorf("task %d not found", tid)
+	if _, ok := r.store.Graph.Get(sid); !ok {
+		return fmt.Errorf("session %d not found", sid)
 	}
-	aid, ok := r.store.AgentForTask(tid)
+	aid, ok := r.store.AgentForSession(sid)
 	if !ok || aid == 0 {
 		return nil
 	}
-	requestID := fmt.Sprintf("check-%d-%d-%d", tid, aid, time.Now().UnixNano())
+	requestID := fmt.Sprintf("check-%d-%d-%d", sid, aid, time.Now().UnixNano())
 	r.bus.Deliver(aid, event.Event{Type: event.TypeAgentDiagnosticRequested, Payload: event.MustMarshalPayload(event.AgentDiagnosticRequestedPayload{RequestID: requestID})})
 	return nil
 }
 
-func (r *Runtime) CompressTask(_ context.Context, tid task.TaskID, targetTokens int) error {
-	if tid == 0 {
-		return fmt.Errorf("task id is 0")
+func (r *Runtime) CompressSession(_ context.Context, sid session.ID, targetTokens int) error {
+	if sid == 0 {
+		return fmt.Errorf("session id is 0")
 	}
-	if _, ok := r.store.Graph.Get(tid); !ok {
-		return fmt.Errorf("task %d not found", tid)
+	if _, ok := r.store.Graph.Get(sid); !ok {
+		return fmt.Errorf("session %d not found", sid)
 	}
-	aid, ok := r.store.AgentForTask(tid)
+	aid, ok := r.store.AgentForSession(sid)
 	if !ok || aid == 0 {
 		return nil
 	}
-	requestID := fmt.Sprintf("compress-%d-%d-%d", tid, aid, time.Now().UnixNano())
+	requestID := fmt.Sprintf("compress-%d-%d-%d", sid, aid, time.Now().UnixNano())
 	r.bus.Deliver(aid, event.Event{
 		Type:    event.TypeAgentCompressionRequested,
 		Payload: event.MustMarshalPayload(event.AgentCompressionRequestedPayload{RequestID: requestID, TargetTokens: targetTokens}),
@@ -1432,16 +1402,16 @@ func (r *Runtime) CompressTask(_ context.Context, tid task.TaskID, targetTokens 
 	return nil
 }
 
-func (r *Runtime) CreateChildTask(ctx context.Context, parentID task.TaskID, summary string, deps []task.TaskID, splittable bool) (task.TaskID, error) {
+func (r *Runtime) CreateChildSession(ctx context.Context, parentID session.ID, summary string, deps []session.ID, splittable bool) (session.ID, error) {
 	if parentID == 0 {
-		return 0, fmt.Errorf("parent task id is 0")
+		return 0, fmt.Errorf("parent session id is 0")
 	}
 	parent, ok := r.store.Graph.Get(parentID)
 	if !ok {
-		return 0, fmt.Errorf("unknown parent task %d", parentID)
+		return 0, fmt.Errorf("unknown parent session %d", parentID)
 	}
 	if !parent.Splittable {
-		return 0, fmt.Errorf("task %d is not splittable", parentID)
+		return 0, fmt.Errorf("session %d is not splittable", parentID)
 	}
-	return r.CreateTaskAs(ctx, summary, deps, &parentID, &splittable, parent.Role.Normalize())
+	return r.CreateSessionAs(ctx, summary, deps, &parentID, &splittable, parent.Role.Normalize())
 }

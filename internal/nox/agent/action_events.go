@@ -124,7 +124,7 @@ func clearAssistantReplyInTurnBundle(lc *LocalContext, turn uint64) {
 	lc.TurnBundles[idx].AssistantSpeech = ""
 	lc.TurnBundles[idx].ParseErrors = nil
 	lc.TurnBundles[idx].PatchUpdate = ""
-	lc.TurnBundles[idx].TaskTreeUpdate = ""
+	lc.TurnBundles[idx].SessionsUpdate = ""
 	lc.TurnBundles[idx].DurableUpdate = ""
 	lc.TurnBundles[idx].PlanUpdate = ""
 }

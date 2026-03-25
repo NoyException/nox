@@ -12,7 +12,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestRuntime_MUST1_TaskTransitionsToRunningOnSpawn(t *testing.T) {
@@ -25,7 +25,7 @@ func TestRuntime_MUST1_TaskTransitionsToRunningOnSpawn(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +34,8 @@ func TestRuntime_MUST1_TaskTransitionsToRunningOnSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _ := rt.TaskByID(tid)
-	if got.Status != task.StatusRunning {
+	got, _ := rt.SessionByID(tid)
+	if got.Status != session.StatusRunning {
 		t.Fatalf("expected running after spawn, got %s", got.Status)
 	}
 }
@@ -50,7 +50,7 @@ func TestRuntime_MUST2_SpawnIsIdempotent_NoDuplicateAgents(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "t", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,11 +82,11 @@ func TestRuntime_MUST3_DetachedFilesystemAction_IsNonBlocking(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	// Create and spawn two tasks.
-	t1, _ := rt.CreateTask(ctx, "tool task", nil)
+	// Create and spawn two sessions.
+	t1, _ := rt.CreateWorkerSession(ctx, "tool session", nil)
 	a1, _ := rt.SpawnAgent(ctx, t1)
 
-	t2, _ := rt.CreateTask(ctx, "other task", nil)
+	t2, _ := rt.CreateWorkerSession(ctx, "other session", nil)
 	_, _ = rt.SpawnAgent(ctx, t2)
 
 	start := time.Now()
@@ -120,7 +120,7 @@ func TestRuntime_TerminalAsync_EmitsProgressWithoutGraceDelay(t *testing.T) {
 	}
 	rt.ReplaceActionRegistry(reg)
 
-	tid, err := rt.CreateTask(ctx, "terminal grace", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "terminal grace", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "terminal task", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "terminal session", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +204,8 @@ func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
 	if err := rt.HandleAction(ctx, aid, tid, action.NewTerminalAction(action.TerminalPayload{PID: pid, Content: "dir"})); err != nil {
 		t.Fatalf("terminal send action: %v", err)
 	}
-	st, _ := rt.TaskByID(tid)
-	if st.Status != task.StatusRunning {
+	st, _ := rt.SessionByID(tid)
+	if st.Status != session.StatusRunning {
 		t.Fatalf("expected running while waiting for user approval, got %s", st.Status)
 	}
 	if err := rt.ApproveUserTool(ctx, tid, 0, "approved by user"); err != nil {
@@ -213,13 +213,13 @@ func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
 	}
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.TaskByID(tid); tt.Status == task.StatusRunning {
+		if tt, _ := rt.SessionByID(tid); tt.Status == session.StatusRunning {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	st2, _ := rt.TaskByID(tid)
-	if st2.Status != task.StatusRunning {
+	st2, _ := rt.SessionByID(tid)
+	if st2.Status != session.StatusRunning {
 		t.Fatalf("expected running after direct user approval, got %s", st2.Status)
 	}
 	_ = rt.Close()
@@ -235,7 +235,7 @@ func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
 		if e.Type == event.TypeUserApprovalGranted {
 			hasGrant = true
 		}
-		if e.Type == event.TypeTaskApprovalUnblocked {
+		if e.Type == event.TypeSessionApprovalUnblocked {
 			hasUnblock = true
 		}
 	}
@@ -253,7 +253,7 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "terminal reject task", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "terminal reject session", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,13 +290,13 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 	}
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.TaskByID(tid); tt.Status == task.StatusRunning {
+		if tt, _ := rt.SessionByID(tid); tt.Status == session.StatusRunning {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	st2, _ := rt.TaskByID(tid)
-	if st2.Status != task.StatusRunning {
+	st2, _ := rt.SessionByID(tid)
+	if st2.Status != session.StatusRunning {
 		t.Fatalf("expected running after direct user rejection, got %s", st2.Status)
 	}
 	_ = rt.Close()
@@ -316,7 +316,7 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 			}
 			rejected = true
 		}
-		if e.Type == event.TypeTaskApprovalUnblocked {
+		if e.Type == event.TypeSessionApprovalUnblocked {
 			unblocked = true
 		}
 	}
@@ -324,7 +324,7 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 		t.Fatalf("expected %s event", event.TypeUserApprovalRejected)
 	}
 	if !unblocked {
-		t.Fatalf("expected %s event", event.TypeTaskApprovalUnblocked)
+		t.Fatalf("expected %s event", event.TypeSessionApprovalUnblocked)
 	}
 }
 
@@ -337,7 +337,7 @@ func TestRuntime_ApproveCurrent_ApprovesQueuedUserRequestsSequentially(t *testin
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "bulk approvals", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "bulk approvals", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,15 +417,15 @@ func TestRuntime_ApprovalBlocking_PropagatesToAncestors(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	rootID, err := rt.CreateTaskDetailed(ctx, "root", nil, nil, nil)
+	rootID, err := rt.CreateSessionDetailed(ctx, "root", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parentID, err := rt.CreateTaskDetailed(ctx, "parent", nil, &rootID, nil)
+	parentID, err := rt.CreateSessionDetailed(ctx, "parent", nil, &rootID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	childID, err := rt.CreateTaskDetailed(ctx, "child", nil, &parentID, nil)
+	childID, err := rt.CreateSessionDetailed(ctx, "child", nil, &parentID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,21 +458,21 @@ func TestRuntime_ApprovalBlocking_PropagatesToAncestors(t *testing.T) {
 	unblocked := map[uint64]bool{}
 	for _, e := range evts {
 		switch e.Type {
-		case event.TypeTaskApprovalBlocked:
-			var p event.TaskApprovalBlockedPayload
+		case event.TypeSessionApprovalBlocked:
+			var p event.SessionApprovalBlockedPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
 				t.Fatalf("decode blocked payload: %v", err)
 			}
-			if p.SourceTaskID == uint64(childID) && e.TaskID != nil {
-				blocked[*e.TaskID] = true
+			if p.SourceSessionID == uint64(childID) && e.SessionID != nil {
+				blocked[*e.SessionID] = true
 			}
-		case event.TypeTaskApprovalUnblocked:
-			var p event.TaskApprovalUnblockedPayload
+		case event.TypeSessionApprovalUnblocked:
+			var p event.SessionApprovalUnblockedPayload
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
 				t.Fatalf("decode unblocked payload: %v", err)
 			}
-			if p.SourceTaskID == uint64(childID) && e.TaskID != nil {
-				unblocked[*e.TaskID] = true
+			if p.SourceSessionID == uint64(childID) && e.SessionID != nil {
+				unblocked[*e.SessionID] = true
 			}
 		}
 	}
@@ -501,14 +501,14 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 		t.Fatal(err)
 	}
 
-	tid, err := rt.CreateTask(ctx, "code move approval", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "code move approval", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(ctx, tid, task.Patch{Scope: &task.Scope{
+	if err := rt.PatchSession(ctx, tid, session.Patch{Scope: &session.Scope{
 		Paths:   []string{"subdir"},
-		Perms:   task.ScopeRW,
-		Network: task.NetworkDeny,
+		Perms:   session.ScopeRW,
+		Network: session.NetworkDeny,
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -547,10 +547,10 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if err := rt.GrantPermission(ctx, tid, aid, "allow move", task.Scope{
+	if err := rt.GrantPermission(ctx, tid, aid, "allow move", session.Scope{
 		Paths:   []string{"subdir", "other/out.txt"},
-		Perms:   task.ScopeRW,
-		Network: task.NetworkDeny,
+		Perms:   session.ScopeRW,
+		Network: session.NetworkDeny,
 	}); err != nil {
 		t.Fatalf("GrantPermission: %v", err)
 	}
@@ -571,13 +571,13 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 
 	deadline = time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if tt, _ := rt.TaskByID(tid); tt.Status == task.StatusRunning {
+		if tt, _ := rt.SessionByID(tid); tt.Status == session.StatusRunning {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	st, _ := rt.TaskByID(tid)
-	if st.Status != task.StatusRunning {
+	st, _ := rt.SessionByID(tid)
+	if st.Status != session.StatusRunning {
 		t.Fatalf("expected running after code.move approval resume, got %s", st.Status)
 	}
 
@@ -605,7 +605,7 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 			if p.Tool == "code_move" {
 				hasGrant = true
 			}
-		case event.TypeTaskApprovalUnblocked:
+		case event.TypeSessionApprovalUnblocked:
 			hasUnblock = true
 		}
 	}
@@ -624,7 +624,7 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "detached action failure", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "detached action failure", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,7 +676,7 @@ func TestRuntime_CancelDetachedTerminalStopsLongRunningProcess(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	tid, err := rt.CreateTask(ctx, "cancel terminal", nil)
+	tid, err := rt.CreateWorkerSession(ctx, "cancel terminal", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

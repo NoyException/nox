@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type countingOverviewProvider struct {
@@ -14,12 +14,12 @@ type countingOverviewProvider struct {
 	lastSpeech  string
 }
 
-func (p *countingOverviewProvider) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, blocked bool) error {
+func (p *countingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, blocked bool) error {
 	p.calls++
-	return p.staticOverviewProvider.UpdateAgentStatus(tid, status, blocked)
+	return p.staticOverviewProvider.UpdateAgentStatus(sid, status, blocked)
 }
 
-func (p *countingOverviewProvider) EmitAgentSpeech(_ task.TaskID, speech string) error {
+func (p *countingOverviewProvider) EmitAgentSpeech(_ session.ID, speech string) error {
 	p.speechCalls++
 	p.lastSpeech = speech
 	return nil
@@ -28,7 +28,7 @@ func (p *countingOverviewProvider) EmitAgentSpeech(_ task.TaskID, speech string)
 func TestAgent_PublishStatus_DedupesUnchangedStatus(t *testing.T) {
 	provider := &countingOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{
-			overview: &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}},
+			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}},
 		},
 	}
 	a := NewAgentWithTools(1, 1, provider)
@@ -50,7 +50,7 @@ func TestAgent_PublishStatus_DedupesUnchangedStatus(t *testing.T) {
 func TestAgent_PublishSpeech_UsesSeparateEmitter(t *testing.T) {
 	provider := &countingOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{
-			overview: &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}},
+			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}},
 		},
 	}
 	a := NewAgentWithTools(1, 1, provider)

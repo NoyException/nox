@@ -9,18 +9,18 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestAgent_SayDelivered_EmittedWhenPendingUserMessageEntersLLMRequest(t *testing.T) {
 	requester := newRecordingLLMRequester(4)
 	provider := &recordingOverviewProvider{
-		overview: &task.Overview{
-			Graph:         task.NewGraph(),
-			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		overview: &session.Overview{
+			Graph:         session.NewGraph(),
+			AgentStatuses: map[session.ID]llmreply.Status{},
 		},
 	}
-	_ = provider.overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
 	a := NewAgentWithTools(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -55,12 +55,12 @@ func TestAgent_SayDelivered_EmittedWhenPendingUserMessageEntersLLMRequest(t *tes
 func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 	requester := newRecordingLLMRequester(4)
 	provider := &recordingOverviewProvider{
-		overview: &task.Overview{
-			Graph:         task.NewGraph(),
-			AgentStatuses: map[task.TaskID]llmreply.Status{},
+		overview: &session.Overview{
+			Graph:         session.NewGraph(),
+			AgentStatuses: map[session.ID]llmreply.Status{},
 		},
 	}
-	_ = provider.overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
 	a := NewAgentWithTools(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -115,37 +115,37 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 }
 
 type recordingOverviewProvider struct {
-	overview  *task.Overview
+	overview  *session.Overview
 	delivered []string
 }
 
-func (p *recordingOverviewProvider) Overview() *task.Overview {
+func (p *recordingOverviewProvider) Overview() *session.Overview {
 	if p.overview == nil {
-		p.overview = &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}
+		p.overview = &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}
 	}
 	return p.overview
 }
 
-func (p *recordingOverviewProvider) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, _ bool) error {
+func (p *recordingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, _ bool) error {
 	overview := p.Overview()
 	if overview.AgentStatuses == nil {
-		overview.AgentStatuses = map[task.TaskID]llmreply.Status{}
+		overview.AgentStatuses = map[session.ID]llmreply.Status{}
 	}
-	overview.AgentStatuses[tid] = status
+	overview.AgentStatuses[sid] = status
 	return nil
 }
 
-func (p *recordingOverviewProvider) EmitSayDelivered(_ task.TaskID, message string) error {
+func (p *recordingOverviewProvider) EmitSayDelivered(_ session.ID, message string) error {
 	p.delivered = append(p.delivered, message)
 	return nil
 }
 
-func (p *recordingOverviewProvider) EmitSayDiscarded(_ task.TaskID, message string, _ string) error {
+func (p *recordingOverviewProvider) EmitSayDiscarded(_ session.ID, message string, _ string) error {
 	p.delivered = append(p.delivered, "__discard__:"+message)
 	return nil
 }
 
-func (p *recordingOverviewProvider) EmitContinueDelivered(_ task.TaskID) error {
+func (p *recordingOverviewProvider) EmitContinueDelivered(_ session.ID) error {
 	p.delivered = append(p.delivered, "__continue__")
 	return nil
 }

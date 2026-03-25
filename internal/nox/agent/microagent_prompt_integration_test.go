@@ -8,14 +8,14 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -25,7 +25,7 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.tid != 1 {
+		if call.aid != 1 || call.sid != 1 {
 			t.Fatalf("unexpected llm request routing: %+v", call)
 		}
 		if len(call.req.Messages) == 0 {
@@ -37,7 +37,7 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 }
 
 func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
-	a := NewAgent(1, task.TaskID(1))
+	a := NewAgent(1, session.ID(1))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -49,10 +49,10 @@ func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
 }
 
 func TestAgent_Wake_StaysIdleUntilSay(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgentWithTools(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
+	a := NewAgentWithTools(1, session.ID(1), staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -66,10 +66,10 @@ func TestAgent_Wake_StaysIdleUntilSay(t *testing.T) {
 }
 
 func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgentWithTools(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
+	a := NewAgentWithTools(1, session.ID(1), staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -79,7 +79,7 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.tid != 1 {
+		if call.aid != 1 || call.sid != 1 {
 			t.Fatalf("unexpected llm request routing: %+v", call)
 		}
 		if len(call.req.Messages) == 0 {
@@ -91,10 +91,10 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 }
 
 func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "t"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(2)
-	a := NewAgentWithTools(1, task.TaskID(1), staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
+	a := NewAgentWithTools(1, session.ID(1), staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

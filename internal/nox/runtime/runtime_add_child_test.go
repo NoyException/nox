@@ -7,10 +7,10 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
-func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
+func TestRuntime_CreateSession_DefaultSplittable(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -18,35 +18,35 @@ func TestRuntime_CreateTask_DefaultSplittable(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	rootID, err := rt.CreateTask(ctx, "root", nil)
+	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
-	root, ok := rt.TaskByID(rootID)
+	root, ok := rt.SessionByID(rootID)
 	if !ok {
-		t.Fatalf("missing root task")
+		t.Fatalf("missing root session")
 	}
 	if !root.Splittable {
-		t.Fatalf("root task should default to splittable")
+		t.Fatalf("root session should default to splittable")
 	}
 
-	childID, err := rt.CreateChildTask(ctx, rootID, "child", nil, false)
+	childID, err := rt.CreateChildSession(ctx, rootID, "child", nil, false)
 	if err != nil {
-		t.Fatalf("CreateChildTask: %v", err)
+		t.Fatalf("CreateChildSession: %v", err)
 	}
-	child, ok := rt.TaskByID(childID)
+	child, ok := rt.SessionByID(childID)
 	if !ok {
-		t.Fatalf("missing child task")
+		t.Fatalf("missing child session")
 	}
 	if child.Splittable {
-		t.Fatalf("child task should default to non-splittable when requested false")
+		t.Fatalf("child session should default to non-splittable when requested false")
 	}
 	if child.Parent == nil || *child.Parent != rootID {
 		t.Fatalf("child parent = %#v", child.Parent)
 	}
-	root, ok = rt.TaskByID(rootID)
+	root, ok = rt.SessionByID(rootID)
 	if !ok {
-		t.Fatalf("missing root task after child creation")
+		t.Fatalf("missing root session after child creation")
 	}
 	if len(root.Children) != 1 || root.Children[0] != childID {
 		t.Fatalf("root children = %#v", root.Children)
@@ -61,32 +61,32 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	rootID, err := rt.CreateTask(ctx, "root", nil)
+	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
-	depID, err := rt.CreateTask(ctx, "dep", nil)
+	depID, err := rt.CreateWorkerSession(ctx, "dep", nil)
 	if err != nil {
-		t.Fatalf("CreateTask dep: %v", err)
+		t.Fatalf("CreateWorkerSession dep: %v", err)
 	}
-	act := action.NewTaskAction(action.TaskPayload{
+	act := action.NewSessionAction(action.SessionPayload{
 		Method:     "add_child",
-		Summary:    "implement child task",
+		Summary:    "implement child session",
 		Acceptance: "tests pass",
-		Priority:   string(task.P1),
+		Priority:   string(session.P1),
 		Deps:       []uint64{uint64(depID)},
 		Notes:      []string{"split from parent"},
 	})
 	if err := rt.HandleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
 		t.Fatalf("handleAction: %v", err)
 	}
-	root, _ := rt.TaskByID(rootID)
+	root, _ := rt.SessionByID(rootID)
 	if len(root.Children) != 1 {
 		t.Fatalf("expected one child, got %#v", root.Children)
 	}
-	child, ok := rt.TaskByID(root.Children[0])
+	child, ok := rt.SessionByID(root.Children[0])
 	if !ok {
-		t.Fatalf("child task missing")
+		t.Fatalf("child session missing")
 	}
 	if child.Parent == nil || *child.Parent != rootID {
 		t.Fatalf("child parent = %#v", child.Parent)
@@ -94,7 +94,7 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	if child.Acceptance != "tests pass" {
 		t.Fatalf("acceptance = %q", child.Acceptance)
 	}
-	if child.Priority != task.P1 {
+	if child.Priority != session.P1 {
 		t.Fatalf("priority = %q", child.Priority)
 	}
 	if len(child.Deps) != 1 || child.Deps[0] != depID {
@@ -116,25 +116,25 @@ func TestRuntime_HandleAction_AddChildCanDependOnEarlierAddChildInSameReply(t *t
 	}
 	defer func() { _ = rt.Close() }()
 
-	rootID, err := rt.CreateTask(ctx, "root", nil)
+	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 
 	acts := []action.Action{
 		{
-			Kind:    action.KindTask,
+			Kind:    action.KindSession,
 			BatchID: "batch-test",
-			Task: &action.TaskPayload{
+			Session: &action.SessionPayload{
 				Method:  "add_child",
 				Ref:     "prep",
 				Summary: "prepare shared inputs",
 			},
 		},
 		{
-			Kind:    action.KindTask,
+			Kind:    action.KindSession,
 			BatchID: "batch-test",
-			Task: &action.TaskPayload{
+			Session: &action.SessionPayload{
 				Method:  "add_child",
 				Summary: "execute main work",
 				DepRefs: []string{"prep"},
@@ -147,15 +147,15 @@ func TestRuntime_HandleAction_AddChildCanDependOnEarlierAddChildInSameReply(t *t
 		}
 	}
 
-	root, _ := rt.TaskByID(rootID)
+	root, _ := rt.SessionByID(rootID)
 	if len(root.Children) != 2 {
 		t.Fatalf("expected two children, got %#v", root.Children)
 	}
-	first, ok := rt.TaskByID(root.Children[0])
+	first, ok := rt.SessionByID(root.Children[0])
 	if !ok {
 		t.Fatalf("first child missing")
 	}
-	second, ok := rt.TaskByID(root.Children[1])
+	second, ok := rt.SessionByID(root.Children[1])
 	if !ok {
 		t.Fatalf("second child missing")
 	}
@@ -170,7 +170,7 @@ func TestRuntime_HandleAction_AddChildCanDependOnEarlierAddChildInSameReply(t *t
 	}
 }
 
-func TestRuntime_CreateChildTask_RejectsNonSplittableParent(t *testing.T) {
+func TestRuntime_CreateChildSession_RejectsNonSplittableParent(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -178,20 +178,20 @@ func TestRuntime_CreateChildTask_RejectsNonSplittableParent(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	rootID, err := rt.CreateTask(ctx, "root", nil)
+	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	f := false
-	if err := rt.PatchTask(ctx, rootID, task.Patch{Splittable: &f}); err != nil {
-		t.Fatalf("PatchTask: %v", err)
+	if err := rt.PatchSession(ctx, rootID, session.Patch{Splittable: &f}); err != nil {
+		t.Fatalf("PatchSession: %v", err)
 	}
-	if _, err := rt.CreateChildTask(ctx, rootID, "child", nil, false); err == nil {
+	if _, err := rt.CreateChildSession(ctx, rootID, "child", nil, false); err == nil {
 		t.Fatalf("expected non-splittable parent rejection")
 	}
 }
 
-func TestRuntime_HandleAction_TaskDeleteDeletesFinishedLeafTask(t *testing.T) {
+func TestRuntime_HandleAction_SessionDeleteDeletesFinishedLeafSession(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -199,29 +199,29 @@ func TestRuntime_HandleAction_TaskDeleteDeletesFinishedLeafTask(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	rootID, err := rt.CreateTask(ctx, "root", nil)
+	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
-		t.Fatalf("CreateTask: %v", err)
+		t.Fatalf("CreateWorkerSession: %v", err)
 	}
-	childID, err := rt.CreateChildTask(ctx, rootID, "finished child", nil, false)
+	childID, err := rt.CreateChildSession(ctx, rootID, "finished child", nil, false)
 	if err != nil {
-		t.Fatalf("CreateChildTask: %v", err)
+		t.Fatalf("CreateChildSession: %v", err)
 	}
-	if _, err := rt.EmitEvent(ctx, event.TypeTaskStatusChanged, "test", &childID, nil, event.TaskStatusChangedPayload{From: "pending", To: string(task.StatusFinished)}); err != nil {
+	if _, err := rt.EmitEvent(ctx, event.TypeSessionStatusChanged, "test", &childID, nil, event.SessionStatusChangedPayload{From: "pending", To: string(session.StatusFinished)}); err != nil {
 		t.Fatalf("EmitEvent: %v", err)
 	}
 
-	act := action.NewTaskAction(action.TaskPayload{
-		Method: "delete",
-		TaskID: uint64(childID),
+	act := action.NewSessionAction(action.SessionPayload{
+		Method:    "delete",
+		SessionID: uint64(childID),
 	})
 	if err := rt.HandleAction(ctx, agent.AgentID(1), rootID, act); err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
-	if _, ok := rt.TaskByID(childID); ok {
-		t.Fatalf("task %d should have been deleted", childID)
+	if _, ok := rt.SessionByID(childID); ok {
+		t.Fatalf("session %d should have been deleted", childID)
 	}
-	root, _ := rt.TaskByID(rootID)
+	root, _ := rt.SessionByID(rootID)
 	if len(root.Children) != 0 {
 		t.Fatalf("root children = %#v", root.Children)
 	}

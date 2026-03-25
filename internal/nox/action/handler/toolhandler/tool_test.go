@@ -18,8 +18,8 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	llmmock "github.com/nox/internal/nox/llm/mock"
-	nruntime "github.com/nox/internal/nox/runtime"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/runtime"
+	"github.com/nox/internal/nox/session"
 )
 
 type delayedEmptyRenderTool struct {
@@ -72,7 +72,7 @@ func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 	delivered := make([]event.Event, 0, 4)
 	inv := protocol.Invocation{
 		Events: protocol.EventSink{
-			Emit: func(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
+			Emit: func(_ context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
 				return event.Event{Type: typ, Payload: event.MustMarshalPayload(payload)}, nil
 			},
 			DeliverAgent: func(_ agent.AgentID, evt event.Event) {
@@ -83,7 +83,7 @@ func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 		},
 		DetachedActions: protocol.NewDetachedActionManager(),
 		AgentID:         1,
-		TaskID:          1,
+		SessionID:       1,
 		ActionID:        1,
 		Action:          action.Action{Kind: action.KindFilesystem},
 		Spec: action.Spec{
@@ -97,7 +97,7 @@ func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 		ActionID:  1,
 		Kind:      action.KindFilesystem,
 		Spec:      inv.Spec,
-		TaskID:    1,
+		SessionID: 1,
 		AgentID:   1,
 		Name:      "filesystem",
 		Tool:      delayedEmptyRenderTool{startDelay: 120 * time.Millisecond},
@@ -141,13 +141,13 @@ func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 }
 
 func TestPatchPermissionRequestIncludesTargetPathsInReason(t *testing.T) {
-	scope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRO, Network: task.NetworkDeny}
+	scope := session.Scope{Paths: []string{"."}, Perms: session.ScopeRO, Network: session.NetworkDeny}
 
 	requested, reason, needs := patchPermissionRequest("D:/repo", scope, []string{"foo.txt", "bar.txt"})
 	if !needs {
 		t.Fatal("expected permission request")
 	}
-	if requested.Perms != task.ScopeRW {
+	if requested.Perms != session.ScopeRW {
 		t.Fatalf("requested perms = %q, want rw", requested.Perms)
 	}
 	if reason != "write access denied by scope for foo.txt, bar.txt" {
@@ -157,7 +157,7 @@ func TestPatchPermissionRequestIncludesTargetPathsInReason(t *testing.T) {
 
 func TestPatchPermissionRequestTreatsVCSPathsAsOutsideDefaultScope(t *testing.T) {
 	root := filepath.Clean(t.TempDir())
-	scope := task.Scope{Paths: []string{"."}, Perms: task.ScopeRW, Network: task.NetworkDeny}
+	scope := session.Scope{Paths: []string{"."}, Perms: session.ScopeRW, Network: session.NetworkDeny}
 
 	requested, reason, needs := patchPermissionRequest(root, scope, []string{".git/config"})
 	if !needs {
@@ -182,7 +182,7 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 	llms := llm.NewRegistry()
 	_ = llms.Register("mock", llmmock.New(nil))
 	bundle := NewDefaultToolBundle(cfg.Global)
-	rt, err := nruntime.NewWithConfig(cfg, nruntime.Deps{
+	rt, err := runtime.NewWithConfig(cfg, runtime.Deps{
 		ToolRegistry: bundle.Registry,
 		ToolCleanup:  bundle.Cleanup,
 		LLMRegistry:  llms,
@@ -196,14 +196,14 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tid, err := rt.CreateTask(context.Background(), "move test", nil)
+	tid, err := rt.CreateWorkerSession(context.Background(), "move test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.PatchTask(context.Background(), tid, task.Patch{Scope: &task.Scope{
+	if err := rt.PatchSession(context.Background(), tid, session.Patch{Scope: &session.Scope{
 		Paths:   []string{"subdir"},
-		Perms:   task.ScopeRW,
-		Network: task.NetworkDeny,
+		Perms:   session.ScopeRW,
+		Network: session.NetworkDeny,
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 	h := codeMoveActionHandler{rt: rt}
 	inv := protocol.Invocation{
 		Events: protocol.EventSink{
-			Emit: func(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
+			Emit: func(_ context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
 				evt := event.Event{Type: typ, Payload: event.MustMarshalPayload(payload)}
 				emitted = append(emitted, evt)
 				return evt, nil
@@ -220,10 +220,10 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 				emitted = append(emitted, evt)
 			},
 		},
-		AgentID:  1,
-		TaskID:   tid,
-		ActionID: 7,
-		Action:   action.NewCodeMoveAction("subdir/from.txt", "other/out.txt"),
+		AgentID:   1,
+		SessionID: tid,
+		ActionID:  7,
+		Action:    action.NewCodeMoveAction("subdir/from.txt", "other/out.txt"),
 		Spec: action.Spec{
 			Kind:        action.KindCodeMove,
 			Visibility:  action.VisibilityEphemeral,
@@ -262,7 +262,7 @@ func TestEmitTerminalCommandPreview_EmitsEphemeralFullCommand(t *testing.T) {
 	var emitted []event.Event
 	inv := protocol.Invocation{
 		Events: protocol.EventSink{
-			Emit: func(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
+			Emit: func(_ context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
 				evt := event.Event{Type: typ, Payload: event.MustMarshalPayload(payload)}
 				emitted = append(emitted, evt)
 				return evt, nil
@@ -271,10 +271,10 @@ func TestEmitTerminalCommandPreview_EmitsEphemeralFullCommand(t *testing.T) {
 				emitted = append(emitted, evt)
 			},
 		},
-		AgentID:  1,
-		TaskID:   2,
-		ActionID: 3,
-		Action:   action.Action{Kind: action.KindTerminal},
+		AgentID:   1,
+		SessionID: 2,
+		ActionID:  3,
+		Action:    action.Action{Kind: action.KindTerminal},
 		Spec: action.Spec{
 			Kind:        action.KindTerminal,
 			Visibility:  action.VisibilityAttached,

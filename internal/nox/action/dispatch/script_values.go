@@ -152,13 +152,13 @@ func starlarkValueToStrings(v starlark.Value) ([]string, error) {
 	return out, nil
 }
 
-func starlarkValueToTaskIDs(v starlark.Value) ([]uint64, error) {
+func starlarkValueToSessionIDs(v starlark.Value) ([]uint64, error) {
 	if v == nil || v == starlark.None {
 		return nil, nil
 	}
 	it := starlark.Iterate(v)
 	if it == nil {
-		return nil, fmt.Errorf("expected iterable task ids")
+		return nil, fmt.Errorf("expected iterable session ids")
 	}
 	defer it.Done()
 	var out []uint64
@@ -166,7 +166,7 @@ func starlarkValueToTaskIDs(v starlark.Value) ([]uint64, error) {
 	for it.Next(&item) {
 		var id uint64
 		if err := starlark.AsInt(item, &id); err != nil {
-			return nil, fmt.Errorf("expected integer task id")
+			return nil, fmt.Errorf("expected integer session id")
 		}
 		out = append(out, id)
 	}

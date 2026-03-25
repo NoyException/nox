@@ -10,7 +10,7 @@ import (
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type detachedUpdateOverviewProvider struct {
@@ -147,7 +147,7 @@ func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *test
 		Name:     "say",
 		ActionID: 1,
 		Status:   "completed",
-		Summary:  "say delivered to task 2",
+		Summary:  "say delivered to session 2",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
@@ -157,7 +157,7 @@ func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *test
 		default:
 		}
 		for _, item := range a.local.FlattenActionEvents() {
-			if item.ActionID == 1 && item.EventKind == ActionEventKindResult && strings.Contains(item.Summary, "say delivered to task 2") && a.local.ActionUpdatedTurns[1] == 0 {
+			if item.ActionID == 1 && item.EventKind == ActionEventKindResult && strings.Contains(item.Summary, "say delivered to session 2") && a.local.ActionUpdatedTurns[1] == 0 {
 				return
 			}
 		}
@@ -313,7 +313,7 @@ func TestAgent_ActionStartForTrackedAsync_BlocksNextLLMUntilFirstProgress(t *tes
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: "agent:1:task:1:req:1",
+		RequestID: "agent:1:session:1:req:1",
 		Text: reply("" +
 			"<working_memory>\nlaunch terminal and wait for its first visible state.\n</working_memory>\n" +
 			"<status>\n<state>working</state>\n<summary>start terminal</summary>\n</status>\n" +
@@ -520,8 +520,8 @@ func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *te
 }
 
 func TestAgent_BuildLLMRequest_CompletedTerminalSnapshotMovesIntoActionEvents(t *testing.T) {
-	overview := &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}
-	_ = overview.Graph.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	overview := &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}
+	_ = overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 	provider := &detachedUpdateOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{overview: overview},
 		state: tool.State{

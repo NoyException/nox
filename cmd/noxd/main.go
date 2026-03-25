@@ -11,7 +11,7 @@ import (
 
 	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func main() {
@@ -28,15 +28,15 @@ func main() {
 		replayPath  = flag.String("replay", "", "replay from an events.jsonl")
 		continueLog = flag.String("continue-log", "", "if set with -replay, continue running and append new events here")
 
-		graphPath   = flag.String("graph", "", "path to a task graph file (.json array or .jsonl). If set, tasks are created from this file")
-		rootSummary = flag.String("root-summary", "满足用户需求", "summary for the auto-created root task when starting with an empty graph")
+		graphPath   = flag.String("graph", "", "path to a session graph file (.json array or .jsonl). If set, sessions are created from this file")
+		rootSummary = flag.String("root-summary", "满足用户需求", "summary for the auto-created root session when starting with an empty graph")
 
 		ticks     = flag.Int("ticks", 10, "number of ticks to run")
 		tickSleep = flag.Duration("tick-sleep", 100*time.Millisecond, "sleep between ticks")
-		dumpState = flag.Bool("dump", false, "dump state (tasks/agents) as json")
+		dumpState = flag.Bool("dump", false, "dump state (sessions/agents) as json")
 		timeout   = flag.Duration("timeout", 5*time.Second, "overall timeout")
 
-		createDemoTask = flag.Bool("demo", false, "create demo tasks when not replaying (ignored when -graph is set)")
+		createDemoSession = flag.Bool("demo", false, "create demo sessions when not replaying (ignored when -graph is set)")
 	)
 	runtimeFlags := bindRuntimeConfigFlags(flag.CommandLine)
 	flag.Parse()
@@ -71,20 +71,20 @@ func main() {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			if err := enc.Encode(struct {
-				Tasks  map[task.TaskID]*task.Task `json:"tasks"`
-				Agents map[uint64]uint64          `json:"agents"`
-			}{Tasks: s.Graph.Tasks, Agents: func() map[uint64]uint64 {
+				Sessions map[session.ID]*session.Session `json:"sessions"`
+				Agents   map[uint64]uint64               `json:"agents"`
+			}{Sessions: s.Graph.Sessions, Agents: func() map[uint64]uint64 {
 				out := map[uint64]uint64{}
-				for aid, tid := range s.Agents {
-					out[uint64(aid)] = uint64(tid)
+				for aid, sid := range s.Agents {
+					out[uint64(aid)] = uint64(sid)
 				}
 				return out
 			}()}); err != nil {
 				panic(err)
 			}
 		} else {
-			fmt.Println("replay done. tasks:")
-			for id, t := range s.Graph.Tasks {
+			fmt.Println("replay done. sessions:")
+			for id, t := range s.Graph.Sessions {
 				fmt.Printf("- %d: %s (%s)\n", id, t.Summary, t.Status)
 			}
 		}
@@ -130,15 +130,15 @@ func main() {
 	}
 	defer func() { _ = rt.Close() }()
 
-	// Bootstrap runtime with either graph tasks (when -graph is set) or a default root task.
+	// Bootstrap runtime with either graph sessions (when -graph is set) or a default root session.
 	if *graphPath != "" {
-		tasks, err := loadTasks(*graphPath)
+		sessions, err := loadSessions(*graphPath)
 		if err != nil {
 			panic(err)
 		}
-		specs := make([]bootstrap.GraphTaskSpec, 0, len(tasks))
-		for _, t := range tasks {
-			specs = append(specs, bootstrap.GraphTaskSpec{
+		specs := make([]bootstrap.GraphSessionSpec, 0, len(sessions))
+		for _, t := range sessions {
+			specs = append(specs, bootstrap.GraphSessionSpec{
 				ID:         t.ID,
 				Role:       t.Role,
 				Summary:    t.Summary,
@@ -149,7 +149,7 @@ func main() {
 				Scope:      t.Scope,
 			})
 		}
-		if err := bootstrap.BootstrapRuntime(ctx, rt, bootstrap.BootstrapSpec{GraphTasks: specs}); err != nil {
+		if err := bootstrap.BootstrapRuntime(ctx, rt, bootstrap.BootstrapSpec{GraphSessions: specs}); err != nil {
 			panic(err)
 		}
 	} else {
@@ -158,13 +158,13 @@ func main() {
 		}
 	}
 
-	// Demo tasks are additive (ignored when -graph is set).
-	if *graphPath == "" && *createDemoTask {
-		a, err := rt.CreateTask(ctx, "Task A", nil)
+	// Demo sessions are additive (ignored when -graph is set).
+	if *graphPath == "" && *createDemoSession {
+		a, err := rt.CreateWorkerSession(ctx, "Session A", nil)
 		if err != nil {
 			panic(err)
 		}
-		_, err = rt.CreateTask(ctx, "Task B (depends on A)", []task.TaskID{a})
+		_, err = rt.CreateWorkerSession(ctx, "Session B (depends on A)", []session.ID{a})
 		if err != nil {
 			panic(err)
 		}

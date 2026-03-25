@@ -8,23 +8,23 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 	t.Helper()
 
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusPending, Summary: "root"})
-	_ = g.Add(&task.Task{ID: 2, Status: task.StatusRunning, Summary: "child", Parent: ptrTaskID(1)})
-	_ = g.Add(&task.Task{ID: 3, Status: task.StatusPending, Summary: "grandchild", Parent: ptrTaskID(2)})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusPending, Summary: "root"})
+	_ = g.Add(&session.Session{ID: 2, Status: session.StatusRunning, Summary: "child", Parent: ptrSessionID(1)})
+	_ = g.Add(&session.Session{ID: 3, Status: session.StatusPending, Summary: "grandchild", Parent: ptrSessionID(2)})
 
 	lc := LocalContext{
-		SelfStatus:         llmreply.Status{State: llmreply.StateWorking, Target: "implemented prompt wording"},
-		CurrentTurn:        2,
-		TaskTreePrompted:   true,
-		StatusUpdates:      StatusUpdateState{TaskTree: true},
-		ActionUpdatedTurns: map[uint64]uint64{1: 2, 2: 2},
+		SelfStatus:          llmreply.Status{State: llmreply.StateWorking, Target: "implemented prompt wording"},
+		CurrentTurn:         2,
+		SessionTreePrompted: true,
+		StatusUpdates:       StatusUpdateState{Sessions: true},
+		ActionUpdatedTurns:  map[uint64]uint64{1: 2, 2: 2},
 		TurnBundles: []TurnBundle{
 			{
 				Turn:            1,
@@ -43,7 +43,7 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 						Visibility: string(action.VisibilityEphemeral),
 						EventKind:  ActionEventKindResult,
 						Status:     "completed",
-						Summary:    "say delivered to task 3",
+						Summary:    "say delivered to session 3",
 						Turn:       2,
 						Seq:        1,
 					},
@@ -62,13 +62,13 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:           2,
+		sessionID:        2,
 		tools:            tReg,
 		permissionGroups: groups,
 		local:            lc,
-		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateIdle, Target: "waiting"}},
+			AgentStatuses: map[session.ID]llmreply.Status{3: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -83,7 +83,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if req.Messages[0].Role != "system" {
 		t.Fatalf("message 0 role=%q", req.Messages[0].Role)
 	}
-	if !strings.Contains(req.Messages[0].Content, "Environment:") || strings.Contains(req.Messages[0].Content, "## Task Tree") {
+	if !strings.Contains(req.Messages[0].Content, "Environment:") || strings.Contains(req.Messages[0].Content, "## Session Tree") {
 		t.Fatalf("system prompt should only contain identity and environment, got:\n%s", req.Messages[0].Content)
 	}
 	if strings.Contains(req.Messages[0].Content, "Prompt structure policy") {
@@ -98,14 +98,14 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "`dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`") || !strings.Contains(req.Messages[1].Content, "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") || !strings.Contains(req.Messages[1].Content, "Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`") || !strings.Contains(req.Messages[1].Content, "Omit `key` entirely when unused; do not pass `None`.") {
 		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", req.Messages[1].Content)
 	}
-	if strings.Contains(req.Messages[1].Content, "## Task Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
+	if strings.Contains(req.Messages[1].Content, "## Session Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
 		t.Fatalf("policy message should exclude stable context and return format, got:\n%s", req.Messages[1].Content)
 	}
 	if req.Messages[2].Role != "developer" {
 		t.Fatalf("message 2=%#v", req.Messages[2])
 	}
-	if !strings.Contains(req.Messages[2].Content, "## Task Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
-		t.Fatalf("second developer message should contain only stable task context, got:\n%s", req.Messages[2].Content)
+	if !strings.Contains(req.Messages[2].Content, "## Session Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
+		t.Fatalf("second developer message should contain only stable session context, got:\n%s", req.Messages[2].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "matches, err = fs.grep(path=\"src\", content=\"TODO\", filename=matcher.end_with(\".go\")") || !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
@@ -186,7 +186,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 		}},
 	}
 
-	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}, 1, lc)
+	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}, 1, lc)
 	foundCombined := false
 	for _, msg := range msgs {
 		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Update") {
@@ -215,7 +215,7 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}, 1, lc)
+	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}, 1, lc)
 	foundParseErrors := false
 	for _, msg := range msgs {
 		if msg.Role != "developer" {
@@ -249,7 +249,7 @@ func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "## Task Tree Update") {
+		if strings.Contains(msg.Content, "## Session Tree Update") {
 			statusUpdate = msg.Content
 		}
 		if strings.Contains(msg.Content, "# Current Durable State") {
@@ -262,32 +262,32 @@ func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.
 	if !strings.Contains(statusUpdate, "# Script Output") {
 		t.Fatalf("status updates should render inside script-output history, got:\n%s", statusUpdate)
 	}
-	if !strings.Contains(statusUpdate, "### Task Tree Status") || !strings.Contains(statusUpdate, "### Current Child Status") {
-		t.Fatalf("status update should include task tree and child status, got:\n%s", statusUpdate)
+	if !strings.Contains(statusUpdate, "### Session Tree Status") || !strings.Contains(statusUpdate, "### Current Child Status") {
+		t.Fatalf("status update should include session tree and child status, got:\n%s", statusUpdate)
 	}
 	if strings.Contains(statusUpdate, "# Current Durable State") || strings.Contains(statusUpdate, "# Current Plan") {
 		t.Fatalf("status update should stay separate from current active state, got:\n%s", statusUpdate)
 	}
-	if strings.Contains(currentState, "## Task Tree Update") || strings.Contains(currentState, "## Durable Update") || strings.Contains(currentState, "## Plan Update") || strings.Contains(currentState, "### Current Child Status") {
+	if strings.Contains(currentState, "## Session Tree Update") || strings.Contains(currentState, "## Durable Update") || strings.Contains(currentState, "## Plan Update") || strings.Contains(currentState, "### Current Child Status") {
 		t.Fatalf("current active state should only render durable and plan state, got:\n%s", currentState)
 	}
 }
 
 func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:           1,
+		sessionID:        1,
 		tools:            tReg,
 		permissionGroups: groups,
 		local: LocalContext{
-			CurrentTurn:      1,
-			TaskTreePrompted: true,
+			CurrentTurn:         1,
+			SessionTreePrompted: true,
 			TurnBundles: []TurnBundle{
 				{
 					Turn:           1,
@@ -296,9 +296,9 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 				},
 			},
 		},
-		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.Status{},
 		}},
 	}
 
@@ -322,7 +322,7 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 				t.Fatalf("expected durable status update inside script-output history, got:\n%s", msg.Content)
 			}
 		}
-		if strings.HasPrefix(msg.Content, "# Durable Update") || strings.HasPrefix(msg.Content, "# Plan Update") || strings.HasPrefix(msg.Content, "# Task Tree Update") {
+		if strings.HasPrefix(msg.Content, "# Durable Update") || strings.HasPrefix(msg.Content, "# Plan Update") || strings.HasPrefix(msg.Content, "# Session Tree Update") {
 			t.Fatalf("status updates should not render as standalone developer messages anymore, got:\n%s", msg.Content)
 		}
 	}
@@ -332,28 +332,28 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 }
 
 func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:           1,
+		sessionID:        1,
 		tools:            tReg,
 		permissionGroups: groups,
 		local: LocalContext{
-			CurrentTurn:      1,
-			TaskTreePrompted: true,
+			CurrentTurn:         1,
+			SessionTreePrompted: true,
 			TurnBundles: []TurnBundle{{
 				Turn:           1,
 				AssistantReply: reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")"),
 			}},
 		},
-		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.Status{},
 		}},
 	}
 
@@ -491,7 +491,7 @@ func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHis
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&task.Overview{Graph: task.NewGraph()}, 1, lc)
+	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph()}, 1, lc)
 	joined := ""
 	for _, msg := range msgs {
 		joined += "\n---\n" + msg.Role + "\n" + msg.Content
@@ -506,22 +506,22 @@ func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHis
 }
 
 func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Children: []task.TaskID{2}})
-	_ = g.Add(&task.Task{ID: 2, Status: task.StatusPending, Summary: "child", Parent: ptrTaskID(1)})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Children: []session.ID{2}})
+	_ = g.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "child", Parent: ptrSessionID(1)})
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:           1,
+		sessionID:        1,
 		tools:            tReg,
 		permissionGroups: groups,
 		local:            LocalContext{},
-		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
+			AgentStatuses: map[session.ID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -530,66 +530,66 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "## Task Tree Update") || strings.Contains(msg.Content, "## Durable Update") || strings.Contains(msg.Content, "## Plan Update") || strings.Contains(msg.Content, "### Task Tree Status") || strings.Contains(msg.Content, "### Current Child Status") {
+		if strings.Contains(msg.Content, "## Session Tree Update") || strings.Contains(msg.Content, "## Durable Update") || strings.Contains(msg.Content, "## Plan Update") || strings.Contains(msg.Content, "### Session Tree Status") || strings.Contains(msg.Content, "### Current Child Status") {
 			t.Fatalf("first request should not add a redundant status update block, got:\n%s", msg.Content)
 		}
 	}
-	if !a.local.TaskTreePrompted {
-		t.Fatalf("first request should mark the task tree as already prompted")
+	if !a.local.SessionTreePrompted {
+		t.Fatalf("first request should mark the session tree as already prompted")
 	}
 }
 
-func TestBuildPromptMessages_AfterInitialTaskTreePutsStatusUpdatesIntoHistory(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Children: []task.TaskID{2}})
-	_ = g.Add(&task.Task{ID: 2, Status: task.StatusPending, Summary: "child", Parent: ptrTaskID(1)})
+func TestBuildPromptMessages_AfterInitialSessionsPutsStatusUpdatesIntoHistory(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Children: []session.ID{2}})
+	_ = g.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "child", Parent: ptrSessionID(1)})
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
-		taskID:           1,
+		sessionID:        1,
 		tools:            tReg,
 		permissionGroups: groups,
 		local: LocalContext{
-			CurrentTurn:      1,
-			TaskTreePrompted: true,
-			StatusUpdates:    StatusUpdateState{TaskTree: true},
+			CurrentTurn:         1,
+			SessionTreePrompted: true,
+			StatusUpdates:       StatusUpdateState{Sessions: true},
 			TurnBundles: []TurnBundle{{
 				Turn:           1,
 				AssistantReply: reply("<working_memory>\nprevious turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")"),
 			}},
 		},
-		overviewProvider: staticOverviewProvider{overview: &task.Overview{
+		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[task.TaskID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
+			AgentStatuses: map[session.ID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
 	req := a.buildLLMRequest(t.Context())
 	found := false
 	for _, msg := range req.Messages {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "## Task Tree Update") {
+		if msg.Role == "developer" && strings.Contains(msg.Content, "## Session Tree Update") {
 			found = true
-			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "### Task Tree Status") {
-				t.Fatalf("expected task-tree status update inside history developer message, got:\n%s", msg.Content)
+			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "### Session Tree Status") {
+				t.Fatalf("expected session-tree status update inside history developer message, got:\n%s", msg.Content)
 			}
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected status update history block after the initial task tree prompt has already been sent, got %#v", req.Messages)
+		t.Fatalf("expected status update history block after the initial session tree prompt has already been sent, got %#v", req.Messages)
 	}
 }
 
 func TestBuildDeveloperStatusUpdatePrompt_RendersOnlyChangedPlan(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	rendered := BuildDeveloperStatusUpdatePrompt(&task.Overview{Graph: g}, 1, LocalContext{
-		TaskTreePrompted: true,
-		StatusUpdates:    StatusUpdateState{Plan: true},
+	rendered := BuildDeveloperStatusUpdatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
+		SessionTreePrompted: true,
+		StatusUpdates:       StatusUpdateState{Plan: true},
 		PlanState: PlanState{
 			Items: []PlanItemState{
 				{Step: "inspect auth flow", Status: "InProgress"},
@@ -600,20 +600,20 @@ func TestBuildDeveloperStatusUpdatePrompt_RendersOnlyChangedPlan(t *testing.T) {
 	if !strings.Contains(rendered, "# Plan Update") || !strings.Contains(rendered, "1. [InProgress] inspect auth flow") {
 		t.Fatalf("expected plan-only status update, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "# Task Tree Update") || strings.Contains(rendered, "# Durable Update") {
+	if strings.Contains(rendered, "# Session Tree Update") || strings.Contains(rendered, "# Durable Update") {
 		t.Fatalf("plan-only status update should not render unrelated sections, got:\n%s", rendered)
 	}
 }
 
-func TestRenderTaskTree_MasksNonFocusAndNonChildIDs(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusPending, Summary: "root", Children: []task.TaskID{2, 4}})
-	_ = g.Add(&task.Task{ID: 2, Status: task.StatusRunning, Summary: "focus", Parent: ptrTaskID(1), Children: []task.TaskID{3}})
-	_ = g.Add(&task.Task{ID: 3, Status: task.StatusPending, Summary: "child pending", Parent: ptrTaskID(2)})
-	_ = g.Add(&task.Task{ID: 4, Status: task.StatusAborted, Summary: "sibling", Parent: ptrTaskID(1)})
-	_ = g.Add(&task.Task{ID: 5, Status: task.StatusPending, Summary: "other root"})
+func TestRenderSessions_MasksNonFocusAndNonChildIDs(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusPending, Summary: "root", Children: []session.ID{2, 4}})
+	_ = g.Add(&session.Session{ID: 2, Status: session.StatusRunning, Summary: "focus", Parent: ptrSessionID(1), Children: []session.ID{3}})
+	_ = g.Add(&session.Session{ID: 3, Status: session.StatusPending, Summary: "child pending", Parent: ptrSessionID(2)})
+	_ = g.Add(&session.Session{ID: 4, Status: session.StatusAborted, Summary: "sibling", Parent: ptrSessionID(1)})
+	_ = g.Add(&session.Session{ID: 5, Status: session.StatusPending, Summary: "other root"})
 
-	rendered := RenderTaskTree(&task.Overview{Graph: g}, 2)
+	rendered := RenderSessionTree(&session.Overview{Graph: g}, 2)
 	want := []string{
 		"- [?] (pending) root",
 		"- [2] **FOCUS** (running) focus",
@@ -632,10 +632,10 @@ func TestRenderTaskTree_MasksNonFocusAndNonChildIDs(t *testing.T) {
 }
 
 func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Children: []task.TaskID{3, 9}})
-	_ = g.Add(&task.Task{ID: 3, Status: task.StatusRunning, Summary: "queued", Parent: ptrTaskID(1)})
-	_ = g.Add(&task.Task{ID: 9, Status: task.StatusPending, Summary: "running child", Parent: ptrTaskID(1)})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Children: []session.ID{3, 9}})
+	_ = g.Add(&session.Session{ID: 3, Status: session.StatusRunning, Summary: "queued", Parent: ptrSessionID(1)})
+	_ = g.Add(&session.Session{ID: 9, Status: session.StatusPending, Summary: "running child", Parent: ptrSessionID(1)})
 	lc := LocalContext{
 		SelfStatus:         llmreply.Status{State: llmreply.StateIdle, Target: "done with current step\nwaiting"},
 		CurrentTurn:        3,
@@ -683,14 +683,14 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		LLMParseErrors: []string{"bad format"},
 	}
 
-	rendered := RenderLocalContext(&task.Overview{Graph: g, AgentStatuses: map[task.TaskID]llmreply.Status{3: {State: llmreply.StateWorking}}}, 1, lc)
+	rendered := RenderLocalContext(&session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.Status{3: {State: llmreply.StateWorking}}}, 1, lc)
 	want := []string{
 		"### Self Status",
 		"- state: `idle`",
 		"- target: done with current step\\nwaiting",
 		"### Child Status",
-		"- task 3: state=`working`; target=queued",
-		"- task 9: state=`pending`; target=running child",
+		"- session 3: state=`working`; target=queued",
+		"- session 9: state=`pending`; target=running child",
 		"### Work Log",
 		"> result: filesystem; status=`completed`; filesystem.pin \"go.mod\" lines 1-2",
 		"path: go.mod",
@@ -946,11 +946,11 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if strings.Contains(actions, "Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.") || strings.Contains(actions, "waits for approval if needed") {
 		t.Fatalf("terminal docs should not mention approval requirement, got:\n%s", actions)
 	}
-	//if !strings.Contains(actions, "control.say(message: str, target_task_id: int) -> err: str") {
+	//if !strings.Contains(actions, "control.say(message: str, target_session_id: int) -> err: str") {
 	//	t.Fatalf("control docs should use typed script signature, got:\n%s", actions)
 	//}
-	//if !strings.Contains(actions, "control.stop(target_task_id: int, reason: str = \"\") -> err: str") || !strings.Contains(actions, "control.kill(target_task_id: int, reason: str = \"\") -> err: str") {
-	//	t.Fatalf("control stop/kill docs should require target_task_id, got:\n%s", actions)
+	//if !strings.Contains(actions, "control.stop(target_session_id: int, reason: str = \"\") -> err: str") || !strings.Contains(actions, "control.kill(target_session_id: int, reason: str = \"\") -> err: str") {
+	//	t.Fatalf("control stop/kill docs should require target_session_id, got:\n%s", actions)
 	//}
 	if strings.Contains(actions, "quota.snapshot()") || !strings.Contains(actions, "quota.methods() -> list[str]") || !strings.Contains(actions, "quota.groups() -> list[str]") {
 		t.Fatalf("quota docs should expose library listing but not snapshot, got:\n%s", actions)
@@ -958,10 +958,10 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 }
 
 func TestBuildDeveloperCurrentStatePrompt_ShowsEmptyDurableStateHint(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	rendered := BuildDeveloperCurrentStatePrompt(&task.Overview{Graph: g}, 1, LocalContext{})
+	rendered := BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{})
 	if !strings.Contains(rendered, "# Current Durable State") {
 		t.Fatalf("expected current durable state section, got:\n%s", rendered)
 	}
@@ -971,16 +971,16 @@ func TestBuildDeveloperCurrentStatePrompt_ShowsEmptyDurableStateHint(t *testing.
 	if strings.Contains(rendered, "### Running Work Snapshots") {
 		t.Fatalf("did not expect removed snapshot section, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "## Current Active State") || strings.Contains(rendered, "### Task Tree Guide") || strings.Contains(rendered, "### Current Child Status") {
+	if strings.Contains(rendered, "## Current Active State") || strings.Contains(rendered, "### Session Tree Guide") || strings.Contains(rendered, "### Current Child Status") {
 		t.Fatalf("expected current state prompt to only contain direct durable/plan blocks, got:\n%s", rendered)
 	}
 }
 
 func TestBuildDeveloperCurrentStatePrompt_RendersPlanState(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus"})
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	rendered := BuildDeveloperCurrentStatePrompt(&task.Overview{Graph: g}, 1, LocalContext{
+	rendered := BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
 		PlanState: PlanState{
 			Items: []PlanItemState{
 				{Step: "inspect auth flow", Status: "InProgress"},
@@ -1271,4 +1271,4 @@ func TestRenderDurableDeltasBlock_HidesInternalMethodDetails(t *testing.T) {
 	}
 }
 
-func ptrTaskID(id task.TaskID) *task.TaskID { return &id }
+func ptrSessionID(id session.ID) *session.ID { return &id }

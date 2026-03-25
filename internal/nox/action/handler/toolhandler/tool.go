@@ -17,7 +17,7 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/pathutil"
 	"github.com/nox/internal/nox/runtime"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type actionHandler struct {
@@ -91,14 +91,14 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), tool.ApplyPatchFailureOutput(err))
 		return nil
 	}
-	taskState, ok := h.rt.TaskByID(inv.TaskID)
+	sessionState, ok := h.rt.SessionByID(inv.SessionID)
 	if !ok {
-		err := fmt.Errorf("apply_patch: unknown task %d", inv.TaskID)
+		err := fmt.Errorf("apply_patch: unknown session %d", inv.SessionID)
 		inv.EmitFailedWithOutput(ctx, inv.ActionID, "apply_patch", tool.ExplainApplyPatchFailure(err), tool.ApplyPatchFailureOutput(err))
 		return nil
 	}
 	if !inv.SkipPermissionCheck() {
-		if requestedScope, reason, needs := patchPermissionRequest(h.rt.WorkspaceRoot(), taskState.Scope, doc.TargetPaths()); needs {
+		if requestedScope, reason, needs := patchPermissionRequest(h.rt.WorkspaceRoot(), sessionState.Scope, doc.TargetPaths()); needs {
 			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
 				RequestedScope: requestedScope,
@@ -108,13 +108,13 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 				Input:          map[string]any{"targets": doc.TargetPaths()},
 			}
 			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
-			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
+			_, _ = h.rt.EmitEvent(ctx, event.TypeSessionApprovalBlocked, "runtime", &inv.SessionID, &inv.AgentID, event.SessionApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceSessionID: uint64(inv.SessionID)})
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
-				TaskID:  inv.TaskID,
-				AgentID: inv.AgentID,
-				Reason:  reason,
-				Scope:   requestedScope,
-				Target:  protocol.PermissionTargetSupervisor,
+				SessionID: inv.SessionID,
+				AgentID:   inv.AgentID,
+				Reason:    reason,
+				Scope:     requestedScope,
+				Target:    protocol.PermissionTargetSupervisor,
 				ActionRequest: &action.ActionRequest{
 					Kind:                action.KindApplyPatch,
 					ActionID:            inv.ActionID,
@@ -191,7 +191,7 @@ func (h codeWriteActionHandler) Handle(ctx context.Context, inv protocol.Invocat
 		inv.EmitFailed(ctx, inv.ActionID, "code_write", "code_write.path is required")
 		return nil
 	}
-	target, displayPath, mode, currentEncoding, err := resolveCodeWriteTarget(h.rt, inv.TaskID, inv.Action.CodeWrite.Path)
+	target, displayPath, mode, currentEncoding, err := resolveCodeWriteTarget(h.rt, inv.SessionID, inv.Action.CodeWrite.Path)
 	if err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "code_write", err.Error())
 		return nil
@@ -229,14 +229,14 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 		"to_path":   inv.Action.CodeMove.ToPath,
 	}
 	input["__workspace_root"] = h.rt.WorkspaceRoot()
-	taskState, ok := h.rt.TaskByID(inv.TaskID)
+	sessionState, ok := h.rt.SessionByID(inv.SessionID)
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "code_move", fmt.Sprintf("unknown task %d", inv.TaskID))
+		inv.EmitFailed(ctx, inv.ActionID, "code_move", fmt.Sprintf("unknown session %d", inv.SessionID))
 		return nil
 	}
 	if !inv.SkipPermissionCheck() {
 		targets := []string{inv.Action.CodeMove.FromPath, inv.Action.CodeMove.ToPath}
-		if requestedScope, reason, needs := patchPermissionRequest(h.rt.WorkspaceRoot(), taskState.Scope, targets); needs {
+		if requestedScope, reason, needs := patchPermissionRequest(h.rt.WorkspaceRoot(), sessionState.Scope, targets); needs {
 			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
 				RequestedScope: requestedScope,
@@ -246,14 +246,14 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 				Input:          input,
 			}
 			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
-			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
+			_, _ = h.rt.EmitEvent(ctx, event.TypeSessionApprovalBlocked, "runtime", &inv.SessionID, &inv.AgentID, event.SessionApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceSessionID: uint64(inv.SessionID)})
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
-				TaskID:  inv.TaskID,
-				AgentID: inv.AgentID,
-				Reason:  reason,
-				Scope:   requestedScope,
-				Input:   input,
-				Target:  protocol.PermissionTargetSupervisor,
+				SessionID: inv.SessionID,
+				AgentID:   inv.AgentID,
+				Reason:    reason,
+				Scope:     requestedScope,
+				Input:     input,
+				Target:    protocol.PermissionTargetSupervisor,
 				ActionRequest: &action.ActionRequest{
 					Kind:                action.KindCodeMove,
 					ActionID:            inv.ActionID,
@@ -279,13 +279,13 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 					Reason:   approval.Reason,
 				}
 				inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
-				_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for user approval", SourceTaskID: uint64(inv.TaskID)})
+				_, _ = h.rt.EmitEvent(ctx, event.TypeSessionApprovalBlocked, "runtime", &inv.SessionID, &inv.AgentID, event.SessionApprovalBlockedPayload{Reason: "waiting for user approval", SourceSessionID: uint64(inv.SessionID)})
 				h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
-					TaskID:  inv.TaskID,
-					AgentID: inv.AgentID,
-					Target:  protocol.PermissionTargetUser,
-					Reason:  approval.Reason,
-					Input:   input,
+					SessionID: inv.SessionID,
+					AgentID:   inv.AgentID,
+					Target:    protocol.PermissionTargetUser,
+					Reason:    approval.Reason,
+					Input:     input,
 					ActionRequest: &action.ActionRequest{
 						Kind:             action.KindCodeMove,
 						ActionID:         inv.ActionID,
@@ -472,7 +472,7 @@ func (m *codePayloadMatcher) Replace(text, repl string, count int) string {
 	}
 }
 
-func resolveCodeWriteTarget(rt *runtime.Runtime, tid task.TaskID, rawPath string) (string, string, os.FileMode, tool.TextEncoding, error) {
+func resolveCodeWriteTarget(rt *runtime.Runtime, sid session.ID, rawPath string) (string, string, os.FileMode, tool.TextEncoding, error) {
 	if rt == nil {
 		return "", "", 0, "", fmt.Errorf("runtime is not configured")
 	}
@@ -495,18 +495,18 @@ func resolveCodeWriteTarget(rt *runtime.Runtime, tid task.TaskID, rawPath string
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", 0, "", fmt.Errorf("path escapes workspace root: %s", rawPath)
 	}
-	taskState, ok := rt.TaskByID(tid)
+	sessionState, ok := rt.SessionByID(sid)
 	if !ok {
-		return "", "", 0, "", fmt.Errorf("unknown task %d", tid)
+		return "", "", 0, "", fmt.Errorf("unknown session %d", sid)
 	}
 	displayPath := filepath.ToSlash(filepath.Clean(rel))
-	if taskState.Scope.Perms != task.ScopeRW {
+	if sessionState.Scope.Perms != session.ScopeRW {
 		return "", "", 0, "", fmt.Errorf("write access denied by scope: %s", displayPath)
 	}
-	if blockedRoot, blocked := pathutil.BlockedVCSRoot(abs, workspaceRoot); blocked && !pathutil.ScopeExplicitlyAllowsVCS(abs, workspaceRoot, taskState.Scope.Paths) {
+	if blockedRoot, blocked := pathutil.BlockedVCSRoot(abs, workspaceRoot); blocked && !pathutil.ScopeExplicitlyAllowsVCS(abs, workspaceRoot, sessionState.Scope.Paths) {
 		return "", "", 0, "", fmt.Errorf("write access denied by scope: %s is under VCS directory %s", displayPath, blockedRoot)
 	}
-	if !pathutil.PathWithinScope(abs, workspaceRoot, taskState.Scope.Paths) {
+	if !pathutil.PathWithinScope(abs, workspaceRoot, sessionState.Scope.Paths) {
 		return "", "", 0, "", fmt.Errorf("target path outside current scope: %s", displayPath)
 	}
 	mode := os.FileMode(0o644)
@@ -573,10 +573,10 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 			Input:    req.Input,
 		}
 		inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(requestPayload)})
-		_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for direct user approval", SourceTaskID: uint64(inv.TaskID)})
+		_, _ = h.rt.EmitEvent(ctx, event.TypeSessionApprovalBlocked, "runtime", &inv.SessionID, &inv.AgentID, event.SessionApprovalBlockedPayload{Reason: "waiting for direct user approval", SourceSessionID: uint64(inv.SessionID)})
 		resume.SkipUserApproval = true
 		h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
-			TaskID:        inv.TaskID,
+			SessionID:     inv.SessionID,
 			AgentID:       inv.AgentID,
 			Reason:        reason,
 			Input:         req.Input,
@@ -585,10 +585,10 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		})
 		return nil
 	}
-	if t, ok := h.rt.TaskByID(inv.TaskID); ok {
-		if !inv.SkipPermissionCheck() && toolRequiresNetworkExec(exec, req.Name, req.Input, h.requiresNetwork) && t.Scope.Network == task.NetworkDeny {
+	if t, ok := h.rt.SessionByID(inv.SessionID); ok {
+		if !inv.SkipPermissionCheck() && toolRequiresNetworkExec(exec, req.Name, req.Input, h.requiresNetwork) && t.Scope.Network == session.NetworkDeny {
 			reason := "network denied by scope"
-			requested := task.Scope{Paths: t.Scope.Paths, Perms: t.Scope.Perms, Network: task.NetworkAllow}
+			requested := session.Scope{Paths: t.Scope.Paths, Perms: t.Scope.Perms, Network: session.NetworkAllow}
 			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
 				RequestedScope: requested,
@@ -598,10 +598,10 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 				Input:          req.Input,
 			}
 			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
-			_, _ = h.rt.EmitEvent(ctx, event.TypeTaskApprovalBlocked, "runtime", &inv.TaskID, &inv.AgentID, event.TaskApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceTaskID: uint64(inv.TaskID)})
+			_, _ = h.rt.EmitEvent(ctx, event.TypeSessionApprovalBlocked, "runtime", &inv.SessionID, &inv.AgentID, event.SessionApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceSessionID: uint64(inv.SessionID)})
 			resume.SkipPermissionCheck = true
 			h.rt.EnqueuePermissionRequest(protocol.PermissionRequest{
-				TaskID:        inv.TaskID,
+				SessionID:     inv.SessionID,
 				AgentID:       inv.AgentID,
 				Reason:        reason,
 				Input:         req.Input,
@@ -618,7 +618,7 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		ActionID:  reqID,
 		Kind:      inv.Action.Kind,
 		Spec:      inv.Spec,
-		TaskID:    inv.TaskID,
+		SessionID: inv.SessionID,
 		AgentID:   inv.AgentID,
 		Name:      req.Name,
 		Tool:      exec,
@@ -640,7 +640,7 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		Events:          inv.Events,
 		DetachedActions: inv.DetachedActions,
 		AgentID:         inv.AgentID,
-		TaskID:          inv.TaskID,
+		SessionID:       inv.SessionID,
 		ActionID:        inv.ActionID,
 		Action:          inv.Action,
 		Spec:            inv.Spec,
@@ -862,7 +862,7 @@ func startRequestFromAction(rt *runtime.Runtime, inv protocol.Invocation) (detac
 			if p.TimeoutMS <= 0 {
 				return detachedStartRequest{}, fmt.Errorf("terminal timeout_ms must be > 0")
 			}
-			cwd, err := resolveTerminalExecCWD(rt, inv.TaskID, p.CWD)
+			cwd, err := resolveTerminalExecCWD(rt, inv.SessionID, p.CWD)
 			if err != nil {
 				return detachedStartRequest{}, err
 			}
@@ -921,7 +921,7 @@ func emitTerminalCommandPreview(ctx context.Context, inv protocol.Invocation, re
 		Visibility:    string(action.VisibilityEphemeral),
 		ClosePolicy:   string(inv.Spec.ClosePolicy),
 	}
-	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.TaskID, &inv.AgentID, payload)
+	_, _ = inv.Events.Emit(ctx, event.TypeActionProgress, "runtime", &inv.SessionID, &inv.AgentID, payload)
 	inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(payload)})
 }
 
@@ -1052,7 +1052,7 @@ func intAny(value any) (int, bool) {
 	}
 }
 
-func resolveTerminalExecCWD(rt *runtime.Runtime, tid task.TaskID, rawPath string) (string, error) {
+func resolveTerminalExecCWD(rt *runtime.Runtime, sid session.ID, rawPath string) (string, error) {
 	if rt == nil {
 		return "", fmt.Errorf("runtime is not configured")
 	}
@@ -1086,11 +1086,11 @@ func resolveTerminalExecCWD(rt *runtime.Runtime, tid task.TaskID, rawPath string
 	if !info.IsDir() {
 		return "", fmt.Errorf("cwd is not a directory: %s", displayPath)
 	}
-	taskState, ok := rt.TaskByID(tid)
+	sessionState, ok := rt.SessionByID(sid)
 	if !ok {
-		return "", fmt.Errorf("unknown task %d", tid)
+		return "", fmt.Errorf("unknown session %d", sid)
 	}
-	if !pathutil.PathWithinScope(abs, workspaceRoot, taskState.Scope.Paths) {
+	if !pathutil.PathWithinScope(abs, workspaceRoot, sessionState.Scope.Paths) {
 		return "", fmt.Errorf("cwd outside current scope: %s", displayPath)
 	}
 	return abs, nil
@@ -1129,16 +1129,16 @@ func toolRequiresNetworkExec(exec tool.Detached, name string, input map[string]a
 	return fallback(name)
 }
 
-func patchPermissionRequest(projectRoot string, scope task.Scope, targets []string) (task.Scope, string, bool) {
-	requested := task.Scope{
+func patchPermissionRequest(projectRoot string, scope session.Scope, targets []string) (session.Scope, string, bool) {
+	requested := session.Scope{
 		Paths:   append([]string(nil), scope.Paths...),
 		Perms:   scope.Perms,
 		Network: scope.Network,
 	}
 	reasons := make([]string, 0, 2)
 	targetSummary := summarizeTargets(targets)
-	if scope.Perms != task.ScopeRW {
-		requested.Perms = task.ScopeRW
+	if scope.Perms != session.ScopeRW {
+		requested.Perms = session.ScopeRW
 		reasons = append(reasons, fmt.Sprintf("write access denied by scope for %s", targetSummary))
 	}
 	missingPaths := missingScopePaths(projectRoot, scope.Paths, targets)
@@ -1147,7 +1147,7 @@ func patchPermissionRequest(projectRoot string, scope task.Scope, targets []stri
 		reasons = append(reasons, "target path outside current scope")
 	}
 	if len(reasons) == 0 {
-		return task.Scope{}, "", false
+		return session.Scope{}, "", false
 	}
 	return requested, strings.Join(reasons, "; "), true
 }

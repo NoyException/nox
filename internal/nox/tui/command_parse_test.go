@@ -40,8 +40,8 @@ func TestParseCommand_HelpAndExit(t *testing.T) {
 		if cmd.Kind != tc.kind {
 			t.Fatalf("ParseCommand(%q) kind=%s, want %s", tc.in, cmd.Kind, tc.kind)
 		}
-		if cmd.TaskID != 0 {
-			t.Fatalf("ParseCommand(%q) taskID=%d, want 0", tc.in, cmd.TaskID)
+		if cmd.SID != 0 {
+			t.Fatalf("ParseCommand(%q) sessionID=%d, want 0", tc.in, cmd.SID)
 		}
 	}
 }
@@ -54,8 +54,8 @@ func TestParseCommand_Check(t *testing.T) {
 	if cmd.Kind != CmdCHECK {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCHECK)
 	}
-	if cmd.TaskID != 42 {
-		t.Fatalf("taskID=%d want 42", cmd.TaskID)
+	if cmd.SID != 42 {
+		t.Fatalf("sessionID=%d want 42", cmd.SID)
 	}
 }
 
@@ -67,8 +67,8 @@ func TestParseCommand_Compress(t *testing.T) {
 	if cmd.Kind != CmdCOMPRESS {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCOMPRESS)
 	}
-	if cmd.TaskID != 42 {
-		t.Fatalf("taskID=%d want 42", cmd.TaskID)
+	if cmd.SID != 42 {
+		t.Fatalf("sessionID=%d want 42", cmd.SID)
 	}
 	if cmd.TargetTokens != 0 {
 		t.Fatalf("targetTokens=%d want 0", cmd.TargetTokens)
@@ -83,8 +83,8 @@ func TestParseCommand_CompressWithTarget(t *testing.T) {
 	if cmd.Kind != CmdCOMPRESS {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCOMPRESS)
 	}
-	if cmd.TaskID != 42 {
-		t.Fatalf("taskID=%d want 42", cmd.TaskID)
+	if cmd.SID != 42 {
+		t.Fatalf("sessionID=%d want 42", cmd.SID)
 	}
 	if cmd.TargetTokens != 8192 {
 		t.Fatalf("targetTokens=%d want 8192", cmd.TargetTokens)
@@ -99,8 +99,8 @@ func TestParseCommand_ContinueAllowsExplicitTask(t *testing.T) {
 	if cmd.Kind != CmdCONTINUE {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCONTINUE)
 	}
-	if cmd.TaskID != 42 {
-		t.Fatalf("taskID=%d want 42", cmd.TaskID)
+	if cmd.SID != 42 {
+		t.Fatalf("sessionID=%d want 42", cmd.SID)
 	}
 }
 
@@ -112,8 +112,8 @@ func TestParseCommandInContext_SayUsesSelectedSession(t *testing.T) {
 	if cmd.Kind != CmdSAY {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdSAY)
 	}
-	if cmd.TaskID != 7 {
-		t.Fatalf("taskID=%d want 7", cmd.TaskID)
+	if cmd.SID != 7 {
+		t.Fatalf("sessionID=%d want 7", cmd.SID)
 	}
 	if cmd.Text != "hello there" {
 		t.Fatalf("text=%q want hello there", cmd.Text)
@@ -128,8 +128,8 @@ func TestParseCommandInContext_ContinueUsesSelectedSession(t *testing.T) {
 	if cmd.Kind != CmdCONTINUE {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCONTINUE)
 	}
-	if cmd.TaskID != 7 {
-		t.Fatalf("taskID=%d want 7", cmd.TaskID)
+	if cmd.SID != 7 {
+		t.Fatalf("sessionID=%d want 7", cmd.SID)
 	}
 }
 
@@ -141,8 +141,8 @@ func TestParseCommandInContext_ApproveUsesSelectedSession(t *testing.T) {
 	if cmd.Kind != CmdAPPROVE {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdAPPROVE)
 	}
-	if cmd.TaskID != 7 {
-		t.Fatalf("taskID=%d want 7", cmd.TaskID)
+	if cmd.SID != 7 {
+		t.Fatalf("sessionID=%d want 7", cmd.SID)
 	}
 	if cmd.Text != "ok" {
 		t.Fatalf("text=%q want ok", cmd.Text)
@@ -167,8 +167,8 @@ func TestParseCommandInContext_CommandRequiresSlashPrefix(t *testing.T) {
 	if cmd.Kind != CmdSAY {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdSAY)
 	}
-	if cmd.TaskID != 7 {
-		t.Fatalf("taskID=%d want 7", cmd.TaskID)
+	if cmd.SID != 7 {
+		t.Fatalf("sessionID=%d want 7", cmd.SID)
 	}
 	if cmd.Text != "approve 123 ok" {
 		t.Fatalf("text=%q want %q", cmd.Text, "approve 123 ok")

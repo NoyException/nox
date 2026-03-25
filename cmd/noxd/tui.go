@@ -17,7 +17,6 @@ import (
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/logging"
 	"github.com/nox/internal/nox/runtime"
-	"github.com/nox/internal/nox/task"
 	"github.com/nox/internal/nox/tui"
 )
 
@@ -39,8 +38,7 @@ func runTUI(args []string) int {
 
 	logPath := fs.String("log", "", "path to events.jsonl (optional). If omitted, a new run dir is created")
 	connect := fs.Bool("connect", true, "start a runtime in-process and allow HACP commands")
-	createDemo := fs.Bool("demo", false, "create demo tasks on start (when -connect)")
-	rootSummary := fs.String("root-summary", "满足用户需求", "summary for the auto-created root task when starting with an empty graph (when -connect)")
+	rootSummary := fs.String("root-summary", "满足用户需求", "summary for the auto-created root session when starting with an empty graph (when -connect)")
 	logLevelStr := fs.String("log-level", "info", "minimum log level shown in the TUI Log panel: debug|info|warn|error")
 	logStderr := fs.Bool("log-stderr", false, "also write zap logs to stderr (may interfere with TUI rendering)")
 	runtimeFlags := bindRuntimeConfigFlags(fs)
@@ -124,19 +122,7 @@ func runTUI(args []string) int {
 		defer func() { _ = rt.Close() }()
 		ctrl = rt
 
-		if *createDemo {
-			// Best-effort demo tasks.
-			a, _ := rt.CreateTask(ctx, "Task A", nil)
-			_, _ = rt.CreateTask(ctx, "Task B (depends on A)", []task.TaskID{a})
-			go func() {
-				for {
-					_ = rt.Tick(ctx)
-					time.Sleep(200 * time.Millisecond)
-				}
-			}()
-		}
-
-		// Bootstrap: if still no tasks, create a root task so the UI isn't empty.
+		// Bootstrap: if still no sessions, create a root session so the UI isn't empty.
 		if err := bootstrap.BootstrapRuntime(ctx, rt, bootstrap.BootstrapSpec{RootSummary: *rootSummary}); err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err)
 			return 1

@@ -28,11 +28,11 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	parentTID, err := rt.CreateTask(ctx, "parent", nil)
+	parentTID, err := rt.CreateWorkerSession(ctx, "parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	childTID, err := rt.CreateChildTask(ctx, parentTID, "child", nil, false)
+	childTID, err := rt.CreateChildSession(ctx, parentTID, "child", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 	rt.RegisterAgentMailbox(parentAID, parentMB)
 	rt.RegisterAgentMailbox(childAID, childMB)
 
-	if err := rt.HandleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "hello"}}); err != nil {
+	if err := rt.HandleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetSessionID: uint64(childTID), Message: "hello"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -112,11 +112,11 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 	}
 	defer func() { _ = rt.Close() }()
 
-	parentTID, err := rt.CreateTask(ctx, "parent", nil)
+	parentTID, err := rt.CreateWorkerSession(ctx, "parent", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	childTID, err := rt.CreateChildTask(ctx, parentTID, "child", nil, false)
+	childTID, err := rt.CreateChildSession(ctx, parentTID, "child", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 	rt.RegisterAgentMailbox(parentAID, parentMB)
 	rt.RegisterAgentMailbox(childAID, childMB)
 
-	if err := rt.HandleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetTaskID: uint64(childTID), Message: "proceed"}}); err != nil {
+	if err := rt.HandleAction(ctx, parentAID, parentTID, action.Action{Kind: action.KindSay, Say: &action.SayPayload{TargetSessionID: uint64(childTID), Message: "proceed"}}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -32,10 +32,6 @@ type Config struct {
 	DeepSeekBaseURL string
 }
 
-func defaultRootTaskSummaryForTest() string {
-	return runtimepkg.DefaultRootTaskSummary()
-}
-
 func llmRequestTimeoutForTest(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return runtimepkg.LLMRequestTimeout(prov, timeoutMS)
 }

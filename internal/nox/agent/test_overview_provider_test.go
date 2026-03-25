@@ -2,25 +2,25 @@ package agent
 
 import (
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type staticOverviewProvider struct {
-	overview *task.Overview
+	overview *session.Overview
 }
 
-func (p staticOverviewProvider) Overview() *task.Overview {
+func (p staticOverviewProvider) Overview() *session.Overview {
 	if p.overview == nil {
-		return &task.Overview{Graph: task.NewGraph(), AgentStatuses: map[task.TaskID]llmreply.Status{}}
+		return &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}
 	}
 	return p.overview
 }
 
-func (p staticOverviewProvider) UpdateAgentStatus(tid task.TaskID, status llmreply.Status, _ bool) error {
+func (p staticOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, _ bool) error {
 	overview := p.Overview()
 	if overview.AgentStatuses == nil {
-		overview.AgentStatuses = map[task.TaskID]llmreply.Status{}
+		overview.AgentStatuses = map[session.ID]llmreply.Status{}
 	}
-	overview.AgentStatuses[tid] = status
+	overview.AgentStatuses[sid] = status
 	return nil
 }

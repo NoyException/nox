@@ -10,17 +10,17 @@ import (
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestInvocationEmitFailed_UsesMultilineReasonAsDisplay(t *testing.T) {
 	var emitted event.ActionProgressPayload
 	var delivered event.ActionProgressPayload
-	tid := task.TaskID(1)
+	tid := session.ID(1)
 	aid := agent.AgentID(2)
 	inv := Invocation{
 		Events: EventSink{
-			Emit: func(_ context.Context, typ, _ string, _ *task.TaskID, _ *agent.AgentID, payload any) (event.Event, error) {
+			Emit: func(_ context.Context, typ, _ string, _ *session.ID, _ *agent.AgentID, payload any) (event.Event, error) {
 				if typ == event.TypeActionProgress {
 					emitted = payload.(event.ActionProgressPayload)
 				}
@@ -32,10 +32,10 @@ func TestInvocationEmitFailed_UsesMultilineReasonAsDisplay(t *testing.T) {
 				}
 			},
 		},
-		AgentID:  aid,
-		TaskID:   tid,
-		ActionID: 7,
-		Action:   action.Action{Kind: action.KindApplyPatch},
+		AgentID:   aid,
+		SessionID: tid,
+		ActionID:  7,
+		Action:    action.Action{Kind: action.KindApplyPatch},
 		Spec: action.Spec{
 			Kind:       action.KindApplyPatch,
 			Visibility: action.VisibilityEphemeral,
@@ -56,12 +56,12 @@ func TestInvocationEmitFailed_UsesMultilineReasonAsDisplay(t *testing.T) {
 func TestEmitDetachedProgress_PreservesDetachedActionSpecFields(t *testing.T) {
 	var emitted event.ActionProgressPayload
 	var delivered event.ActionProgressPayload
-	tid := task.TaskID(1)
+	tid := session.ID(1)
 	aid := agent.AgentID(2)
 	rec := DetachedActionRecord{
 		ActionID:  9,
 		Kind:      action.KindTerminal,
-		TaskID:    tid,
+		SessionID: tid,
 		AgentID:   aid,
 		Name:      "terminal",
 		StartedAt: time.Now(),
@@ -82,7 +82,7 @@ func TestEmitDetachedProgress_PreservesDetachedActionSpecFields(t *testing.T) {
 	}
 
 	EmitDetachedProgress(context.Background(), EventSink{
-		Emit: func(_ context.Context, typ, _ string, _ *task.TaskID, _ *agent.AgentID, payload any) (event.Event, error) {
+		Emit: func(_ context.Context, typ, _ string, _ *session.ID, _ *agent.AgentID, payload any) (event.Event, error) {
 			if typ == event.TypeActionProgress {
 				emitted = payload.(event.ActionProgressPayload)
 			}

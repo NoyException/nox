@@ -8,7 +8,7 @@ import (
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"go.uber.org/zap"
 )
 
@@ -49,34 +49,30 @@ func formatDiagnosticLocalContext(local any) []string {
 		return []string{fmt.Sprintf("local_context: %v", local)}
 	}
 	var ctx struct {
-		TaskID         uint64          `json:"task_id,omitempty"`
-		TaskSummary    string          `json:"task_summary,omitempty"`
-		TaskAcceptance string          `json:"task_acceptance,omitempty"`
-		ParentTaskID   uint64          `json:"parent_task_id,omitempty"`
-		ParentSummary  string          `json:"parent_summary,omitempty"`
-		UserMessages   []string        `json:"user_messages,omitempty"`
-		StatusState    string          `json:"status_state,omitempty"`
-		StatusTarget   string          `json:"status_target,omitempty"`
-		SelfStatus     llmreply.Status `json:"self_status,omitempty"`
-		LLMParseErrors []string        `json:"llm_parse_errors,omitempty"`
+		SessionID       uint64          `json:"session_id,omitempty"`
+		SessionSummary  string          `json:"session_summary,omitempty"`
+		ParentSessionID uint64          `json:"parent_session_id,omitempty"`
+		ParentSummary   string          `json:"parent_summary,omitempty"`
+		UserMessages    []string        `json:"user_messages,omitempty"`
+		StatusState     string          `json:"status_state,omitempty"`
+		StatusTarget    string          `json:"status_target,omitempty"`
+		SelfStatus      llmreply.Status `json:"self_status,omitempty"`
+		LLMParseErrors  []string        `json:"llm_parse_errors,omitempty"`
 	}
 	if err := json.Unmarshal(b, &ctx); err != nil {
 		return []string{fmt.Sprintf("local_context: %s", string(b))}
 	}
 
 	var lines []string
-	if ctx.TaskID != 0 || strings.TrimSpace(ctx.TaskSummary) != "" {
-		line := fmt.Sprintf("task: %d", ctx.TaskID)
-		if s := strings.TrimSpace(ctx.TaskSummary); s != "" {
+	if ctx.SessionID != 0 || strings.TrimSpace(ctx.SessionSummary) != "" {
+		line := fmt.Sprintf("session: %d", ctx.SessionID)
+		if s := strings.TrimSpace(ctx.SessionSummary); s != "" {
 			line += " - " + s
 		}
 		lines = append(lines, line)
 	}
-	if s := strings.TrimSpace(ctx.TaskAcceptance); s != "" {
-		lines = append(lines, "acceptance: "+s)
-	}
-	if ctx.ParentTaskID != 0 || strings.TrimSpace(ctx.ParentSummary) != "" {
-		line := fmt.Sprintf("parent: %d", ctx.ParentTaskID)
+	if ctx.ParentSessionID != 0 || strings.TrimSpace(ctx.ParentSummary) != "" {
+		line := fmt.Sprintf("parent: %d", ctx.ParentSessionID)
 		if s := strings.TrimSpace(ctx.ParentSummary); s != "" {
 			line += " - " + s
 		}
@@ -116,7 +112,7 @@ func formatDiagnosticLocalContext(local any) []string {
 	return lines
 }
 
-func formatDiagnosticSnapshot(taskID task.TaskID, agentID AgentID, snap event.AgentDiagnosticSnapshotPayload) string {
+func formatDiagnosticSnapshot(sid session.ID, agentID AgentID, snap event.AgentDiagnosticSnapshotPayload) string {
 	flags := []string{
 		fmt.Sprintf("blocked=%t", snap.Blocked),
 		fmt.Sprintf("status_blocked=%t", snap.StatusBlocked),
@@ -132,7 +128,7 @@ func formatDiagnosticSnapshot(taskID task.TaskID, agentID AgentID, snap event.Ag
 	}
 
 	lines := []string{
-		fmt.Sprintf("request_id=%s task=%d agent=%d", snap.RequestID, taskID, agentID),
+		fmt.Sprintf("request_id=%s session=%d agent=%d", snap.RequestID, sid, agentID),
 		"state: " + strings.Join(flags, ", "),
 	}
 	lines = append(lines, formatDiagnosticLocalContext(snap.LocalContext)...)
@@ -141,10 +137,10 @@ func formatDiagnosticSnapshot(taskID task.TaskID, agentID AgentID, snap event.Ag
 
 func (a *Agent) logDiagnosticSnapshot(requestID string) {
 	snap := a.buildDiagnosticSnapshot(requestID)
-	message := formatDiagnosticSnapshot(a.taskID, a.id, snap)
+	message := formatDiagnosticSnapshot(a.sessionID, a.id, snap)
 	zFields := []zap.Field{
 		zap.String("request_id", snap.RequestID),
-		zap.Uint64("task_id", uint64(a.taskID)),
+		zap.Uint64("session_id", uint64(a.sessionID)),
 		zap.Uint64("agent_id", uint64(a.id)),
 		zap.Bool("blocked", snap.Blocked),
 		zap.Bool("status_blocked", snap.StatusBlocked),

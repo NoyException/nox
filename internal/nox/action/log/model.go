@@ -8,23 +8,23 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type Entry struct {
-	TS      time.Time
-	TaskID  task.TaskID
-	AgentID uint64
-	Kind    action.ActionKind
-	Text    string
+	TS        time.Time
+	SessionID session.ID
+	AgentID   uint64
+	Kind      action.ActionKind
+	Text      string
 }
 
 type Source interface {
 	SubscribeActions(buffer int) (<-chan Entry, func())
 }
 
-func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Entry {
-	entry := Entry{TS: ts, TaskID: tid, AgentID: aid}
+func Summarize(ts time.Time, sid session.ID, aid uint64, act action.Action) Entry {
+	entry := Entry{TS: ts, SessionID: sid, AgentID: aid}
 	if act.Kind == "" {
 		entry.Kind = "unknown"
 		entry.Text = "nil action"
@@ -62,9 +62,9 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 			entry.Text = summarizeDurableAction(*act.Durable)
 			break
 		}
-	case action.KindTask:
-		if act.Task != nil {
-			entry.Text = summarizeTaskAction(tid, *act.Task)
+	case action.KindSession:
+		if act.Session != nil {
+			entry.Text = summarizeSessionAction(sid, *act.Session)
 			break
 		}
 	case action.KindSay:
@@ -74,12 +74,12 @@ func Summarize(ts time.Time, tid task.TaskID, aid uint64, act action.Action) Ent
 		}
 	case action.KindStop:
 		if act.Stop != nil {
-			entry.Text = summarizeReason(fmt.Sprintf("stop %d", act.Stop.TargetTaskID), act.Stop.Reason)
+			entry.Text = summarizeReason(fmt.Sprintf("stop %d", act.Stop.TargetSessionID), act.Stop.Reason)
 			break
 		}
 	case action.KindKill:
 		if act.Kill != nil {
-			entry.Text = summarizeReason(fmt.Sprintf("kill %d", act.Kill.TargetTaskID), act.Kill.Reason)
+			entry.Text = summarizeReason(fmt.Sprintf("kill %d", act.Kill.TargetSessionID), act.Kill.Reason)
 			break
 		}
 	}
@@ -214,39 +214,39 @@ func summarizeApplyPatchAction(req action.ApplyPatchPayload) string {
 	return fmt.Sprintf("apply_patch %d files: %s", len(files), truncateSummary(strings.Join(files, ", "), 64))
 }
 
-func summarizeTaskAction(current task.TaskID, a action.TaskPayload) string {
+func summarizeSessionAction(current session.ID, a action.SessionPayload) string {
 	method := strings.TrimSpace(a.Method)
 	switch method {
 	case "add_child":
 		summary := truncateSummary(strings.TrimSpace(a.Summary), 64)
 		if summary == "" {
-			return "task add_child"
+			return "session add_child"
 		}
-		return "task add_child " + summary
+		return "session add_child " + summary
 	case "patch":
-		target := a.TaskID
+		target := a.SessionID
 		if target == 0 {
 			target = uint64(current)
 		}
-		keys := taskPayloadKeys(a)
+		keys := sessionPayloadKeys(a)
 		if len(keys) == 0 {
-			return fmt.Sprintf("task patch %d", target)
+			return fmt.Sprintf("session patch %d", target)
 		}
-		return fmt.Sprintf("task patch %d [%s]", target, strings.Join(keys, ", "))
+		return fmt.Sprintf("session patch %d [%s]", target, strings.Join(keys, ", "))
 	case "delete":
-		return fmt.Sprintf("task delete %d", a.TaskID)
+		return fmt.Sprintf("session delete %d", a.SessionID)
 	default:
-		return "task"
+		return "session"
 	}
 }
 
 func summarizeSayAction(a action.SayPayload) string {
 	msg := strings.TrimSpace(a.Message)
-	if a.TargetTaskID != 0 {
+	if a.TargetSessionID != 0 {
 		if msg == "" {
-			return fmt.Sprintf("say -> task %d", a.TargetTaskID)
+			return fmt.Sprintf("say -> session %d", a.TargetSessionID)
 		}
-		return fmt.Sprintf("say -> task %d: %s", a.TargetTaskID, truncateSummary(msg, 72))
+		return fmt.Sprintf("say -> session %d: %s", a.TargetSessionID, truncateSummary(msg, 72))
 	}
 	if msg == "" {
 		return "say"
@@ -262,7 +262,7 @@ func summarizeReason(prefix, reason string) string {
 	return prefix + ": " + truncateSummary(reason, 72)
 }
 
-func taskPayloadKeys(a action.TaskPayload) []string {
+func sessionPayloadKeys(a action.SessionPayload) []string {
 	keys := make([]string, 0, 6)
 	if strings.TrimSpace(a.Summary) != "" {
 		keys = append(keys, "summary")

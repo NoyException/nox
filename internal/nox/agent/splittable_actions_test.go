@@ -9,7 +9,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
@@ -52,8 +52,8 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(workerRendered, "Other libraries and direct external access are disabled.") {
 		t.Fatalf("expected library restriction guidance, got:\n%s", workerRendered)
 	}
-	if strings.Contains(workerRendered, "### task") || strings.Contains(workerRendered, "task.add_child(") {
-		t.Fatalf("worker should not render task docs, got:\n%s", workerRendered)
+	if strings.Contains(workerRendered, "### session") || strings.Contains(workerRendered, "session.add_child(") {
+		t.Fatalf("worker should not render session docs, got:\n%s", workerRendered)
 	}
 	if strings.Contains(workerRendered, "### control") {
 		t.Fatalf("worker should not render control docs, got:\n%s", workerRendered)
@@ -61,31 +61,31 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 
 	supervisorRendered := RenderAvailableActions(NewPermissionGroupsSupervisor(tReg))
 	supervisorLower := strings.ToLower(supervisorRendered)
-	if !strings.Contains(supervisorRendered, "### task") || !strings.Contains(supervisorRendered, "task.add_child(") {
-		t.Fatalf("expected supervisor task docs in actions, got:\n%s", supervisorRendered)
+	if !strings.Contains(supervisorRendered, "### session") || !strings.Contains(supervisorRendered, "session.add_child(") {
+		t.Fatalf("expected supervisor session docs in actions, got:\n%s", supervisorRendered)
 	}
-	if !strings.Contains(supervisorRendered, "task.add_child(summary: str") || !strings.Contains(supervisorRendered, "task.patch(task_id: int") || !strings.Contains(supervisorRendered, "task.delete(task_id: int)") {
-		t.Fatalf("expected supervisor typed task command signatures in actions, got:\n%s", supervisorRendered)
+	if !strings.Contains(supervisorRendered, "session.add_child(summary: str") || !strings.Contains(supervisorRendered, "session.patch(session_id: int") || !strings.Contains(supervisorRendered, "session.delete(session_id: int)") {
+		t.Fatalf("expected supervisor typed session command signatures in actions, got:\n%s", supervisorRendered)
 	}
 	if !strings.Contains(supervisorLower, "splittable: bool | none") || !strings.Contains(supervisorLower, "deps: list[int] | none") || !strings.Contains(supervisorLower, "scope: dict | none") {
-		t.Fatalf("expected supervisor typed task argument docs in actions, got:\n%s", supervisorRendered)
+		t.Fatalf("expected supervisor typed session argument docs in actions, got:\n%s", supervisorRendered)
 	}
 	if !strings.Contains(supervisorRendered, "`priority` accepts `P0`, `P1`, `P2`, `P3`") {
-		t.Fatalf("expected supervisor task field notes for priority levels, got:\n%s", supervisorRendered)
+		t.Fatalf("expected supervisor session field notes for priority levels, got:\n%s", supervisorRendered)
 	}
-	if !strings.Contains(supervisorRendered, "Do not create a child task for small, linear work") {
-		t.Fatalf("expected supervisor task section guidance, got:\n%s", supervisorRendered)
+	if !strings.Contains(supervisorRendered, "Do not create a child session for small, linear work") {
+		t.Fatalf("expected supervisor session section guidance, got:\n%s", supervisorRendered)
 	}
 	if strings.Contains(supervisorRendered, "### code") || strings.Contains(supervisorRendered, "code.transcode(") {
 		t.Fatalf("supervisor should not render code docs, got:\n%s", supervisorRendered)
 	}
 }
 
-func TestAgent_TaskOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.T) {
-	g := task.NewGraph()
-	_ = g.Add(&task.Task{ID: 1, Status: task.StatusRunning, Summary: "focus", Splittable: false})
+func TestAgent_SessionOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Splittable: false})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &task.Overview{Graph: g}}, requester)
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -95,25 +95,25 @@ func TestAgent_TaskOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.T) 
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.tid != 1 || len(call.req.Messages) == 0 {
+		if call.aid != 1 || call.sid != 1 || len(call.req.Messages) == 0 {
 			t.Fatalf("expected llm request, got %+v", call)
 		}
 	case <-time.After(750 * time.Millisecond):
 		t.Fatalf("timed out waiting for llm request")
 	}
 
-	if a.permissionGroups.Allows(PermissionGroupTask) {
-		t.Fatalf("task permission should be hidden for non-splittable task")
+	if a.permissionGroups.Allows(PermissionGroupSession) {
+		t.Fatalf("session permission should be hidden for non-splittable session")
 	}
 }
 
 func TestRenderAvailableActions_HidesLibrariesWithoutPermission(t *testing.T) {
 	groups := NewPermissionGroupsWorker(nil)
-	groups.Deny(PermissionGroupTask)
+	groups.Deny(PermissionGroupSession)
 	groups.Deny(PermissionGroupDurable)
 	rendered := RenderAvailableActions(groups)
-	if strings.Contains(rendered, "### task") || strings.Contains(rendered, "task.add_child(") {
-		t.Fatalf("did not expect task docs without task permission, got:\n%s", rendered)
+	if strings.Contains(rendered, "### session") || strings.Contains(rendered, "session.add_child(") {
+		t.Fatalf("did not expect session docs without session permission, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "### durable") || strings.Contains(rendered, "durable.set_objective(") {
 		t.Fatalf("did not expect durable docs without durable permission, got:\n%s", rendered)
@@ -129,21 +129,21 @@ func TestDefaultPermissionGroups_Roles(t *testing.T) {
 	if !worker.Allows(PermissionGroupFS) || !worker.Allows(PermissionGroupCode) || !worker.Allows(PermissionGroupTerm) {
 		t.Fatalf("worker should include fs/code/term permissions")
 	}
-	if worker.Allows(PermissionGroupTask) || worker.Allows(PermissionGroupControl) {
-		t.Fatalf("worker should not include task/control permissions")
+	if worker.Allows(PermissionGroupSession) || worker.Allows(PermissionGroupControl) {
+		t.Fatalf("worker should not include session/control permissions")
 	}
 
 	reviewer := NewPermissionGroupsReviewer(tReg)
 	if !reviewer.Allows(PermissionGroupFS) || !reviewer.Allows(PermissionGroupTerm) {
 		t.Fatalf("reviewer should include fs/term permissions")
 	}
-	if reviewer.Allows(PermissionGroupCode) || reviewer.Allows(PermissionGroupTask) || reviewer.Allows(PermissionGroupControl) {
-		t.Fatalf("reviewer should not include code/task/control permissions")
+	if reviewer.Allows(PermissionGroupCode) || reviewer.Allows(PermissionGroupSession) || reviewer.Allows(PermissionGroupControl) {
+		t.Fatalf("reviewer should not include code/session/control permissions")
 	}
 
 	supervisor := NewPermissionGroupsSupervisor(tReg)
-	if !supervisor.Allows(PermissionGroupFS) || !supervisor.Allows(PermissionGroupTerm) || !supervisor.Allows(PermissionGroupTask) || !supervisor.Allows(PermissionGroupControl) {
-		t.Fatalf("supervisor should include fs/term/task/control permissions")
+	if !supervisor.Allows(PermissionGroupFS) || !supervisor.Allows(PermissionGroupTerm) || !supervisor.Allows(PermissionGroupSession) || !supervisor.Allows(PermissionGroupControl) {
+		t.Fatalf("supervisor should include fs/term/session/control permissions")
 	}
 	if supervisor.Allows(PermissionGroupCode) {
 		t.Fatalf("supervisor should not include code permission")

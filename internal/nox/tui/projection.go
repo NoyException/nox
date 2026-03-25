@@ -14,23 +14,23 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type PendingApproval struct {
-	TaskID   task.TaskID
-	ActionID uint64
-	Target   string
-	Tool     string
-	Reason   string
-	Action   string
-	Input    map[string]any
-	Scope    task.Scope
-	Seq      event.Seq
+	SessionID session.ID
+	ActionID  uint64
+	Target    string
+	Tool      string
+	Reason    string
+	Action    string
+	Input     map[string]any
+	Scope     session.Scope
+	Seq       event.Seq
 }
 
 type LLMCallSnapshot struct {
-	TaskID       task.TaskID
+	SessionID    session.ID
 	AgentID      uint64
 	RequestID    string
 	Provider     string
@@ -55,15 +55,15 @@ type LLMCallSnapshot struct {
 type Projection struct {
 	mu sync.RWMutex
 
-	graph             *task.Graph
-	agentStatusByTask map[task.TaskID]llmreply.Status
+	graph                *session.Graph
+	agentStatusBySession map[session.ID]llmreply.Status
 
 	// ring buffers
 	events []event.Event
 
 	maxEvents int
 
-	selectedTask         task.TaskID
+	selectedSession      session.ID
 	pendingUserApprovals map[uint64]PendingApproval
 	llmCalls             map[string]LLMCallSnapshot
 
@@ -78,8 +78,8 @@ func NewProjection(maxEvents, _ int) *Projection {
 		maxEvents = 200
 	}
 	return &Projection{
-		graph:                task.NewGraph(),
-		agentStatusByTask:    map[task.TaskID]llmreply.Status{},
+		graph:                session.NewGraph(),
+		agentStatusBySession: map[session.ID]llmreply.Status{},
 		maxEvents:            maxEvents,
 		pendingUserApprovals: map[uint64]PendingApproval{},
 		llmCalls:             map[string]LLMCallSnapshot{},
@@ -102,88 +102,88 @@ func (p *Projection) Apply(evt event.Event) {
 	p.events = appendRing(p.events, evt, p.maxEvents)
 
 	switch evt.Type {
-	case event.TypeTaskCreated:
+	case event.TypeSessionCreated:
 		var pl struct {
-			Task task.Task `json:"task"`
+			Session session.Session `json:"session"`
 		}
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		if pl.Task.ID == 0 && evt.TaskID != nil {
-			pl.Task.ID = task.TaskID(*evt.TaskID)
+		if pl.Session.ID == 0 && evt.SessionID != nil {
+			pl.Session.ID = session.ID(*evt.SessionID)
 		}
-		_ = p.graph.Add(&pl.Task)
+		_ = p.graph.Add(&pl.Session)
 
 		// Maintain parent/child links best-effort.
-		if pl.Task.Parent != nil {
-			if parent, ok := p.graph.Tasks[*pl.Task.Parent]; ok {
-				parent.Children = appendUnique(parent.Children, pl.Task.ID)
+		if pl.Session.Parent != nil {
+			if parent, ok := p.graph.Sessions[*pl.Session.Parent]; ok {
+				parent.Children = appendUnique(parent.Children, pl.Session.ID)
 			}
 		}
-		for _, cid := range pl.Task.Children {
-			if child, ok := p.graph.Tasks[cid]; ok {
-				pid := pl.Task.ID
+		for _, cid := range pl.Session.Children {
+			if child, ok := p.graph.Sessions[cid]; ok {
+				pid := pl.Session.ID
 				child.Parent = &pid
 			}
 		}
 
-	case event.TypeTaskStatusChanged:
-		if evt.TaskID == nil {
+	case event.TypeSessionStatusChanged:
+		if evt.SessionID == nil {
 			return
 		}
-		t, ok := p.graph.Get(task.TaskID(*evt.TaskID))
+		t, ok := p.graph.Get(session.ID(*evt.SessionID))
 		if !ok {
 			return
 		}
-		var pl event.TaskStatusChangedPayload
+		var pl event.SessionStatusChangedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		t.Status = task.Status(pl.To)
-		// Clear any projected agent state whenever task lifecycle leaves running.
-		if t.Status != task.StatusRunning {
-			delete(p.agentStatusByTask, t.ID)
+		t.Status = session.Status(pl.To)
+		// Clear any projected agent state whenever session lifecycle leaves running.
+		if t.Status != session.StatusRunning {
+			delete(p.agentStatusBySession, t.ID)
 		}
 	case event.TypeAgentSpawned:
-		if evt.TaskID == nil {
+		if evt.SessionID == nil {
 			return
 		}
-		// Reset stale status from any previous agent lifecycle for the same task.
-		delete(p.agentStatusByTask, task.TaskID(*evt.TaskID))
+		// Reset stale status from any previous agent lifecycle for the same session.
+		delete(p.agentStatusBySession, session.ID(*evt.SessionID))
 	case event.TypeAgentExit:
-		if evt.TaskID == nil {
+		if evt.SessionID == nil {
 			return
 		}
-		delete(p.agentStatusByTask, task.TaskID(*evt.TaskID))
-	case event.TypeTaskApprovalBlocked:
-		if evt.TaskID == nil {
+		delete(p.agentStatusBySession, session.ID(*evt.SessionID))
+	case event.TypeSessionApprovalBlocked:
+		if evt.SessionID == nil {
 			return
 		}
-		if _, ok := p.graph.Get(task.TaskID(*evt.TaskID)); !ok {
+		if _, ok := p.graph.Get(session.ID(*evt.SessionID)); !ok {
 			return
 		}
 
-	case event.TypeTaskApprovalUnblocked:
-		if evt.TaskID == nil {
+	case event.TypeSessionApprovalUnblocked:
+		if evt.SessionID == nil {
 			return
 		}
-		if _, ok := p.graph.Get(task.TaskID(*evt.TaskID)); !ok {
+		if _, ok := p.graph.Get(session.ID(*evt.SessionID)); !ok {
 			return
 		}
 
 	case event.TypePatchApplied:
-		if evt.TaskID == nil {
+		if evt.SessionID == nil {
 			return
 		}
 		var pl struct {
-			Patch task.Patch `json:"patch"`
+			Patch session.Patch `json:"patch"`
 		}
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		_ = p.graph.PatchTask(task.TaskID(*evt.TaskID), pl.Patch)
+		_ = p.graph.PatchSession(session.ID(*evt.SessionID), pl.Patch)
 
-		// NOTE: current task.Patch doesn't include parent/children, so nothing extra to link here.
+		// NOTE: current session.Patch doesn't include parent/children, so nothing extra to link here.
 	case event.TypeUserApprovalRequested:
 		var pl event.UserApprovalRequestedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
@@ -192,24 +192,24 @@ func (p *Projection) Apply(evt event.Event) {
 		if pl.ActionID == 0 {
 			return
 		}
-		var tid task.TaskID
-		if evt.TaskID != nil {
-			tid = task.TaskID(*evt.TaskID)
+		var sid session.ID
+		if evt.SessionID != nil {
+			sid = session.ID(*evt.SessionID)
 		}
 		target := strings.TrimSpace(pl.Target)
 		if target == "" {
 			target = "user"
 		}
 		p.pendingUserApprovals[pl.ActionID] = PendingApproval{
-			TaskID:   tid,
-			ActionID: pl.ActionID,
-			Target:   target,
-			Tool:     strings.TrimSpace(pl.Tool),
-			Reason:   strings.TrimSpace(pl.Reason),
-			Action:   summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
-			Input:    cloneMap(pl.Input),
-			Scope:    decodeRequestedScope(pl.RequestedScope),
-			Seq:      evt.Seq,
+			SessionID: sid,
+			ActionID:  pl.ActionID,
+			Target:    target,
+			Tool:      strings.TrimSpace(pl.Tool),
+			Reason:    strings.TrimSpace(pl.Reason),
+			Action:    summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
+			Input:     cloneMap(pl.Input),
+			Scope:     decodeRequestedScope(pl.RequestedScope),
+			Seq:       evt.Seq,
 		}
 	case event.TypeUserApprovalGranted:
 		var pl event.UserApprovalGrantedPayload
@@ -231,24 +231,24 @@ func (p *Projection) Apply(evt event.Event) {
 		if pl.ActionID == 0 {
 			return
 		}
-		var tid task.TaskID
-		if evt.TaskID != nil {
-			tid = task.TaskID(*evt.TaskID)
+		var sid session.ID
+		if evt.SessionID != nil {
+			sid = session.ID(*evt.SessionID)
 		}
 		target := strings.TrimSpace(pl.Target)
 		if target == "" {
 			target = "supervisor"
 		}
 		p.pendingUserApprovals[pl.ActionID] = PendingApproval{
-			TaskID:   tid,
-			ActionID: pl.ActionID,
-			Target:   target,
-			Tool:     strings.TrimSpace(pl.Tool),
-			Reason:   strings.TrimSpace(pl.Reason),
-			Action:   summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
-			Input:    cloneMap(pl.Input),
-			Scope:    decodeRequestedScope(pl.RequestedScope),
-			Seq:      evt.Seq,
+			SessionID: sid,
+			ActionID:  pl.ActionID,
+			Target:    target,
+			Tool:      strings.TrimSpace(pl.Tool),
+			Reason:    strings.TrimSpace(pl.Reason),
+			Action:    summarizeApprovalInput(strings.TrimSpace(pl.Tool), pl.Input),
+			Input:     cloneMap(pl.Input),
+			Scope:     decodeRequestedScope(pl.RequestedScope),
+			Seq:       evt.Seq,
 		}
 	case event.TypePermissionGranted:
 		var pl event.PermissionGrantedPayload
@@ -263,14 +263,14 @@ func (p *Projection) Apply(evt event.Event) {
 		}
 		delete(p.pendingUserApprovals, pl.ActionID)
 	case event.TypeStatusUpdated:
-		if evt.TaskID == nil {
+		if evt.SessionID == nil {
 			return
 		}
 		st, ok := statusFromEvent(evt)
 		if !ok || st.State == "" {
 			return
 		}
-		p.agentStatusByTask[task.TaskID(*evt.TaskID)] = st
+		p.agentStatusBySession[session.ID(*evt.SessionID)] = st
 	case event.TypeLLMRequested:
 		var pl event.LLMRequestedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
@@ -279,9 +279,9 @@ func (p *Projection) Apply(evt event.Event) {
 		if strings.TrimSpace(pl.RequestID) == "" {
 			return
 		}
-		var tid task.TaskID
-		if evt.TaskID != nil {
-			tid = task.TaskID(*evt.TaskID)
+		var sid session.ID
+		if evt.SessionID != nil {
+			sid = session.ID(*evt.SessionID)
 		}
 		var aid uint64
 		if evt.AgentID != nil {
@@ -289,7 +289,7 @@ func (p *Projection) Apply(evt event.Event) {
 		}
 		msgs := decodeLLMMessages(pl.Messages)
 		p.llmCalls[pl.RequestID] = LLMCallSnapshot{
-			TaskID:     tid,
+			SessionID:  sid,
 			AgentID:    aid,
 			RequestID:  strings.TrimSpace(pl.RequestID),
 			Provider:   strings.TrimSpace(pl.Provider),
@@ -304,8 +304,8 @@ func (p *Projection) Apply(evt event.Event) {
 		}
 		call := p.llmCalls[strings.TrimSpace(pl.RequestID)]
 		call.RequestID = strings.TrimSpace(pl.RequestID)
-		if call.TaskID == 0 && evt.TaskID != nil {
-			call.TaskID = task.TaskID(*evt.TaskID)
+		if call.SessionID == 0 && evt.SessionID != nil {
+			call.SessionID = session.ID(*evt.SessionID)
 		}
 		if call.AgentID == 0 && evt.AgentID != nil {
 			call.AgentID = *evt.AgentID
@@ -330,8 +330,8 @@ func (p *Projection) Apply(evt event.Event) {
 		}
 		call := p.llmCalls[strings.TrimSpace(pl.RequestID)]
 		call.RequestID = strings.TrimSpace(pl.RequestID)
-		if call.TaskID == 0 && evt.TaskID != nil {
-			call.TaskID = task.TaskID(*evt.TaskID)
+		if call.SessionID == 0 && evt.SessionID != nil {
+			call.SessionID = session.ID(*evt.SessionID)
 		}
 		if call.AgentID == 0 && evt.AgentID != nil {
 			call.AgentID = *evt.AgentID
@@ -361,9 +361,9 @@ func (p *Projection) ApplyIfNew(evt event.Event) bool {
 }
 
 func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
-	tid := task.TaskID(0)
-	if evt.TaskID != nil {
-		tid = task.TaskID(*evt.TaskID)
+	sid := session.ID(0)
+	if evt.SessionID != nil {
+		sid = session.ID(*evt.SessionID)
 	}
 
 	switch evt.Type {
@@ -377,7 +377,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		return []CmdLogEntry{{
 			TS:   evt.TS,
 			Kind: CmdLogReply,
-			Tid:  tid,
+			SID:  sid,
 			Text: "User: " + msg,
 			Body: msg,
 		}}
@@ -391,7 +391,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		return []CmdLogEntry{{
 			TS:        evt.TS,
 			Kind:      CmdLogReply,
-			Tid:       tid,
+			SID:       sid,
 			Text:      "User: " + msg,
 			Body:      msg,
 			Discarded: true,
@@ -406,7 +406,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		return []CmdLogEntry{{
 			TS:    evt.TS,
 			Kind:  CmdLogReply,
-			Tid:   tid,
+			SID:   sid,
 			Text:  "Agent: " + speech,
 			Body:  speech,
 			Reply: speech,
@@ -423,7 +423,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			TS:     evt.TS,
 			Kind:   CmdLogLLM,
 			Key:    "llm:" + call.RequestID,
-			Tid:    call.TaskID,
+			SID:    call.SessionID,
 			Text:   text,
 			Detail: formatLLMCallMeta(call),
 			Prompt: formatLLMPrompt(call.Messages),
@@ -436,7 +436,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if reason == "" {
 			reason = "llm failed"
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, SID: sid, Text: reason}}
 	case event.TypePermissionDenied:
 		var pld event.PermissionDeniedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -444,7 +444,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if reason == "" {
 			reason = "permission denied"
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, SID: sid, Text: reason}}
 	case event.TypePatchRejected:
 		var pld event.PatchRejectedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -452,15 +452,15 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if reason == "" {
 			reason = "patch rejected"
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, SID: sid, Text: reason}}
 	case event.TypeActionProgress:
 		var pld event.ActionProgressPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
-		if entry, ok := terminalPreviewCmdLogEntry(evt.TS, tid, pld); ok {
+		if entry, ok := terminalPreviewCmdLogEntry(evt.TS, sid, pld); ok {
 			return []CmdLogEntry{entry}
 		}
 		if strings.EqualFold(strings.TrimSpace(pld.Name), "apply_patch") || strings.EqualFold(strings.TrimSpace(pld.Kind), "apply_patch") {
-			if entries := summarizeApplyPatchProgressForCmdLog(evt.TS, tid, pld); len(entries) > 0 {
+			if entries := summarizeApplyPatchProgressForCmdLog(evt.TS, sid, pld); len(entries) > 0 {
 				return entries
 			}
 		}
@@ -479,7 +479,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 				reason = name + ": " + reason
 			}
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason, Detail: detail}}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, SID: sid, Text: reason, Detail: detail}}
 	case event.TypeActionTimeout:
 		var pld event.ActionTimeoutPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -490,7 +490,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if name := strings.TrimSpace(pld.Name); name != "" {
 			reason = name + ": " + reason
 		}
-		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, Tid: tid, Text: reason}}
+		return []CmdLogEntry{{TS: evt.TS, Kind: CmdLogError, SID: sid, Text: reason}}
 	}
 	return nil
 }
@@ -521,24 +521,24 @@ func (p *Projection) SnapshotLLMCall(requestID string) LLMCallSnapshot {
 	return call
 }
 
-func (p *Projection) SelectTask(tid task.TaskID) {
+func (p *Projection) SelectSession(sid session.ID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.selectedTask = tid
+	p.selectedSession = sid
 }
 
-func (p *Projection) SelectedTask() task.TaskID {
+func (p *Projection) SelectedSession() session.ID {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.selectedTask
+	return p.selectedSession
 }
 
-func (p *Projection) SnapshotTasks() []*task.Task {
+func (p *Projection) SnapshotSessions() []*session.Session {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	out := make([]*task.Task, 0, len(p.graph.Tasks))
-	for _, t := range p.graph.Tasks {
+	out := make([]*session.Session, 0, len(p.graph.Sessions))
+	for _, t := range p.graph.Sessions {
 		cp := *t
 		out = append(out, &cp)
 	}
@@ -546,10 +546,10 @@ func (p *Projection) SnapshotTasks() []*task.Task {
 	return out
 }
 
-func (p *Projection) SnapshotAgentStatus(taskID task.TaskID) llmreply.Status {
+func (p *Projection) SnapshotAgentStatus(sid session.ID) llmreply.Status {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.agentStatusByTask[taskID]
+	return p.agentStatusBySession[sid]
 }
 
 func (p *Projection) SnapshotEvents() []event.Event {
@@ -560,14 +560,14 @@ func (p *Projection) SnapshotEvents() []event.Event {
 	return out
 }
 
-func (p *Projection) SnapshotTasksTreeLines() []string {
+func (p *Projection) SnapshotSessionsTreeLines() []string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	// Build child index from tasks. Prefer explicit Children, fallback to Parent links.
-	children := map[task.TaskID][]task.TaskID{}
-	parents := map[task.TaskID]*task.TaskID{}
-	for id, t := range p.graph.Tasks {
+	// Build child index from sessions. Prefer explicit Children, fallback to Parent links.
+	children := map[session.ID][]session.ID{}
+	parents := map[session.ID]*session.ID{}
+	for id, t := range p.graph.Sessions {
 		if t.Parent != nil {
 			pid := *t.Parent
 			parents[id] = &pid
@@ -581,16 +581,16 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 		sort.Slice(children[pid], func(i, j int) bool { return children[pid][i] < children[pid][j] })
 	}
 
-	// Render a session forest: each root task is a session root.
-	var roots []task.TaskID
-	for id, t := range p.graph.Tasks {
+	// Render a session forest: each root session is a session root.
+	var roots []session.ID
+	for id, t := range p.graph.Sessions {
 		if t.Parent == nil {
 			roots = append(roots, id)
 		}
 	}
 	sort.Slice(roots, func(i, j int) bool { return roots[i] < roots[j] })
 	if len(roots) == 0 {
-		for id := range p.graph.Tasks {
+		for id := range p.graph.Sessions {
 			roots = append(roots, id)
 		}
 		sort.Slice(roots, func(i, j int) bool { return roots[i] < roots[j] })
@@ -598,9 +598,9 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 
 	// DFS render with cycle guard.
 	var out []string
-	seen := map[task.TaskID]bool{}
-	overview := task.Overview{Graph: p.graph, AgentStatuses: p.agentStatusByTask}
-	renderLabel := func(t *task.Task) string {
+	seen := map[session.ID]bool{}
+	overview := session.Overview{Graph: p.graph, AgentStatuses: p.agentStatusBySession}
+	renderLabel := func(t *session.Session) string {
 		status := overview.DisplayStatus(t.ID)
 		color := "[white]"
 		// Map displayed status to TUI color.
@@ -623,13 +623,13 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 		}
 		return fmt.Sprintf("%d %s(%s)[-]", t.ID, color, status)
 	}
-	var walk func(id task.TaskID, prefix string, isLast bool, isRoot bool)
-	walk = func(id task.TaskID, prefix string, isLast bool, isRoot bool) {
+	var walk func(id session.ID, prefix string, isLast bool, isRoot bool)
+	walk = func(id session.ID, prefix string, isLast bool, isRoot bool) {
 		if seen[id] {
 			return
 		}
 		seen[id] = true
-		t, ok := p.graph.Tasks[id]
+		t, ok := p.graph.Sessions[id]
 		if !ok {
 			return
 		}
@@ -661,8 +661,8 @@ func (p *Projection) SnapshotTasksTreeLines() []string {
 	}
 
 	// Include any disconnected nodes.
-	var rest []task.TaskID
-	for id := range p.graph.Tasks {
+	var rest []session.ID
+	for id := range p.graph.Sessions {
 		if !seen[id] {
 			rest = append(rest, id)
 		}
@@ -702,9 +702,9 @@ func FormatEventOneLine(evt event.Event) string {
 	if ts.IsZero() {
 		ts = time.Now()
 	}
-	tid := "-"
-	if evt.TaskID != nil {
-		tid = fmt.Sprintf("%d", *evt.TaskID)
+	sid := "-"
+	if evt.SessionID != nil {
+		sid = fmt.Sprintf("%d", *evt.SessionID)
 	}
 	aid := "-"
 	if evt.AgentID != nil {
@@ -714,7 +714,7 @@ func FormatEventOneLine(evt event.Event) string {
 	if msg != "" {
 		msg = " | " + msg
 	}
-	return fmt.Sprintf("%s  %-18s t=%s a=%s%s", ts.Format("15:04:05"), evt.Type, tid, aid, msg)
+	return fmt.Sprintf("%s  %-18s t=%s a=%s%s", ts.Format("15:04:05"), evt.Type, sid, aid, msg)
 }
 
 func payloadMessageSnippet(evt event.Event) string {
@@ -858,8 +858,8 @@ func formatLLMPrompt(msgs []llm.Message) string {
 
 func formatLLMCallMeta(call LLMCallSnapshot) string {
 	var b strings.Builder
-	b.WriteString("task_id: ")
-	b.WriteString(strconv.FormatUint(uint64(call.TaskID), 10))
+	b.WriteString("session_id: ")
+	b.WriteString(strconv.FormatUint(uint64(call.SessionID), 10))
 	if strings.TrimSpace(call.RequestID) != "" {
 		b.WriteString("\nrequest_id: ")
 		b.WriteString(strings.TrimSpace(call.RequestID))
@@ -944,10 +944,10 @@ type applyPatchCmdLogResult struct {
 	Err           string
 }
 
-func summarizeApplyPatchProgressForCmdLog(ts time.Time, tid task.TaskID, pld event.ActionProgressPayload) []CmdLogEntry {
+func summarizeApplyPatchProgressForCmdLog(ts time.Time, sid session.ID, pld event.ActionProgressPayload) []CmdLogEntry {
 	results := applyPatchCmdLogResultsFromAny(pld.Output["results"])
 	if len(results) > 0 {
-		return summarizeApplyPatchResultEntries(ts, tid, pld, results)
+		return summarizeApplyPatchResultEntries(ts, sid, pld, results)
 	}
 	files := stringSliceFromAny(pld.Output["files"])
 	diff, _ := pld.Output["diff"].(string)
@@ -996,13 +996,13 @@ func summarizeApplyPatchProgressForCmdLog(ts time.Time, tid task.TaskID, pld eve
 	return []CmdLogEntry{{
 		TS:     ts,
 		Kind:   kind,
-		Tid:    tid,
+		SID:    sid,
 		Text:   text,
 		Detail: strings.TrimSpace(detail.String()),
 	}}
 }
 
-func summarizeApplyPatchResultEntries(ts time.Time, tid task.TaskID, pld event.ActionProgressPayload, results []applyPatchCmdLogResult) []CmdLogEntry {
+func summarizeApplyPatchResultEntries(ts time.Time, sid session.ID, pld event.ActionProgressPayload, results []applyPatchCmdLogResult) []CmdLogEntry {
 	diffsByPath := applyPatchDiffsByPath(pld.Output["diff"])
 	entries := make([]CmdLogEntry, 0, len(results))
 	for idx, result := range results {
@@ -1050,7 +1050,7 @@ func summarizeApplyPatchResultEntries(ts time.Time, tid task.TaskID, pld event.A
 			TS:     ts,
 			Kind:   kind,
 			Key:    fmt.Sprintf("apply_patch:%d:%d:%s", pld.ActionID, idx, path),
-			Tid:    tid,
+			SID:    sid,
 			Text:   text,
 			Detail: strings.TrimSpace(detail.String()),
 		})
@@ -1231,7 +1231,7 @@ func analyzeLLMReplyAnomalies(text string) []string {
 	return anomalies
 }
 
-func terminalPreviewCmdLogEntry(ts time.Time, tid task.TaskID, pld event.ActionProgressPayload) (CmdLogEntry, bool) {
+func terminalPreviewCmdLogEntry(ts time.Time, sid session.ID, pld event.ActionProgressPayload) (CmdLogEntry, bool) {
 	if !strings.EqualFold(strings.TrimSpace(pld.Kind), string(action.KindTerminal)) && !strings.EqualFold(strings.TrimSpace(pld.Name), "terminal") {
 		return CmdLogEntry{}, false
 	}
@@ -1250,7 +1250,7 @@ func terminalPreviewCmdLogEntry(ts time.Time, tid task.TaskID, pld event.ActionP
 		TS:     ts,
 		Kind:   CmdLogAction,
 		Key:    fmt.Sprintf("terminal-preview:%d", pld.ActionID),
-		Tid:    tid,
+		SID:    sid,
 		Text:   cmdline,
 		Detail: strings.TrimSpace(pld.Display),
 	}, true
@@ -1268,7 +1268,7 @@ func appendRing[T any](buf []T, v T, max int) []T {
 	return buf
 }
 
-func appendUnique(xs []task.TaskID, v task.TaskID) []task.TaskID {
+func appendUnique(xs []session.ID, v session.ID) []session.ID {
 	for _, x := range xs {
 		if x == v {
 			return xs
@@ -1288,17 +1288,17 @@ func cloneMap(in map[string]any) map[string]any {
 	return out
 }
 
-func decodeRequestedScope(raw any) task.Scope {
+func decodeRequestedScope(raw any) session.Scope {
 	if raw == nil {
-		return task.Scope{}
+		return session.Scope{}
 	}
-	var scope task.Scope
+	var scope session.Scope
 	data, err := json.Marshal(raw)
 	if err != nil {
-		return task.Scope{}
+		return session.Scope{}
 	}
 	if err := json.Unmarshal(data, &scope); err != nil {
-		return task.Scope{}
+		return session.Scope{}
 	}
 	return scope
 }

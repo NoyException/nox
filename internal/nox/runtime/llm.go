@@ -14,17 +14,17 @@ import (
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 // RequestLLM executes a single LLM request initiated by an agent.
 // It is intentionally outside the Action system.
-func (r *Runtime) RequestLLM(ctx context.Context, aid agent.AgentID, tid task.TaskID, req agent.LLMRequest) error {
-	go r.requestLLMAsync(ctx, aid, tid, req)
+func (r *Runtime) RequestLLM(ctx context.Context, aid agent.AgentID, sid session.ID, req agent.LLMRequest) error {
+	go r.requestLLMAsync(ctx, aid, sid, req)
 	return nil
 }
 
-func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid task.TaskID, req agent.LLMRequest) {
+func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid session.ID, req agent.LLMRequest) {
 	// Messages are assembled by the agent loop directly from overviewProvider + LocalContext.
 	var (
 		msgs    []llm.Message
@@ -49,10 +49,10 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		return
 	}
 
-	providerName, providerType, model := r.llmConfigForTask(tid)
+	providerName, providerType, model := r.llmConfigForSession(sid)
 	requestID := strings.TrimSpace(req.RequestID)
 	if requestID == "" {
-		requestID = fmt.Sprintf("%d:%d:%d", tid, aid, time.Now().UnixNano())
+		requestID = fmt.Sprintf("%d:%d:%d", sid, aid, time.Now().UnixNano())
 	}
 
 	// Convert to audit-friendly raws.
@@ -65,24 +65,24 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 	// Replay mode.
 	if r.replayNoLLM {
 		if rec, ok := r.llmReplay[requestID]; ok {
-			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", tid, event.LLMResultReadyPayload{RequestID: requestID, Text: rec.Text})
+			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Text: rec.Text})
 			return
 		}
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "replay: missing llm_responded"}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
 		return
 	}
 
 	client, ok := r.llms.Get(providerName)
 	if !ok {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "unknown provider: " + providerName}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
 		return
 	}
 	providerType = client.ProviderType()
 
 	// Merge metadata from action + prompt system.
-	metadata := map[string]any{"task_id": uint64(tid), "agent_id": uint64(aid)}
+	metadata := map[string]any{"session_id": uint64(sid), "agent_id": uint64(aid)}
 
 	requestTimeout, hasRequestTimeout := llmRequestTimeout(providerType, 0)
 	firstDeltaTimeout, hasFirstDeltaTimeout := llmFirstDeltaTimeout(providerType, 0)
@@ -92,7 +92,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 	defer cancel()
 	useStream := r.llmStream
 
-	_, _ = r.emit(ctx, event.TypeLLMRequested, "runtime", &tid, &aid, event.LLMRequestedPayload{
+	_, _ = r.emit(ctx, event.TypeLLMRequested, "runtime", &sid, &aid, event.LLMRequestedPayload{
 		RequestID: requestID,
 		Provider:  providerName,
 		Model:     model,
@@ -119,20 +119,20 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		err error
 	)
 	if useStream {
-		res, err = r.collectLLMStream(ctxLLM, aid, tid, client, llmReq, requestTimeout, hasRequestTimeout, firstDeltaTimeout, hasFirstDeltaTimeout, deltaIdleTimeout, hasDeltaIdleTimeout)
+		res, err = r.collectLLMStream(ctxLLM, aid, sid, client, llmReq, requestTimeout, hasRequestTimeout, firstDeltaTimeout, hasFirstDeltaTimeout, deltaIdleTimeout, hasDeltaIdleTimeout)
 	} else {
 		res, err = client.Complete(ctxLLM, llmReq)
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			from := ""
-			if t, ok := r.store.Graph.Get(tid); ok && t != nil {
+			if t, ok := r.store.Graph.Get(sid); ok && t != nil {
 				from = string(t.Status)
 			}
-			if from != string(task.StatusAborted) {
-				_, _ = r.emit(ctx, event.TypeTaskStatusChanged, "runtime", &tid, &aid, event.TaskStatusChangedPayload{
+			if from != string(session.StatusAborted) {
+				_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
 					From: from,
-					To:   string(task.StatusAborted),
+					To:   string(session.StatusAborted),
 				})
 			}
 		}
@@ -143,14 +143,14 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 			Reason:    err.Error(),
 			Retryable: errors.Is(err, context.DeadlineExceeded),
 		}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
 		return
 	}
-	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &tid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
-	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", tid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
+	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &sid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
+	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
 }
 
-func (r *Runtime) collectLLMStream(ctx context.Context, aid agent.AgentID, tid task.TaskID, client llm.Client, req llm.Request, requestTimeout time.Duration, hasRequestTimeout bool, firstDeltaTimeout time.Duration, hasFirstDeltaTimeout bool, deltaIdleTimeout time.Duration, hasDeltaIdleTimeout bool) (llm.Response, error) {
+func (r *Runtime) collectLLMStream(ctx context.Context, aid agent.AgentID, sid session.ID, client llm.Client, req llm.Request, requestTimeout time.Duration, hasRequestTimeout bool, firstDeltaTimeout time.Duration, hasFirstDeltaTimeout bool, deltaIdleTimeout time.Duration, hasDeltaIdleTimeout bool) (llm.Response, error) {
 	stream, err := client.Stream(ctx, req)
 	if err != nil {
 		if errors.Is(err, llm.ErrUnsupported) {
@@ -181,7 +181,7 @@ func (r *Runtime) collectLLMStream(ctx context.Context, aid agent.AgentID, tid t
 				continue
 			}
 			text.WriteString(delta.Text)
-			_, _ = r.emit(ctx, event.TypeLLMDelta, "runtime", &tid, &aid, event.LLMDeltaPayload{
+			_, _ = r.emit(ctx, event.TypeLLMDelta, "runtime", &sid, &aid, event.LLMDeltaPayload{
 				RequestID: req.ID,
 				Index:     index,
 				Delta:     delta.Text,

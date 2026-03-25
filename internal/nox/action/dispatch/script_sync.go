@@ -13,7 +13,7 @@ import (
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"go.starlark.net/starlark"
 )
 
@@ -80,8 +80,8 @@ func newScriptEventCapture(actionID uint64) *scriptEventCapture {
 
 func (c *scriptEventCapture) sink(base protocol.EventSink) protocol.EventSink {
 	return protocol.EventSink{
-		Emit: func(ctx context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
-			evt, err := base.Emit(ctx, typ, actor, taskID, agentID, payload)
+		Emit: func(ctx context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
+			evt, err := base.Emit(ctx, typ, actor, sid, agentID, payload)
 			if err == nil {
 				c.capture(typ, payload)
 			}
@@ -334,11 +334,11 @@ func (s *scriptExecutor) executeActionNow(act action.Action) (scriptActionOutcom
 			_, err := s.executeActionNow(follow)
 			return err
 		},
-		AgentID:  s.inv.AgentID,
-		TaskID:   s.inv.TaskID,
-		ActionID: actionID,
-		Action:   act,
-		Spec:     spec,
+		AgentID:   s.inv.AgentID,
+		SessionID: s.inv.SessionID,
+		ActionID:  actionID,
+		Action:    act,
+		Spec:      spec,
 	}
 
 	switch spec.ExecutionMode {

@@ -37,7 +37,7 @@ func TestCompleteSubmit(t *testing.T) {
 			{Role: "system", Content: "system prompt"},
 			{Role: "user", Content: "user prompt"},
 		},
-		Metadata: map[string]any{"task_id": 7},
+		Metadata: map[string]any{"session_id": 7},
 	})
 	if err != nil {
 		t.Fatalf("Complete() error = %v", err)

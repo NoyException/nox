@@ -9,7 +9,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 	"github.com/rivo/tview"
 )
 
@@ -395,13 +395,13 @@ func TestApp_InputDraw_ColorsLeadingWrappedPlaceholderPurple(t *testing.T) {
 
 func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	sid := uint64(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 	proj.Apply(event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeStatusUpdated,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeStatusUpdated,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 			Status: llmreply.Status{State: llmreply.StateWorking, Target: "llm in flight"},
 		}),
@@ -417,7 +417,7 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 	if app.pendingInputs[0].Kind != CmdLogPending {
 		t.Fatalf("kind=%s", app.pendingInputs[0].Kind)
 	}
-	if app.pendingInputs[0].Tid != 7 || app.pendingInputs[0].Text != "hello queued" {
+	if app.pendingInputs[0].SID != 7 || app.pendingInputs[0].Text != "hello queued" {
 		t.Fatalf("pending=%#v", app.pendingInputs)
 	}
 	if got := ctrl.sayCalls; got != 1 {
@@ -425,9 +425,9 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 	}
 
 	ev := event.Event{
-		TS:     time.Unix(11, 0),
-		Type:   event.TypeSayDelivered,
-		TaskID: &tid,
+		TS:        time.Unix(11, 0),
+		Type:      event.TypeSayDelivered,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
 			Message: "hello queued",
 		}),
@@ -438,7 +438,7 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 	if msg := proj.PendingUserMessage(ev); msg != "hello queued" {
 		t.Fatalf("msg=%q", msg)
 	}
-	if msg := proj.PendingUserMessage(event.Event{Type: event.TypeTaskCreated}); msg != "" {
+	if msg := proj.PendingUserMessage(event.Event{Type: event.TypeSessionCreated}); msg != "" {
 		t.Fatalf("unexpected msg=%q", msg)
 	}
 	if len(app.pendingInputs) != 1 {
@@ -469,13 +469,13 @@ func TestApp_HandleCommand_SayWhileWorkingShowsPendingUntilDelivered(t *testing.
 
 func TestApp_HandleCommand_SayWhileIdleDoesNotShowPending(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	sid := uint64(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 	proj.Apply(event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeStatusUpdated,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeStatusUpdated,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 			Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting"},
 		}),
@@ -495,13 +495,13 @@ func TestApp_HandleCommand_SayWhileIdleDoesNotShowPending(t *testing.T) {
 
 func TestApp_HandleCommand_ContinueUsesEmptyMessageWithoutPendingEcho(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	sid := uint64(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 	proj.Apply(event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeStatusUpdated,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeStatusUpdated,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 			Status: llmreply.Status{State: llmreply.StateWorking, Target: "llm in flight"},
 		}),
@@ -524,13 +524,13 @@ func TestApp_HandleCommand_ContinueUsesEmptyMessageWithoutPendingEcho(t *testing
 
 func TestApp_HandleCommand_MultiplePendingSayMessagesStayVisibleUntilEachDelivered(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	sid := uint64(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 	proj.Apply(event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeStatusUpdated,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeStatusUpdated,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 			Status: llmreply.Status{State: llmreply.StateWorking, Target: "llm in flight"},
 		}),
@@ -566,9 +566,9 @@ func TestApp_HandleCommand_MultiplePendingSayMessagesStayVisibleUntilEachDeliver
 	}
 
 	ev := event.Event{
-		TS:     time.Unix(11, 0),
-		Type:   event.TypeSayDelivered,
-		TaskID: &tid,
+		TS:        time.Unix(11, 0),
+		Type:      event.TypeSayDelivered,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
 			Message: "first queued",
 		}),
@@ -593,13 +593,13 @@ func TestApp_HandleCommand_MultiplePendingSayMessagesStayVisibleUntilEachDeliver
 
 func TestApp_HandleCommand_SayDiscardedKeepsPendingVisibleAsStruckGray(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	sid := uint64(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 	proj.Apply(event.Event{
-		TS:     time.Unix(10, 0),
-		Type:   event.TypeStatusUpdated,
-		TaskID: &tid,
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeStatusUpdated,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 			Status: llmreply.Status{State: llmreply.StateWorking, Target: "llm in flight"},
 		}),
@@ -610,9 +610,9 @@ func TestApp_HandleCommand_SayDiscardedKeepsPendingVisibleAsStruckGray(t *testin
 	app.handleCommand("second queued")
 
 	discarded := event.Event{
-		TS:     time.Unix(11, 0),
-		Type:   event.TypeSayDiscarded,
-		TaskID: &tid,
+		TS:        time.Unix(11, 0),
+		Type:      event.TypeSayDiscarded,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.SayDiscardedPayload{
 			Message: "first queued",
 			Reason:  "assistant requested user decision",
@@ -687,16 +687,16 @@ func TestApp_HandleCommand_SayDiscardedKeepsPendingVisibleAsStruckGray(t *testin
 
 func TestApp_HandleCommand_ContinueAfterTimeoutDoesNotDuplicateLastUserLog(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	sid := uint64(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 
 	app := NewApp(&stubController{}, proj)
 
 	first := event.Event{
-		TS:     time.Unix(11, 0),
-		Type:   event.TypeSayDelivered,
-		TaskID: &tid,
+		TS:        time.Unix(11, 0),
+		Type:      event.TypeSayDelivered,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
 			Message: "A",
 		}),
@@ -709,19 +709,19 @@ func TestApp_HandleCommand_ContinueAfterTimeoutDoesNotDuplicateLastUserLog(t *te
 	}
 
 	continueEvt := event.Event{
-		TS:      time.Unix(12, 0),
-		Type:    event.TypeContinueRequested,
-		TaskID:  &tid,
-		Payload: event.MustMarshalPayload(event.ContinueRequestedPayload{}),
+		TS:        time.Unix(12, 0),
+		Type:      event.TypeContinueRequested,
+		SessionID: &sid,
+		Payload:   event.MustMarshalPayload(event.ContinueRequestedPayload{}),
 	}
 	if !proj.ApplyIfNew(continueEvt) {
 		t.Fatal("expected continue request to apply")
 	}
 
 	replayed := event.Event{
-		TS:     time.Unix(13, 0),
-		Type:   event.TypeSayDelivered,
-		TaskID: &tid,
+		TS:        time.Unix(13, 0),
+		Type:      event.TypeSayDelivered,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
 			Message: "A",
 		}),
@@ -746,13 +746,13 @@ func TestApp_HandleCommand_ContinueAfterTimeoutDoesNotDuplicateLastUserLog(t *te
 
 func TestApp_HandleCommand_AutoContinuedWorkingStateStillQueuesPendingInput(t *testing.T) {
 	proj := NewProjection(10, 10)
-	tid := uint64(7)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected", Status: task.StatusRunning})
-	proj.SelectTask(7)
+	sid := uint64(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected", Status: session.StatusRunning})
+	proj.SelectSession(7)
 	proj.Apply(event.Event{
-		TS:     time.Unix(15, 0),
-		Type:   event.TypeStatusUpdated,
-		TaskID: &tid,
+		TS:        time.Unix(15, 0),
+		Type:      event.TypeStatusUpdated,
+		SessionID: &sid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
 			Status: llmreply.Status{
 				State:  llmreply.StateWorking,
@@ -763,7 +763,7 @@ func TestApp_HandleCommand_AutoContinuedWorkingStateStillQueuesPendingInput(t *t
 
 	ctrl := &stubController{}
 	app := NewApp(ctrl, proj)
-	app.proj.SelectTask(7)
+	app.proj.SelectSession(7)
 	app.refreshLeft()
 	app.refreshCmdLogView()
 	app.handleCommand("follow-up while llm inflight")
@@ -798,21 +798,21 @@ func TestApp_HandleCommand_AutoContinuedWorkingStateStillQueuesPendingInput(t *t
 	}
 }
 
-func TestApp_HandleCommand_UsesSelectedTaskForSayWithoutExplicitID(t *testing.T) {
+func TestApp_HandleCommand_UsesSelectedSessionForSayWithoutExplicitID(t *testing.T) {
 	proj := NewProjection(10, 10)
-	_ = proj.graph.Add(&task.Task{ID: 7, Summary: "selected"})
-	proj.SelectTask(7)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
 
 	ctrl := &stubController{}
 	app := NewApp(ctrl, proj)
-	app.proj.SelectTask(7)
+	app.proj.SelectSession(7)
 	app.handleCommand("hello selected")
 
 	if got := ctrl.sayCalls; got != 1 {
 		t.Fatalf("sayCalls=%d want=1", got)
 	}
-	if ctrl.lastSayTaskID != 7 {
-		t.Fatalf("lastSayTaskID=%d want 7", ctrl.lastSayTaskID)
+	if ctrl.lastSaySessionID != 7 {
+		t.Fatalf("lastSaySessionID=%d want 7", ctrl.lastSaySessionID)
 	}
 	if ctrl.lastSayText != "hello selected" {
 		t.Fatalf("lastSayText=%q want hello selected", ctrl.lastSayText)
@@ -833,8 +833,8 @@ func TestApp_FocusNextPane_ReturnsToInputBeforeSessions(t *testing.T) {
 	}
 
 	app.focusNextPane()
-	if got := app.ui.GetFocus(); got != app.tasks {
-		t.Fatalf("focus after second tab = %T want tasks", got)
+	if got := app.ui.GetFocus(); got != app.sessions {
+		t.Fatalf("focus after second tab = %T want sessions", got)
 	}
 }
 
@@ -872,7 +872,7 @@ func TestApp_CmdlogViewTabReturnsToInput(t *testing.T) {
 func TestApp_CmdlogEnterOpensPreviewForUserMessage(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(&stubController{}, proj)
-	app.appendCmdLog(CmdLogEntry{Kind: CmdLogInput, Tid: 7, Text: "User: hello"})
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogInput, SID: 7, Text: "User: hello"})
 	app.refreshCmdLogView()
 
 	handler := app.cmdlogView.InputHandler()
@@ -914,7 +914,7 @@ func TestCmdLogPreviewBody_PrefersOriginalBody(t *testing.T) {
 func TestApp_CmdlogEnterOpensPreviewForPendingUserMessage(t *testing.T) {
 	proj := NewProjection(10, 10)
 	app := NewApp(&stubController{}, proj)
-	app.appendCmdLog(CmdLogEntry{Kind: CmdLogPending, Tid: 7, Text: "User: queued"})
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogPending, SID: 7, Text: "User: queued"})
 	app.refreshCmdLogView()
 
 	handler := app.cmdlogView.InputHandler()
@@ -1167,7 +1167,7 @@ func TestApp_SlashInputEnterOnSelectedHintSubmits(t *testing.T) {
 	snap := app.cmdlog.Snapshot()
 	found := false
 	for _, item := range snap {
-		if strings.Contains(item.Text, want) || strings.Contains(item.Text, "continue") || strings.Contains(item.Text, "no selected task") {
+		if strings.Contains(item.Text, want) || strings.Contains(item.Text, "continue") || strings.Contains(item.Text, "no selected session") {
 			found = true
 			break
 		}
@@ -1296,57 +1296,57 @@ func TestApp_CmdlogDownAtBottomReturnsToInput(t *testing.T) {
 }
 
 type stubController struct {
-	sayCalls      int
-	continueCalls int
-	lastSayTaskID task.TaskID
-	lastSayText   string
+	sayCalls         int
+	continueCalls    int
+	lastSaySessionID session.ID
+	lastSayText      string
 }
 
 func (s *stubController) SyncProviders() error {
 	return nil
 }
 
-func (s *stubController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
+func (s *stubController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
 	return 0, nil
 }
 
-func (s *stubController) SayTask(ctx context.Context, tid task.TaskID, text string) error {
+func (s *stubController) SaySession(ctx context.Context, sid session.ID, text string) error {
 	s.sayCalls++
-	s.lastSayTaskID = tid
+	s.lastSaySessionID = sid
 	s.lastSayText = text
 	return nil
 }
 
-func (s *stubController) ContinueTask(ctx context.Context, tid task.TaskID) error {
+func (s *stubController) ContinueSession(ctx context.Context, sid session.ID) error {
 	s.continueCalls++
-	s.lastSayTaskID = tid
+	s.lastSaySessionID = sid
 	return nil
 }
 
-func (s *stubController) PatchTask(ctx context.Context, tid task.TaskID, patch task.Patch) error {
+func (s *stubController) PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error {
 	return nil
 }
 
-func (s *stubController) StopTask(ctx context.Context, tid task.TaskID, reason string) error {
+func (s *stubController) StopSession(ctx context.Context, sid session.ID, reason string) error {
 	return nil
 }
 
-func (s *stubController) KillTask(ctx context.Context, tid task.TaskID, reason string) error {
+func (s *stubController) KillSession(ctx context.Context, sid session.ID, reason string) error {
 	return nil
 }
 
-func (s *stubController) ApproveUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error {
+func (s *stubController) ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
 	return nil
 }
 
-func (s *stubController) RejectUserTool(ctx context.Context, tid task.TaskID, actionID uint64, reason string) error {
+func (s *stubController) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
 	return nil
 }
 
-func (s *stubController) CheckTask(ctx context.Context, tid task.TaskID) error {
+func (s *stubController) CheckSession(ctx context.Context, sid session.ID) error {
 	return nil
 }
 
-func (s *stubController) CompressTask(ctx context.Context, tid task.TaskID, targetTokens int) error {
+func (s *stubController) CompressSession(ctx context.Context, sid session.ID, targetTokens int) error {
 	return nil
 }

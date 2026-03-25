@@ -6,12 +6,12 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type Engine interface {
-	ExecuteScript(ctx context.Context, aid agent.AgentID, tid task.TaskID, source string) error
-	Dispatch(ctx context.Context, aid agent.AgentID, tid task.TaskID, act action.Action, resume *action.ActionRequest) error
+	ExecuteScript(ctx context.Context, aid agent.AgentID, sid session.ID, source string) error
+	Dispatch(ctx context.Context, aid agent.AgentID, sid session.ID, act action.Action, resume *action.ActionRequest) error
 	Cancel(ctx context.Context, actionID uint64, input map[string]any) error
 	Close(ctx context.Context, actionID uint64, input map[string]any) error
 	Update(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)

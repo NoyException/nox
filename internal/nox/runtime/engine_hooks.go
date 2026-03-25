@@ -7,21 +7,21 @@ import (
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
-func (r *Runtime) EmitEvent(ctx context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
-	return r.emit(ctx, typ, actor, taskID, agentID, payload)
+func (r *Runtime) EmitEvent(ctx context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
+	return r.emit(ctx, typ, actor, sid, agentID, payload)
 }
 
-func (r *Runtime) ClearTaskAgentStatus(tid task.TaskID) {
-	r.clearAgentStatus(tid)
+func (r *Runtime) ClearSessionAgentStatus(sid session.ID) {
+	r.clearAgentStatus(sid)
 }
 
-func (r *Runtime) TaskByID(tid task.TaskID) (task.Task, bool) {
-	t, ok := r.store.Graph.Get(tid)
+func (r *Runtime) SessionByID(sid session.ID) (session.Session, bool) {
+	t, ok := r.store.Graph.Get(sid)
 	if !ok || t == nil {
-		return task.Task{}, false
+		return session.Session{}, false
 	}
 	return *t, true
 }
@@ -49,7 +49,7 @@ func (r *Runtime) FinishAgentByID(aid agent.AgentID) {
 
 func (r *Runtime) EnqueuePermissionRequest(req protocol.PermissionRequest) {
 	r.enqueuePermission(permissionRequest{
-		TaskID:        req.TaskID,
+		SessionID:     req.SessionID,
 		AgentID:       req.AgentID,
 		Reason:        req.Reason,
 		Scope:         req.Scope,

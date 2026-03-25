@@ -11,7 +11,7 @@ Execution is a Live Program
 
 在 nox 中：
 
-- **Task Tree 是程序结构**
+- **Session Tree 是程序结构**
 - **Agent 是 worker**
 - **Event 是系统事实**
 - **Runtime 是调度内核**
@@ -25,7 +25,7 @@ nox 由五个基础层组成：
 
 |层级|概念|作用|
 |---|---|---|
-|结构层|Task Tree / Dependency DAG|表达任务语义结构与执行依赖|
+|结构层|Session Tree / Dependency DAG|表达任务语义结构与执行依赖|
 |执行层|MicroAgent|并发 worker|
 |状态层|State Store|全局一致性状态|
 |能力层|Tool|外部能力|
@@ -34,7 +34,7 @@ nox 由五个基础层组成：
 执行数据流：
 
 ```
-Task Tree / Dependency Graph
+Session Tree / Dependency Graph
 ↓
 Scheduler
 ↓
@@ -57,7 +57,7 @@ Runtime 负责：
 - Event Sourcing
 - LLM 调度
 
-Runtime 可以被视为系统的 **执行内核（execution kernel）**。所有 Agent、Task、Tool 和 Event 都在 Runtime 的统一调度之下运行。
+Runtime 可以被视为系统的 **执行内核（execution kernel）**。所有 Agent、Session、Tool 和 Event 都在 Runtime 的统一调度之下运行。
 
 Runtime **不直接参与决策**。它的职责是保证：
 
@@ -70,23 +70,23 @@ Runtime **不直接参与决策**。它的职责是保证：
 
 ---
 
-# 2. Task System
+# 2. Session System
 
 nox 使用两个结构表达任务：
 
-1. **Task Tree**（语义分解）
+1. **Session Tree**（语义分解）
 2. **Dependency DAG**（执行依赖）
 
-Task Tree 负责表达任务如何被逐步细化：
+Session Tree 负责表达任务如何被逐步细化：
 
 ```
-Root Task
-├─ Subtask A
-├─ Subtask B
-└─ Subtask C
+Root Session
+├─ Subsession A
+├─ Subsession B
+└─ Subsession C
 ```
 
-Task Tree 是一种 **语义结构（semantic structure）**。
+Session Tree 是一种 **语义结构（semantic structure）**。
 
 它描述的是问题如何被理解与拆分，而不是执行顺序。
 
@@ -95,22 +95,22 @@ Task Tree 是一种 **语义结构（semantic structure）**。
 Dependency DAG 决定调度：
 
 ```
-所有 deps 完成 → Task 才能被调度运行
+所有 deps 完成 → Session 才能被调度运行
 ```
 
 DAG 表示 **真实执行依赖关系**。
 
-一个 Task 可能在 Tree 中属于某个父任务，但它的执行依赖可能来自 Tree 的其他分支。
+一个 Session 可能在 Tree 中属于某个父任务，但它的执行依赖可能来自 Tree 的其他分支。
 
 Runtime 必须保证 DAG **无环（acyclic）**。
 
 任何 PATCH 操作如果引入循环依赖，必须被拒绝。
 
-Task Tree 与 Dependency DAG 的组合使得系统既能够表达语义结构，又能表达执行约束。
+Session Tree 与 Dependency DAG 的组合使得系统既能够表达语义结构，又能表达执行约束。
 
 ---
 
-## 2.1 Task 字段
+## 2.1 Session 字段
 
 ```
 id
@@ -129,7 +129,7 @@ notes
 
 ### summary
 
-Task 的简要描述，用于让 Agent 快速理解当前任务目标。
+Session 的简要描述，用于让 Agent 快速理解当前任务目标。
 
 summary 应该表达 **任务意图（intent）**，而不是完整执行步骤。
 
@@ -152,9 +152,9 @@ acceptance 的设计目标是避免：
 
 ### deps
 
-当前 Task 的依赖 Task 列表。
+当前 Session 的依赖 Session 列表。
 
-只有当 deps 中所有任务完成后，当前 Task 才能被调度执行。
+只有当 deps 中所有任务完成后，当前 Session 才能被调度执行。
 
 ---
 
@@ -190,9 +190,9 @@ aborted
 
 重要区分：
 
-- `task.status` 只描述**任务级**生命周期，上述四种之外不再引入额外 task status
-  - Task Tree 中当 `task.status == running` 时，会被 agent 状态覆盖显示
-- LLM 提供的 `working | idle | request_decision` 只能更新 agent 状态，**不能直接回写 `task.status` 或 `task.summary`**
+- `session.status` 只描述**任务级**生命周期，上述四种之外不再引入额外 session status
+  - Session Tree 中当 `session.status == running` 时，会被 agent 状态覆盖显示
+- LLM 提供的 `working | idle | request_decision` 只能更新 agent 状态，**不能直接回写 `session.status` 或 `session.summary`**
 
 ---
 
@@ -208,7 +208,7 @@ P0 P1 P2 P3
 
 ## 2.2 Scope（权限边界）
 
-Task 定义权限：
+Session 定义权限：
 
 ```
 scope:
@@ -217,7 +217,7 @@ scope:
   network: allow | deny
 ```
 
-Scope 定义了 Task 可以访问的资源边界。
+Scope 定义了 Session 可以访问的资源边界。
 
 Scope 的存在是为了：
 
@@ -235,20 +235,20 @@ Scope 可以通过 PATCH 请求修改，但必须经过 Permission Queue 串行�
 
 # 3. MicroAgent
 
-每个 MicroAgent 必须绑定一个 Task。
+每个 MicroAgent 必须绑定一个 Session。
 
 结构：
 
 ```
-TaskBinding
+SessionBinding
 LocalContext
 Mailbox
 DecisionLoop
 ```
 
-### TaskBinding
+### SessionBinding
 
-Agent 当前负责的 Task。
+Agent 当前负责的 Session。
 
 ### LocalContext
 
@@ -460,7 +460,7 @@ status_summary.target = 一句话说明
 - 在该响应到达前，agent 不应再次进入新的 Expensive Loop
 - wake timer 在这段等待期间同样处于暂停/保留剩余时间的语义下
 
-这里同样强调：这是 **agent 级** blocked，而不是 task 级 blocked；task 是否 blocked 只能由任务/控制面事件决定。
+这里同样强调：这是 **agent 级** blocked，而不是 session 级 blocked；session 是否 blocked 只能由任务/控制面事件决定。
 
 Prompt 协议也必须匹配这一约束：LLM 不能只返回下一步动作，还必须显式返回自身状态与一句话 target，供 agent/runtime 写入 `LocalContext.StatusState` 与 `LocalContext.StatusTarget`。
 
@@ -528,7 +528,7 @@ Cheap Loop（不调用 LLM）：
 Expensive Loop（调用 LLM）：
 
 - 生成新 Action
-- 规划 Task
+- 规划 Session
 - 决策复杂策略
 - 输出 `working | idle | request_decision` 、摘要与推理过程
 
@@ -575,7 +575,7 @@ Action Registry 等协定的包应当尽可能0依赖，而 Action Handler 应�
 从执行语义上，Action 可以分为两大类：
 
 - ToolAction: 调用 Tool 执行外部操作。
-- RuntimeAction: 直接由 Runtime 执行的操作，例如修改 Task Tree、HACP 协议操作。
+- RuntimeAction: 直接由 Runtime 执行的操作，例如修改 Session Tree、HACP 协议操作。
 
 从生命周期上，Action 可以分为：
 
@@ -679,7 +679,7 @@ Scheduler 的目标是保持系统 **高吞吐、低冲突、可预测**。
 
 - 当任务 `ready` 时，若并发预算允许，则可 spawn agent
 - 当任务依赖未满足时，不会被 spawn
-- 当 agent 结束后，可释放并发额度给其他 ready task
+- 当 agent 结束后，可释放并发额度给其他 ready session
 
 父子之间的“尽快处理”由 mailbox 事件和 agent 本地 `pendingPreempt` 完成，而非 scheduler 的 per-agent 状态机。
 
@@ -706,7 +706,7 @@ Permission Queue 是一个仲裁系统，用于处理：
 State Store 保存系统的核心状态：
 
 ```
-TaskGraph
+SessionGraph
 AgentRegistry
 Permissions
 ToolState
@@ -782,7 +782,7 @@ nox 使用 **Event Sourcing** 记录系统执行。
 ```
 events.jsonl
 agents.jsonl
-tasks.json
+sessions.json
 summary.jsonl
 ```
 
@@ -829,14 +829,14 @@ adaptive LLM scheduling
 status-driven upward visibility
 non-blocking tools
 serial permission arbitration
-editable task graph
+editable session graph
 event sourcing
 replayable execution
 ```
 
 Execution is a program.  
 Agents are workers.  
-The Task Tree is the brain of the system.
+The Session Tree is the brain of the system.
 
 ---
 
@@ -861,7 +861,7 @@ More concretely:
 - `RuntimeDeps`-style aggregate dependency bags are forbidden; handlers should depend on concrete collaborators directly.
 - tool-facing handlers may depend on `tool`.
 - runtime-facing handlers may depend on the concrete runtime package when necessary, but event emission, workspace root, and similar infrastructure should still trend toward separate collaborators instead of expanding runtime semantics.
-- runtime should stay focused on task / agent orchestration; workspace root resolution and event emission should live in separate packages and be consumed as collaborators.
+- runtime should stay focused on session / agent orchestration; workspace root resolution and event emission should live in separate packages and be consumed as collaborators.
 - `event log append + seq + replay apply + in-memory store projection` should be treated as one state-backend layer and should evolve together.
 - `cmd` and `tui` should obtain default runtime wiring from `bootstrap`, not from ad-hoc constructor logic spread across entrypoints.
 

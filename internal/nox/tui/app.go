@@ -17,7 +17,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/nox/internal/nox/event"
-	"github.com/nox/internal/nox/task"
+	"github.com/nox/internal/nox/session"
 )
 
 type actionSource interface {
@@ -113,11 +113,11 @@ type App struct {
 	rightColumn     *tview.Flex
 	approvalsHeight int
 
-	tasks       *tview.Table
+	sessions    *tview.Table
 	input       *inputTextArea
 	inputHints  *tview.List
 	approvals   *tview.TextView
-	taskRows    []task.TaskID
+	sessionRows []session.ID
 	inputBuf    *inputBuffer
 	inputSync   bool
 	inputCursor int
@@ -132,7 +132,7 @@ type App struct {
 	cmdlogFollowTail  bool
 
 	minRuntimeLevel         LogLevel
-	pendingSelectedTask     task.TaskID
+	pendingSelectedSession  session.ID
 	refreshingLeftSelection bool
 	inputHintActive         []slashCommandHint
 	inputHintPreviewed      bool
@@ -157,35 +157,35 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	a.cmdlog = NewCmdLog(800)
 	a.cmdlogFollowTail = true
 
-	a.tasks = tview.NewTable()
-	a.tasks.SetBorder(true).SetTitle("Sessions")
-	a.tasks.SetSelectable(true, false)
-	a.tasks.SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorDefault).Foreground(tcell.ColorDefault))
-	a.tasks.SetSelectionChangedFunc(func(row, _ int) {
+	a.sessions = tview.NewTable()
+	a.sessions.SetBorder(true).SetTitle("Sessions")
+	a.sessions.SetSelectable(true, false)
+	a.sessions.SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorDefault).Foreground(tcell.ColorDefault))
+	a.sessions.SetSelectionChangedFunc(func(row, _ int) {
 		if a.refreshingLeftSelection {
 			return
 		}
 		if row == 0 {
-			a.proj.SelectTask(0)
-		} else if row > 0 && row-1 < len(a.taskRows) {
-			a.proj.SelectTask(a.taskRows[row-1])
+			a.proj.SelectSession(0)
+		} else if row > 0 && row-1 < len(a.sessionRows) {
+			a.proj.SelectSession(a.sessionRows[row-1])
 		} else {
-			a.proj.SelectTask(0)
+			a.proj.SelectSession(0)
 		}
 		a.refreshCmdLogView()
 		a.refreshRight()
 	})
-	a.tasks.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+	a.sessions.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
 		if ev.Key() == tcell.KeyEnter {
-			row, _ := a.tasks.GetSelection()
+			row, _ := a.sessions.GetSelection()
 			if row == 0 {
 				a.openCreateSessionDialog()
 				return nil
 			}
-			if row > 0 && row-1 < len(a.taskRows) {
-				a.proj.SelectTask(a.taskRows[row-1])
+			if row > 0 && row-1 < len(a.sessionRows) {
+				a.proj.SelectSession(a.sessionRows[row-1])
 			} else {
-				a.proj.SelectTask(0)
+				a.proj.SelectSession(0)
 			}
 			a.refreshCmdLogView()
 			a.refreshRight()
@@ -375,7 +375,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		AddItem(nil, 0, 0, false)
 
 	root := tview.NewFlex().
-		AddItem(a.tasks, 0, 1, false).
+		AddItem(a.sessions, 0, 1, false).
 		AddItem(a.rightColumn, 0, 2, false)
 
 	a.pages.AddPage("main", root, true, true)
@@ -392,7 +392,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	})
 
 	// Default focus on sessions so the current selection is visible immediately.
-	a.ui.SetFocus(a.tasks)
+	a.ui.SetFocus(a.sessions)
 
 	// Global key bindings.
 	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
@@ -597,67 +597,67 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 }
 
 func (a *App) refreshLeft() {
-	lines := a.proj.SnapshotTasksTreeLines()
-	selected := a.proj.SelectedTask()
-	if a.pendingSelectedTask != 0 && selected == 0 {
-		selected = a.pendingSelectedTask
+	lines := a.proj.SnapshotSessionsTreeLines()
+	selected := a.proj.SelectedSession()
+	if a.pendingSelectedSession != 0 && selected == 0 {
+		selected = a.pendingSelectedSession
 	}
-	prevRow, _ := a.tasks.GetSelection()
+	prevRow, _ := a.sessions.GetSelection()
 	a.refreshingLeftSelection = true
 	defer func() {
 		a.refreshingLeftSelection = false
 	}()
-	a.taskRows = a.taskRows[:0]
-	a.tasks.Clear()
-	a.tasks.SetCell(0, 0, tview.NewTableCell("+ new session").
+	a.sessionRows = a.sessionRows[:0]
+	a.sessions.Clear()
+	a.sessions.SetCell(0, 0, tview.NewTableCell("+ new session").
 		SetExpansion(1).
 		SetTextColor(tcell.ColorWhite))
-	a.tasks.SetCell(0, 1, tview.NewTableCell("worker / reviewer / supervisor").
+	a.sessions.SetCell(0, 1, tview.NewTableCell("worker / reviewer / supervisor").
 		SetExpansion(2).
 		SetTextColor(tcell.ColorGray))
 	for idx, line := range lines {
 		row := idx + 1
-		tid := parseTaskIDFromMain(line)
-		a.taskRows = append(a.taskRows, tid)
+		sid := parseSessionIDFromMain(line)
+		a.sessionRows = append(a.sessionRows, sid)
 		cell := tview.NewTableCell(stripTUIViewTags(line)).
 			SetExpansion(1).
 			SetTextColor(tcell.ColorWhite)
-		a.tasks.SetCell(row, 0, cell)
+		a.sessions.SetCell(row, 0, cell)
 		target := ""
-		if tid != 0 {
-			target = strings.TrimSpace(a.proj.SnapshotAgentStatus(tid).Target)
+		if sid != 0 {
+			target = strings.TrimSpace(a.proj.SnapshotAgentStatus(sid).Target)
 		}
-		a.tasks.SetCell(row, 1, tview.NewTableCell(target).
+		a.sessions.SetCell(row, 1, tview.NewTableCell(target).
 			SetExpansion(2).
 			SetTextColor(tcell.ColorGray))
 	}
 	switch {
 	case selected != 0:
-		for row, tid := range a.taskRows {
-			if tid == selected {
-				if a.pendingSelectedTask == tid {
-					a.pendingSelectedTask = 0
+		for row, sid := range a.sessionRows {
+			if sid == selected {
+				if a.pendingSelectedSession == sid {
+					a.pendingSelectedSession = 0
 				}
-				a.tasks.Select(row+1, 0)
+				a.sessions.Select(row+1, 0)
 				a.refreshCmdLogView()
 				a.refreshRight()
 				return
 			}
 		}
-	case prevRow >= 0 && prevRow <= len(a.taskRows):
-		a.tasks.Select(prevRow, 0)
+	case prevRow >= 0 && prevRow <= len(a.sessionRows):
+		a.sessions.Select(prevRow, 0)
 		return
 	}
-	a.tasks.Select(0, 0)
+	a.sessions.Select(0, 0)
 }
 
 func (a *App) refreshRight() {
-	selected := a.proj.SelectedTask()
+	selected := a.proj.SelectedSession()
 
 	a.renderPendingApprovals(selected)
 
 	// Command log is append-only; don't Clear()/rewrite it here.
-	// We keep selection info as a hint entry when the selected task changes.
+	// We keep selection info as a hint entry when the selected session changes.
 	if selected != 0 {
 		// This is called often; only add the hint if it differs from the last line.
 		// Best-effort: avoid extra state, just add a lightweight hint occasionally.
@@ -667,8 +667,8 @@ func (a *App) refreshRight() {
 func (a *App) focusNextPane() {
 	switch a.ui.GetFocus() {
 	case a.input:
-		a.ui.SetFocus(a.tasks)
-	case a.tasks:
+		a.ui.SetFocus(a.sessions)
+	case a.sessions:
 		a.focusInputFromLog()
 	case a.cmdlogView:
 		a.focusInputFromLog()
@@ -917,15 +917,15 @@ func (a *App) openCreateSessionDialog() {
 	providerState := newProviderDropDownState(providerOptions, "")
 	closeDialog := func() {
 		a.pages.RemovePage("create-session")
-		if a.proj != nil && a.proj.SelectedTask() != 0 {
+		if a.proj != nil && a.proj.SelectedSession() != 0 {
 			a.focusInputFromLog()
 			return
 		}
-		a.ui.SetFocus(a.tasks)
+		a.ui.SetFocus(a.sessions)
 	}
 	roleDrop := tview.NewDropDown().
 		SetLabel("Role: ").
-		SetOptions([]string{task.RoleWorker.String(), task.RoleReviewer.String(), task.RoleSupervisor.String()}, nil)
+		SetOptions([]string{session.RoleWorker.String(), session.RoleReviewer.String(), session.RoleSupervisor.String()}, nil)
 	roleDrop.SetCurrentOption(0)
 	var providerDrop *tview.DropDown
 	openProviderEditor := func() {}
@@ -1001,7 +1001,7 @@ func (a *App) openCreateSessionDialog() {
 		AddFormItem(providerDrop)
 	form.AddButton("Create", func() {
 		roleIndex, _ := roleDrop.GetCurrentOption()
-		role := []task.Role{task.RoleWorker, task.RoleReviewer, task.RoleSupervisor}[roleIndex]
+		role := []session.Role{session.RoleWorker, session.RoleReviewer, session.RoleSupervisor}[roleIndex]
 		index, _ := providerDrop.GetCurrentOption()
 		if providerState.optionAt(index) == providerEditOption {
 			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: select a valid provider"})
@@ -1965,18 +1965,18 @@ func providerManagerPrevFormIndex(current int) int {
 	}
 }
 
-func (a *App) createSessionAndSelect(ctx context.Context, role task.Role, providerName string, model string) error {
+func (a *App) createSessionAndSelect(ctx context.Context, role session.Role, providerName string, model string) error {
 	if strings.TrimSpace(providerName) == "" || strings.TrimSpace(providerName) == providerEditOption {
 		providerName = ""
 		model = ""
 	}
-	tid, err := a.ctrl.CreateSession(ctx, "", role, providerName, model)
+	sid, err := a.ctrl.CreateSession(ctx, "", role, providerName, model)
 	if err != nil {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: " + err.Error()})
 		return err
 	}
-	a.pendingSelectedTask = tid
-	a.proj.SelectTask(tid)
+	a.pendingSelectedSession = sid
+	a.proj.SelectSession(sid)
 	a.refreshLeft()
 	a.refreshCmdLogView()
 	a.refreshRight()
@@ -1990,11 +1990,11 @@ func (a *App) refreshCmdLogView() {
 	}
 	prevRow, _ := a.cmdlogView.GetSelection()
 	prevItem := a.cmdlogEntryIndexForRow(prevRow)
-	selected := task.TaskID(0)
+	selected := session.ID(0)
 	if a.proj != nil {
-		selected = a.proj.SelectedTask()
+		selected = a.proj.SelectedSession()
 	}
-	a.cmdlogItems = filterCmdLogEntriesForTask(a.cmdlog.Snapshot(), selected)
+	a.cmdlogItems = filterCmdLogEntriesForSession(a.cmdlog.Snapshot(), selected)
 	a.cmdlogRowToItem = a.cmdlogRowToItem[:0]
 	a.cmdlogView.Clear()
 	_, _, width, _ := a.cmdlogView.GetInnerRect()
@@ -2023,7 +2023,7 @@ func (a *App) refreshCmdLogView() {
 		}
 	}
 	for _, pending := range a.pendingInputs {
-		if !cmdLogEntryMatchesTask(pending, selected) {
+		if !cmdLogEntryMatchesSession(pending, selected) {
 			continue
 		}
 		lines := FormatCmdLogEntryLines(pending, width)
@@ -2058,18 +2058,18 @@ func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendRes
 	if a == nil || a.cmdlogView == nil {
 		return false
 	}
-	selected := task.TaskID(0)
+	selected := session.ID(0)
 	if a.proj != nil {
-		selected = a.proj.SelectedTask()
+		selected = a.proj.SelectedSession()
 	}
-	if !cmdLogEntryMatchesTask(entry, selected) {
+	if !cmdLogEntryMatchesSession(entry, selected) {
 		return false
 	}
 	if result.Replaced || result.Evicted {
 		return false
 	}
 	for _, pending := range a.pendingInputs {
-		if cmdLogEntryMatchesTask(pending, selected) {
+		if cmdLogEntryMatchesSession(pending, selected) {
 			return false
 		}
 	}
@@ -2104,10 +2104,10 @@ func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendRes
 }
 
 func (a *App) shouldQueuePendingInput(cmd Command) bool {
-	if a == nil || a.proj == nil || cmd.Kind != CmdSAY || cmd.TaskID == 0 {
+	if a == nil || a.proj == nil || cmd.Kind != CmdSAY || cmd.SID == 0 {
 		return false
 	}
-	status := a.proj.SnapshotAgentStatus(cmd.TaskID)
+	status := a.proj.SnapshotAgentStatus(cmd.SID)
 	return status.State == "working"
 }
 
@@ -2122,7 +2122,7 @@ func (a *App) setPendingInput(cmd Command) {
 	}
 	a.pendingInputs = append(a.pendingInputs, CmdLogEntry{
 		Kind: CmdLogPending,
-		Tid:  cmd.TaskID,
+		SID:  cmd.SID,
 		Text: text,
 	})
 	a.refreshCmdLogView()
@@ -2143,24 +2143,24 @@ func (a *App) clearPendingInputByText(text string) bool {
 	return false
 }
 
-func filterCmdLogEntriesForTask(entries []CmdLogEntry, selected task.TaskID) []CmdLogEntry {
+func filterCmdLogEntriesForSession(entries []CmdLogEntry, selected session.ID) []CmdLogEntry {
 	if len(entries) == 0 {
 		return nil
 	}
 	out := make([]CmdLogEntry, 0, len(entries))
 	for _, entry := range entries {
-		if cmdLogEntryMatchesTask(entry, selected) {
+		if cmdLogEntryMatchesSession(entry, selected) {
 			out = append(out, entry)
 		}
 	}
 	return out
 }
 
-func cmdLogEntryMatchesTask(entry CmdLogEntry, selected task.TaskID) bool {
+func cmdLogEntryMatchesSession(entry CmdLogEntry, selected session.ID) bool {
 	if selected == 0 {
-		return entry.Tid == 0
+		return entry.SID == 0
 	}
-	return entry.Tid == selected && entry.Tid != 0
+	return entry.SID == selected && entry.SID != 0
 }
 
 func (a *App) openCmdLogPreview(index int) {
@@ -2296,7 +2296,7 @@ func cmdLogPreviewBody(entry CmdLogEntry) string {
 	return body
 }
 
-func (a *App) renderPendingApprovals(selected task.TaskID) {
+func (a *App) renderPendingApprovals(selected session.ID) {
 	if a.approvals == nil {
 		return
 	}
@@ -2305,7 +2305,7 @@ func (a *App) renderPendingApprovals(selected task.TaskID) {
 	var current *PendingApproval
 	if selected != 0 {
 		for i := range items {
-			if items[i].TaskID == selected {
+			if items[i].SessionID == selected {
 				current = &items[i]
 				break
 			}
@@ -2316,8 +2316,8 @@ func (a *App) renderPendingApprovals(selected task.TaskID) {
 	}
 	if current != nil {
 		contentLines := 1
-		label := fmt.Sprintf("session %d", current.TaskID)
-		if current.TaskID == 0 {
+		label := fmt.Sprintf("session %d", current.SessionID)
+		if current.SessionID == 0 {
 			label = "session ?"
 		}
 		target := strings.TrimSpace(current.Target)
@@ -2360,8 +2360,8 @@ func (a *App) renderPendingApprovals(selected task.TaskID) {
 	}
 	remaining := len(items)
 	title := "Pending approval"
-	if current.TaskID != 0 {
-		title = fmt.Sprintf("Pending approval for session %d", current.TaskID)
+	if current.SessionID != 0 {
+		title = fmt.Sprintf("Pending approval for session %d", current.SessionID)
 	}
 	if remaining > 1 {
 		title = fmt.Sprintf("%s (%d queued)", title, remaining)
@@ -2400,23 +2400,23 @@ func (a *App) setApprovalsHeight(height int) {
 
 func (a *App) handleCommand(line string) {
 	debugPrintf("parseCommand begin line=%q", line)
-	selected := task.TaskID(0)
+	selected := session.ID(0)
 	if a.proj != nil {
-		selected = a.proj.SelectedTask()
+		selected = a.proj.SelectedSession()
 	}
 	cmd, err := ParseCommandInContext(line, selected)
 	if err != nil {
 		debugPrintf("parseCommand end line=%q err=%v", line, err)
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: selected, Text: fmt.Sprintf("parse error: %v (type '?' or 'help')", err)})
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: selected, Text: fmt.Sprintf("parse error: %v (type '?' or 'help')", err)})
 		return
 	}
-	debugPrintf("parseCommand end line=%q err=nil kind=%s tid=%d", line, cmd.Kind, cmd.TaskID)
+	debugPrintf("parseCommand end line=%q err=nil kind=%s sid=%d", line, cmd.Kind, cmd.SID)
 
 	// Local TUI commands (do not require a controller).
 	switch cmd.Kind {
 	case CmdHELP:
 		for _, line := range tuiHelpLines() {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Tid: selected, Text: line})
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, SID: selected, Text: line})
 		}
 		return
 	case CmdEXIT:
@@ -2427,11 +2427,11 @@ func (a *App) handleCommand(line string) {
 	}
 
 	if a.ctrl == nil {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: selected, Text: "no controller connected"})
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: selected, Text: "no controller connected"})
 		return
 	}
-	if cmd.TaskID == 0 {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: selected, Text: "no session selected"})
+	if cmd.SID == 0 {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: selected, Text: "no session selected"})
 		return
 	}
 
@@ -2446,23 +2446,23 @@ func (a *App) handleCommand(line string) {
 	var callErr error
 	switch cmd.Kind {
 	case CmdSAY:
-		callErr = a.ctrl.SayTask(ctx, cmd.TaskID, cmd.Text)
+		callErr = a.ctrl.SaySession(ctx, cmd.SID, cmd.Text)
 	case CmdCONTINUE:
-		callErr = a.ctrl.ContinueTask(ctx, cmd.TaskID)
+		callErr = a.ctrl.ContinueSession(ctx, cmd.SID)
 	case CmdPATCH:
-		callErr = a.ctrl.PatchTask(ctx, cmd.TaskID, *cmd.Patch)
+		callErr = a.ctrl.PatchSession(ctx, cmd.SID, *cmd.Patch)
 	case CmdSTOP:
-		callErr = a.ctrl.StopTask(ctx, cmd.TaskID, cmd.Text)
+		callErr = a.ctrl.StopSession(ctx, cmd.SID, cmd.Text)
 	case CmdKILL:
-		callErr = a.ctrl.KillTask(ctx, cmd.TaskID, cmd.Text)
+		callErr = a.ctrl.KillSession(ctx, cmd.SID, cmd.Text)
 	case CmdAPPROVE:
-		callErr = a.ctrl.ApproveUserTool(ctx, cmd.TaskID, 0, cmd.Text)
+		callErr = a.ctrl.ApproveUserTool(ctx, cmd.SID, 0, cmd.Text)
 	case CmdREJECT:
-		callErr = a.ctrl.RejectUserTool(ctx, cmd.TaskID, 0, cmd.Text)
+		callErr = a.ctrl.RejectUserTool(ctx, cmd.SID, 0, cmd.Text)
 	case CmdCHECK:
-		callErr = a.ctrl.CheckTask(ctx, cmd.TaskID)
+		callErr = a.ctrl.CheckSession(ctx, cmd.SID)
 	case CmdCOMPRESS:
-		callErr = a.ctrl.CompressTask(ctx, cmd.TaskID, cmd.TargetTokens)
+		callErr = a.ctrl.CompressSession(ctx, cmd.SID, cmd.TargetTokens)
 	default:
 		callErr = fmt.Errorf("unsupported command: %s", cmd.Kind)
 	}
@@ -2473,7 +2473,7 @@ func (a *App) handleCommand(line string) {
 			}
 			a.refreshCmdLogView()
 		}
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Tid: cmd.TaskID, Text: callErr.Error()})
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: cmd.SID, Text: callErr.Error()})
 		return
 	}
 }
@@ -2994,7 +2994,7 @@ func (w *appLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func parseTaskIDFromMain(main string) task.TaskID {
+func parseSessionIDFromMain(main string) session.ID {
 	main = stripTUIViewTags(main)
 	start := -1
 	for i, r := range main {
@@ -3013,7 +3013,7 @@ func parseTaskIDFromMain(main string) task.TaskID {
 	idPart := main[start:end]
 	var id uint64
 	_, _ = fmt.Sscanf(idPart, "%d", &id)
-	return task.TaskID(id)
+	return session.ID(id)
 }
 
 func stripTUIViewTags(s string) string {
