@@ -473,9 +473,19 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		if entry, ok := terminalPreviewCmdLogEntry(evt.TS, sid, pld); ok {
 			return []CmdLogEntry{entry}
 		}
-		if strings.EqualFold(strings.TrimSpace(pld.Name), "apply_patch") || strings.EqualFold(strings.TrimSpace(pld.Kind), "apply_patch") {
+		if strings.EqualFold(strings.TrimSpace(pld.Name), "apply_patch") || strings.EqualFold(strings.TrimSpace(pld.Kind), string(action.KindApplyPatch)) {
 			if entries := summarizeApplyPatchProgressForCmdLog(evt.TS, sid, pld); len(entries) > 0 {
 				return entries
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(pld.Name), "code_move") || strings.EqualFold(strings.TrimSpace(pld.Kind), string(action.KindCodeMove)) {
+			if entry, ok := summarizeCodeMoveProgressForCmdLog(evt.TS, sid, pld); ok {
+				return []CmdLogEntry{entry}
+			}
+		}
+		if isCodeTranscodeProgress(pld) {
+			if entry, ok := summarizeCodeTranscodeProgressForCmdLog(evt.TS, sid, pld); ok {
+				return []CmdLogEntry{entry}
 			}
 		}
 		if pld.Status != "errored" && pld.Status != "timed_out" && pld.Status != "cancelled" {
@@ -1075,6 +1085,163 @@ func summarizeApplyPatchResultEntries(ts time.Time, sid session.ID, pld event.Ac
 		})
 	}
 	return entries
+}
+
+func summarizeCodeMoveProgressForCmdLog(ts time.Time, sid session.ID, pld event.ActionProgressPayload) (CmdLogEntry, bool) {
+	output := pld.Output
+	fromPath := strings.TrimSpace(firstNonEmptyStringFromAny(
+		output["from_path"],
+		output["from"],
+	))
+	toPath := strings.TrimSpace(firstNonEmptyStringFromAny(
+		output["to_path"],
+		output["to"],
+	))
+
+	text := ""
+	switch {
+	case fromPath != "" && toPath != "":
+		text = "code.move: " + fromPath + " -> " + toPath
+	case fromPath != "":
+		text = "code.move: " + fromPath
+	case toPath != "":
+		text = "code.move: " + toPath
+	default:
+		text = strings.TrimSpace(pld.Summary)
+	}
+	if strings.TrimSpace(text) == "" {
+		return CmdLogEntry{}, false
+	}
+
+	detail := strings.TrimSpace(firstNonEmptyStringFromAny(output["display"]))
+	if detail == "" {
+		var b strings.Builder
+		fromAbs := strings.TrimSpace(firstNonEmptyStringFromAny(output["from_path_abs"]))
+		toAbs := strings.TrimSpace(firstNonEmptyStringFromAny(output["to_path_abs"]))
+		if fromAbs != "" {
+			b.WriteString("from:\n")
+			b.WriteString(fromAbs)
+		}
+		if toAbs != "" {
+			if b.Len() > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString("to:\n")
+			b.WriteString(toAbs)
+		}
+		if b.Len() == 0 {
+			b.WriteString(strings.TrimSpace(pld.Summary))
+		}
+		detail = strings.TrimSpace(b.String())
+	}
+
+	kind := CmdLogOK
+	status := strings.TrimSpace(pld.Status)
+	if strings.EqualFold(status, "errored") || strings.EqualFold(status, "timed_out") || strings.EqualFold(status, "cancelled") {
+		kind = CmdLogError
+		if summaryLine := firstNonEmptyLine(pld.Summary); summaryLine != "" {
+			text = "code.move: " + summaryLine
+		}
+		if detail == "" {
+			detail = strings.TrimSpace(pld.Summary)
+		}
+	}
+
+	return CmdLogEntry{
+		TS:     ts,
+		Kind:   kind,
+		Key:    fmt.Sprintf("code_move:%d", pld.ActionID),
+		SID:    sid,
+		Text:   text,
+		Detail: detail,
+	}, true
+}
+
+func isCodeTranscodeProgress(pld event.ActionProgressPayload) bool {
+	name := strings.TrimSpace(pld.Name)
+	if strings.EqualFold(name, "code_transcode") {
+		return true
+	}
+	if !strings.EqualFold(strings.TrimSpace(pld.Kind), string(action.KindCodeWrite)) {
+		return false
+	}
+	output := pld.Output
+	if strings.TrimSpace(firstNonEmptyStringFromAny(output["encoding"], output["target_encoding"])) != "" {
+		return true
+	}
+	summary := strings.TrimSpace(pld.Summary)
+	return strings.HasPrefix(strings.ToLower(summary), "code.transcode")
+}
+
+func summarizeCodeTranscodeProgressForCmdLog(ts time.Time, sid session.ID, pld event.ActionProgressPayload) (CmdLogEntry, bool) {
+	output := pld.Output
+	path := strings.TrimSpace(firstNonEmptyStringFromAny(
+		output["path"],
+		output["file_path"],
+	))
+	encoding := strings.TrimSpace(firstNonEmptyStringFromAny(
+		output["encoding"],
+		output["target_encoding"],
+	))
+	changed := boolFromAny(output["changed"])
+
+	text := ""
+	switch {
+	case path != "" && encoding != "":
+		text = "code.transcode: " + path + " -> " + encoding
+	case path != "":
+		text = "code.transcode: " + path
+	case encoding != "":
+		text = "code.transcode: " + encoding
+	default:
+		text = strings.TrimSpace(pld.Summary)
+	}
+	if strings.TrimSpace(text) == "" {
+		return CmdLogEntry{}, false
+	}
+
+	var detailParts []string
+	if path != "" {
+		detailParts = append(detailParts, "path:\n"+path)
+	}
+	if encoding != "" {
+		detailParts = append(detailParts, "encoding:\n"+encoding)
+	}
+	if len(detailParts) > 0 {
+		if changed {
+			detailParts = append(detailParts, "changed:\nyes")
+		} else {
+			detailParts = append(detailParts, "changed:\nno")
+		}
+	}
+	detail := strings.Join(detailParts, "\n\n")
+	if strings.TrimSpace(detail) == "" {
+		detail = strings.TrimSpace(firstNonEmptyStringFromAny(output["display"]))
+	}
+	if strings.TrimSpace(detail) == "" {
+		detail = strings.TrimSpace(pld.Summary)
+	}
+
+	kind := CmdLogOK
+	status := strings.TrimSpace(pld.Status)
+	if strings.EqualFold(status, "errored") || strings.EqualFold(status, "timed_out") || strings.EqualFold(status, "cancelled") {
+		kind = CmdLogError
+		if summaryLine := firstNonEmptyLine(pld.Summary); summaryLine != "" {
+			text = "code.transcode: " + summaryLine
+		}
+		if strings.TrimSpace(detail) == "" {
+			detail = strings.TrimSpace(pld.Summary)
+		}
+	}
+
+	return CmdLogEntry{
+		TS:     ts,
+		Kind:   kind,
+		Key:    fmt.Sprintf("code_transcode:%d", pld.ActionID),
+		SID:    sid,
+		Text:   text,
+		Detail: detail,
+	}, true
 }
 
 func applyPatchCmdLogResultsFromAny(raw any) []applyPatchCmdLogResult {

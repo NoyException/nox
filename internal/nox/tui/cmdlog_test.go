@@ -276,6 +276,142 @@ func TestEventToCmdLogEntries_LLMResponded_MarksIgnoredOuterContent(t *testing.T
 	}
 }
 
+func TestEventToCmdLogEntries_ActionProgressCodeMoveCompleted(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(7)
+	evt := event.Event{
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 42,
+			Kind:     string(action.KindCodeMove),
+			Name:     "code_move",
+			Status:   "completed",
+			Summary:  "code.move src.txt -> dst.txt",
+			Output: map[string]any{
+				"from_path":     "src.txt",
+				"to_path":       "dst.txt",
+				"from_path_abs": "/workspace/src.txt",
+				"to_path_abs":   "/workspace/dst.txt",
+				"display":       "from:\n/workspace/src.txt\n\nto:\n/workspace/dst.txt",
+			},
+		}),
+	}
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogOK {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogOK)
+	}
+	if got := entries[0].Text; got != "code.move: src.txt -> dst.txt" {
+		t.Fatalf("text=%q", got)
+	}
+	if !strings.Contains(entries[0].Detail, "from:\n/workspace/src.txt") || !strings.Contains(entries[0].Detail, "to:\n/workspace/dst.txt") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+}
+
+func TestEventToCmdLogEntries_ActionProgressCodeMoveErrored(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(8)
+	evt := event.Event{
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 43,
+			Kind:     string(action.KindCodeMove),
+			Name:     "code_move",
+			Status:   "errored",
+			Summary:  "code.move: destination already exists: /workspace/dst.txt",
+		}),
+	}
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogError {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogError)
+	}
+	if got := entries[0].Text; got != "code.move: code.move: destination already exists: /workspace/dst.txt" {
+		t.Fatalf("text=%q", got)
+	}
+	if got := entries[0].Detail; got != "code.move: destination already exists: /workspace/dst.txt" {
+		t.Fatalf("detail=%q", got)
+	}
+}
+
+func TestEventToCmdLogEntries_ActionProgressCodeTranscodeCompleted(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(9)
+	evt := event.Event{
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 44,
+			Kind:     string(action.KindCodeWrite),
+			Name:     "code_transcode",
+			Status:   "completed",
+			Summary:  "code.transcode note.txt -> utf-16le-bom",
+			Output: map[string]any{
+				"path":     "note.txt",
+				"encoding": "utf-16le-bom",
+				"changed":  true,
+			},
+		}),
+	}
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogOK {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogOK)
+	}
+	if got := entries[0].Text; got != "code.transcode: note.txt -> utf-16le-bom" {
+		t.Fatalf("text=%q", got)
+	}
+	if !strings.Contains(entries[0].Detail, "path:\nnote.txt") || !strings.Contains(entries[0].Detail, "encoding:\nutf-16le-bom") || !strings.Contains(entries[0].Detail, "changed:\nyes") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+}
+
+func TestEventToCmdLogEntries_ActionProgressCodeTranscodeErrored(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(10)
+	evt := event.Event{
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeActionProgress,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			ActionID: 45,
+			Kind:     string(action.KindCodeWrite),
+			Name:     "code_transcode",
+			Status:   "errored",
+			Summary:  "code.transcode: path is required",
+		}),
+	}
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if entries[0].Kind != CmdLogError {
+		t.Fatalf("kind=%s want=%s", entries[0].Kind, CmdLogError)
+	}
+	if got := entries[0].Text; got != "code.transcode: code.transcode: path is required" {
+		t.Fatalf("text=%q", got)
+	}
+	if got := entries[0].Detail; got != "code.transcode: path is required" {
+		t.Fatalf("detail=%q", got)
+	}
+}
+
 func TestCmdLog_LLMRespondedSameRequestID_ReplacesExistingEntry(t *testing.T) {
 	proj := NewProjection(10, 10)
 	log := NewCmdLog(10)
