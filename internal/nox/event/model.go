@@ -48,6 +48,7 @@ const (
 	TypeActionPlanned  = "action_planned"
 	TypeStatusUpdated  = "status_updated"
 	TypeAgentSpoke     = "agent_spoke"
+	TypeSessionInfo    = "session_info"
 
 	// Control plane / consistency.
 	TypePatchRequested   = "patch_requested"
@@ -159,6 +160,10 @@ type StatusUpdatedPayload struct {
 
 type AgentSpokePayload struct {
 	Speech string `json:"speech"`
+}
+
+type SessionInfoPayload struct {
+	Text string `json:"text"`
 }
 
 // Legacy tool payload aliases kept for compatibility.

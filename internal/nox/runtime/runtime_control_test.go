@@ -361,7 +361,7 @@ func TestRuntime_CheckSession_AfterStop_StillReachesPausedAgent(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
-	wantSession := fmt.Sprintf("session=%d", sid)
+	wantSession := fmt.Sprintf("session: %d", sid)
 	for time.Now().Before(deadline) {
 		entries := logs.All()
 		if len(entries) > before {

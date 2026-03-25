@@ -37,3 +37,8 @@ func (r *Runtime) llmConfigForSession(sid session.ID) (string, llm.ProviderType,
 	}
 	return providerName, providerType, model
 }
+
+func (r *Runtime) DiagnosticProviderModel(sid session.ID) (string, string) {
+	providerName, _, model := r.llmConfigForSession(sid)
+	return strings.TrimSpace(providerName), strings.TrimSpace(model)
+}

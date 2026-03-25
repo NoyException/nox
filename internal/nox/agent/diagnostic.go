@@ -12,6 +12,28 @@ import (
 	"go.uber.org/zap"
 )
 
+type diagnosticSessionProvider interface {
+	DiagnosticProviderModel(sid session.ID) (string, string)
+}
+
+func diagnosticProviderModel(a *Agent) (string, string) {
+	if a == nil || a.overviewProvider == nil {
+		return "", ""
+	}
+	if provider, ok := a.overviewProvider.(diagnosticSessionProvider); ok {
+		return provider.DiagnosticProviderModel(a.sessionID)
+	}
+	overview := a.overview()
+	if overview == nil || overview.Graph == nil {
+		return "", ""
+	}
+	t, ok := overview.Graph.Get(a.sessionID)
+	if !ok || t == nil {
+		return "", ""
+	}
+	return strings.TrimSpace(t.Provider), strings.TrimSpace(t.Model)
+}
+
 func (a *Agent) buildDiagnosticSnapshot(requestID string) event.AgentDiagnosticSnapshotPayload {
 	wakeRemaining := time.Duration(0)
 	wakePaused := false
@@ -112,36 +134,44 @@ func formatDiagnosticLocalContext(local any) []string {
 	return lines
 }
 
-func formatDiagnosticSnapshot(sid session.ID, agentID AgentID, snap event.AgentDiagnosticSnapshotPayload) string {
-	flags := []string{
-		fmt.Sprintf("blocked=%t", snap.Blocked),
-		fmt.Sprintf("status_blocked=%t", snap.StatusBlocked),
-		fmt.Sprintf("approval_blocked=%t", snap.ApprovalBlocked),
-		fmt.Sprintf("llm_in_flight=%t", snap.LLMInFlight),
-		fmt.Sprintf("wake_scheduled=%t", snap.HasWakeScheduled),
+func formatDiagnosticSnapshot(sid session.ID, agentID AgentID, provider string, model string, snap event.AgentDiagnosticSnapshotPayload) string {
+	lines := []string{
+		"diagnostic: agent check",
+		fmt.Sprintf("request_id: %s", snap.RequestID),
+		fmt.Sprintf("session: %d", sid),
+		fmt.Sprintf("agent: %d", agentID),
+		fmt.Sprintf("provider: %s", provider),
+		fmt.Sprintf("model: %s", model),
+		fmt.Sprintf("blocked: %t", snap.Blocked),
+		fmt.Sprintf("status_blocked: %t", snap.StatusBlocked),
+		fmt.Sprintf("approval_blocked: %t", snap.ApprovalBlocked),
+		fmt.Sprintf("llm_in_flight: %t", snap.LLMInFlight),
+		fmt.Sprintf("wake_scheduled: %t", snap.HasWakeScheduled),
 	}
 	if snap.HasWakeScheduled {
-		flags = append(flags,
-			fmt.Sprintf("wake_paused=%t", snap.WakeIsPaused),
-			fmt.Sprintf("wake_remaining=%dms", snap.WakeRemainingMS),
+		lines = append(lines,
+			fmt.Sprintf("wake_paused: %t", snap.WakeIsPaused),
+			fmt.Sprintf("wake_remaining_ms: %d", snap.WakeRemainingMS),
 		)
-	}
-
-	lines := []string{
-		fmt.Sprintf("request_id=%s session=%d agent=%d", snap.RequestID, sid, agentID),
-		"state: " + strings.Join(flags, ", "),
 	}
 	lines = append(lines, formatDiagnosticLocalContext(snap.LocalContext)...)
 	return strings.Join(lines, "\n")
 }
 
+func formatDiagnosticSnapshotLegacy(sid session.ID, agentID AgentID, snap event.AgentDiagnosticSnapshotPayload) string {
+	return formatDiagnosticSnapshot(sid, agentID, "", "", snap)
+}
+
 func (a *Agent) logDiagnosticSnapshot(requestID string) {
 	snap := a.buildDiagnosticSnapshot(requestID)
-	message := formatDiagnosticSnapshot(a.sessionID, a.id, snap)
+	provider, model := diagnosticProviderModel(a)
+	message := formatDiagnosticSnapshot(a.sessionID, a.id, provider, model, snap)
 	zFields := []zap.Field{
 		zap.String("request_id", snap.RequestID),
 		zap.Uint64("session_id", uint64(a.sessionID)),
 		zap.Uint64("agent_id", uint64(a.id)),
+		zap.String("provider", provider),
+		zap.String("model", model),
 		zap.Bool("blocked", snap.Blocked),
 		zap.Bool("status_blocked", snap.StatusBlocked),
 		zap.Bool("approval_blocked", snap.ApprovalBlocked),
@@ -154,4 +184,7 @@ func (a *Agent) logDiagnosticSnapshot(requestID string) {
 		zFields = append(zFields, zap.String("diagnostic", message))
 	}
 	zap.L().Info("agent diagnostic\n"+message, zFields...)
+	if publisher, ok := a.overviewProvider.(infoPublisher); ok {
+		_ = publisher.EmitSessionInfo(a.sessionID, message)
+	}
 }

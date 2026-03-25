@@ -57,6 +57,10 @@ type speechPublisher interface {
 	EmitAgentSpeech(sid session.ID, speech string) error
 }
 
+type infoPublisher interface {
+	EmitSessionInfo(sid session.ID, text string) error
+}
+
 type sayDeliveryPublisher interface {
 	EmitSayDelivered(sid session.ID, message string) error
 	EmitSayDiscarded(sid session.ID, message string, reason string) error

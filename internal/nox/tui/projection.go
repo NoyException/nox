@@ -411,6 +411,20 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 			Body:  speech,
 			Reply: speech,
 		}}
+	case event.TypeSessionInfo:
+		var pld event.SessionInfoPayload
+		_ = json.Unmarshal(evt.Payload, &pld)
+		text := strings.TrimSpace(pld.Text)
+		if text == "" {
+			return nil
+		}
+		return []CmdLogEntry{{
+			TS:   evt.TS,
+			Kind: CmdLogHint,
+			SID:  sid,
+			Text: text,
+			Body: text,
+		}}
 	case event.TypeLLMResponded:
 		var pld event.LLMRespondedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
@@ -794,6 +808,11 @@ func payloadMessageSnippet(evt event.Event) string {
 		_ = json.Unmarshal(evt.Payload, &p2)
 		if p2.Name != "" {
 			return p2.Name + " " + p2.Status
+		}
+	case event.TypeSessionInfo:
+		var p event.SessionInfoPayload
+		if err := json.Unmarshal(evt.Payload, &p); err == nil {
+			return strings.TrimSpace(p.Text)
 		}
 	}
 	return ""

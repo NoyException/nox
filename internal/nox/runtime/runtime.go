@@ -354,6 +354,26 @@ func (r *Runtime) EmitAgentSpeech(sid session.ID, speech string) error {
 	return err
 }
 
+func (r *Runtime) EmitSessionInfo(sid session.ID, text string) error {
+	if r == nil {
+		return nil
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	var aid agent.AgentID
+	r.mu.Lock()
+	if r.store != nil {
+		aid, _ = r.store.AgentForSession(sid)
+	}
+	r.mu.Unlock()
+	_, err := r.emit(context.Background(), event.TypeSessionInfo, "runtime", &sid, &aid, event.SessionInfoPayload{
+		Text: text,
+	})
+	return err
+}
+
 func (r *Runtime) clearAgentStatus(sid session.ID) {
 	if r == nil {
 		return

@@ -111,6 +111,27 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	}
 }
 
+func TestEventToCmdLogEntries_SessionInfo(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(3)
+	evt := event.Event{
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeSessionInfo,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.SessionInfoPayload{
+			Text: "diagnostic: agent check\nsession: 3",
+		}),
+	}
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if len(entries) != 1 {
+		t.Fatalf("entries=%d want 1", len(entries))
+	}
+	if got := entries[0].Text; !strings.Contains(got, "diagnostic: agent check") {
+		t.Fatalf("entry text=%q missing diagnostic text", got)
+	}
+}
+
 func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecoration(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(3)
