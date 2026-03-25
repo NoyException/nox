@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"github.com/nox/internal/nox/action/dispatch"
 	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/runtime"
 )
 
@@ -20,10 +21,20 @@ func PrepareRuntimeConfig(cfg noxconfig.Runtime) (noxconfig.Runtime, error) {
 func AssembleRuntimeDeps(cfg noxconfig.Runtime) (runtime.Deps, func(), error) {
 	tools := dispatch.NewDefaultToolBundle(cfg.Global)
 	cleanup := tools.Cleanup
+	llmRegistry, err := NewDefaultLLMRegistry(cfg.Global)
+	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return runtime.Deps{}, nil, err
+	}
 	deps := runtime.Deps{
 		ToolRegistry: tools.Registry,
 		ToolCleanup:  tools.Cleanup,
-		LLMRegistry:  NewDefaultLLMRegistry(cfg.Global),
+		LLMRegistry:  llmRegistry,
+		SyncProviders: func() (*llm.Registry, error) {
+			return NewDefaultLLMRegistry(cfg.Global)
+		},
 	}
 	return deps, cleanup, nil
 }

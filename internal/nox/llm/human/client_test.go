@@ -30,7 +30,7 @@ func TestCompleteSubmit(t *testing.T) {
 
 	res, err := client.Complete(context.Background(), llm.Request{
 		ID:       "req-1",
-		Provider: llm.ProviderHuman,
+		Provider: llm.ProviderTypeHuman,
 		Model:    "gpt-4o-mini",
 		Timeout:  5 * time.Second,
 		Messages: []llm.Message{
@@ -45,8 +45,8 @@ func TestCompleteSubmit(t *testing.T) {
 	if res.Text != "manual answer" {
 		t.Fatalf("response text = %q, want %q", res.Text, "manual answer")
 	}
-	if res.Provider != llm.ProviderHuman {
-		t.Fatalf("provider = %q, want %q", res.Provider, llm.ProviderHuman)
+	if res.Provider != llm.ProviderTypeHuman {
+		t.Fatalf("provider = %q, want %q", res.Provider, llm.ProviderTypeHuman)
 	}
 	if fr.req.Title != defaultDialogTitle {
 		t.Fatalf("dialog title = %q, want %q", fr.req.Title, defaultDialogTitle)
@@ -71,7 +71,7 @@ func TestCompleteSimulatedTimeout(t *testing.T) {
 func TestRenderPromptIncludesMessages(t *testing.T) {
 	text := renderPrompt(llm.Request{
 		ID:       "req-3",
-		Provider: llm.ProviderHuman,
+		Provider: llm.ProviderTypeHuman,
 		Model:    "demo-model",
 		Messages: []llm.Message{
 			{Role: "system", Content: "first"},

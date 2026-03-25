@@ -7,14 +7,14 @@ import (
 	"time"
 )
 
-// Provider is a named LLM backend ("mock", "openai", "deepseek", ...).
-type Provider string
+// ProviderType is a named LLM backend ("mock", "openai", "deepseek", ...).
+type ProviderType string
 
 const (
-	ProviderMock     Provider = "mock"
-	ProviderHuman    Provider = "human"
-	ProviderOpenAI   Provider = "openai"
-	ProviderDeepSeek Provider = "deepseek"
+	ProviderTypeMock     ProviderType = "mock"
+	ProviderTypeHuman    ProviderType = "human"
+	ProviderTypeOpenAI   ProviderType = "openai"
+	ProviderTypeDeepSeek ProviderType = "deepseek"
 )
 
 var (
@@ -35,11 +35,11 @@ func (m Message) MarshalJSON() ([]byte, error) {
 
 // Request is the normalized request shape used by runtime.
 type Request struct {
-	ID       string    `json:"id"`
-	Provider Provider  `json:"provider"`
-	Model    string    `json:"model"`
-	Stream   bool      `json:"stream"`
-	Messages []Message `json:"messages"`
+	ID       string       `json:"id"`
+	Provider ProviderType `json:"provider"`
+	Model    string       `json:"model"`
+	Stream   bool         `json:"stream"`
+	Messages []Message    `json:"messages"`
 
 	Temperature float64 `json:"temperature,omitempty"`
 	TopP        float64 `json:"top_p,omitempty"`
@@ -57,7 +57,7 @@ type Usage struct {
 
 type Response struct {
 	ID           string          `json:"id"`
-	Provider     Provider        `json:"provider"`
+	Provider     ProviderType    `json:"provider"`
 	Model        string          `json:"model"`
 	Text         string          `json:"text"`
 	FinishReason string          `json:"finish_reason,omitempty"`
@@ -76,7 +76,7 @@ type Stream interface {
 }
 
 type Client interface {
-	Provider() Provider
+	ProviderType() ProviderType
 	Complete(ctx context.Context, req Request) (Response, error)
 	Stream(ctx context.Context, req Request) (Stream, error)
 }

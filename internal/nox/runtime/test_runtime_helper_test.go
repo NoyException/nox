@@ -36,19 +36,19 @@ func defaultRootTaskSummaryForTest() string {
 	return runtimepkg.DefaultRootTaskSummary()
 }
 
-func llmRequestTimeoutForTest(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmRequestTimeoutForTest(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return runtimepkg.LLMRequestTimeout(prov, timeoutMS)
 }
 
-func llmContextTimeoutForTest(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmContextTimeoutForTest(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return runtimepkg.LLMContextTimeout(prov, timeoutMS)
 }
 
-func llmFirstDeltaTimeoutForTest(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmFirstDeltaTimeoutForTest(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return runtimepkg.LLMFirstDeltaTimeout(prov, timeoutMS)
 }
 
-func llmDeltaIdleTimeoutForTest(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmDeltaIdleTimeoutForTest(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return runtimepkg.LLMDeltaIdleTimeout(prov, timeoutMS)
 }
 

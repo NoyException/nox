@@ -13,6 +13,7 @@ import (
 	"github.com/atotto/clipboard"
 	"github.com/gdamore/tcell/v2"
 	log "github.com/nox/internal/nox/action/log"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/rivo/tview"
 
 	"github.com/nox/internal/nox/event"
@@ -912,6 +913,8 @@ func (a *App) openCreateSessionDialog() {
 	if a == nil || a.ctrl == nil {
 		return
 	}
+	providerOptions, providerModels := a.providerChoices()
+	providerState := newProviderDropDownState(providerOptions, "")
 	closeDialog := func() {
 		a.pages.RemovePage("create-session")
 		if a.proj != nil && a.proj.SelectedTask() != 0 {
@@ -924,12 +927,99 @@ func (a *App) openCreateSessionDialog() {
 		SetLabel("Role: ").
 		SetOptions([]string{task.RoleWorker.String(), task.RoleReviewer.String(), task.RoleSupervisor.String()}, nil)
 	roleDrop.SetCurrentOption(0)
+	var providerDrop *tview.DropDown
+	openProviderEditor := func() {}
+	syncingProviderDrop := false
+	providerOptionSelected := func(option string, _ int) {
+		if syncingProviderDrop {
+			return
+		}
+		if option != providerEditOption {
+			if providerState.hasValidSelection(option) {
+				providerState.selected = option
+				syncingProviderDrop = true
+				providerDrop.SetCurrentOption(providerState.selectedIndex())
+				syncingProviderDrop = false
+			}
+			return
+		}
+		openProviderEditor()
+	}
+	providerDrop = tview.NewDropDown().
+		SetLabel("Provider: ").
+		SetOptions(providerState.display, providerOptionSelected)
+	providerDrop.SetFieldTextColor(tcell.ColorWhite)
+	providerDrop.SetListStyles(
+		tcell.StyleDefault.Foreground(tcell.ColorWhite),
+		tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.Color237),
+	)
+	providerDrop.SetUseStyleTags(false)
+	providerDrop.SetTextOptions("", "", "", "", "(empty)")
+	applyProviderState := func() {
+		syncingProviderDrop = true
+		providerDrop.SetOptions(providerState.display, providerOptionSelected)
+		providerDrop.SetCurrentOption(providerState.selectedIndex())
+		syncingProviderDrop = false
+	}
+	applyProviderState()
+	openProviderEditor = func() {
+		previousProvider := providerState.selectedOrDefault()
+		providerState.selected = previousProvider
+		applyProviderState()
+		refreshCreateSessionProviders := func(selected string) {
+			options, models := a.providerChoices()
+			providerOptions = options
+			providerModels = models
+			preferred := selected
+			if selected == "default" {
+				preferred = previousProvider
+			}
+			providerState = newProviderDropDownState(providerOptions, preferred)
+			providerState.selected = providerState.fallbackSelection(preferred)
+			applyProviderState()
+			a.ui.SetFocus(providerDrop)
+		}
+		a.openProviderManagerDialog(func(selected string, selectedModel string) {
+			_ = selectedModel
+			refreshCreateSessionProviders(selected)
+		})
+	}
+	providerDrop.SetDoneFunc(func(key tcell.Key) {
+		if key != tcell.KeyEnter {
+			return
+		}
+		index, _ := providerDrop.GetCurrentOption()
+		if providerState.optionAt(index) != providerEditOption {
+			return
+		}
+		providerState.selected = providerState.selectedOrDefault()
+		applyProviderState()
+		openProviderEditor()
+	})
 	form := tview.NewForm().
-		AddFormItem(roleDrop)
+		AddFormItem(roleDrop).
+		AddFormItem(providerDrop)
 	form.AddButton("Create", func() {
 		roleIndex, _ := roleDrop.GetCurrentOption()
 		role := []task.Role{task.RoleWorker, task.RoleReviewer, task.RoleSupervisor}[roleIndex]
-		if a.createSessionAndSelect(context.Background(), role) != nil {
+		index, _ := providerDrop.GetCurrentOption()
+		if providerState.optionAt(index) == providerEditOption {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: select a valid provider"})
+			providerState.selected = providerState.selectedOrDefault()
+			applyProviderState()
+			a.ui.SetFocus(providerDrop)
+			return
+		}
+		providerName := providerState.selectedOrDefault()
+		if !providerState.hasValidSelection(providerName) {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: select a valid provider"})
+			providerState.selected = providerState.fallbackSelection(providerName)
+			applyProviderState()
+			a.ui.SetFocus(providerDrop)
+			return
+		}
+		providerModel := providerModels[providerName]
+		if a.createSessionAndSelect(context.Background(), role, providerName, providerModel) != nil {
 			return
 		}
 		closeDialog()
@@ -940,16 +1030,947 @@ func (a *App) openCreateSessionDialog() {
 	form.SetBorder(true).SetTitle("Create session").SetTitleAlign(tview.AlignLeft)
 	form.SetCancelFunc(closeDialog)
 	form.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		if providerDrop.IsOpen() || roleDrop.IsOpen() {
+			switch ev.Key() {
+			case tcell.KeyLeft, tcell.KeyRight:
+				return nil
+			default:
+				return ev
+			}
+		}
 		return mapDialogArrowKeyToFocusCycle(ev)
 	})
 	form.SetFocus(0)
-	modal := centeredPrimitive(form, 60, 8)
+	modal := centeredPrimitive(form, 60, 10)
 	a.pages.AddPage("create-session", modal, true, true)
 	a.ui.SetFocus(form)
 }
 
-func (a *App) createSessionAndSelect(ctx context.Context, role task.Role) error {
-	tid, err := a.ctrl.CreateSession(ctx, "", role)
+const providerEditOption = "[edit]"
+const providerFieldErrorColor = tcell.ColorDarkRed
+
+var providerTypeOptions = []string{"OpenAI", "DeepSeek", "Human"}
+
+type providerDropDownState struct {
+	realOptions []string
+	display     []string
+	selected    string
+}
+
+func newProviderDropDownState(options []string, preferred string) providerDropDownState {
+	state := providerDropDownState{
+		realOptions: make([]string, 0, len(options)),
+		selected:    strings.TrimSpace(preferred),
+	}
+	for _, option := range options {
+		option = strings.TrimSpace(option)
+		if option == "" || option == providerEditOption {
+			continue
+		}
+		state.realOptions = append(state.realOptions, option)
+	}
+	if len(state.realOptions) == 0 {
+		state.display = []string{providerEditOption}
+		state.selected = ""
+		return state
+	}
+	state.display = append(state.display, state.realOptions...)
+	state.display = append(state.display, providerEditOption)
+	valid := false
+	for _, option := range state.realOptions {
+		if option == state.selected {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		state.selected = state.realOptions[0]
+	}
+	return state
+}
+
+func (s providerDropDownState) hasRealOptions() bool {
+	return len(s.realOptions) > 0
+}
+
+func (s providerDropDownState) hasValidSelection(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || name == providerEditOption {
+		return false
+	}
+	for _, option := range s.realOptions {
+		if option == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (s providerDropDownState) selectedIndex() int {
+	for i, option := range s.display {
+		if option == s.selected {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s providerDropDownState) fallbackSelection(previous string) string {
+	previous = strings.TrimSpace(previous)
+	if s.hasValidSelection(previous) {
+		return previous
+	}
+	if len(s.realOptions) == 0 {
+		return ""
+	}
+	return s.realOptions[0]
+}
+
+func (s providerDropDownState) selectedOrDefault() string {
+	if s.hasValidSelection(s.selected) {
+		return s.selected
+	}
+	return s.fallbackSelection("")
+}
+
+func (s providerDropDownState) optionAt(index int) string {
+	if index < 0 || index >= len(s.display) {
+		return ""
+	}
+	return s.display[index]
+}
+
+func (a *App) providerChoices() ([]string, map[string]string) {
+	options := []string{}
+	models := map[string]string{}
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "load providers failed: " + err.Error()})
+		options = append(options, providerEditOption)
+		return options, models
+	}
+	for _, provider := range providers {
+		if strings.TrimSpace(provider.Name) == "" {
+			continue
+		}
+		options = append(options, provider.Name)
+		models[provider.Name] = provider.Model
+	}
+	options = append(options, providerEditOption)
+	return options, models
+}
+
+func (a *App) openProviderManagerDialog(onSaved func(selected string, selectedModel string)) {
+	if a == nil || a.pages == nil {
+		return
+	}
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "load providers failed: " + err.Error()})
+		return
+	}
+	selected := 0
+	list := tview.NewList()
+	list.SetBorder(true).SetTitle("Providers")
+	list.ShowSecondaryText(true)
+	nameField := tview.NewInputField().SetLabel("Name: ")
+	modelField := tview.NewInputField().SetLabel("Model: ")
+	baseURLField := tview.NewInputField().SetLabel("Base URL: ")
+	apiKeyField := tview.NewInputField().SetLabel("API Key: ")
+	typeField := tview.NewDropDown().SetLabel("Type: ").SetOptions(providerTypeOptions, nil)
+	typeField.SetFieldTextColor(tcell.ColorWhite)
+	typeField.SetListStyles(
+		tcell.StyleDefault.Foreground(tcell.ColorWhite),
+		tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.Color237),
+	)
+	apiKeyField.SetMaskCharacter('*')
+	var form *tview.Form
+	fieldErrors := map[string]string{}
+	var (
+		applyFieldErrorState     func()
+		applyFieldErrorText      func()
+		refreshList              func()
+		persistProviders         func() error
+		collectForm              func() noxconfig.ProviderConfig
+		saveCurrentProvider      func()
+		resetCurrentProvider     func()
+		moveCurrentProviderToTop func()
+		deleteCurrentProvider    func()
+		setFieldError            func(key string, message string)
+		loadIntoForm             func(idx int)
+	)
+	const (
+		providerManagerNameIndex = iota
+		providerManagerTypeIndex
+		providerManagerModelIndex
+		providerManagerBaseURLIndex
+		providerManagerAPIKeyIndex
+		providerManagerSaveButtonIndex
+		providerManagerResetButtonIndex
+		providerManagerDeleteButtonIndex
+	)
+	focusProviderManagerIndex := func(index int) {
+		if form == nil {
+			return
+		}
+		form.SetFocus(index)
+		a.ui.SetFocus(form)
+	}
+	moveProviderManagerFocus := func(current int, delta int) {
+		target := current
+		if delta > 0 {
+			target = providerManagerNextFormIndex(current)
+		} else if delta < 0 {
+			target = providerManagerPrevFormIndex(current)
+		}
+		focusProviderManagerIndex(target)
+	}
+	saveCurrentProvider = func() {
+		item := collectForm()
+		fieldErrors = validateProviderForm(item)
+		if len(fieldErrors) > 0 {
+			applyFieldErrorState()
+			applyFieldErrorText()
+			return
+		}
+		for idx, provider := range providers {
+			if idx != selected && provider.Name == item.Name {
+				fieldErrors = map[string]string{}
+				setFieldError("name", "duplicate provider name")
+				focusProviderManagerIndex(providerManagerNameIndex)
+				return
+			}
+		}
+		fieldErrors = map[string]string{}
+		applyFieldErrorState()
+		applyFieldErrorText()
+		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
+			providers = append(providers, item)
+			selected = len(providers) - 1
+		} else {
+			providers[selected] = item
+		}
+		refreshList()
+		list.SetCurrentItem(selected + 1)
+		if err := persistProviders(); err != nil {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "save providers failed: " + err.Error()})
+			return
+		}
+		if loadIntoForm != nil {
+			loadIntoForm(selected)
+		}
+		focusProviderManagerIndex(providerManagerSaveButtonIndex)
+	}
+	resetCurrentProvider = func() {
+		fieldErrors = map[string]string{}
+		applyFieldErrorState()
+		applyFieldErrorText()
+		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
+			nameField.SetText("")
+			typeField.SetCurrentOption(-1)
+			modelField.SetText("")
+			baseURLField.SetText("")
+			apiKeyField.SetText("")
+			focusProviderManagerIndex(providerManagerNameIndex)
+			return
+		}
+		if loadIntoForm != nil {
+			loadIntoForm(selected)
+		}
+		focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
+	}
+	deleteCurrentProvider = func() {
+		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "delete provider failed: no provider selected"})
+			focusProviderManagerIndex(providerManagerDeleteButtonIndex)
+			return
+		}
+		providers = append(providers[:selected], providers[selected+1:]...)
+		fieldErrors = map[string]string{}
+		applyFieldErrorState()
+		if selected >= len(providers) && len(providers) > 0 {
+			selected = len(providers) - 1
+		}
+		refreshList()
+		if len(providers) > 0 {
+			list.SetCurrentItem(selected + 1)
+		} else {
+			list.SetCurrentItem(0)
+			selected = 0
+		}
+		if err := persistProviders(); err != nil {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "save providers failed: " + err.Error()})
+			return
+		}
+		if len(providers) > 0 && loadIntoForm != nil {
+			loadIntoForm(selected)
+			focusProviderManagerIndex(providerManagerNameIndex)
+		}
+	}
+	moveCurrentProviderToTop = func() {
+		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "move provider failed: no provider selected"})
+			focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
+			return
+		}
+		if selected == 0 {
+			focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
+			return
+		}
+		current := providers[selected]
+		copy(providers[1:selected+1], providers[0:selected])
+		providers[0] = current
+		selected = 0
+		fieldErrors = map[string]string{}
+		applyFieldErrorState()
+		applyFieldErrorText()
+		refreshList()
+		list.SetCurrentItem(1)
+		if loadIntoForm != nil {
+			loadIntoForm(selected)
+		}
+		if err := persistProviders(); err != nil {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "save providers failed: " + err.Error()})
+			return
+		}
+		focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
+	}
+
+	setInputFieldErrorState := func(field *tview.InputField, hasError bool) {
+		color := tcell.ColorBlack
+		if hasError {
+			color = providerFieldErrorColor
+		}
+		field.SetFieldBackgroundColor(color)
+	}
+	setDropDownErrorState := func(field *tview.DropDown, hasError bool) {
+		color := tcell.ColorBlack
+		if hasError {
+			color = providerFieldErrorColor
+		}
+		field.SetFieldBackgroundColor(color)
+	}
+	applyFieldErrorState = func() {
+		setInputFieldErrorState(nameField, fieldErrors["name"] != "")
+		setDropDownErrorState(typeField, fieldErrors["type"] != "")
+		setInputFieldErrorState(modelField, fieldErrors["model"] != "")
+		setInputFieldErrorState(baseURLField, fieldErrors["base_url"] != "")
+		setInputFieldErrorState(apiKeyField, fieldErrors["api_key"] != "")
+	}
+	providerFieldPlaceholder := func(key string) string {
+		if msg := strings.TrimSpace(fieldErrors[key]); msg != "" {
+			return msg
+		}
+		return ""
+	}
+	providerFieldPlaceholderStyle := func(key string) tcell.Style {
+		if strings.TrimSpace(fieldErrors[key]) != "" {
+			return tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(providerFieldErrorColor)
+		}
+		return tcell.StyleDefault.Foreground(tcell.ColorGray)
+	}
+	applyFieldErrorText = func() {
+		typeLabel := "Type:"
+		if msg := strings.TrimSpace(fieldErrors["type"]); msg != "" {
+			typeLabel = "Type: [red]" + msg + "[-]"
+		}
+		typeField.SetLabel(typeLabel)
+		nameField.SetPlaceholder(providerFieldPlaceholder("name"))
+		nameField.SetPlaceholderStyle(providerFieldPlaceholderStyle("name"))
+		modelField.SetPlaceholder(providerFieldPlaceholder("model"))
+		modelField.SetPlaceholderStyle(providerFieldPlaceholderStyle("model"))
+		baseURLField.SetPlaceholder(providerFieldPlaceholder("base_url"))
+		baseURLField.SetPlaceholderStyle(providerFieldPlaceholderStyle("base_url"))
+		apiKeyField.SetPlaceholder(providerFieldPlaceholder("api_key"))
+		apiKeyField.SetPlaceholderStyle(providerFieldPlaceholderStyle("api_key"))
+	}
+	setFieldError = func(key string, message string) {
+		fieldErrors[key] = strings.TrimSpace(message)
+		applyFieldErrorState()
+		applyFieldErrorText()
+	}
+	clearFieldError := func(key string) {
+		delete(fieldErrors, key)
+		applyFieldErrorState()
+		applyFieldErrorText()
+	}
+	nameField.SetDoneFunc(func(key tcell.Key) {
+		switch key {
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerDeleteButtonIndex)
+		}
+	})
+	nameField.SetChangedFunc(func(_ string) {
+		clearFieldError("name")
+	})
+	nameField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		switch ev.Key() {
+		case tcell.KeyEnter, tcell.KeyTAB:
+			focusProviderManagerIndex(providerManagerTypeIndex)
+			return nil
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerDeleteButtonIndex)
+			return nil
+		case tcell.KeyDown:
+			moveProviderManagerFocus(providerManagerNameIndex, 1)
+			return nil
+		case tcell.KeyUp:
+			moveProviderManagerFocus(providerManagerNameIndex, -1)
+			return nil
+		default:
+			return ev
+		}
+	})
+	typeField.SetSelectedFunc(func(_ string, _ int) {
+		clearFieldError("type")
+	})
+	typeField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		if typeField.IsOpen() {
+			return ev
+		}
+		switch ev.Key() {
+		case tcell.KeyDown:
+			moveProviderManagerFocus(providerManagerTypeIndex, 1)
+			return nil
+		case tcell.KeyUp:
+			moveProviderManagerFocus(providerManagerTypeIndex, -1)
+			return nil
+		default:
+			return ev
+		}
+	})
+	typeField.SetDoneFunc(func(key tcell.Key) {
+		if typeField.IsOpen() {
+			return
+		}
+		switch key {
+		case tcell.KeyEnter, tcell.KeyTAB:
+			focusProviderManagerIndex(providerManagerModelIndex)
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerNameIndex)
+		case tcell.KeyDown:
+			moveProviderManagerFocus(providerManagerTypeIndex, 1)
+		case tcell.KeyUp:
+			moveProviderManagerFocus(providerManagerTypeIndex, -1)
+		}
+	})
+	modelField.SetDoneFunc(func(key tcell.Key) {
+		switch key {
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerTypeIndex)
+		}
+	})
+	modelField.SetChangedFunc(func(_ string) {
+		clearFieldError("model")
+	})
+	modelField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		switch ev.Key() {
+		case tcell.KeyEnter, tcell.KeyTAB:
+			focusProviderManagerIndex(providerManagerBaseURLIndex)
+			return nil
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerTypeIndex)
+			return nil
+		case tcell.KeyDown:
+			moveProviderManagerFocus(providerManagerModelIndex, 1)
+			return nil
+		case tcell.KeyUp:
+			moveProviderManagerFocus(providerManagerModelIndex, -1)
+			return nil
+		default:
+			return ev
+		}
+	})
+	baseURLField.SetDoneFunc(func(key tcell.Key) {
+		switch key {
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerModelIndex)
+		}
+	})
+	baseURLField.SetChangedFunc(func(_ string) {
+		clearFieldError("base_url")
+	})
+	baseURLField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		switch ev.Key() {
+		case tcell.KeyEnter, tcell.KeyTAB:
+			focusProviderManagerIndex(providerManagerAPIKeyIndex)
+			return nil
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerModelIndex)
+			return nil
+		case tcell.KeyDown:
+			moveProviderManagerFocus(providerManagerBaseURLIndex, 1)
+			return nil
+		case tcell.KeyUp:
+			moveProviderManagerFocus(providerManagerBaseURLIndex, -1)
+			return nil
+		default:
+			return ev
+		}
+	})
+	apiKeyField.SetDoneFunc(func(key tcell.Key) {
+		switch key {
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerBaseURLIndex)
+		}
+	})
+	apiKeyField.SetChangedFunc(func(_ string) {
+		clearFieldError("api_key")
+	})
+	apiKeyField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		switch ev.Key() {
+		case tcell.KeyEnter, tcell.KeyTAB:
+			focusProviderManagerIndex(providerManagerSaveButtonIndex)
+			return nil
+		case tcell.KeyBacktab:
+			focusProviderManagerIndex(providerManagerBaseURLIndex)
+			return nil
+		case tcell.KeyDown:
+			moveProviderManagerFocus(providerManagerAPIKeyIndex, 1)
+			return nil
+		case tcell.KeyUp:
+			moveProviderManagerFocus(providerManagerAPIKeyIndex, -1)
+			return nil
+		default:
+			return ev
+		}
+	})
+
+	loadIntoForm = func(idx int) {
+		fieldErrors = map[string]string{}
+		applyFieldErrorState()
+		applyFieldErrorText()
+		if len(providers) == 0 || idx < 0 || idx >= len(providers) {
+			nameField.SetText("")
+			typeField.SetCurrentOption(-1)
+			modelField.SetText("")
+			baseURLField.SetText("")
+			apiKeyField.SetText("")
+			return
+		}
+		selected = idx
+		item := providers[idx]
+		nameField.SetText(item.Name)
+		typeIndex := providerTypeOptionIndex(item.Type)
+		typeField.SetCurrentOption(typeIndex)
+		modelField.SetText(item.Model)
+		baseURLField.SetText(item.BaseURL)
+		apiKeyField.SetText(item.APIKey)
+	}
+	refreshList = func() {
+		list.Clear()
+		list.AddItem("+ add", "", 0, func() {
+			providers = append(providers, noxconfig.ProviderConfig{})
+			selected = len(providers) - 1
+			refreshList()
+			list.SetCurrentItem(selected + 1)
+			a.ui.SetFocus(nameField)
+		})
+		for idx, provider := range providers {
+			title := provider.Name
+			if strings.TrimSpace(title) == "" {
+				title = "(unnamed)"
+			}
+			secondary := provider.Type
+			if strings.TrimSpace(provider.Model) != "" {
+				secondary = secondary + " / " + provider.Model
+			}
+			current := idx
+			list.AddItem(title, secondary, 0, func() {
+				loadIntoForm(current)
+			})
+		}
+		if selected >= len(providers) && len(providers) > 0 {
+			selected = len(providers) - 1
+		}
+		loadIntoForm(selected)
+	}
+	notifyProviderManagerClosed := func() {
+		if onSaved == nil {
+			return
+		}
+		chosen := "default"
+		chosenModel := ""
+		if len(providers) > 0 && selected >= 0 && selected < len(providers) {
+			item := providers[selected].Normalize()
+			chosen = item.Name
+			chosenModel = item.Model
+		}
+		onSaved(chosen, chosenModel)
+	}
+	closeDialog := func() {
+		notifyProviderManagerClosed()
+		a.pages.RemovePage("provider-manager")
+		a.pages.ShowPage("create-session")
+		if a.pages.HasPage("create-session") {
+			page, primitive := a.pages.GetFrontPage()
+			_ = page
+			if primitive != nil {
+				a.ui.SetFocus(primitive)
+			}
+		}
+	}
+	persistProviders = func() error {
+		normalized := make([]noxconfig.ProviderConfig, 0, len(providers))
+		for _, provider := range providers {
+			normalized = append(normalized, provider.Normalize())
+		}
+		if err := noxconfig.SaveUserProviders(normalized); err != nil {
+			return err
+		}
+		if a.ctrl != nil {
+			if err := a.ctrl.SyncProviders(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	collectForm = func() noxconfig.ProviderConfig {
+		_, providerType := typeField.GetCurrentOption()
+		return noxconfig.ProviderConfig{
+			Name:    nameField.GetText(),
+			Type:    providerType,
+			Model:   modelField.GetText(),
+			BaseURL: baseURLField.GetText(),
+			APIKey:  apiKeyField.GetText(),
+		}.Normalize()
+	}
+
+	list.SetChangedFunc(func(index int, _, _ string, _ rune) {
+		if index == 0 {
+			fieldErrors = map[string]string{}
+			applyFieldErrorState()
+			applyFieldErrorText()
+			nameField.SetText("")
+			typeField.SetCurrentOption(-1)
+			modelField.SetText("")
+			baseURLField.SetText("")
+			apiKeyField.SetText("")
+			return
+		}
+		idx := index - 1
+		if idx >= 0 && idx < len(providers) {
+			loadIntoForm(idx)
+		}
+	})
+	focusProviderFormStart := func() {
+		focusProviderManagerIndex(providerManagerNameIndex)
+	}
+	list.SetSelectedFunc(func(index int, _, _ string, _ rune) {
+		if index == 0 {
+			providers = append(providers, noxconfig.ProviderConfig{})
+			selected = len(providers) - 1
+			refreshList()
+			list.SetCurrentItem(selected + 1)
+			focusProviderFormStart()
+			return
+		}
+		idx := index - 1
+		if idx >= 0 && idx < len(providers) {
+			loadIntoForm(idx)
+			focusProviderFormStart()
+		}
+	})
+	list.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		switch ev.Key() {
+		case tcell.KeyEsc:
+			closeDialog()
+			return nil
+		case tcell.KeyTAB:
+			index := list.GetCurrentItem()
+			if index == 0 {
+				providers = append(providers, noxconfig.ProviderConfig{})
+				selected = len(providers) - 1
+				refreshList()
+				list.SetCurrentItem(selected + 1)
+			} else {
+				idx := index - 1
+				if idx >= 0 && idx < len(providers) {
+					loadIntoForm(idx)
+				}
+			}
+			a.ui.SetFocus(form)
+			focusProviderFormStart()
+			return nil
+		case tcell.KeyEnter:
+			index := list.GetCurrentItem()
+			if index == 0 {
+				providers = append(providers, noxconfig.ProviderConfig{})
+				selected = len(providers) - 1
+				refreshList()
+				list.SetCurrentItem(selected + 1)
+			} else {
+				idx := index - 1
+				if idx >= 0 && idx < len(providers) {
+					loadIntoForm(idx)
+				}
+			}
+			focusProviderFormStart()
+			return nil
+		default:
+			return ev
+		}
+	})
+
+	form = tview.NewForm().
+		AddFormItem(nameField).
+		AddFormItem(typeField).
+		AddFormItem(modelField).
+		AddFormItem(baseURLField).
+		AddFormItem(apiKeyField)
+	form.AddButton("Save", func() {
+		saveCurrentProvider()
+	})
+	form.AddButton("Reset", func() {
+		resetCurrentProvider()
+	})
+	form.AddButton("Top", func() {
+		moveCurrentProviderToTop()
+	})
+	form.AddButton("Delete", func() {
+		deleteCurrentProvider()
+	})
+	form.SetButtonActivatedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.Color237))
+	form.SetButtonStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
+	buttonCount := form.GetButtonCount()
+	for i := 0; i < buttonCount; i++ {
+		button := form.GetButton(i)
+		if button == nil {
+			continue
+		}
+		current := i
+		button.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+			if ev == nil {
+				return nil
+			}
+			currentFormIndex := form.GetFormItemCount() + current
+			switch ev.Key() {
+			case tcell.KeyTAB, tcell.KeyRight:
+				moveProviderManagerFocus(currentFormIndex, 1)
+				return nil
+			case tcell.KeyBacktab, tcell.KeyLeft:
+				moveProviderManagerFocus(currentFormIndex, -1)
+				return nil
+			case tcell.KeyDown:
+				moveProviderManagerFocus(currentFormIndex, 1)
+				return nil
+			case tcell.KeyUp:
+				moveProviderManagerFocus(currentFormIndex, -1)
+				return nil
+			case tcell.KeyEnter:
+				switch current {
+				case 0:
+					saveCurrentProvider()
+				case 1:
+					resetCurrentProvider()
+				case 2:
+					moveCurrentProviderToTop()
+				case 3:
+					deleteCurrentProvider()
+				}
+				return nil
+			case tcell.KeyEsc:
+				closeDialog()
+				return nil
+			default:
+				return ev
+			}
+		})
+	}
+	form.SetBorder(true).SetTitle("Edit providers").SetTitleAlign(tview.AlignLeft)
+	form.SetCancelFunc(closeDialog)
+	form.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
+		if ev == nil {
+			return nil
+		}
+		if typeField.IsOpen() {
+			return ev
+		}
+		switch ev.Key() {
+		case tcell.KeyEsc:
+			closeDialog()
+			return nil
+		case tcell.KeyTAB:
+			a.ui.SetFocus(list)
+			return nil
+		case tcell.KeyDown:
+			index, _ := form.GetFocusedItemIndex()
+			if index >= 0 {
+				moveProviderManagerFocus(index, 1)
+				return nil
+			}
+		case tcell.KeyUp:
+			index, _ := form.GetFocusedItemIndex()
+			if index >= 0 {
+				moveProviderManagerFocus(index, -1)
+				return nil
+			}
+		}
+		return ev
+	})
+	form.SetFocus(0)
+	refreshList()
+	if len(providers) > 0 {
+		list.SetCurrentItem(selected + 1)
+	} else {
+		list.SetCurrentItem(0)
+	}
+	layout := tview.NewFlex().
+		AddItem(list, 0, 2, true).
+		AddItem(form, 0, 3, false)
+	layout.SetBorder(true).SetTitle("Provider manager")
+	modal := centeredPrimitive(layout, 100, 18)
+	a.pages.HidePage("create-session")
+	a.pages.AddPage("provider-manager", modal, true, true)
+	a.ui.SetFocus(list)
+}
+
+func providerTypeOptionIndex(value string) int {
+	normalized := normalizeProviderType(value)
+	for i, option := range providerTypeOptions {
+		if normalizeProviderType(option) == normalized {
+			return i
+		}
+	}
+	return -1
+}
+
+func normalizeProviderType(value string) string {
+	return strings.ToLower(strings.TrimSpace(value))
+}
+
+func validateProviderForm(item noxconfig.ProviderConfig) map[string]string {
+	item = item.Normalize()
+	fieldErrors := map[string]string{}
+	if item.Name == "" {
+		fieldErrors["name"] = "required"
+	}
+	if item.Type == "" {
+		fieldErrors["type"] = "required"
+	}
+	switch normalizeProviderType(item.Type) {
+	case "":
+		return fieldErrors
+	case "human":
+		if item.Model == "" {
+			item.Model = "human"
+		}
+	default:
+		if item.Model == "" {
+			fieldErrors["model"] = "required"
+		}
+		if item.BaseURL == "" {
+			fieldErrors["base_url"] = "required"
+		}
+		if item.APIKey == "" {
+			fieldErrors["api_key"] = "required"
+		}
+	case "mock":
+		if item.Model == "" {
+			fieldErrors["model"] = "required"
+		}
+		if item.BaseURL == "" {
+			fieldErrors["base_url"] = "required"
+		}
+		if item.APIKey == "" {
+			fieldErrors["api_key"] = "required"
+		}
+	}
+	return fieldErrors
+}
+
+func normalizeProviderForm(item noxconfig.ProviderConfig) noxconfig.ProviderConfig {
+	item = item.Normalize()
+	if normalizeProviderType(item.Type) == "human" && item.Model == "" {
+		item.Model = "human"
+	}
+	return item
+}
+
+func firstProviderFormError(fieldErrors map[string]string) string {
+	for _, key := range []string{"name", "type", "model", "api_key", "base_url"} {
+		if msg := strings.TrimSpace(fieldErrors[key]); msg != "" {
+			return msg
+		}
+	}
+	return "provider form is invalid"
+}
+
+func providerManagerNextFormIndex(current int) int {
+	switch current {
+	case 0:
+		return 1
+	case 1:
+		return 2
+	case 2:
+		return 3
+	case 3:
+		return 4
+	case 4:
+		return 5
+	case 5:
+		return 6
+	case 6:
+		return 7
+	case 7:
+		return 8
+	default:
+		return 0
+	}
+}
+
+func providerManagerPrevFormIndex(current int) int {
+	switch current {
+	case 0:
+		return 8
+	case 1:
+		return 0
+	case 2:
+		return 1
+	case 3:
+		return 2
+	case 4:
+		return 3
+	case 5:
+		return 4
+	case 6:
+		return 5
+	case 7:
+		return 6
+	case 8:
+		return 7
+	default:
+		return 0
+	}
+}
+
+func (a *App) createSessionAndSelect(ctx context.Context, role task.Role, providerName string, model string) error {
+	if strings.TrimSpace(providerName) == "" || strings.TrimSpace(providerName) == providerEditOption {
+		providerName = ""
+		model = ""
+	}
+	tid, err := a.ctrl.CreateSession(ctx, "", role, providerName, model)
 	if err != nil {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: " + err.Error()})
 		return err

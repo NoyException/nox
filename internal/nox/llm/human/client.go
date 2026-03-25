@@ -51,7 +51,7 @@ func New() *Client {
 	return &Client{Title: defaultDialogTitle, runner: powershellRunner{}}
 }
 
-func (c *Client) Provider() llm.Provider { return llm.ProviderHuman }
+func (c *Client) ProviderType() llm.ProviderType { return llm.ProviderTypeHuman }
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	if c == nil {
@@ -67,7 +67,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	result, err := c.runner.Run(ctx, dialogRequest{
 		Title:          title,
 		RequestID:      req.ID,
-		Provider:       string(c.Provider()),
+		Provider:       string(c.ProviderType()),
 		Model:          req.Model,
 		Prompt:         normalizeDialogNewlines(renderPrompt(req)),
 		AnswerTemplate: normalizeDialogNewlines(defaultAnswerTemplate),
@@ -79,7 +79,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	case "submit":
 		return llm.Response{
 			ID:       req.ID,
-			Provider: c.Provider(),
+			Provider: c.ProviderType(),
 			Model:    req.Model,
 			Text:     result.Text,
 		}, nil
@@ -219,7 +219,7 @@ $meta.Left = 12
 $meta.Top = 12
 $meta.Width = 1060
 $meta.Height = 48
-$meta.Text = "Request: $($req.request_id)" + [Environment]::NewLine + "Provider: $($req.provider)    Model: $($req.model)"
+$meta.Text = "Request: $($req.request_id)" + [Environment]::NewLine + "ProviderType: $($req.provider)    Model: $($req.model)"
 
 $promptLabel = New-Object System.Windows.Forms.Label
 $promptLabel.AutoSize = $true

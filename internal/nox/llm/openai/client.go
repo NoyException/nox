@@ -35,7 +35,7 @@ func New(apiKey string) *Client {
 	}
 }
 
-func (c *Client) Provider() llm.Provider { return llm.ProviderOpenAI }
+func (c *Client) ProviderType() llm.ProviderType { return llm.ProviderTypeOpenAI }
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	client := c.buildClient()
@@ -53,7 +53,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 
 	return llm.Response{
 		ID:           req.ID,
-		Provider:     c.Provider(),
+		Provider:     c.ProviderType(),
 		Model:        resp.Model,
 		Text:         text,
 		FinishReason: finish,

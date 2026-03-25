@@ -32,21 +32,21 @@ func (c *Client) SetBaseURL(u string) {
 	c.inner.BaseURL = u
 }
 
-func (c *Client) Provider() llm.Provider { return llm.ProviderDeepSeek }
+func (c *Client) ProviderType() llm.ProviderType { return llm.ProviderTypeDeepSeek }
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	// Ensure provider identity.
-	req.Provider = c.Provider()
+	req.Provider = c.ProviderType()
 	res, err := c.inner.Complete(ctx, req)
 	if err != nil {
 		return llm.Response{}, err
 	}
-	res.Provider = c.Provider()
+	res.Provider = c.ProviderType()
 	return res, nil
 }
 
 func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
-	req.Provider = c.Provider()
+	req.Provider = c.ProviderType()
 	return c.inner.Stream(ctx, req)
 }
 

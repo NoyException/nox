@@ -1,30 +1,39 @@
 package llm
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
-// Registry holds available providers.
-// Runtime uses it to resolve a provider name to a concrete Client.
+// Registry resolves configured provider names to concrete clients.
 type Registry struct {
-	clients map[Provider]Client
+	clients map[string]Client
 }
 
 func NewRegistry() *Registry {
-	return &Registry{clients: map[Provider]Client{}}
+	return &Registry{clients: map[string]Client{}}
 }
 
-func (r *Registry) Register(c Client) error {
+func (r *Registry) Register(name string, c Client) error {
 	if c == nil {
 		return fmt.Errorf("llm: nil client")
 	}
-	p := c.Provider()
-	if p == "" {
-		return fmt.Errorf("llm: empty provider")
+	key := strings.TrimSpace(name)
+	if key == "" {
+		return fmt.Errorf("llm: empty provider name")
 	}
-	r.clients[p] = c
+	if _, ok := r.clients[key]; ok {
+		return fmt.Errorf("llm: already registered: %s", key)
+	}
+	r.clients[key] = c
 	return nil
 }
 
-func (r *Registry) Get(p Provider) (Client, bool) {
-	c, ok := r.clients[p]
+func (r *Registry) Get(name string) (Client, bool) {
+	if r == nil {
+		return nil, false
+	}
+	key := strings.TrimSpace(name)
+	c, ok := r.clients[key]
 	return c, ok
 }

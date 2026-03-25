@@ -11,7 +11,8 @@ import (
 type Controller interface {
 	SayTask(ctx context.Context, tid task.TaskID, message string) error
 	ContinueTask(ctx context.Context, tid task.TaskID) error
-	CreateSession(ctx context.Context, summary string, role task.Role) (task.TaskID, error)
+	CreateSession(ctx context.Context, summary string, role task.Role, providerName string, model string) (task.TaskID, error)
+	SyncProviders() error
 	PatchTask(ctx context.Context, tid task.TaskID, patch task.Patch) error
 	StopTask(ctx context.Context, tid task.TaskID, reason string) error
 	KillTask(ctx context.Context, tid task.TaskID, reason string) error

@@ -44,10 +44,13 @@ type Runtime struct {
 	agentStatuses map[task.TaskID]llmreply.Status
 	runningAgents int
 
-	llms            *llm.Registry
-	llmDefaultProv  llm.Provider
-	llmDefaultModel string
-	llmStream       bool
+	llms               *llm.Registry
+	syncProviders      func() (*llm.Registry, error)
+	llmDefaultProvName string
+	llmDefaultProvType llm.ProviderType
+	llmDefaultModel    string
+	llmStream          bool
+	sessionProviders   map[task.TaskID]sessionLLMConfig
 
 	historyCompressionTriggerTokenBudget int
 	historyCompressionTargetTokenBudget  int
@@ -61,6 +64,12 @@ type Runtime struct {
 
 	actionSubs []chan log.Entry
 	eventSubs  []chan event.Event
+}
+
+type sessionLLMConfig struct {
+	ProviderName string
+	ProviderType llm.ProviderType
+	Model        string
 }
 
 func (r *Runtime) Overview() *task.Overview {
@@ -99,10 +108,11 @@ type Config = noxconfig.Runtime
 // Deps carries non-config runtime collaborators so configuration stays
 // independent from protocol/tool/runtime packages.
 type Deps struct {
-	ActionEngine protocol.Engine
-	ToolRegistry *tool.Registry
-	ToolCleanup  func()
-	LLMRegistry  *llm.Registry
+	ActionEngine  protocol.Engine
+	ToolRegistry  *tool.Registry
+	ToolCleanup   func()
+	LLMRegistry   *llm.Registry
+	SyncProviders func() (*llm.Registry, error)
 }
 
 func New(logPath string) (*Runtime, error) {
@@ -141,7 +151,11 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		return nil, fmt.Errorf("runtime: llm registry is nil; assemble llms outside runtime and pass runtime.Deps.LLMRegistry")
 	}
 
-	defProv := llm.Provider(global.LLM.Provider)
+	defProvName := strings.TrimSpace(global.LLM.Provider)
+	defProvType := llm.ProviderType(defProvName)
+	if client, ok := llmReg.Get(defProvName); ok && client != nil {
+		defProvType = client.ProviderType()
+	}
 	defModel := global.LLM.Model
 	defStream := global.LLM.Stream
 	compressionTriggerBudget := global.HistoryCompression.TriggerTokenBudget
@@ -162,14 +176,17 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		nextTID:                              1,
 		nextAID:                              1,
 		llms:                                 llmReg,
-		llmDefaultProv:                       defProv,
+		llmDefaultProvName:                   defProvName,
+		llmDefaultProvType:                   defProvType,
 		llmDefaultModel:                      defModel,
 		llmStream:                            defStream,
+		sessionProviders:                     map[task.TaskID]sessionLLMConfig{},
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
 		replayNoLLM:                          false,
 		llmReplay:                            map[string]event.LLMRespondedPayload{},
 	}
+	rt.syncProviders = deps.SyncProviders
 	rt.actions = deps.ActionEngine
 	return rt, nil
 }
@@ -196,6 +213,33 @@ func (r *Runtime) SetActionEngine(engine protocol.Engine) {
 		return
 	}
 	r.actions = engine
+}
+
+func (r *Runtime) SyncProviders() error {
+	if r == nil {
+		return nil
+	}
+	if r.syncProviders == nil {
+		return fmt.Errorf("runtime: provider sync is unavailable")
+	}
+	reg, err := r.syncProviders()
+	if err != nil {
+		return err
+	}
+	if reg == nil {
+		return fmt.Errorf("runtime: synced llm registry is nil")
+	}
+	r.mu.Lock()
+	r.llms = reg
+	if strings.TrimSpace(r.llmDefaultProvName) != "" {
+		if client, ok := reg.Get(r.llmDefaultProvName); ok && client != nil {
+			r.llmDefaultProvType = client.ProviderType()
+		} else {
+			r.llmDefaultProvType = llm.ProviderType(r.llmDefaultProvName)
+		}
+	}
+	r.mu.Unlock()
+	return nil
 }
 
 func (r *Runtime) emit(_ context.Context, typ, actor string, taskID *task.TaskID, agentID *agent.AgentID, payload any) (event.Event, error) {
@@ -323,8 +367,41 @@ func (r *Runtime) CreateTask(ctx context.Context, summary string, deps []task.Ta
 	return r.CreateTaskAs(ctx, summary, deps, nil, nil, task.RoleWorker)
 }
 
-func (r *Runtime) CreateSession(ctx context.Context, summary string, role task.Role) (task.TaskID, error) {
-	return r.CreateTaskAs(ctx, summary, nil, nil, nil, role)
+func (r *Runtime) CreateSession(ctx context.Context, summary string, role task.Role, providerName string, model string) (task.TaskID, error) {
+	tid, err := r.CreateTaskAs(ctx, summary, nil, nil, nil, role)
+	if err != nil {
+		return 0, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.store.Graph.Get(tid)
+	if !ok || t == nil {
+		return tid, nil
+	}
+	providerName = strings.TrimSpace(providerName)
+	model = strings.TrimSpace(model)
+	if providerName == "" {
+		providerName = r.llmDefaultProvName
+	}
+	if model == "" {
+		model = r.llmDefaultModel
+	}
+	t.Provider = providerName
+	t.Model = model
+	providerType := r.llmDefaultProvType
+	if providerName != "" {
+		if client, ok := r.llms.Get(providerName); ok && client != nil {
+			providerType = client.ProviderType()
+		} else {
+			providerType = llm.ProviderType(providerName)
+		}
+	}
+	r.sessionProviders[tid] = sessionLLMConfig{
+		ProviderName: providerName,
+		ProviderType: providerType,
+		Model:        model,
+	}
+	return tid, nil
 }
 
 func (r *Runtime) CreateTaskDetailed(ctx context.Context, summary string, deps []task.TaskID, parent *task.TaskID, splittable *bool) (task.TaskID, error) {

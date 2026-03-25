@@ -180,7 +180,7 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 	}
 	cfg.Agent.WorkspaceRoot = root
 	llms := llm.NewRegistry()
-	_ = llms.Register(llmmock.New(nil))
+	_ = llms.Register("mock", llmmock.New(nil))
 	bundle := NewDefaultToolBundle(cfg.Global)
 	rt, err := nruntime.NewWithConfig(cfg, nruntime.Deps{
 		ToolRegistry: bundle.Registry,

@@ -1302,7 +1302,11 @@ type stubController struct {
 	lastSayText   string
 }
 
-func (s *stubController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+func (s *stubController) SyncProviders() error {
+	return nil
+}
+
+func (s *stubController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
 	return 0, nil
 }
 

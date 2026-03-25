@@ -49,8 +49,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		return
 	}
 
-	prov := r.llmDefaultProv
-	model := r.llmDefaultModel
+	providerName, providerType, model := r.llmConfigForTask(tid)
 	requestID := strings.TrimSpace(req.RequestID)
 	if requestID == "" {
 		requestID = fmt.Sprintf("%d:%d:%d", tid, aid, time.Now().UnixNano())
@@ -69,32 +68,33 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", tid, event.LLMResultReadyPayload{RequestID: requestID, Text: rec.Text})
 			return
 		}
-		payload := event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "replay: missing llm_responded"}
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "replay: missing llm_responded"}
 		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
 		return
 	}
 
-	client, ok := r.llms.Get(prov)
+	client, ok := r.llms.Get(providerName)
 	if !ok {
-		payload := event.LLMFailedPayload{RequestID: requestID, Provider: string(prov), Model: model, Reason: "unknown provider"}
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "unknown provider: " + providerName}
 		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
 		return
 	}
+	providerType = client.ProviderType()
 
 	// Merge metadata from action + prompt system.
 	metadata := map[string]any{"task_id": uint64(tid), "agent_id": uint64(aid)}
 
-	requestTimeout, hasRequestTimeout := llmRequestTimeout(prov, 0)
-	firstDeltaTimeout, hasFirstDeltaTimeout := llmFirstDeltaTimeout(prov, 0)
-	deltaIdleTimeout, hasDeltaIdleTimeout := llmDeltaIdleTimeout(prov, 0)
-	contextTimeout, hasContextTimeout := llmContextTimeout(prov, 0)
+	requestTimeout, hasRequestTimeout := llmRequestTimeout(providerType, 0)
+	firstDeltaTimeout, hasFirstDeltaTimeout := llmFirstDeltaTimeout(providerType, 0)
+	deltaIdleTimeout, hasDeltaIdleTimeout := llmDeltaIdleTimeout(providerType, 0)
+	contextTimeout, hasContextTimeout := llmContextTimeout(providerType, 0)
 	ctxLLM, cancel := llmRequestContext(ctx, contextTimeout, hasContextTimeout)
 	defer cancel()
 	useStream := r.llmStream
 
 	_, _ = r.emit(ctx, event.TypeLLMRequested, "runtime", &tid, &aid, event.LLMRequestedPayload{
 		RequestID: requestID,
-		Provider:  string(prov),
+		Provider:  providerName,
 		Model:     model,
 		Stream:    useStream,
 		Messages:  msgRaws,
@@ -103,7 +103,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 
 	llmReq := llm.Request{
 		ID:          requestID,
-		Provider:    prov,
+		Provider:    providerType,
 		Model:       model,
 		Stream:      useStream,
 		Messages:    msgs,
@@ -138,7 +138,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		}
 		payload := event.LLMFailedPayload{
 			RequestID: requestID,
-			Provider:  string(prov),
+			Provider:  providerName,
 			Model:     model,
 			Reason:    err.Error(),
 			Retryable: errors.Is(err, context.DeadlineExceeded),
@@ -146,7 +146,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, tid ta
 		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", tid, payload)
 		return
 	}
-	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &tid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: string(prov), Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
+	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &tid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
 	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", tid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
 }
 
@@ -234,59 +234,59 @@ func recvLLMStreamDelta(ctx context.Context, stream llm.Stream, idleTimeout time
 	}
 }
 
-func llmRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmRequestTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	if timeoutMS > 0 {
 		return time.Duration(timeoutMS) * time.Millisecond, true
 	}
-	if prov == llm.ProviderHuman {
+	if prov == llm.ProviderTypeHuman {
 		return 0, false
 	}
 	return 4 * time.Minute, true
 }
 
-func LLMRequestTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func LLMRequestTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return llmRequestTimeout(prov, timeoutMS)
 }
 
-func llmFirstDeltaTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmFirstDeltaTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	if timeoutMS > 0 {
 		return time.Duration(timeoutMS) * time.Millisecond, true
 	}
-	if prov == llm.ProviderHuman {
+	if prov == llm.ProviderTypeHuman {
 		return 0, false
 	}
 	return 45 * time.Second, true
 }
 
-func LLMFirstDeltaTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func LLMFirstDeltaTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return llmFirstDeltaTimeout(prov, timeoutMS)
 }
 
-func llmDeltaIdleTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmDeltaIdleTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	if timeoutMS > 0 {
 		return time.Duration(timeoutMS) * time.Millisecond, true
 	}
-	if prov == llm.ProviderHuman {
+	if prov == llm.ProviderTypeHuman {
 		return 0, false
 	}
 	return 20 * time.Second, true
 }
 
-func LLMDeltaIdleTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func LLMDeltaIdleTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return llmDeltaIdleTimeout(prov, timeoutMS)
 }
 
-func llmContextTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func llmContextTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	if timeoutMS > 0 {
 		return time.Duration(timeoutMS) * time.Millisecond, true
 	}
-	if prov == llm.ProviderHuman {
+	if prov == llm.ProviderTypeHuman {
 		return 0, false
 	}
 	return 10 * time.Minute, true
 }
 
-func LLMContextTimeout(prov llm.Provider, timeoutMS int64) (time.Duration, bool) {
+func LLMContextTimeout(prov llm.ProviderType, timeoutMS int64) (time.Duration, bool) {
 	return llmContextTimeout(prov, timeoutMS)
 }
 

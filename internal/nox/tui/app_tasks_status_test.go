@@ -7,6 +7,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/nox/internal/nox/action"
+	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/task"
@@ -15,9 +16,11 @@ import (
 
 type noopController struct{}
 
+func (noopController) SyncProviders() error { return nil }
+
 func (noopController) SayTask(_ context.Context, _ task.TaskID, _ string) error { return nil }
 func (noopController) ContinueTask(_ context.Context, _ task.TaskID) error      { return nil }
-func (noopController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+func (noopController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
 	return 0, nil
 }
 func (noopController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error { return nil }
@@ -38,16 +41,20 @@ type createSessionController struct {
 	createdID task.TaskID
 }
 
+func (createSessionController) SyncProviders() error { return nil }
+
 type sayController struct {
 	tid     task.TaskID
 	message string
 }
 
+func (s *sayController) SyncProviders() error { return nil }
+
 func (c createSessionController) SayTask(_ context.Context, _ task.TaskID, _ string) error {
 	return nil
 }
 func (c createSessionController) ContinueTask(_ context.Context, _ task.TaskID) error { return nil }
-func (c createSessionController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+func (c createSessionController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
 	return c.createdID, nil
 }
 func (c createSessionController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error {
@@ -76,7 +83,7 @@ func (c *sayController) SayTask(_ context.Context, tid task.TaskID, message stri
 	return nil
 }
 func (*sayController) ContinueTask(_ context.Context, _ task.TaskID) error { return nil }
-func (*sayController) CreateSession(_ context.Context, _ string, _ task.Role) (task.TaskID, error) {
+func (*sayController) CreateSession(_ context.Context, _ string, _ task.Role, _ string, _ string) (task.TaskID, error) {
 	return 0, nil
 }
 func (*sayController) PatchTask(_ context.Context, _ task.TaskID, _ task.Patch) error { return nil }
@@ -163,6 +170,21 @@ func TestApp_CreateSessionDialog_TabDoesNotCloseDialog(t *testing.T) {
 	page, _ := app.pages.GetFrontPage()
 	if page != "create-session" {
 		t.Fatalf("front page = %q", page)
+	}
+}
+
+func TestApp_ProviderChoicesFallbackToEditOnly(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+
+	options, models := app.providerChoices()
+	if len(options) == 0 {
+		t.Fatal("expected fallback provider option")
+	}
+	if options[len(options)-1] != providerEditOption {
+		t.Fatalf("last option=%q want %q", options[len(options)-1], providerEditOption)
+	}
+	if len(models) != len(options)-1 {
+		t.Fatalf("len(models)=%d want %d", len(models), len(options)-1)
 	}
 }
 
@@ -264,7 +286,7 @@ func TestApp_CreateSessionDialogSelectsCreatedSession(t *testing.T) {
 	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
 	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 42, Text: "session forty-two"})
 
-	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker); err != nil {
+	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker, "", ""); err != nil {
 		t.Fatalf("createSessionAndSelect() error = %v", err)
 	}
 
@@ -290,7 +312,7 @@ func TestApp_CreateSessionDialogSelectsCreatedSessionAfterTaskAppears(t *testing
 	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 1, Text: "session one"})
 	app.cmdlog.Append(CmdLogEntry{Kind: CmdLogReply, Tid: 42, Text: "session forty-two"})
 
-	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker); err != nil {
+	if err := app.createSessionAndSelect(context.Background(), task.RoleWorker, "", ""); err != nil {
 		t.Fatalf("createSessionAndSelect() error = %v", err)
 	}
 	if got := proj.SelectedTask(); got != 42 {
@@ -316,6 +338,298 @@ func TestApp_CreateSessionDialogSelectsCreatedSessionAfterTaskAppears(t *testing
 	}
 	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].Tid != 42 {
 		t.Fatalf("visible cmdlog items after task appears=%#v want only task 42", app.cmdlogItems)
+	}
+}
+
+func TestApp_ProviderChoicesIncludeEditOptionLast(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+
+	options, _ := app.providerChoices()
+	if len(options) == 0 {
+		t.Fatal("expected provider options")
+	}
+	if got := options[len(options)-1]; got != providerEditOption {
+		t.Fatalf("last option=%q want %q", got, providerEditOption)
+	}
+}
+
+func TestApp_OpenCreateSessionDialogIncludesProviderDropDown(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+
+	app.openCreateSessionDialog()
+
+	page, _ := app.pages.GetFrontPage()
+	if page != "create-session" {
+		t.Fatalf("front page=%q want create-session", page)
+	}
+}
+
+func TestProviderDropDownState_HidesEditFromCollapsedSelection(t *testing.T) {
+	state := newProviderDropDownState([]string{"demo", providerEditOption}, "")
+	if got := state.selected; got != "demo" {
+		t.Fatalf("selected=%q want demo", got)
+	}
+	if got := state.selectedIndex(); got != 0 {
+		t.Fatalf("selectedIndex=%d want 0", got)
+	}
+	if !state.hasValidSelection("demo") {
+		t.Fatal("expected demo to be valid")
+	}
+	if state.hasValidSelection(providerEditOption) {
+		t.Fatal("expected [edit] to be invalid")
+	}
+}
+
+func TestProviderDropDownState_UsesEmptyPlaceholderWithoutRealOptions(t *testing.T) {
+	state := newProviderDropDownState([]string{providerEditOption}, "")
+	if state.hasRealOptions() {
+		t.Fatal("expected no real options")
+	}
+	if got := len(state.display); got != 1 {
+		t.Fatalf("display len=%d want 1", got)
+	}
+	if got := state.display[0]; got != providerEditOption {
+		t.Fatalf("display[0]=%q want [edit]", got)
+	}
+	if got := state.selectedIndex(); got != -1 {
+		t.Fatalf("selectedIndex=%d want -1", got)
+	}
+	if state.hasValidSelection("") {
+		t.Fatal("expected empty selection to be invalid")
+	}
+	if state.hasValidSelection(providerEditOption) {
+		t.Fatal("expected [edit] to be invalid without real options")
+	}
+}
+
+func TestProviderDropDownState_SelectedOrDefaultNeverReturnsEdit(t *testing.T) {
+	state := newProviderDropDownState([]string{"demo", providerEditOption}, "")
+	state.selected = providerEditOption
+	if got := state.selectedOrDefault(); got != "demo" {
+		t.Fatalf("selectedOrDefault=%q want demo", got)
+	}
+}
+
+func TestProviderDropDownState_SelectedOrDefaultEmptyWithoutRealOptions(t *testing.T) {
+	state := newProviderDropDownState([]string{providerEditOption}, "")
+	state.selected = providerEditOption
+	if got := state.selectedOrDefault(); got != "" {
+		t.Fatalf("selectedOrDefault=%q want empty", got)
+	}
+}
+
+func TestProviderDropDownState_OptionAt(t *testing.T) {
+	state := newProviderDropDownState([]string{"demo", providerEditOption}, "")
+	if got := state.optionAt(0); got != "demo" {
+		t.Fatalf("optionAt(0)=%q want demo", got)
+	}
+	if got := state.optionAt(1); got != providerEditOption {
+		t.Fatalf("optionAt(1)=%q want %q", got, providerEditOption)
+	}
+	if got := state.optionAt(2); got != "" {
+		t.Fatalf("optionAt(2)=%q want empty", got)
+	}
+}
+
+func TestProviderManagerTextFieldsLetDoneFuncHandleEnterAndTab(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	app.openProviderManagerDialog(nil)
+	defer app.pages.RemovePage("provider-manager")
+
+	page, primitive := app.pages.GetFrontPage()
+	if page != "provider-manager" {
+		t.Fatalf("front page=%q want provider-manager", page)
+	}
+	var findForm func(tview.Primitive) *tview.Form
+	findForm = func(p tview.Primitive) *tview.Form {
+		if p == nil {
+			return nil
+		}
+		if form, ok := p.(*tview.Form); ok {
+			return form
+		}
+		if flex, ok := p.(*tview.Flex); ok {
+			for i := 0; i < flex.GetItemCount(); i++ {
+				if found := findForm(flex.GetItem(i)); found != nil {
+					return found
+				}
+			}
+		}
+		return nil
+	}
+	form := findForm(primitive)
+	if form == nil {
+		t.Fatalf("could not find form inside primitive type=%T", primitive)
+	}
+
+	nameField, ok := form.GetFormItem(0).(*tview.InputField)
+	if !ok {
+		t.Fatalf("item 0 type=%T want *tview.InputField", form.GetFormItem(0))
+	}
+	capture := nameField.GetInputCapture()
+	if capture == nil {
+		t.Fatal("expected name field input capture")
+	}
+	enter := tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone)
+	form.SetFocus(0)
+	if got := capture(enter); got != nil {
+		t.Fatalf("enter capture=%#v want handled nil", got)
+	}
+	index, _ := form.GetFocusedItemIndex()
+	if index != 1 {
+		t.Fatalf("focus after enter=%d want 1", index)
+	}
+	tab := tcell.NewEventKey(tcell.KeyTAB, 0, tcell.ModNone)
+	form.SetFocus(0)
+	if got := capture(tab); got != nil {
+		t.Fatalf("tab capture=%#v want handled nil", got)
+	}
+	index, _ = form.GetFocusedItemIndex()
+	if index != 1 {
+		t.Fatalf("focus after tab=%d want 1", index)
+	}
+}
+
+func TestProviderTypeOptionIndex(t *testing.T) {
+	if got := providerTypeOptionIndex("OpenAI"); got != 0 {
+		t.Fatalf("OpenAI index=%d want 0", got)
+	}
+	if got := providerTypeOptionIndex("deepseek"); got != 1 {
+		t.Fatalf("deepseek index=%d want 1", got)
+	}
+	if got := providerTypeOptionIndex("human"); got != 2 {
+		t.Fatalf("human index=%d want 2", got)
+	}
+	if got := providerTypeOptionIndex("other"); got != -1 {
+		t.Fatalf("other index=%d want -1", got)
+	}
+}
+
+func TestValidateProviderForm_FieldErrors(t *testing.T) {
+	errors := validateProviderForm(noxconfig.ProviderConfig{})
+	if errors["name"] == "" {
+		t.Fatal("expected name field error")
+	}
+	if errors["type"] == "" {
+		t.Fatal("expected type field error")
+	}
+	if errors["model"] != "" {
+		t.Fatalf("unexpected model field error without type: %#v", errors)
+	}
+	if errors["base_url"] != "" {
+		t.Fatalf("unexpected base_url field error without type: %#v", errors)
+	}
+	if errors["api_key"] != "" {
+		t.Fatalf("unexpected api_key field error without type: %#v", errors)
+	}
+}
+
+func TestValidateProviderForm_OpenAIRequiresAPIKey(t *testing.T) {
+	errors := validateProviderForm(noxconfig.ProviderConfig{
+		Name:  "demo",
+		Type:  "OpenAI",
+		Model: "gpt-4o-mini",
+	})
+	if errors["api_key"] == "" {
+		t.Fatal("expected api_key field error")
+	}
+	if errors["base_url"] == "" {
+		t.Fatal("expected base_url field error")
+	}
+}
+
+func TestValidateProviderForm_HumanDoesNotRequireAPIKey(t *testing.T) {
+	errors := validateProviderForm(noxconfig.ProviderConfig{
+		Name: "demo",
+		Type: "Human",
+	})
+	if len(errors) != 0 {
+		t.Fatalf("unexpected errors: %#v", errors)
+	}
+}
+
+func TestNormalizeProviderForm_HumanDefaultsModel(t *testing.T) {
+	item := normalizeProviderForm(noxconfig.ProviderConfig{
+		Name: "demo",
+		Type: "Human",
+	})
+	if item.Model != "human" {
+		t.Fatalf("model=%q want human", item.Model)
+	}
+}
+
+func TestValidateProviderForm_TypeErrorIsReported(t *testing.T) {
+	errors := validateProviderForm(noxconfig.ProviderConfig{
+		Name: "demo",
+	})
+	if errors["type"] == "" {
+		t.Fatal("expected type field error")
+	}
+}
+
+func TestProviderConfigValidate_HumanDoesNotRequireModel(t *testing.T) {
+	err := (noxconfig.ProviderConfig{
+		Name: "test",
+		Type: "Human",
+	}).Validate()
+	if err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestProviderManagerNextFormIndex(t *testing.T) {
+	cases := map[int]int{
+		0: 1,
+		1: 2,
+		2: 3,
+		3: 4,
+		4: 5,
+		5: 6,
+		6: 7,
+		7: 8,
+		8: 0,
+	}
+	for current, want := range cases {
+		if got := providerManagerNextFormIndex(current); got != want {
+			t.Fatalf("next(%d)=%d want %d", current, got, want)
+		}
+	}
+}
+
+func TestProviderManagerPrevFormIndex(t *testing.T) {
+	cases := map[int]int{
+		0: 8,
+		1: 0,
+		2: 1,
+		3: 2,
+		4: 3,
+		5: 4,
+		6: 5,
+		7: 6,
+		8: 7,
+	}
+	for current, want := range cases {
+		if got := providerManagerPrevFormIndex(current); got != want {
+			t.Fatalf("prev(%d)=%d want %d", current, got, want)
+		}
+	}
+}
+
+func TestMarshalProvidersTOML_PreservesInputOrder(t *testing.T) {
+	content, err := noxconfig.MarshalProvidersTOML([]noxconfig.ProviderConfig{
+		{Name: "z-last", Type: "Human", Model: "human"},
+		{Name: "a-first", Type: "Human", Model: "human"},
+	})
+	if err != nil {
+		t.Fatalf("MarshalProvidersTOML: %v", err)
+	}
+	first := strings.Index(content, "name = \"z-last\"")
+	second := strings.Index(content, "name = \"a-first\"")
+	if first == -1 || second == -1 {
+		t.Fatalf("content missing names: %q", content)
+	}
+	if first > second {
+		t.Fatalf("providers order changed: %q", content)
 	}
 }
 

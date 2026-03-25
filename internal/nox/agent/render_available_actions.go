@@ -103,6 +103,7 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("- `code.transcode(path: str, encoding: str) -> (changed: bool, err: str)`: rewrites the file using one of the supported encodings without changing its decoded text content. Available encodings: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.\n")
 		b.WriteString("Quick pick:\n")
 		b.WriteString("- Common patch workflow: read the full area you plan to edit -> `code.apply_patch(...)` -> if `err == \"\"`, continue or run tests; if `err != \"\"`, inspect per-file patch errors and immediately use `fs.match_context(...)` or `fs.read(...)` on the failed file paths before retrying.\n")
+		b.WriteString("- If patching the same file fails twice consecutively, stop retrying and re-read the relevant content range using `fs.read(...)` until sufficient context is gathered.")
 	}
 
 	if allowPermission(permissionGroups, PermissionGroupTask) {

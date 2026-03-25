@@ -67,11 +67,11 @@ func (r *Runtime) ToolSpec(name string) (tool.Spec, bool) {
 	return r.tools.GetSpec(name)
 }
 
-func (r *Runtime) DefaultLLMProvider() llm.Provider {
+func (r *Runtime) DefaultLLMProvider() string {
 	if r == nil {
 		return ""
 	}
-	return r.llmDefaultProv
+	return r.llmDefaultProvName
 }
 
 func (r *Runtime) DefaultLLMModel() string {
@@ -102,11 +102,11 @@ func (r *Runtime) HistoryCompressionTargetTokenBudget() int {
 	return r.historyCompressionTargetTokenBudget
 }
 
-func (r *Runtime) LLMClient(provider llm.Provider) (llm.Client, bool) {
+func (r *Runtime) LLMClient(providerName string) (llm.Client, bool) {
 	if r == nil || r.llms == nil {
 		return nil, false
 	}
-	return r.llms.Get(provider)
+	return r.llms.Get(providerName)
 }
 
 func (r *Runtime) SetSchedulerMaxAgents(limit int) {

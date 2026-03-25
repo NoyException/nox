@@ -20,7 +20,7 @@ import (
 
 func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 	client := &recordingLLMClient{
-		provider: llm.Provider("streamtest"),
+		providerType: llm.ProviderType("streamtest"),
 		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
 			{delay: 10 * time.Millisecond, text: "hello "},
 			{delay: 10 * time.Millisecond, text: "world"},
@@ -108,7 +108,7 @@ func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 
 func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
 	client := &recordingLLMClient{
-		provider: llm.Provider("streamtest"),
+		providerType: llm.ProviderType("streamtest"),
 		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
 			{delay: 20 * time.Millisecond, text: "a"},
 			{delay: 20 * time.Millisecond, text: "b"},
@@ -123,7 +123,7 @@ func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
 		agent.AgentID(1),
 		task.TaskID(1),
 		client,
-		llm.Request{ID: "idle-ok", Provider: client.Provider(), Model: "m", Stream: true},
+		llm.Request{ID: "idle-ok", Provider: client.ProviderType(), Model: "m", Stream: true},
 		2*time.Minute,
 		true,
 		40*time.Millisecond,
@@ -141,7 +141,7 @@ func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
 
 func TestCollectLLMStream_TimesOutWhenNoDeltaArrives(t *testing.T) {
 	client := &recordingLLMClient{
-		provider: llm.Provider("streamtest"),
+		providerType: llm.ProviderType("streamtest"),
 		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
 			{delay: 10 * time.Millisecond, text: "a"},
 			{delay: 80 * time.Millisecond, text: "b"},
@@ -155,7 +155,7 @@ func TestCollectLLMStream_TimesOutWhenNoDeltaArrives(t *testing.T) {
 		agent.AgentID(1),
 		task.TaskID(1),
 		client,
-		llm.Request{ID: "idle-timeout", Provider: client.Provider(), Model: "m", Stream: true},
+		llm.Request{ID: "idle-timeout", Provider: client.ProviderType(), Model: "m", Stream: true},
 		2*time.Minute,
 		true,
 		30*time.Millisecond,
@@ -170,7 +170,7 @@ func TestCollectLLMStream_TimesOutWhenNoDeltaArrives(t *testing.T) {
 
 func TestCollectLLMStream_FirstDeltaTimeoutIsSeparateFromIdleTimeout(t *testing.T) {
 	client := &recordingLLMClient{
-		provider: llm.Provider("streamtest"),
+		providerType: llm.ProviderType("streamtest"),
 		stream: &scriptedLLMStream{steps: []scriptedLLMStep{
 			{delay: 35 * time.Millisecond, text: "a"},
 			{delay: 10 * time.Millisecond, text: "b"},
@@ -184,7 +184,7 @@ func TestCollectLLMStream_FirstDeltaTimeoutIsSeparateFromIdleTimeout(t *testing.
 		agent.AgentID(1),
 		task.TaskID(1),
 		client,
-		llm.Request{ID: "first-delta-ok", Provider: client.Provider(), Model: "m", Stream: true},
+		llm.Request{ID: "first-delta-ok", Provider: client.ProviderType(), Model: "m", Stream: true},
 		2*time.Minute,
 		true,
 		50*time.Millisecond,
@@ -207,7 +207,7 @@ func newStreamRuntimeForTest(t *testing.T, client llm.Client, stream bool) (*Run
 	cfg := noxconfig.DefaultRuntime()
 	cfg.Agent.WorkspaceRoot = dir
 	cfg.Global.LogPath = filepath.Join(dir, "events.jsonl")
-	cfg.Global.LLM.Provider = string(client.Provider())
+	cfg.Global.LLM.Provider = string(client.ProviderType())
 	cfg.Global.LLM.Model = "stream-model"
 	cfg.Global.LLM.Stream = stream
 
@@ -217,7 +217,7 @@ func newStreamRuntimeForTest(t *testing.T, client llm.Client, stream bool) (*Run
 	}
 
 	reg := llm.NewRegistry()
-	if err := reg.Register(client); err != nil {
+	if err := reg.Register(cfg.Global.LLM.Provider, client); err != nil {
 		t.Fatalf("Register llm client: %v", err)
 	}
 
@@ -232,16 +232,16 @@ func newStreamRuntimeForTest(t *testing.T, client llm.Client, stream bool) (*Run
 }
 
 type recordingLLMClient struct {
-	provider llm.Provider
-	stream   llm.Stream
+	providerType llm.ProviderType
+	stream       llm.Stream
 
 	mu            sync.Mutex
 	streamCalls   int
 	completeCalls int
 }
 
-func (c *recordingLLMClient) Provider() llm.Provider {
-	return c.provider
+func (c *recordingLLMClient) ProviderType() llm.ProviderType {
+	return c.providerType
 }
 
 func (c *recordingLLMClient) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
@@ -250,7 +250,7 @@ func (c *recordingLLMClient) Complete(_ context.Context, req llm.Request) (llm.R
 	c.mu.Unlock()
 	return llm.Response{
 		ID:       req.ID,
-		Provider: c.provider,
+		Provider: c.providerType,
 		Model:    req.Model,
 		Text:     "complete fallback",
 	}, nil

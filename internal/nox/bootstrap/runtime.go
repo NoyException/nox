@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/llm"
@@ -90,9 +91,9 @@ func NewRuntime(cfg noxconfig.Runtime) (*runtime.Runtime, error) {
 	return builder.Build()
 }
 
-func NewDefaultLLMRegistry(globalCfg noxconfig.Global) *llm.Registry {
+func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 	reg := llm.NewRegistry()
-	_ = reg.Register(llmmock.New([]string{
+	if err := reg.Register("mock", llmmock.New([]string{
 		"<reply>\n" +
 			"<state>request_decision</state>\n" +
 			"<target>mock response waiting for supervisor guidance</target>\n" +
@@ -125,19 +126,60 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) *llm.Registry {
 			"    fail(err)\n" +
 			"</script>\n" +
 			"</reply>",
-	}))
-	_ = reg.Register(human.New())
-
-	oa := openai.New(globalCfg.Providers.OpenAI.APIKey)
-	if globalCfg.Providers.OpenAI.BaseURL != "" {
-		oa.BaseURL = globalCfg.Providers.OpenAI.BaseURL
+	})); err != nil {
+		return nil, fmt.Errorf("bootstrap: register mock llm provider: %w", err)
 	}
-	_ = reg.Register(oa)
-
-	ds := deepseek.New(globalCfg.Providers.DeepSeek.APIKey)
-	if globalCfg.Providers.DeepSeek.BaseURL != "" {
-		ds.SetBaseURL(globalCfg.Providers.DeepSeek.BaseURL)
+	if err := reg.Register("human", human.New()); err != nil {
+		return nil, fmt.Errorf("bootstrap: register human llm provider: %w", err)
 	}
-	_ = reg.Register(ds)
-	return reg
+
+	defaults := globalCfg.Normalize()
+	if client := openai.New(defaults.Providers.OpenAI.APIKey); client != nil {
+		if defaults.Providers.OpenAI.BaseURL != "" {
+			client.BaseURL = defaults.Providers.OpenAI.BaseURL
+		}
+		if err := reg.Register(string(llm.ProviderTypeOpenAI), client); err != nil {
+			return nil, fmt.Errorf("bootstrap: register openai llm provider: %w", err)
+		}
+	}
+	if client := deepseek.New(defaults.Providers.DeepSeek.APIKey); client != nil {
+		if defaults.Providers.DeepSeek.BaseURL != "" {
+			client.SetBaseURL(defaults.Providers.DeepSeek.BaseURL)
+		}
+		if err := reg.Register(string(llm.ProviderTypeDeepSeek), client); err != nil {
+			return nil, fmt.Errorf("bootstrap: register deepseek llm provider: %w", err)
+		}
+	}
+
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap: load user providers: %w", err)
+	}
+	for _, providerCfg := range providers {
+		var client llm.Client
+		switch strings.ToLower(strings.TrimSpace(providerCfg.Type)) {
+		case string(llm.ProviderTypeOpenAI):
+			openAIClient := openai.New(providerCfg.APIKey)
+			if providerCfg.BaseURL != "" {
+				openAIClient.BaseURL = providerCfg.BaseURL
+			}
+			client = openAIClient
+		case string(llm.ProviderTypeDeepSeek):
+			deepSeekClient := deepseek.New(providerCfg.APIKey)
+			if providerCfg.BaseURL != "" {
+				deepSeekClient.SetBaseURL(providerCfg.BaseURL)
+			}
+			client = deepSeekClient
+		case string(llm.ProviderTypeHuman):
+			client = human.New()
+		case string(llm.ProviderTypeMock):
+			client = llmmock.New(nil)
+		default:
+			return nil, fmt.Errorf("bootstrap: unsupported llm provider type %q for %q", providerCfg.Type, providerCfg.Name)
+		}
+		if err := reg.Register(providerCfg.Name, client); err != nil {
+			return nil, fmt.Errorf("bootstrap: register llm provider %q: %w", providerCfg.Name, err)
+		}
+	}
+	return reg, nil
 }

@@ -83,7 +83,9 @@ const (
 )
 
 type TaskCreatedPayload struct {
-	TaskID uint64 `json:"task_id"`
+	TaskID   uint64 `json:"task_id"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 type TaskDeletedPayload struct {

@@ -21,7 +21,7 @@ type Client struct {
 
 func New(texts []string) *Client { return &Client{Texts: texts} }
 
-func (c *Client) Provider() llm.Provider { return llm.ProviderMock }
+func (c *Client) ProviderType() llm.ProviderType { return llm.ProviderTypeMock }
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	c.mu.Lock()
@@ -33,7 +33,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	for _, msg := range req.Messages {
 		zap.L().Info(msg.Role + ": " + msg.Content)
 	}
-	return llm.Response{ID: req.ID, Provider: c.Provider(), Model: req.Model, Text: text}, nil
+	return llm.Response{ID: req.ID, Provider: c.ProviderType(), Model: req.Model, Text: text}, nil
 }
 
 func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
