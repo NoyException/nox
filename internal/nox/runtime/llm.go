@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -114,14 +115,26 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		llmReq.Timeout = requestTimeout
 	}
 
+	const maxAttempts = 3
 	var (
 		res llm.Response
 		err error
 	)
-	if useStream {
-		res, err = r.collectLLMStream(ctxLLM, aid, sid, client, llmReq, requestTimeout, hasRequestTimeout, firstDeltaTimeout, hasFirstDeltaTimeout, deltaIdleTimeout, hasDeltaIdleTimeout)
-	} else {
-		res, err = client.Complete(ctxLLM, llmReq)
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if useStream {
+			res, err = r.collectLLMStream(ctxLLM, aid, sid, client, llmReq, requestTimeout, hasRequestTimeout, firstDeltaTimeout, hasFirstDeltaTimeout, deltaIdleTimeout, hasDeltaIdleTimeout)
+		} else {
+			res, err = client.Complete(ctxLLM, llmReq)
+		}
+		if err == nil {
+			break
+		}
+		if !isRetryableLLMNetworkError(err) || attempt == maxAttempts {
+			break
+		}
+		if infoErr := r.EmitSessionInfo(sid, fmt.Sprintf("LLM network error on attempt %d/%d: %v; retrying...", attempt, maxAttempts, err)); infoErr != nil {
+			zap.L().Warn("failed to emit llm retry session info", zap.Error(infoErr), zap.Uint64("agent_id", uint64(aid)), zap.Uint64("session_id", uint64(sid)), zap.String("request_id", requestID))
+		}
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -148,6 +161,35 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &sid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
 	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
+}
+
+func isRetryableLLMNetworkError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection aborted") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "timeout awaiting response headers") ||
+		strings.Contains(msg, "server closed the connection") ||
+		strings.Contains(msg, "tls handshake timeout") ||
+		strings.Contains(msg, "no such host")
 }
 
 func (r *Runtime) collectLLMStream(ctx context.Context, aid agent.AgentID, sid session.ID, client llm.Client, req llm.Request, requestTimeout time.Duration, hasRequestTimeout bool, firstDeltaTimeout time.Duration, hasFirstDeltaTimeout bool, deltaIdleTimeout time.Duration, hasDeltaIdleTimeout bool) (llm.Response, error) {

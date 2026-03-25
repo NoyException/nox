@@ -106,6 +106,129 @@ func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 	}
 }
 
+func TestRequestLLMAsync_RetriesNetworkErrorAndEmitsSessionInfo(t *testing.T) {
+	client := &recordingLLMClient{
+		providerType: llm.ProviderType("streamtest"),
+		completeErrors: []error{
+			errors.New("connection reset by peer"),
+			errors.New("tls handshake timeout"),
+		},
+	}
+	rt, logPath := newStreamRuntimeForTest(t, client, false)
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "retry session", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid := agent.AgentID(42)
+	mailbox := make(chan event.Event, 8)
+	rt.RegisterAgentMailbox(aid, mailbox)
+
+	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+		RequestID: "req-retry-1",
+		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+	})
+
+	select {
+	case msg := <-mailbox:
+		if msg.Type != event.TypeLLMResultReady {
+			t.Fatalf("mailbox event = %s, want %s", msg.Type, event.TypeLLMResultReady)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm_result_ready")
+	}
+
+	if client.CompleteCalls() != 3 {
+		t.Fatalf("complete calls = %d, want 3", client.CompleteCalls())
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	infoCount := 0
+	for _, evt := range evts {
+		if evt.Type != event.TypeSessionInfo {
+			continue
+		}
+		var payload event.SessionInfoPayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal session_info: %v", err)
+		}
+		if payload.Text == "" {
+			continue
+		}
+		if payload.Text == "LLM network error on attempt 1/3: connection reset by peer; retrying..." ||
+			payload.Text == "LLM network error on attempt 2/3: tls handshake timeout; retrying..." {
+			infoCount++
+		}
+	}
+	if infoCount != 2 {
+		t.Fatalf("session info retry notices = %d, want 2", infoCount)
+	}
+}
+
+func TestRequestLLMAsync_RetriesDeadlineExceeded(t *testing.T) {
+	client := &recordingLLMClient{
+		providerType: llm.ProviderType("streamtest"),
+		completeErrors: []error{
+			context.DeadlineExceeded,
+			context.DeadlineExceeded,
+		},
+	}
+	rt, logPath := newStreamRuntimeForTest(t, client, false)
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "deadline retry session", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid := agent.AgentID(43)
+	mailbox := make(chan event.Event, 8)
+	rt.RegisterAgentMailbox(aid, mailbox)
+
+	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+		RequestID: "req-deadline-retry-1",
+		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+	})
+
+	select {
+	case msg := <-mailbox:
+		if msg.Type != event.TypeLLMResultReady {
+			t.Fatalf("mailbox event = %s, want %s", msg.Type, event.TypeLLMResultReady)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm_result_ready")
+	}
+
+	if client.CompleteCalls() != 3 {
+		t.Fatalf("complete calls = %d, want 3", client.CompleteCalls())
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	infoCount := 0
+	for _, evt := range evts {
+		if evt.Type != event.TypeSessionInfo {
+			continue
+		}
+		var payload event.SessionInfoPayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal session_info: %v", err)
+		}
+		if payload.Text == "LLM network error on attempt 1/3: context deadline exceeded; retrying..." ||
+			payload.Text == "LLM network error on attempt 2/3: context deadline exceeded; retrying..." {
+			infoCount++
+		}
+	}
+	if infoCount != 2 {
+		t.Fatalf("deadline retry session info notices = %d, want 2", infoCount)
+	}
+}
+
 func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
 	client := &recordingLLMClient{
 		providerType: llm.ProviderType("streamtest"),
@@ -235,9 +358,10 @@ type recordingLLMClient struct {
 	providerType llm.ProviderType
 	stream       llm.Stream
 
-	mu            sync.Mutex
-	streamCalls   int
-	completeCalls int
+	mu             sync.Mutex
+	streamCalls    int
+	completeCalls  int
+	completeErrors []error
 }
 
 func (c *recordingLLMClient) ProviderType() llm.ProviderType {
@@ -247,7 +371,15 @@ func (c *recordingLLMClient) ProviderType() llm.ProviderType {
 func (c *recordingLLMClient) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
 	c.mu.Lock()
 	c.completeCalls++
+	callIndex := c.completeCalls
+	var err error
+	if callIndex <= len(c.completeErrors) {
+		err = c.completeErrors[callIndex-1]
+	}
 	c.mu.Unlock()
+	if err != nil {
+		return llm.Response{}, err
+	}
 	return llm.Response{
 		ID:       req.ID,
 		Provider: c.providerType,
