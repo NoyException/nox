@@ -204,6 +204,22 @@ func (a *Agent) LocalContextSnapshot() LocalContext {
 	return cloneLocalContext(a.local)
 }
 
+func (a *Agent) RestoreLocalContext(snapshot LocalContext) {
+	if a == nil {
+		return
+	}
+	a.localMu.Lock()
+	defer a.localMu.Unlock()
+	restored := cloneLocalContext(snapshot)
+	if restored.SelfStatus.State == "" {
+		restored.SelfStatus = a.local.SelfStatus
+	}
+	a.local = restored
+	a.lastPublishedStatus = restored.SelfStatus
+	a.lastPublishedBlocked = a.blocked
+	a.hasPublishedStatus = false
+}
+
 func (a *Agent) overview() *session.Overview {
 	if a.overviewProvider != nil {
 		if overview := a.overviewProvider.Overview(); overview != nil {

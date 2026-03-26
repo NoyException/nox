@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -305,10 +306,99 @@ func TestApp_CreateSessionAndSelect_BindsSelectedSessionLiveStream(t *testing.T)
 type historicalSessionController struct {
 	stubController
 	history map[session.ID][]event.Event
+	errs    map[session.ID]error
 }
 
 func (c *historicalSessionController) SessionHistoricalEvents(sid session.ID) ([]event.Event, error) {
+	if err := c.errs[sid]; err != nil {
+		return nil, err
+	}
 	return append([]event.Event(nil), c.history[sid]...), nil
+}
+
+func TestApp_HandleCommand_BlocksSessionWithInvalidPersistedData(t *testing.T) {
+	ctrl := &historicalSessionController{
+		errs: map[session.ID]error{
+			7: errors.New("invalid event json"),
+		},
+	}
+	proj := NewProjection(20, 20)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "broken", Status: session.StatusRunning})
+	proj.SelectSession(7)
+	app := NewApp(ctrl, proj)
+
+	app.bindSelectedSessionLiveStream()
+
+	if issue := app.proj.SessionDataIssue(7); !strings.Contains(issue, "session data is invalid") {
+		t.Fatalf("SessionDataIssue() = %q", issue)
+	}
+
+	app.handleCommand("hello blocked")
+
+	if ctrl.sayCalls != 0 {
+		t.Fatalf("unexpected sayCalls=%d", ctrl.sayCalls)
+	}
+	entries := app.cmdlog.Snapshot()
+	if len(entries) == 0 {
+		t.Fatal("expected cmdlog entries")
+	}
+	last := entries[len(entries)-1]
+	if !strings.Contains(last.Text, "session data is invalid") {
+		t.Fatalf("last log entry = %#v", last)
+	}
+}
+
+func TestApp_LoadSelectedSessionHistory_RestoresPendingSayFromHistoricalEvents(t *testing.T) {
+	ctrl := &historicalSessionController{
+		history: map[session.ID][]event.Event{},
+	}
+	proj := NewProjection(20, 20)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "restored", Status: session.StatusRunning})
+	proj.SelectSession(7)
+	sid := uint64(7)
+	ctrl.history[7] = []event.Event{
+		{
+			Seq:       1,
+			ID:        "1",
+			TS:        time.Unix(1, 0),
+			Type:      event.TypeStatusUpdated,
+			SessionID: &sid,
+			Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
+				Status: llmreply.Status{State: llmreply.StateWorking, Target: "still processing"},
+			}),
+		},
+		{
+			Seq:       2,
+			ID:        "2",
+			TS:        time.Unix(2, 0),
+			Type:      event.TypeSayRequested,
+			SessionID: &sid,
+			Payload: event.MustMarshalPayload(event.SayRequestedPayload{
+				Message: "restored pending message",
+			}),
+		},
+	}
+	app := NewApp(ctrl, proj)
+
+	app.bindSelectedSessionLiveStream()
+
+	if got := len(app.pendingInputs); got != 1 {
+		t.Fatalf("pendingInputs=%#v want 1 item", app.pendingInputs)
+	}
+	if got := strings.TrimSpace(app.pendingInputs[0].Text); got != "restored pending message" {
+		t.Fatalf("pendingInputs[0].Text=%q want restored pending message", got)
+	}
+	app.refreshCmdLogView()
+	foundRendered := false
+	for _, idx := range app.cmdlogRowToItem {
+		if idx == -1 {
+			foundRendered = true
+			break
+		}
+	}
+	if !foundRendered {
+		t.Fatalf("expected restored pending message to render in cmdlog; rowMap=%#v pending=%#v", app.cmdlogRowToItem, app.pendingInputs)
+	}
 }
 
 func TestApp_BindSelectedSessionLiveStream_ReloadsMissedSessionHistoryWhenReselecting(t *testing.T) {

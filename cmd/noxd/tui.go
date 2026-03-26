@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"go.uber.org/zap"
@@ -16,7 +19,6 @@ import (
 	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/logging"
-	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/tui"
 )
@@ -37,7 +39,7 @@ func runTUI(args []string) int {
 		}
 	}
 
-	logPath := fs.String("log", "", "path to events.jsonl (optional). If omitted, a new run dir is created")
+	logPath := fs.String("log", "", "path to events.jsonl (optional). If omitted, use .nox/events.jsonl in the working directory")
 	connect := fs.Bool("connect", true, "start a runtime in-process and allow HACP commands")
 	rootSummary := fs.String("root-summary", "满足用户需求", "summary for the auto-created root session when starting with an empty graph (when -connect)")
 	logLevelStr := fs.String("log-level", "info", "minimum log level shown in the TUI Log panel: debug|info|warn|error")
@@ -50,50 +52,11 @@ func runTUI(args []string) int {
 		return 2
 	}
 
-	// If -log wasn't specified, create a unique run directory under the project and use its events.jsonl.
+	// If -log wasn't specified, use the working-directory .nox/events.jsonl and recover from it on startup.
 	if !logExplicit || *logPath == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-
-		baseDir := filepath.Join(cwd, "runs")
-		if err := os.MkdirAll(baseDir, 0o755); err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-
-		// Timestamp directory name, to seconds.
-		ts := time.Now().Format("20060102-150405")
-		runDir := filepath.Join(baseDir, ts)
-		if err := os.Mkdir(runDir, 0o755); err != nil {
-			// Collision-safe suffix (.1, .2, ...). This also handles two runs in the same second.
-			created := false
-			for i := 1; i <= 9999; i++ {
-				candidate := fmt.Sprintf("%s.%d", runDir, i)
-				if e := os.Mkdir(candidate, 0o755); e == nil {
-					runDir = candidate
-					created = true
-					break
-				}
-			}
-			if !created {
-				_, _ = fmt.Fprintln(os.Stderr, err)
-				return 1
-			}
-		}
-
-		runDirAbs := runDir
-		if a, err := filepath.Abs(runDir); err == nil {
-			runDirAbs = a
-		}
-
-		*logPath = filepath.Join(runDirAbs, "events.jsonl")
-		sessionRoot := persist.SessionStateRoot(*logPath)
-		_, _ = fmt.Fprintf(os.Stderr, "nox tui: created new run dir: %s\n", runDirAbs)
+		*logPath = defaultPersistentLogPath()
+		_, _ = fmt.Fprintf(os.Stderr, "nox tui: metadata dir: %s\n", filepath.Dir(*logPath))
 		_, _ = fmt.Fprintf(os.Stderr, "nox tui: events log: %s\n", *logPath)
-		_, _ = fmt.Fprintf(os.Stderr, "nox tui: session state dir: %s\n", sessionRoot)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -107,6 +70,17 @@ func runTUI(args []string) int {
 
 	var ctrl tui.Controller
 	var rt *runtime.Runtime
+	var prepareExitOnce sync.Once
+	prepareExit := func(reason string) {
+		if rt == nil {
+			return
+		}
+		prepareExitOnce.Do(func() {
+			ctxShutdown, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelShutdown()
+			_ = rt.PrepareForExit(ctxShutdown, reason)
+		})
+	}
 	if *connect {
 		var err error
 		globalCfg, err := runtimeFlags.Global(*logPath)
@@ -124,6 +98,10 @@ func runTUI(args []string) int {
 		}
 		defer func() { _ = rt.Close() }()
 		ctrl = rt
+		if _, err := restoreRuntimeFromPersistence(ctx, rt, *logPath); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 
 		// Bootstrap: if still no sessions, create a root session so the UI isn't empty.
 		if err := bootstrap.BootstrapRuntime(ctx, rt, bootstrap.BootstrapSpec{RootSummary: *rootSummary}); err != nil {
@@ -132,6 +110,15 @@ func runTUI(args []string) int {
 		}
 		_ = bootstrap.StartTickLoop(ctx, rt, 200*time.Millisecond)
 	}
+
+	signalCh := make(chan os.Signal, 1)
+	signal.Notify(signalCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signalCh)
+	go func() {
+		<-signalCh
+		prepareExit("process interrupted")
+		cancel()
+	}()
 
 	app := tui.NewApp(ctrl, tui.NewProjection(400, 400))
 	minLvl, err := tui.ParseLogLevel(*logLevelStr)

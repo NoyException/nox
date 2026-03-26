@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,12 @@ import (
 
 type Runtime struct {
 	mu sync.Mutex
+
+	rootCtx          context.Context
+	rootCancel       context.CancelFunc
+	shutdownPrepared bool
+	shutdownOnce     sync.Once
+	shutdownErr      error
 
 	store       *store.MemStore
 	bus         *EventBus
@@ -167,7 +174,7 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		logPath = os.DevNull
 	}
 
-	w, err := event.NewWriter(logPath)
+	w, err := event.NewWriterAppend(logPath)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +201,10 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 
 	memStore := store.NewMemStore()
 	pers := persist.NewSessionStoreFromLogPath(logPath)
+	rootCtx, rootCancel := context.WithCancel(context.Background())
 	rt := &Runtime{
+		rootCtx:                              rootCtx,
+		rootCancel:                           rootCancel,
 		store:                                memStore,
 		bus:                                  NewEventBus(),
 		scheduler:                            NewScheduler(8),
@@ -229,6 +239,9 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 }
 
 func (r *Runtime) Close() error {
+	if r != nil && r.rootCancel != nil {
+		r.rootCancel()
+	}
 	if r != nil && r.toolCleanup != nil {
 		r.toolCleanup()
 	}
@@ -241,6 +254,73 @@ func (r *Runtime) Close() error {
 		return nil
 	}
 	return r.state.Close()
+}
+
+func (r *Runtime) PrepareForExit(ctx context.Context, reason string) error {
+	if r == nil {
+		return nil
+	}
+	r.shutdownOnce.Do(func() {
+		r.shutdownErr = r.prepareForExit(ctx, reason)
+	})
+	return r.shutdownErr
+}
+
+func (r *Runtime) prepareForExit(ctx context.Context, reason string) error {
+	type sessionAbort struct {
+		sid session.ID
+		aid agent.AgentID
+	}
+
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "runtime exiting"
+	}
+
+	var (
+		runningSessions  []sessionAbort
+		liveAgentCancels []context.CancelFunc
+		llmCancelSIDs    []session.ID
+	)
+
+	r.mu.Lock()
+	r.shutdownPrepared = true
+	if r.store != nil {
+		for sid, sess := range r.store.Graph.Sessions {
+			if sess == nil || sess.Status != session.StatusRunning {
+				continue
+			}
+			st, ok := r.agentStatuses[sid]
+			if !ok || st.State != llmreply.StateWorking {
+				continue
+			}
+			aid, _ := r.store.AgentForSession(sid)
+			runningSessions = append(runningSessions, sessionAbort{sid: sid, aid: aid})
+			llmCancelSIDs = append(llmCancelSIDs, sid)
+		}
+	}
+	for _, cancel := range r.agents {
+		if cancel != nil {
+			liveAgentCancels = append(liveAgentCancels, cancel)
+		}
+	}
+	r.mu.Unlock()
+
+	for _, sid := range llmCancelSIDs {
+		r.cancelSessionLLMRequests(sid)
+	}
+	for _, cancel := range liveAgentCancels {
+		cancel()
+	}
+	for _, item := range runningSessions {
+		if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &item.sid, &item.aid, event.SessionStatusChangedPayload{
+			From: string(session.StatusRunning),
+			To:   string(session.StatusAborted),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) WorkspaceRoot() string {
@@ -583,9 +663,9 @@ func (r *Runtime) SaySession(ctx context.Context, sid session.ID, message string
 	}
 	pl := event.SayRequestedPayload{TargetSessionID: uint64(sid), Message: message}
 
-	aid, ok := r.store.AgentForSession(sid)
-	if !ok {
-		return fmt.Errorf("no agent bound to session %d", sid)
+	aid, err := r.ensureLiveAgentForSession(ctx, sid)
+	if err != nil {
+		return err
 	}
 	if t, ok := r.store.Graph.Get(sid); ok && t != nil && t.Status == session.StatusAborted {
 		if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
@@ -609,9 +689,9 @@ func (r *Runtime) ContinueSession(ctx context.Context, sid session.ID) error {
 		return nil
 	}
 
-	aid, ok := r.store.AgentForSession(sid)
-	if !ok {
-		return fmt.Errorf("no agent bound to session %d", sid)
+	aid, err := r.ensureLiveAgentForSession(ctx, sid)
+	if err != nil {
+		return err
 	}
 	if s, ok := r.store.Graph.Get(sid); ok && s != nil && s.Status == session.StatusAborted {
 		if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
@@ -671,6 +751,123 @@ func (r *Runtime) EmitContinueDelivered(sid session.ID) error {
 	r.mu.Unlock()
 	_, err := r.emit(context.Background(), event.TypeContinueDelivered, "runtime", &sid, &aid, pl)
 	return err
+}
+
+func (r *Runtime) ensureLiveAgentForSession(ctx context.Context, sid session.ID) (agent.AgentID, error) {
+	if r == nil {
+		return 0, fmt.Errorf("runtime is nil")
+	}
+	if sid == 0 {
+		return 0, fmt.Errorf("session id is 0")
+	}
+	sess, ok := r.store.Graph.Get(sid)
+	if !ok || sess == nil {
+		return 0, fmt.Errorf("session %d not found", sid)
+	}
+	if aid, ok := r.store.AgentForSession(sid); ok && aid != 0 {
+		if r.agentIsLive(aid) {
+			return aid, nil
+		}
+		delete(r.store.Agents, aid)
+	}
+	switch sess.Status {
+	case session.StatusPending:
+		if !r.store.Graph.DepsFinished(sess) {
+			return 0, fmt.Errorf("session %d is waiting on deps", sid)
+		}
+		return r.SpawnAgent(ctx, sid)
+	default:
+		return r.spawnRecoveredAgent(ctx, sid)
+	}
+}
+
+func (r *Runtime) agentIsLive(aid agent.AgentID) bool {
+	if r == nil || aid == 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, hasCancel := r.agents[aid]
+	_, hasObj := r.agentObjs[aid]
+	return hasCancel || hasObj
+}
+
+func (r *Runtime) loadPersistedSessionRecord(sid session.ID) (persist.SessionRecord, bool) {
+	if r == nil || r.pers == nil || sid == 0 {
+		return persist.SessionRecord{}, false
+	}
+	record, err := r.pers.ReadSessionRecord(sid)
+	if err != nil {
+		return persist.SessionRecord{}, false
+	}
+	return record, true
+}
+
+func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agent.AgentID, error) {
+	sess, ok := r.store.Graph.Get(sid)
+	if !ok || sess == nil {
+		return 0, fmt.Errorf("session %d not found", sid)
+	}
+	record, hasRecord := r.loadPersistedSessionRecord(sid)
+
+	r.mu.Lock()
+	aid := agent.AgentID(record.AgentID)
+	if aid == 0 {
+		aid = r.nextAID
+	}
+	if aid >= r.nextAID {
+		r.nextAID = aid + 1
+	}
+	if sess.Status == session.StatusRunning {
+		r.runningAgents++
+	}
+	r.mu.Unlock()
+
+	a := agent.NewAgentWithTools(
+		aid,
+		sid,
+		r,
+		r.tools,
+		agent.CompressionConfig{
+			HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
+			HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
+		},
+	)
+	if hasRecord {
+		a.RestorePersistedMeta(record.AgentMeta)
+		snapshot := record.LocalContext
+		if record.AgentStatus.State != "" {
+			snapshot.SelfStatus = record.AgentStatus
+		}
+		a.RestoreLocalContext(snapshot)
+	}
+	r.bus.Register(aid, a.Mailbox())
+	r.store.Agents[aid] = sid
+
+	r.mu.Lock()
+	if r.agentObjs == nil {
+		r.agentObjs = map[agent.AgentID]agent.MicroAgent{}
+	}
+	r.agentObjs[aid] = a
+	r.mu.Unlock()
+
+	ctxA, cancel := r.newAgentContext()
+	r.mu.Lock()
+	r.agents[aid] = cancel
+	r.mu.Unlock()
+
+	if _, err := r.emit(ctx, event.TypeAgentSpawned, "runtime", &sid, &aid, event.AgentSpawnedPayload{SessionID: uint64(sid)}); err != nil {
+		return 0, err
+	}
+	if err := r.UpdateAgentStatus(sid, a.Status(), true); err != nil {
+		return 0, err
+	}
+
+	go a.Run(ctxA, func(act action.Action) {
+		_ = r.handleAction(context.Background(), aid, sid, act)
+	})
+
+	return aid, nil
 }
 
 func (r *Runtime) StopSession(ctx context.Context, sid session.ID, reason string) error {
@@ -780,7 +977,7 @@ func (r *Runtime) SpawnAgent(ctx context.Context, sid session.ID) (agent.AgentID
 	r.agentObjs[aid] = a
 	r.mu.Unlock()
 
-	ctxA, cancel := context.WithCancel(ctx)
+	ctxA, cancel := r.newAgentContext()
 	r.mu.Lock()
 	r.agents[aid] = cancel
 	r.mu.Unlock()
@@ -797,6 +994,13 @@ func (r *Runtime) SpawnAgent(ctx context.Context, sid session.ID) (agent.AgentID
 	})
 
 	return aid, nil
+}
+
+func (r *Runtime) newAgentContext() (context.Context, context.CancelFunc) {
+	if r != nil && r.rootCtx != nil {
+		return context.WithCancel(r.rootCtx)
+	}
+	return context.WithCancel(context.Background())
 }
 
 func (r *Runtime) enqueuePermission(req permissionRequest) {
@@ -1231,10 +1435,14 @@ func (r *Runtime) flushSessionPersistence() error {
 		if sess == nil {
 			continue
 		}
+		llmCfg := r.persistedLLMConfigLocked(sid, sess)
 		item := pendingRecord{
 			record: persist.SessionRecord{
-				SessionID:    uint64(sid),
-				Session:      cloneRuntimeSession(sess),
+				SessionID: uint64(sid),
+				Session:   cloneRuntimeSession(sess),
+				LLMConfig: persist.SessionLLMConfig{
+					ProviderName: llmCfg.ProviderName,
+				},
 				Status:       string(sess.Status),
 				LastEventSeq: r.state.Seq(),
 			},
@@ -1258,10 +1466,32 @@ func (r *Runtime) flushSessionPersistence() error {
 	for _, item := range pending {
 		if item.agent != nil {
 			item.record.LocalContext = item.agent.LocalContextSnapshot()
+			item.record.AgentMeta = item.agent.PersistedMetaSnapshot()
+		}
+		if item.record.Status == string(session.StatusRunning) && r.shutdownPrepared && item.record.AgentStatus.State == llmreply.StateWorking {
+			item.record.Status = string(session.StatusAborted)
+			if item.record.Session != nil {
+				item.record.Session.Status = session.StatusAborted
+			}
 		}
 		records = append(records, item.record)
 	}
-	return r.pers.WriteIndex(records)
+	return r.pers.WriteSessionRecords(records)
+}
+
+func (r *Runtime) persistedLLMConfigLocked(sid session.ID, sess *session.Session) sessionLLMConfig {
+	cfg, ok := r.sessionProviders[sid]
+	if !ok {
+		cfg = sessionLLMConfig{}
+	}
+	cfg.ProviderName = strings.TrimSpace(cfg.ProviderName)
+	if cfg.ProviderName == "" && sess != nil {
+		cfg.ProviderName = strings.TrimSpace(sess.Provider)
+	}
+	if cfg.ProviderName == "" {
+		cfg.ProviderName = strings.TrimSpace(r.llmDefaultProvName)
+	}
+	return cfg
 }
 
 func cloneRuntimeSession(in *session.Session) *session.Session {
@@ -1306,12 +1536,27 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	_ = ctx
 	evts, err := replayEvents(eventsPath)
 	if err != nil {
-		return nil, err
+		s, lastSeq, agentStatuses, sessionProviders, snapErr := replaySessionSnapshot(eventsPath)
+		if snapErr != nil {
+			return nil, err
+		}
+		r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, sessionProviders)
+		return s, nil
+	}
+	if len(evts) == 0 {
+		if s, lastSeq, agentStatuses, sessionProviders, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
+			r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, sessionProviders)
+			return s, nil
+		}
 	}
 
 	s := store.NewMemStore()
 	llmReplay := map[string]event.LLMRespondedPayload{}
 	agentStatuses := map[session.ID]llmreply.Status{}
+	restoredProviders := map[session.ID]sessionLLMConfig{}
+	if _, _, _, snapProviders, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
+		restoredProviders = snapProviders
+	}
 	var lastSeq event.Seq
 	for _, e := range evts {
 		if err := s.Apply(e); err != nil {
@@ -1342,7 +1587,17 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 		}
 	}
 
+	r.applyReplayedState(s, lastSeq, llmReplay, agentStatuses, restoredProviders)
+
+	return s, nil
+}
+
+func (r *Runtime) applyReplayedState(s *store.MemStore, lastSeq event.Seq, llmReplay map[string]event.LLMRespondedPayload, agentStatuses map[session.ID]llmreply.Status, restoredProviders map[session.ID]sessionLLMConfig) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.store = s
 	r.state.SetStore(s)
 	r.state.SetSeq(lastSeq)
@@ -1350,18 +1605,152 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	r.replayNoLLM = true
 	r.llmReplay = llmReplay
 	r.agentStatuses = agentStatuses
-	r.mu.Unlock()
+	r.sessionProviders = r.restoreSessionProvidersLocked(s, restoredProviders)
+}
 
-	return s, nil
+func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[session.ID]llmreply.Status, map[session.ID]sessionLLMConfig, error) {
+	pers := persist.NewSessionStoreFromLogPath(eventsPath)
+	if pers == nil {
+		return nil, 0, nil, nil, os.ErrNotExist
+	}
+	records, err := pers.ReadAllRecords()
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+	if len(records) == 0 {
+		return nil, 0, nil, nil, os.ErrNotExist
+	}
+
+	s := store.NewMemStore()
+	agentStatuses := map[session.ID]llmreply.Status{}
+	sessionProviders := map[session.ID]sessionLLMConfig{}
+	var lastSeq event.Seq
+	for _, record := range records {
+		sid := session.ID(record.SessionID)
+		if sid == 0 || record.Session == nil {
+			continue
+		}
+		sess := cloneRuntimeSession(record.Session)
+		if sess.ID == 0 {
+			sess.ID = sid
+		}
+		if record.Status != "" {
+			sess.Status = session.Status(record.Status)
+		}
+		if sess.Status == "" {
+			sess.Status = session.StatusPending
+		}
+		if providerName := strings.TrimSpace(record.LLMConfig.ProviderName); providerName != "" {
+			sess.Provider = providerName
+		}
+		if sess.Parent != nil {
+			if err := s.Graph.AddChild(*sess.Parent, sess); err != nil {
+				return nil, 0, nil, nil, err
+			}
+		} else {
+			if err := s.Graph.Add(sess); err != nil {
+				return nil, 0, nil, nil, err
+			}
+		}
+		if record.AgentID != 0 {
+			s.Agents[agent.AgentID(record.AgentID)] = sid
+		}
+		if record.AgentStatus.State != "" {
+			agentStatuses[sid] = record.AgentStatus
+		}
+		if strings.TrimSpace(record.LLMConfig.ProviderName) != "" {
+			sessionProviders[sid] = sessionLLMConfig{
+				ProviderName: strings.TrimSpace(record.LLMConfig.ProviderName),
+			}
+		}
+		if record.LastEventSeq > lastSeq {
+			lastSeq = record.LastEventSeq
+		}
+	}
+	if len(s.Graph.Sessions) == 0 {
+		return nil, 0, nil, nil, os.ErrNotExist
+	}
+	return s, lastSeq, agentStatuses, sessionProviders, nil
+}
+
+func (r *Runtime) restoreSessionProvidersLocked(s *store.MemStore, restored map[session.ID]sessionLLMConfig) map[session.ID]sessionLLMConfig {
+	out := make(map[session.ID]sessionLLMConfig, len(restored))
+	for sid, cfg := range restored {
+		out[sid] = r.normalizeRestoredSessionProviderLocked(cfg)
+	}
+	if s == nil || s.Graph == nil {
+		return out
+	}
+	for sid, sess := range s.Graph.Sessions {
+		if sess == nil {
+			continue
+		}
+		if _, ok := out[sid]; ok {
+			continue
+		}
+		cfg := sessionLLMConfig{
+			ProviderName: strings.TrimSpace(sess.Provider),
+		}
+		if cfg.ProviderName == "" {
+			continue
+		}
+		out[sid] = r.normalizeRestoredSessionProviderLocked(cfg)
+	}
+	return out
+}
+
+func (r *Runtime) normalizeRestoredSessionProviderLocked(cfg sessionLLMConfig) sessionLLMConfig {
+	cfg.ProviderName = strings.TrimSpace(cfg.ProviderName)
+	if cfg.ProviderType == "" {
+		switch {
+		case cfg.ProviderName != "":
+			if client, ok := r.llms.Get(cfg.ProviderName); ok && client != nil {
+				cfg.ProviderType = client.ProviderType()
+			} else {
+				cfg.ProviderType = llm.ProviderType(cfg.ProviderName)
+			}
+		default:
+			cfg.ProviderType = r.llmDefaultProvType
+		}
+	}
+	if cfg.Model == "" {
+		cfg.Model = strings.TrimSpace(r.providerRegistryModelLocked(cfg.ProviderName))
+	}
+	return cfg
+}
+
+func (r *Runtime) providerRegistryModelLocked(providerName string) string {
+	providerName = strings.TrimSpace(providerName)
+	if providerName == "" {
+		return strings.TrimSpace(r.llmDefaultModel)
+	}
+	if strings.EqualFold(providerName, strings.TrimSpace(r.llmDefaultProvName)) {
+		return strings.TrimSpace(r.llmDefaultModel)
+	}
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		return ""
+	}
+	for _, provider := range providers {
+		item := provider.Normalize()
+		if !strings.EqualFold(item.Name, providerName) {
+			continue
+		}
+		return strings.TrimSpace(item.Model)
+	}
+	return ""
 }
 
 func replayEvents(eventsPath string) ([]event.Event, error) {
+	pers := persist.NewSessionStoreFromLogPath(eventsPath)
+	if pers != nil && pers.SplitMainLogBySession() {
+		return replaySplitEvents(eventsPath, pers)
+	}
 	if _, err := os.Stat(eventsPath); err == nil {
 		return event.ReadFile(eventsPath)
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	pers := persist.NewSessionStoreFromLogPath(eventsPath)
 	loader := newSessionLazyLoader(pers)
 	if loader != nil {
 		evts, err := loader.AllEvents()
@@ -1373,6 +1762,39 @@ func replayEvents(eventsPath string) ([]event.Event, error) {
 		}
 	}
 	return event.ReadFile(eventsPath)
+}
+
+func replaySplitEvents(eventsPath string, pers *persist.SessionStore) ([]event.Event, error) {
+	out := make([]event.Event, 0)
+	if _, err := os.Stat(eventsPath); err == nil {
+		evts, err := event.ReadFile(eventsPath)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, evts...)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if pers != nil {
+		loader := newSessionLazyLoader(pers)
+		if loader != nil {
+			evts, err := loader.AllEvents()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, evts...)
+		}
+	}
+	if len(out) == 0 {
+		return nil, os.ErrNotExist
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Seq == out[j].Seq {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Seq < out[j].Seq
+	})
+	return out, nil
 }
 
 const defaultRootSessionSummary = "satisfy user requests; if none, wait for the user"
@@ -1580,6 +2002,14 @@ func (r *Runtime) CheckSession(_ context.Context, sid session.ID) error {
 	if !ok || aid == 0 {
 		return nil
 	}
+	if !r.agentIsLive(aid) {
+		delete(r.store.Agents, aid)
+		var err error
+		aid, err = r.spawnRecoveredAgent(context.Background(), sid)
+		if err != nil {
+			return err
+		}
+	}
 	requestID := fmt.Sprintf("check-%d-%d-%d", sid, aid, time.Now().UnixNano())
 	r.bus.Deliver(aid, event.Event{Type: event.TypeAgentDiagnosticRequested, Payload: event.MustMarshalPayload(event.AgentDiagnosticRequestedPayload{RequestID: requestID})})
 	return nil
@@ -1595,6 +2025,14 @@ func (r *Runtime) CompressSession(_ context.Context, sid session.ID, targetToken
 	aid, ok := r.store.AgentForSession(sid)
 	if !ok || aid == 0 {
 		return nil
+	}
+	if !r.agentIsLive(aid) {
+		delete(r.store.Agents, aid)
+		var err error
+		aid, err = r.spawnRecoveredAgent(context.Background(), sid)
+		if err != nil {
+			return err
+		}
 	}
 	requestID := fmt.Sprintf("compress-%d-%d-%d", sid, aid, time.Now().UnixNano())
 	r.bus.Deliver(aid, event.Event{

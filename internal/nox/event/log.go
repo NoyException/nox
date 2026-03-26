@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -18,6 +19,9 @@ type Writer struct {
 }
 
 func NewWriter(path string) (*Writer, error) {
+	if err := ensureParentDir(path); err != nil {
+		return nil, err
+	}
 	f, err := os.Create(path)
 	if err != nil {
 		return nil, err
@@ -26,11 +30,25 @@ func NewWriter(path string) (*Writer, error) {
 }
 
 func NewWriterAppend(path string) (*Writer, error) {
+	if err := ensureParentDir(path); err != nil {
+		return nil, err
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	return &Writer{f: f, bw: bufio.NewWriterSize(f, 256*1024)}, nil
+}
+
+func ensureParentDir(path string) error {
+	if path == "" {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if dir == "" || dir == "." {
+		return nil
+	}
+	return os.MkdirAll(dir, 0o755)
 }
 
 func (w *Writer) Append(evt Event) error {

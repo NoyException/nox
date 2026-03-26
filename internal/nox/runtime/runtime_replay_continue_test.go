@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nox/internal/nox/persist"
+	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -78,7 +79,7 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	}
 }
 
-func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLogOrIndex(t *testing.T) {
+func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLog(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -99,11 +100,7 @@ func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLogOrIndex(t *test
 	}
 	_ = rt1.Close()
 
-	sessionRoot := persist.SessionStateRoot(logPath)
 	if err := os.Remove(logPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(sessionRoot, "index.json")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -122,5 +119,229 @@ func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLogOrIndex(t *test
 	}
 	if _, ok := replayed.Graph.Get(b); !ok {
 		t.Fatalf("expected replay to include session %d from per-session logs", b)
+	}
+}
+
+func TestRuntime_Replay_SaySessionRevivesLiveAgentForRestoredRunningSession(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt1, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := rt1.CreateWorkerSession(ctx, "restored running", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt1.SpawnAgent(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt2.Close() }()
+	if _, err := rt2.Replay(ctx, logPath); err != nil {
+		t.Fatal(err)
+	}
+	rt2.ResumeLiveLLM()
+
+	if got := rt2.RegisteredAgentCount(); got != 0 {
+		t.Fatalf("registered agents=%d want 0 before revival", got)
+	}
+	if err := rt2.SaySession(ctx, sid, "resume after restore"); err != nil {
+		t.Fatalf("SaySession: %v", err)
+	}
+	if got := rt2.RegisteredAgentCount(); got != 1 {
+		t.Fatalf("registered agents=%d want 1 after revival", got)
+	}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, evt := range evts {
+			if evt.Type == event.TypeSayDelivered && evt.SessionID != nil && session.ID(*evt.SessionID) == sid {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected restored running session to deliver SAY after reviving a live agent")
+}
+
+func TestRuntime_Replay_SaySessionSurvivesCallerContextCancellationAfterRevival(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt1, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := rt1.CreateWorkerSession(ctx, "restored running", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt1.SpawnAgent(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt2.Close() }()
+	if _, err := rt2.Replay(ctx, logPath); err != nil {
+		t.Fatal(err)
+	}
+	rt2.ResumeLiveLLM()
+
+	sayCtx, cancel := context.WithCancel(context.Background())
+	if err := rt2.SaySession(sayCtx, sid, "first after restore"); err != nil {
+		cancel()
+		t.Fatalf("first SaySession: %v", err)
+	}
+	cancel()
+
+	time.Sleep(100 * time.Millisecond)
+	if got := rt2.RegisteredAgentCount(); got != 1 {
+		t.Fatalf("registered agents=%d want 1 after caller context cancellation", got)
+	}
+
+	if err := rt2.SaySession(context.Background(), sid, "second after cancel"); err != nil {
+		t.Fatalf("second SaySession: %v", err)
+	}
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delivered := 0
+		for _, evt := range evts {
+			if evt.Type == event.TypeSayDelivered && evt.SessionID != nil && session.ID(*evt.SessionID) == sid {
+				delivered++
+			}
+		}
+		if delivered >= 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected restored session to keep delivering SAY after caller context cancellation")
+}
+
+func TestRuntime_Replay_ContinueSessionRevivesLiveAgentForRestoredAbortedSession(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt1, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := rt1.CreateWorkerSession(ctx, "restored aborted", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt1.SpawnAgent(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.StopSession(ctx, sid, "pause before shutdown"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt2.Close() }()
+	if _, err := rt2.Replay(ctx, logPath); err != nil {
+		t.Fatal(err)
+	}
+	rt2.ResumeLiveLLM()
+
+	if err := rt2.ContinueSession(ctx, sid); err != nil {
+		t.Fatalf("ContinueSession: %v", err)
+	}
+	if got := rt2.RegisteredAgentCount(); got != 1 {
+		t.Fatalf("registered agents=%d want 1 after continue revival", got)
+	}
+	restored, ok := rt2.SessionByID(sid)
+	if !ok {
+		t.Fatal("missing restored session")
+	}
+	if restored.Status != session.StatusRunning {
+		t.Fatalf("session status=%s want %s", restored.Status, session.StatusRunning)
+	}
+}
+
+func TestRuntime_Replay_RestoresPersistedSessionLLMConfig(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{{
+		Name:  "demo",
+		Type:  "mock",
+		Model: "model-a",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt1, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+		LLMProvider:   "human",
+		LLMModel:      "model-default-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := rt1.CreateSession(ctx, "persist provider config", session.RoleWorker, "demo", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+		LLMProvider:   "human",
+		LLMModel:      "model-default-b",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt2.Close() }()
+	if _, err := rt2.Replay(ctx, logPath); err != nil {
+		t.Fatal(err)
+	}
+
+	providerName, model := rt2.DiagnosticProviderModel(sid)
+	if providerName != "demo" {
+		t.Fatalf("provider=%q want %q", providerName, "demo")
+	}
+	if model != "model-a" {
+		t.Fatalf("model=%q want %q", model, "model-a")
 	}
 }

@@ -57,6 +57,7 @@ type Projection struct {
 
 	graph                *session.Graph
 	agentStatusBySession map[session.ID]llmreply.Status
+	pendingUserMessages  map[session.ID][]string
 
 	// ring buffers
 	events []event.Event
@@ -64,6 +65,7 @@ type Projection struct {
 	maxEvents int
 
 	selectedSession      session.ID
+	sessionDataIssues    map[session.ID]string
 	pendingUserApprovals map[uint64]PendingApproval
 	llmCalls             map[string]LLMCallSnapshot
 
@@ -93,7 +95,9 @@ func NewProjection(maxEvents, _ int) *Projection {
 	return &Projection{
 		graph:                session.NewGraph(),
 		agentStatusBySession: map[session.ID]llmreply.Status{},
+		pendingUserMessages:  map[session.ID][]string{},
 		maxEvents:            maxEvents,
+		sessionDataIssues:    map[session.ID]string{},
 		pendingUserApprovals: map[uint64]PendingApproval{},
 		llmCalls:             map[string]LLMCallSnapshot{},
 		seenSeqs:             map[event.Seq]struct{}{},
@@ -282,6 +286,38 @@ func (p *Projection) Apply(evt event.Event) {
 			return
 		}
 		p.agentStatusBySession[session.ID(*evt.SessionID)] = st
+	case event.TypeSayRequested:
+		if evt.SessionID == nil {
+			return
+		}
+		var pl event.SayRequestedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		msg := strings.TrimSpace(pl.Message)
+		if msg == "" {
+			return
+		}
+		sid := session.ID(*evt.SessionID)
+		p.pendingUserMessages[sid] = append(p.pendingUserMessages[sid], msg)
+	case event.TypeSayDelivered:
+		if evt.SessionID == nil {
+			return
+		}
+		var pl event.SayRequestedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		p.removePendingUserMessageLocked(session.ID(*evt.SessionID), strings.TrimSpace(pl.Message))
+	case event.TypeSayDiscarded:
+		if evt.SessionID == nil {
+			return
+		}
+		var pl event.SayDiscardedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		p.removePendingUserMessageLocked(session.ID(*evt.SessionID), strings.TrimSpace(pl.Message))
 	case event.TypeLLMRequested:
 		var pl event.LLMRequestedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
@@ -572,6 +608,40 @@ func (p *Projection) PendingUserMessage(evt event.Event) string {
 	}
 }
 
+func (p *Projection) SnapshotPendingUserMessages(sid session.ID) []string {
+	if p == nil || sid == 0 {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	items := p.pendingUserMessages[sid]
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, len(items))
+	copy(out, items)
+	return out
+}
+
+func (p *Projection) removePendingUserMessageLocked(sid session.ID, msg string) {
+	if p == nil || sid == 0 || msg == "" {
+		return
+	}
+	items := p.pendingUserMessages[sid]
+	for i, item := range items {
+		if strings.TrimSpace(item) != msg {
+			continue
+		}
+		items = append(items[:i], items[i+1:]...)
+		if len(items) == 0 {
+			delete(p.pendingUserMessages, sid)
+		} else {
+			p.pendingUserMessages[sid] = items
+		}
+		return
+	}
+}
+
 func (p *Projection) SnapshotLLMCall(requestID string) LLMCallSnapshot {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -612,6 +682,26 @@ func (p *Projection) SnapshotAgentStatus(sid session.ID) llmreply.Status {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.agentStatusBySession[sid]
+}
+
+func (p *Projection) SetSessionDataIssue(sid session.ID, issue string) {
+	if p == nil || sid == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	issue = strings.TrimSpace(issue)
+	if issue == "" {
+		delete(p.sessionDataIssues, sid)
+		return
+	}
+	p.sessionDataIssues[sid] = issue
+}
+
+func (p *Projection) SessionDataIssue(sid session.ID) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return strings.TrimSpace(p.sessionDataIssues[sid])
 }
 
 func (p *Projection) SnapshotEvents() []event.Event {

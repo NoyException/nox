@@ -24,7 +24,7 @@ func main() {
 	}
 
 	var (
-		logPath     = flag.String("log", "events.jsonl", "path to events.jsonl")
+		logPath     = flag.String("log", defaultPersistentLogPath(), "path to events.jsonl")
 		replayPath  = flag.String("replay", "", "replay from an events.jsonl")
 		continueLog = flag.String("continue-log", "", "if set with -replay, continue running and append new events here")
 
@@ -107,6 +107,7 @@ func main() {
 		if _, err := rt2.Replay(ctx, *replayPath); err != nil {
 			panic(err)
 		}
+		rt2.ResumeLiveLLM()
 		for i := 0; i < *ticks; i++ {
 			if err := rt2.Tick(ctx); err != nil {
 				panic(err)
@@ -130,8 +131,13 @@ func main() {
 	}
 	defer func() { _ = rt.Close() }()
 
+	restored, err := restoreRuntimeFromPersistence(ctx, rt, *logPath)
+	if err != nil {
+		panic(err)
+	}
+
 	// Bootstrap runtime with either graph sessions (when -graph is set) or a default root session.
-	if *graphPath != "" {
+	if !restored && *graphPath != "" {
 		sessions, err := loadSessions(*graphPath)
 		if err != nil {
 			panic(err)
@@ -152,14 +158,14 @@ func main() {
 		if err := bootstrap.BootstrapRuntime(ctx, rt, bootstrap.BootstrapSpec{GraphSessions: specs}); err != nil {
 			panic(err)
 		}
-	} else {
+	} else if !restored {
 		if err := bootstrap.BootstrapRuntime(ctx, rt, bootstrap.BootstrapSpec{RootSummary: *rootSummary}); err != nil {
 			panic(err)
 		}
 	}
 
 	// Demo sessions are additive (ignored when -graph is set).
-	if *graphPath == "" && *createDemoSession {
+	if !restored && *graphPath == "" && *createDemoSession {
 		a, err := rt.CreateWorkerSession(ctx, "Session A", nil)
 		if err != nil {
 			panic(err)

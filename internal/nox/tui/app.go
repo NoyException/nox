@@ -40,6 +40,10 @@ type controlEventSource interface {
 	SubscribeControlEvents(buffer int) (<-chan event.Event, func())
 }
 
+type exitController interface {
+	PrepareForExit(ctx context.Context, reason string) error
+}
+
 type runtimeLogBuffer struct {
 	mu    sync.Mutex
 	items []CmdLogEntry
@@ -432,14 +436,12 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			}
 		}
 
-		// When the input field is focused, Ctrl+C clears the current input
-		// instead of propagating to the default application interrupt path.
-		if ev.Key() == tcell.KeyCtrlC && a.ui.GetFocus() == a.input {
-			if a.inputVisibleText() != "" {
+		if ev.Key() == tcell.KeyCtrlC {
+			if a.ui.GetFocus() == a.input && a.inputVisibleText() != "" {
 				a.setInputPlainText("", true)
 				a.refreshInputHeight()
 			} else {
-				a.ui.Stop()
+				a.requestExit("user interrupted tui")
 			}
 			return nil
 		}
@@ -615,6 +617,22 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 	return runErr
 }
 
+func (a *App) requestExit(reason string) {
+	if a == nil {
+		return
+	}
+	if ctrl, ok := a.ctrl.(exitController); ok && ctrl != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := ctrl.PrepareForExit(ctx, reason); err != nil {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "prepare exit failed: " + err.Error()})
+		}
+	}
+	if a.ui != nil {
+		a.ui.Stop()
+	}
+}
+
 func (a *App) refreshLeft() {
 	lines := a.proj.SnapshotSessionsTreeLines()
 	selected := a.proj.SelectedSession()
@@ -644,6 +662,11 @@ func (a *App) refreshLeft() {
 		a.sessions.SetCell(row, 0, cell)
 		target := ""
 		if sid != 0 {
+			if issue := strings.TrimSpace(a.proj.SessionDataIssue(sid)); issue != "" {
+				target = issue
+			}
+		}
+		if sid != 0 && target == "" {
 			target = strings.TrimSpace(a.proj.SnapshotAgentStatus(sid).Target)
 		}
 		a.sessions.SetCell(row, 1, tview.NewTableCell(target).
@@ -2011,13 +2034,17 @@ func (a *App) loadSelectedSessionHistory(sid session.ID) {
 	if a == nil || sid == 0 {
 		return
 	}
+	a.proj.SetSessionDataIssue(sid, "")
 	src, ok := a.ctrl.(sessionHistoricalEventSource)
 	if !ok {
 		return
 	}
 	evts, err := src.SessionHistoricalEvents(sid)
 	if err != nil {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: sid, Text: "load session history failed: " + err.Error()})
+		issue := "session data is invalid: " + err.Error()
+		a.proj.SetSessionDataIssue(sid, issue)
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: sid, Text: issue})
+		a.refreshLeft()
 		return
 	}
 	for _, evt := range evts {
@@ -2026,6 +2053,7 @@ func (a *App) loadSelectedSessionHistory(sid session.ID) {
 		}
 		a.appendCmdLogs(a.proj.EventToCmdLogEntries(evt))
 	}
+	a.syncPendingInputsFromProjection(sid)
 }
 
 func (a *App) bindSelectedSessionLiveStream() {
@@ -2056,6 +2084,7 @@ func (a *App) bindSelectedSessionLiveStream() {
 			if !a.proj.ApplyIfNew(evt) {
 				continue
 			}
+			a.syncPendingInputsFromProjection(boundSID)
 			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(evt), a.proj.PendingUserMessage(evt), true, true)
 		}
 	}(sid, ch)
@@ -2257,6 +2286,31 @@ func (a *App) setPendingInput(cmd Command) {
 		Text: text,
 	})
 	a.refreshCmdLogView()
+}
+
+func (a *App) syncPendingInputsFromProjection(sid session.ID) {
+	if a == nil || a.proj == nil || sid == 0 {
+		return
+	}
+	items := a.proj.SnapshotPendingUserMessages(sid)
+	filtered := a.pendingInputs[:0]
+	for _, entry := range a.pendingInputs {
+		if entry.SID != sid {
+			filtered = append(filtered, entry)
+		}
+	}
+	a.pendingInputs = filtered
+	for _, msg := range items {
+		msg = strings.TrimSpace(msg)
+		if msg == "" {
+			continue
+		}
+		a.pendingInputs = append(a.pendingInputs, CmdLogEntry{
+			Kind: CmdLogPending,
+			SID:  sid,
+			Text: msg,
+		})
+	}
 }
 
 func (a *App) clearPendingInputByText(text string) bool {
@@ -2551,9 +2605,7 @@ func (a *App) handleCommand(line string) {
 		}
 		return
 	case CmdEXIT:
-		if a.ui != nil {
-			a.ui.Stop()
-		}
+		a.requestExit("user exited tui")
 		return
 	}
 
@@ -2563,6 +2615,10 @@ func (a *App) handleCommand(line string) {
 	}
 	if cmd.SID == 0 {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: selected, Text: "no session selected"})
+		return
+	}
+	if issue := strings.TrimSpace(a.proj.SessionDataIssue(cmd.SID)); issue != "" {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: cmd.SID, Text: issue})
 		return
 	}
 

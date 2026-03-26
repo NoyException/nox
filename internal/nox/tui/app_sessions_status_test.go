@@ -41,6 +41,16 @@ func (noopController) CompressSession(_ context.Context, _ session.ID, _ int) er
 	return nil
 }
 
+type exitAwareController struct {
+	noopController
+	reasons []string
+}
+
+func (c *exitAwareController) PrepareForExit(_ context.Context, reason string) error {
+	c.reasons = append(c.reasons, reason)
+	return nil
+}
+
 type createSessionController struct {
 	createdID session.ID
 }
@@ -128,6 +138,20 @@ func TestApp_RefreshLeftShowsSessionStatusInlineInMainText(t *testing.T) {
 	}
 	if strings.Contains(main, "root") {
 		t.Fatalf("main text = %q, should not include summary", main)
+	}
+}
+
+func TestApp_HandleCommandExit_PreparesControllerBeforeStopping(t *testing.T) {
+	ctrl := &exitAwareController{}
+	app := NewApp(ctrl, NewProjection(10, 10))
+
+	app.handleCommand("/exit")
+
+	if len(ctrl.reasons) != 1 {
+		t.Fatalf("prepare exit calls=%d want 1", len(ctrl.reasons))
+	}
+	if ctrl.reasons[0] != "user exited tui" {
+		t.Fatalf("prepare exit reason=%q want %q", ctrl.reasons[0], "user exited tui")
 	}
 }
 

@@ -141,6 +141,25 @@ func (r *Runtime) SessionHistoricalEvents(sid session.ID) ([]event.Event, error)
 	return r.lazy.SessionEvents(sid)
 }
 
+func (r *Runtime) ResumeLiveLLM() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.replayNoLLM = false
+	r.llmReplay = map[string]event.LLMRespondedPayload{}
+}
+
+func (r *Runtime) ReplayLLMMode() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.replayNoLLM
+}
+
 func (r *Runtime) SessionEventSubscriptionCount(sid session.ID) int {
 	if r == nil {
 		return 0

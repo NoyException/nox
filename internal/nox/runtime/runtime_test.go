@@ -12,7 +12,9 @@ import (
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
+	"github.com/nox/internal/nox/llmreply"
 	runtimepkg "github.com/nox/internal/nox/runtime"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestNewWithConfig_RequiresExternalToolRegistry(t *testing.T) {
@@ -236,5 +238,114 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	}
 	if !hasEnd {
 		t.Fatal("expected action_end event")
+	}
+}
+
+func TestRuntime_NoxMainLog_StoresOnlyNonSessionEvents(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), tid); err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if _, err := rt.EmitEvent(context.Background(), event.TypePermissionDenied, "test", nil, nil, event.PermissionDeniedPayload{Reason: "global"}); err != nil {
+		t.Fatalf("EmitEvent: %v", err)
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if len(evts) != 1 {
+		t.Fatalf("main log events=%d want 1", len(evts))
+	}
+	if evts[0].Type != event.TypePermissionDenied {
+		t.Fatalf("main log event type=%q want %q", evts[0].Type, event.TypePermissionDenied)
+	}
+	if evts[0].SessionID != nil {
+		t.Fatalf("expected non-session event in main log, got session_id=%v", *evts[0].SessionID)
+	}
+}
+
+func TestRuntime_PrepareForExit_ConvergesWorkingAgentsAndRunningSessions(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	sid, err := rt.CreateWorkerSession(context.Background(), "exit convergence", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "processing"}, false); err != nil {
+		t.Fatalf("UpdateAgentStatus: %v", err)
+	}
+
+	if err := rt.PrepareForExit(context.Background(), "test shutdown"); err != nil {
+		t.Fatalf("PrepareForExit: %v", err)
+	}
+
+	overview := rt.Overview()
+	gotStatus, ok := overview.AgentStatuses[sid]
+	if !ok {
+		t.Fatal("expected agent status after PrepareForExit")
+	}
+	if gotStatus.State != llmreply.StateWorking {
+		t.Fatalf("agent status=%s want %s", gotStatus.State, llmreply.StateWorking)
+	}
+	sess, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatal("expected session after PrepareForExit")
+	}
+	if sess.Status != session.StatusAborted {
+		t.Fatalf("session status=%s want %s", sess.Status, session.StatusAborted)
+	}
+}
+
+func TestRuntime_PrepareForExit_LeavesNonWorkingRunningSessionsUntouched(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	sid, err := rt.CreateWorkerSession(context.Background(), "exit preserve idle", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}, true); err != nil {
+		t.Fatalf("UpdateAgentStatus: %v", err)
+	}
+
+	if err := rt.PrepareForExit(context.Background(), "test shutdown"); err != nil {
+		t.Fatalf("PrepareForExit: %v", err)
+	}
+
+	sess, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatal("expected session after PrepareForExit")
+	}
+	if sess.Status != session.StatusRunning {
+		t.Fatalf("session status=%s want %s", sess.Status, session.StatusRunning)
 	}
 }

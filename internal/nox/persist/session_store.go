@@ -16,27 +16,152 @@ import (
 )
 
 const (
+	metadataDirName      = ".nox"
 	sessionStateDirName  = "session-state"
 	sessionEventsRelPath = "events.jsonl"
-	sessionIndexFileName = "index.json"
+	sessionContextName   = "context.json"
 )
 
 type SessionRecord struct {
-	SessionID    uint64             `json:"session_id"`
-	AgentID      uint64             `json:"agent_id,omitempty"`
-	Status       string             `json:"status,omitempty"`
-	Session      *session.Session   `json:"session,omitempty"`
-	LocalContext agent.LocalContext `json:"local_context,omitempty"`
-	AgentStatus  llmreply.Status    `json:"agent_status,omitempty"`
-	LastEventSeq event.Seq          `json:"last_event_seq,omitempty"`
+	SessionID    uint64              `json:"session_id"`
+	AgentID      uint64              `json:"agent_id,omitempty"`
+	Status       string              `json:"status,omitempty"`
+	Session      *session.Session    `json:"session,omitempty"`
+	LLMConfig    SessionLLMConfig    `json:"llm_config,omitempty"`
+	LocalContext agent.LocalContext  `json:"local_context,omitempty"`
+	AgentMeta    agent.PersistedMeta `json:"agent_meta,omitempty"`
+	AgentStatus  llmreply.Status     `json:"agent_status,omitempty"`
+	LastEventSeq event.Seq           `json:"last_event_seq,omitempty"`
 }
 
-type SessionIndex struct {
-	Sessions []SessionRecord `json:"sessions,omitempty"`
+type SessionLLMConfig struct {
+	ProviderName string `json:"provider_name,omitempty"`
+}
+
+type sessionRecordJSON struct {
+	SessionID    uint64                  `json:"session_id,omitempty"`
+	Status       string                  `json:"status,omitempty"`
+	Session      *session.Session        `json:"session,omitempty"`
+	LLM          *sessionRecordLLMJSON   `json:"llm,omitempty"`
+	Agent        *sessionRecordAgentJSON `json:"agent,omitempty"`
+	LocalContext agent.LocalContext      `json:"local_context,omitempty"`
+	LastEventSeq event.Seq               `json:"last_event_seq,omitempty"`
+}
+
+type sessionRecordLLMJSON struct {
+	ProviderName string `json:"provider_name,omitempty"`
+}
+
+type sessionRecordAgentJSON struct {
+	ID     uint64              `json:"id,omitempty"`
+	Status llmreply.Status     `json:"status,omitempty"`
+	Meta   agent.PersistedMeta `json:"meta,omitempty"`
+}
+
+func (r SessionRecord) MarshalJSON() ([]byte, error) {
+	wire := sessionRecordJSON{
+		SessionID:    r.SessionID,
+		Status:       strings.TrimSpace(r.Status),
+		Session:      r.Session,
+		LocalContext: r.LocalContext,
+		LastEventSeq: r.LastEventSeq,
+	}
+	if strings.TrimSpace(r.LLMConfig.ProviderName) != "" {
+		wire.LLM = &sessionRecordLLMJSON{
+			ProviderName: strings.TrimSpace(r.LLMConfig.ProviderName),
+		}
+	}
+	if r.AgentID != 0 || r.AgentStatus.State != "" || !persistedMetaEmpty(r.AgentMeta) {
+		wire.Agent = &sessionRecordAgentJSON{
+			ID:     r.AgentID,
+			Status: r.AgentStatus,
+			Meta:   r.AgentMeta,
+		}
+	}
+	return json.Marshal(wire)
+}
+
+func (r *SessionRecord) UnmarshalJSON(data []byte) error {
+	if r == nil {
+		return nil
+	}
+	var wire sessionRecordJSON
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*r = SessionRecord{
+		SessionID:    wire.SessionID,
+		Status:       strings.TrimSpace(wire.Status),
+		Session:      wire.Session,
+		LocalContext: wire.LocalContext,
+		LastEventSeq: wire.LastEventSeq,
+	}
+	if wire.LLM != nil {
+		r.LLMConfig = SessionLLMConfig{
+			ProviderName: strings.TrimSpace(wire.LLM.ProviderName),
+		}
+	}
+	if wire.Agent != nil {
+		r.AgentID = wire.Agent.ID
+		r.AgentStatus = wire.Agent.Status
+		r.AgentMeta = wire.Agent.Meta
+	}
+	if r.SessionID == 0 && r.Session != nil {
+		r.SessionID = uint64(r.Session.ID)
+	}
+	if r.Status == "" && r.Session != nil {
+		r.Status = string(r.Session.Status)
+	}
+	return nil
+}
+
+func persistedMetaEmpty(meta agent.PersistedMeta) bool {
+	return !meta.Blocked &&
+		!meta.StatusBlocked &&
+		!meta.ApprovalBlocked &&
+		!meta.ActionBlocked &&
+		!meta.StopRequested &&
+		strings.TrimSpace(meta.StopReason) == "" &&
+		!meta.PendingContinueDelivery &&
+		!meta.LLMResumeRequested &&
+		meta.LastLLMRequestUnix == 0 &&
+		meta.NextLLMRequestSeq == 0 &&
+		strings.TrimSpace(meta.LastSettledRequestID) == "" &&
+		meta.LastSettledRequestSeq == 0 &&
+		len(meta.PendingApprovalActionIDs) == 0 &&
+		len(meta.PendingDescendantBlockers) == 0 &&
+		len(meta.PendingActionIDs) == 0
 }
 
 type SessionStore struct {
 	rootDir string
+}
+
+func (s *SessionStore) SplitMainLogBySession() bool {
+	if s == nil {
+		return false
+	}
+	return strings.EqualFold(filepath.Base(strings.TrimSpace(s.rootDir)), metadataDirName)
+}
+
+func MetadataRoot(workspaceRoot string) string {
+	trimmed := strings.TrimSpace(workspaceRoot)
+	if trimmed == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return filepath.Clean(filepath.Join(trimmed, metadataDirName))
+	}
+	return filepath.Join(abs, metadataDirName)
+}
+
+func DefaultLogPath(workspaceRoot string) string {
+	root := MetadataRoot(workspaceRoot)
+	if root == "" {
+		return ""
+	}
+	return filepath.Join(root, sessionEventsRelPath)
 }
 
 func NewSessionStoreFromLogPath(logPath string) *SessionStore {
@@ -57,7 +182,13 @@ func SessionStateRoot(logPath string) string {
 		return ""
 	}
 	if strings.EqualFold(filepath.Base(clean), sessionEventsRelPath) {
+		if strings.EqualFold(filepath.Base(filepath.Dir(clean)), metadataDirName) {
+			return filepath.Dir(clean)
+		}
 		return filepath.Dir(clean)
+	}
+	if strings.EqualFold(filepath.Base(clean), metadataDirName) {
+		return clean
 	}
 	if filepath.Ext(clean) != "" {
 		return filepath.Join(filepath.Dir(clean), sessionStateDirName)
@@ -87,8 +218,8 @@ func (s *SessionStore) sessionEventsPath(id session.ID) string {
 	return filepath.Join(s.sessionDir(id), sessionEventsRelPath)
 }
 
-func (s *SessionStore) indexPath() string {
-	return filepath.Join(s.rootDir, sessionIndexFileName)
+func (s *SessionStore) sessionContextPath(id session.ID) string {
+	return filepath.Join(s.sessionDir(id), sessionContextName)
 }
 
 func (s *SessionStore) SessionEventsPath(id session.ID) string {
@@ -96,6 +227,13 @@ func (s *SessionStore) SessionEventsPath(id session.ID) string {
 		return ""
 	}
 	return s.sessionEventsPath(id)
+}
+
+func (s *SessionStore) SessionContextPath(id session.ID) string {
+	if s == nil || id == 0 {
+		return ""
+	}
+	return s.sessionContextPath(id)
 }
 
 func (s *SessionStore) AppendEvent(evt event.Event) error {
@@ -121,7 +259,7 @@ func (s *SessionStore) AppendEvent(evt event.Event) error {
 	return w.Flush()
 }
 
-func (s *SessionStore) WriteIndex(records []SessionRecord) error {
+func (s *SessionStore) WriteSessionRecords(records []SessionRecord) error {
 	if s == nil {
 		return nil
 	}
@@ -132,38 +270,90 @@ func (s *SessionStore) WriteIndex(records []SessionRecord) error {
 	sort.Slice(sorted, func(i, j int) bool {
 		return sorted[i].SessionID < sorted[j].SessionID
 	})
-	data, err := json.MarshalIndent(SessionIndex{Sessions: sorted}, "", "  ")
-	if err != nil {
+	keep := make(map[session.ID]struct{}, len(sorted))
+	for _, record := range sorted {
+		sid := session.ID(record.SessionID)
+		if sid == 0 {
+			continue
+		}
+		keep[sid] = struct{}{}
+		if err := os.MkdirAll(s.sessionDir(sid), 0o755); err != nil {
+			return err
+		}
+		data, err := json.MarshalIndent(record, "", "  ")
+		if err != nil {
+			return err
+		}
+		data = append(data, '\n')
+		if err := os.WriteFile(s.sessionContextPath(sid), data, 0o600); err != nil {
+			return err
+		}
+	}
+	if err := s.removeStaleSessionContexts(keep); err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	return os.WriteFile(s.indexPath(), data, 0o600)
+	return nil
 }
 
-func (s *SessionStore) ReadIndex() (SessionIndex, error) {
+func (s *SessionStore) removeStaleSessionContexts(keep map[session.ID]struct{}) error {
 	if s == nil {
-		return SessionIndex{}, nil
+		return nil
 	}
-	data, err := os.ReadFile(s.indexPath())
+	sessionsDir := filepath.Join(s.rootDir, "sessions")
+	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return SessionIndex{}, nil
+			return nil
 		}
-		return SessionIndex{}, err
+		return err
 	}
-	var out SessionIndex
-	if err := json.Unmarshal(data, &out); err != nil {
-		return SessionIndex{}, err
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id, err := strconv.ParseUint(entry.Name(), 10, 64)
+		if err != nil || id == 0 {
+			continue
+		}
+		sid := session.ID(id)
+		if _, ok := keep[sid]; ok {
+			continue
+		}
+		if err := os.Remove(s.sessionContextPath(sid)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
-	return out, nil
+	return nil
 }
 
-func (s *SessionStore) HasIndex() bool {
+func (s *SessionStore) HasData() (bool, error) {
 	if s == nil {
-		return false
+		return false, nil
 	}
-	_, err := os.Stat(s.indexPath())
-	return err == nil
+	sessionsDir := filepath.Join(s.rootDir, "sessions")
+	entries, err := os.ReadDir(sessionsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		sid, err := strconv.ParseUint(entry.Name(), 10, 64)
+		if err != nil || sid == 0 {
+			continue
+		}
+		if _, err := os.Stat(s.sessionContextPath(session.ID(sid))); err == nil {
+			return true, nil
+		}
+		if _, err := os.Stat(s.sessionEventsPath(session.ID(sid))); err == nil {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *SessionStore) ReadSessionEvents(id session.ID) ([]event.Event, error) {
@@ -180,6 +370,65 @@ func (s *SessionStore) ReadSessionEvents(id session.ID) ([]event.Event, error) {
 	return event.ReadFile(path)
 }
 
+func (s *SessionStore) SessionIssue(id session.ID) string {
+	if s == nil || id == 0 {
+		return ""
+	}
+	if _, err := s.ReadSessionRecord(id); err != nil {
+		return fmt.Sprintf("session %d persisted data is invalid: %v", id, err)
+	}
+	if _, err := s.ReadSessionEvents(id); err != nil {
+		return fmt.Sprintf("session %d persisted data is invalid: %v", id, err)
+	}
+	return ""
+}
+
+func (s *SessionStore) ReadSessionRecord(id session.ID) (SessionRecord, error) {
+	if s == nil || id == 0 {
+		return SessionRecord{}, nil
+	}
+	data, err := os.ReadFile(s.sessionContextPath(id))
+	if err == nil {
+		var out SessionRecord
+		if err := json.Unmarshal(data, &out); err != nil {
+			return SessionRecord{}, err
+		}
+		if out.SessionID == 0 {
+			out.SessionID = uint64(id)
+		}
+		return out, nil
+	}
+	if !os.IsNotExist(err) {
+		return SessionRecord{}, err
+	}
+	return SessionRecord{}, os.ErrNotExist
+}
+
+func (s *SessionStore) ReadAllRecords() ([]SessionRecord, error) {
+	if s == nil {
+		return nil, nil
+	}
+	ids, err := s.sessionIDs()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SessionRecord, 0, len(ids))
+	for _, sid := range ids {
+		record, err := s.ReadSessionRecord(sid)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, record)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].SessionID < out[j].SessionID
+	})
+	return out, nil
+}
+
 func (s *SessionStore) ReadAllEvents() ([]event.Event, error) {
 	if s == nil {
 		return nil, nil
@@ -192,7 +441,7 @@ func (s *SessionStore) ReadAllEvents() ([]event.Event, error) {
 	for _, sid := range ids {
 		events, err := s.ReadSessionEvents(sid)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		out = append(out, events...)
 	}
@@ -210,21 +459,11 @@ func (s *SessionStore) sessionIDs() ([]session.ID, error) {
 		return nil, nil
 	}
 	seen := map[session.ID]struct{}{}
-	index, err := s.ReadIndex()
-	if err != nil {
-		return nil, err
-	}
-	for _, record := range index.Sessions {
-		if record.SessionID == 0 {
-			continue
-		}
-		seen[session.ID(record.SessionID)] = struct{}{}
-	}
 	sessionsDir := filepath.Join(s.rootDir, "sessions")
 	entries, err := os.ReadDir(sessionsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return sortedSessionIDs(seen), nil
+			return nil, nil
 		}
 		return nil, err
 	}
@@ -236,7 +475,14 @@ func (s *SessionStore) sessionIDs() ([]session.ID, error) {
 		if err != nil || id == 0 {
 			continue
 		}
-		seen[session.ID(id)] = struct{}{}
+		sid := session.ID(id)
+		if _, err := os.Stat(s.sessionContextPath(sid)); err == nil {
+			seen[sid] = struct{}{}
+			continue
+		}
+		if _, err := os.Stat(s.sessionEventsPath(sid)); err == nil {
+			seen[sid] = struct{}{}
+		}
 	}
 	return sortedSessionIDs(seen), nil
 }

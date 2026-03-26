@@ -71,11 +71,17 @@ func (b *Backend) Emit(typ, actor string, sid *session.ID, agentID *agent.AgentI
 		AgentID:   aid,
 		Payload:   event.MustMarshalPayload(payload),
 	}
-	if err := log.Append(evt); err != nil {
-		return event.Event{}, err
+	writeGlobal := tid == nil
+	if b.pers == nil || !b.pers.SplitMainLogBySession() {
+		writeGlobal = true
 	}
-	if err := log.Flush(); err != nil {
-		return event.Event{}, err
+	if writeGlobal {
+		if err := log.Append(evt); err != nil {
+			return event.Event{}, err
+		}
+		if err := log.Flush(); err != nil {
+			return event.Event{}, err
+		}
 	}
 	if b.pers != nil {
 		if err := b.pers.AppendEvent(evt); err != nil {
