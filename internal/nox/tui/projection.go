@@ -760,8 +760,8 @@ func payloadMessageSnippet(evt event.Event) string {
 		var p event.StopRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Reason)
-	case event.TypeKillRequested, event.TypeKillApplied:
-		var p event.KillRequestedPayload
+	case event.TypeInterruptRequested, event.TypeInterruptApplied:
+		var p event.InterruptRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
 		return strings.TrimSpace(p.Reason)
 	case event.TypeUserApprovalRequested:

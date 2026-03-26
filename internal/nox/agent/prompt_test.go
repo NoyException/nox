@@ -952,8 +952,8 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	//if !strings.Contains(actions, "control.say(message: str, target_session_id: int) -> err: str") {
 	//	t.Fatalf("control docs should use typed script signature, got:\n%s", actions)
 	//}
-	//if !strings.Contains(actions, "control.stop(target_session_id: int, reason: str = \"\") -> err: str") || !strings.Contains(actions, "control.kill(target_session_id: int, reason: str = \"\") -> err: str") {
-	//	t.Fatalf("control stop/kill docs should require target_session_id, got:\n%s", actions)
+	//if !strings.Contains(actions, "control.stop(target_session_id: int, reason: str = \"\") -> err: str") || !strings.Contains(actions, "control.interrupt(target_session_id: int, reason: str = \"\") -> err: str") {
+	//	t.Fatalf("control stop/interrupt docs should require target_session_id, got:\n%s", actions)
 	//}
 	if strings.Contains(actions, "quota.snapshot()") || !strings.Contains(actions, "quota.methods() -> list[str]") || !strings.Contains(actions, "quota.groups() -> list[str]") {
 		t.Fatalf("quota docs should expose library listing but not snapshot, got:\n%s", actions)

@@ -21,7 +21,14 @@ import (
 // RequestLLM executes a single LLM request initiated by an agent.
 // It is intentionally outside the Action system.
 func (r *Runtime) RequestLLM(ctx context.Context, aid agent.AgentID, sid session.ID, req agent.LLMRequest) error {
-	go r.requestLLMAsync(ctx, aid, sid, req)
+	requestID := strings.TrimSpace(req.RequestID)
+	if requestID == "" {
+		requestID = fmt.Sprintf("%d:%d:%d", sid, aid, time.Now().UnixNano())
+		req.RequestID = requestID
+	}
+	ctxReq, cancel := context.WithCancel(ctx)
+	r.registerLLMRequest(sid, requestID, cancel)
+	go r.requestLLMAsync(ctxReq, aid, sid, req)
 	return nil
 }
 
@@ -55,6 +62,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	if requestID == "" {
 		requestID = fmt.Sprintf("%d:%d:%d", sid, aid, time.Now().UnixNano())
 	}
+	defer r.unregisterLLMRequest(sid, requestID)
 
 	// Convert to audit-friendly raws.
 	msgRaws = make([]json.RawMessage, 0, len(msgs))
@@ -160,6 +168,54 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &sid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
 	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
+}
+
+func (r *Runtime) registerLLMRequest(sid session.ID, requestID string, cancel context.CancelFunc) {
+	if r == nil || sid == 0 || strings.TrimSpace(requestID) == "" || cancel == nil {
+		return
+	}
+	r.llmReqMu.Lock()
+	defer r.llmReqMu.Unlock()
+	if r.llmReqs == nil {
+		r.llmReqs = map[session.ID]map[string]context.CancelFunc{}
+	}
+	reqs := r.llmReqs[sid]
+	if reqs == nil {
+		reqs = map[string]context.CancelFunc{}
+		r.llmReqs[sid] = reqs
+	}
+	reqs[requestID] = cancel
+}
+
+func (r *Runtime) unregisterLLMRequest(sid session.ID, requestID string) {
+	if r == nil || sid == 0 || strings.TrimSpace(requestID) == "" {
+		return
+	}
+	r.llmReqMu.Lock()
+	defer r.llmReqMu.Unlock()
+	reqs := r.llmReqs[sid]
+	if reqs == nil {
+		return
+	}
+	delete(reqs, requestID)
+	if len(reqs) == 0 {
+		delete(r.llmReqs, sid)
+	}
+}
+
+func (r *Runtime) cancelSessionLLMRequests(sid session.ID) {
+	if r == nil || sid == 0 {
+		return
+	}
+	r.llmReqMu.Lock()
+	reqs := r.llmReqs[sid]
+	delete(r.llmReqs, sid)
+	r.llmReqMu.Unlock()
+	for _, cancel := range reqs {
+		if cancel != nil {
+			cancel()
+		}
+	}
 }
 
 func isRetryableLLMError(err error) bool {

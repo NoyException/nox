@@ -14,7 +14,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
+func TestRuntime_ControlPlane_SayStopInterrupt_EventsAndState(t *testing.T) {
 	ctx := context.Background()
 
 	f, err := os.CreateTemp("", "nox-events-*.jsonl")
@@ -83,13 +83,13 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 		t.Fatalf("expected aborted after stop, got %s", got.Status)
 	}
 
-	if err := rt.KillSession(ctx, sid, "kill"); err != nil {
-		t.Fatalf("KillSession: %v", err)
+	if err := rt.InterruptSession(ctx, sid, "interrupt"); err != nil {
+		t.Fatalf("InterruptSession: %v", err)
 	}
-	t.Log("killed")
+	t.Log("interrupted")
 	got, _ = rt.SessionByID(sid)
 	if got.Status != session.StatusAborted {
-		t.Fatalf("expected aborted after kill, got %s", got.Status)
+		t.Fatalf("expected aborted after interrupt, got %s", got.Status)
 	}
 
 	_ = rt.Close() // ensure file is closed before read on Windows
@@ -113,9 +113,9 @@ func TestRuntime_ControlPlane_SayStopKill_EventsAndState(t *testing.T) {
 		event.TypeStopRequested,
 		event.TypeSessionStatusChanged,
 		event.TypeStopApplied,
-		event.TypeKillRequested,
+		event.TypeInterruptRequested,
 		event.TypeSessionStatusChanged,
-		event.TypeKillApplied,
+		event.TypeInterruptApplied,
 	}
 
 	idx := 0

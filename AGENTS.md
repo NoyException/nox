@@ -186,7 +186,7 @@ aborted
 - pending：等待 deps 中
 - running：运行中
 - finished：任务被标记为完成
-- aborted：任务被 stopped / killed 中止
+- aborted：任务被 stopped / interrupted 中止
 
 重要区分：
 
@@ -351,7 +351,7 @@ agent → sub-agent
 STOP
 PATCH
 SAY
-KILL
+INTERRUPT
 ```
 
 子 agent **不再**通过独立控制流向父 agent 发送 `ASK`。
@@ -362,7 +362,10 @@ KILL
 
 ### STOP
 
-优雅暂停 agent（在安全点停止）。
+请求 agent 在当前 LLM 请求结束后暂停，并阻止后续自动触发下一次 LLM 请求。
+
+`STOP` 不会立即取消当前 in-flight LLM 请求，也不会立即取消已经在运行中的 detached action。
+它的效果是在当前请求/步骤自然收敛后，把 agent 置为状态型 blocked，等待新的 `SAY`。
 
 ### PATCH
 
@@ -386,9 +389,16 @@ user 对危险操作审批队列的裁决。
 
 `APPROVE` / `REJECT` **只解除危险操作审批阻塞**，不会替代 `SAY` 去解除 `idle` / `request_decision` 造成的状态型阻塞。
 
-### KILL
+### INTERRUPT
 
-紧急终止 agent。
+立即中断 agent 当前行为。
+
+`INTERRUPT` 必须：
+
+- 立即取消当前 in-flight LLM 请求
+- 立即取消当前正在进行的行为 / detached action
+- 不对被取消的当前 LLM 请求做自动重试
+- 将 agent 置为状态型 blocked，等待新的 `SAY`
 
 ### 状态驱动的上行协作
 
@@ -487,7 +497,7 @@ REJECT
 LLMResultReady
 PATCH
 STOP
-KILL
+INTERRUPT
 tool_error
 tool_timeout
 permission_granted
@@ -519,7 +529,7 @@ Cheap Loop（不调用 LLM）：
 - 更新状态
 - 应用 PATCH
 - 检查工具进度
-- 处理 STOP/KILL
+- 处理 STOP/INTERRUPT
 - 处理 `SAY`
 - 处理 `APPROVE/REJECT`
 - 刷新 `StatusTarget`
@@ -579,7 +589,7 @@ Action Registry 等协定的包应当尽可能0依赖，而 Action Handler 应�
 
 从生命周期上，Action 可以分为：
 
-- Instant Action: 在当前 Agent step 内完成执行，例如 `SAY`、`PATCH`、`STOP`。
+- Instant Action: 在当前 Agent step 内完成执行，例如 `SAY`、`PATCH`、`STOP`、`INTERRUPT`。
 - Detached Action: 启动后与 Agent step 解耦，例如 ToolAction 中的 terminal。
 
 ---
@@ -767,7 +777,7 @@ tool_heartbeat_missing
 - 向相关 agent mailbox 投递事件
 - 促使父 agent 因新事件而设置 `pendingPreempt`
 - 强制 STOP
-- 自动 KILL
+- 自动 INTERRUPT
 
 对于非异常但需要协作的情形，系统不使用 `ASK`。相反，agent 应通过 `StatusState/StatusTarget` 报告 `idle` 或 `request_decision`，由父 agent 或 user 使用 `SAY` 回复。
 
@@ -867,7 +877,7 @@ More concretely:
 
 Handler packages should be split by purpose to avoid dependency sprawl. At minimum:
 
-- `handler/runtimehandler` for runtime actions such as `finish`, `patch`, `add_child`, `say`, `stop`, `kill`
+- `handler/runtimehandler` for runtime actions such as `finish`, `patch`, `add_child`, `say`, `stop`, `interrupt`
 - `handler/toolhandler` for tool-backed actions such as `filesystem`, `terminal`
 
 If a handler package starts to accumulate unrelated dependencies, split it further by action family or even per action.

@@ -231,16 +231,16 @@ func (s *scriptExecutor) builtinControlStop(_ *starlark.Thread, _ *starlark.Buil
 	return starlarkErrOnly(errStringAsError(outcome.errString()))
 }
 
-func (s *scriptExecutor) builtinControlKill(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (s *scriptExecutor) builtinControlInterrupt(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var targetSessionID uint64
 	reason := ""
-	if err := starlark.UnpackArgs("control.kill", args, kwargs, "target_session_id", &targetSessionID, "reason?", &reason); err != nil {
+	if err := starlark.UnpackArgs("control.interrupt", args, kwargs, "target_session_id", &targetSessionID, "reason?", &reason); err != nil {
 		return nil, err
 	}
-	if err := s.consumeMethodQuota("control.kill"); err != nil {
+	if err := s.consumeMethodQuota("control.interrupt"); err != nil {
 		return starlarkErrOnly(err)
 	}
-	outcome, err := s.executeActionNow(action.NewKillAction(targetSessionID, reason))
+	outcome, err := s.executeActionNow(action.NewInterruptAction(targetSessionID, reason))
 	if err != nil {
 		return starlarkErrOnly(err)
 	}

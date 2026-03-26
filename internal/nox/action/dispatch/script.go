@@ -180,7 +180,7 @@ func starlarkQuotaGroupForMethod(name string) string {
 		return "durable_memory"
 	case "term.run", "term.write", "term.exec":
 		return "dangerous"
-	case "control.say", "control.stop", "control.kill":
+	case "control.say", "control.stop", "control.interrupt":
 		return "control"
 	default:
 		return ""
@@ -230,7 +230,7 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 		return agent.PermissionGroupDurable
 	case "term.run", "term.exec", "term.write", "term.wait", "term.tail", "term.status", "term.cancel":
 		return agent.PermissionGroupTerm
-	case "control.say", "control.stop", "control.kill":
+	case "control.say", "control.stop", "control.interrupt":
 		return agent.PermissionGroupControl
 	default:
 		return ""
@@ -748,9 +748,9 @@ func (s *scriptExecutor) termModule() starlark.StringDict {
 
 func (s *scriptExecutor) controlModule() starlark.StringDict {
 	return starlark.StringDict{
-		"say":  starlark.NewBuiltin("control.say", s.builtinControlSay),
-		"stop": starlark.NewBuiltin("control.stop", s.builtinControlStop),
-		"kill": starlark.NewBuiltin("control.kill", s.builtinControlKill),
+		"say":       starlark.NewBuiltin("control.say", s.builtinControlSay),
+		"stop":      starlark.NewBuiltin("control.stop", s.builtinControlStop),
+		"interrupt": starlark.NewBuiltin("control.interrupt", s.builtinControlInterrupt),
 	}
 }
 

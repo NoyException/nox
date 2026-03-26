@@ -38,7 +38,7 @@ const (
 	KindSession    ActionKind = "session"
 	KindSay        ActionKind = "say"
 	KindStop       ActionKind = "stop"
-	KindKill       ActionKind = "kill"
+	KindInterrupt  ActionKind = "interrupt"
 	KindDurable    ActionKind = "durable"
 	KindApplyPatch ActionKind = "apply_patch"
 	KindCodeWrite  ActionKind = "code_write"
@@ -130,7 +130,7 @@ type StopPayload struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
-type KillPayload struct {
+type InterruptPayload struct {
 	TargetSessionID uint64 `json:"target_session_id,omitempty"`
 	Reason          string `json:"reason,omitempty"`
 }
@@ -216,7 +216,7 @@ type Action struct {
 	Session    *SessionPayload    `json:"session,omitempty"`
 	Say        *SayPayload        `json:"say,omitempty"`
 	Stop       *StopPayload       `json:"stop,omitempty"`
-	Kill       *KillPayload       `json:"kill,omitempty"`
+	Interrupt  *InterruptPayload  `json:"interrupt,omitempty"`
 	Durable    *DurablePayload    `json:"durable,omitempty"`
 	ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 	CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
@@ -233,7 +233,7 @@ func (a Action) Audit() any {
 		Session    *SessionPayload    `json:"session,omitempty"`
 		Say        *SayPayload        `json:"say,omitempty"`
 		Stop       *StopPayload       `json:"stop,omitempty"`
-		Kill       *KillPayload       `json:"kill,omitempty"`
+		Interrupt  *InterruptPayload  `json:"interrupt,omitempty"`
 		Durable    *DurablePayload    `json:"durable,omitempty"`
 		ApplyPatch *ApplyPatchPayload `json:"apply_patch,omitempty"`
 		CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
@@ -247,7 +247,7 @@ func (a Action) Audit() any {
 		Session:    a.Session,
 		Say:        a.Say,
 		Stop:       a.Stop,
-		Kill:       a.Kill,
+		Interrupt:  a.Interrupt,
 		Durable:    a.Durable,
 		ApplyPatch: a.ApplyPatch,
 		CodeWrite:  a.CodeWrite,
@@ -285,8 +285,8 @@ func NewStopAction(targetSessionID uint64, reason string) Action {
 	return Action{Kind: KindStop, Stop: &StopPayload{TargetSessionID: targetSessionID, Reason: reason}}
 }
 
-func NewKillAction(targetSessionID uint64, reason string) Action {
-	return Action{Kind: KindKill, Kill: &KillPayload{TargetSessionID: targetSessionID, Reason: reason}}
+func NewInterruptAction(targetSessionID uint64, reason string) Action {
+	return Action{Kind: KindInterrupt, Interrupt: &InterruptPayload{TargetSessionID: targetSessionID, Reason: reason}}
 }
 
 func NewDurableAction(payload DurablePayload) Action {

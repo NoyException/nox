@@ -330,6 +330,65 @@ func TestRequestLLMAsync_503FinalFailureMarksSessionAborted(t *testing.T) {
 	}
 }
 
+func TestInterruptSession_CancelsInflightLLMRequestWithoutRetry(t *testing.T) {
+	client := &blockingLLMClient{
+		providerType: llm.ProviderType("streamtest"),
+		started:      make(chan struct{}, 1),
+		done:         make(chan error, 1),
+	}
+	rt, _ := newStreamRuntimeForTest(t, client, false)
+	defer func() { _ = rt.Close() }()
+
+	sid, err := rt.CreateWorkerSession(context.Background(), "interrupt session", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid := agent.AgentID(52)
+	mailbox := make(chan event.Event, 8)
+	rt.RegisterAgentMailbox(aid, mailbox)
+
+	if err := rt.RequestLLM(context.Background(), aid, sid, agent.LLMRequest{
+		RequestID: "req-interrupt-1",
+		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+	}); err != nil {
+		t.Fatalf("RequestLLM: %v", err)
+	}
+
+	select {
+	case <-client.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm request to start")
+	}
+
+	if err := rt.InterruptSession(context.Background(), sid, "pause"); err != nil {
+		t.Fatalf("InterruptSession: %v", err)
+	}
+
+	select {
+	case err := <-client.done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected interrupt to cancel llm context, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm cancellation")
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	for {
+		select {
+		case msg := <-mailbox:
+			if msg.Type == event.TypeLLMResultReady {
+				t.Fatalf("interrupt should not deliver llm_result_ready after cancellation: %+v", msg)
+			}
+		default:
+			if client.CompleteCalls() != 1 {
+				t.Fatalf("expected interrupt cancellation not to retry llm request, calls=%d", client.CompleteCalls())
+			}
+			return
+		}
+	}
+}
+
 func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
 	client := &recordingLLMClient{
 		providerType: llm.ProviderType("streamtest"),
@@ -503,6 +562,46 @@ func (c *recordingLLMClient) StreamCalls() int {
 }
 
 func (c *recordingLLMClient) CompleteCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.completeCalls
+}
+
+type blockingLLMClient struct {
+	providerType llm.ProviderType
+	started      chan struct{}
+	done         chan error
+
+	mu            sync.Mutex
+	completeCalls int
+}
+
+func (c *blockingLLMClient) ProviderType() llm.ProviderType {
+	return c.providerType
+}
+
+func (c *blockingLLMClient) Complete(ctx context.Context, _ llm.Request) (llm.Response, error) {
+	c.mu.Lock()
+	c.completeCalls++
+	c.mu.Unlock()
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	err := ctx.Err()
+	select {
+	case c.done <- err:
+	default:
+	}
+	return llm.Response{}, err
+}
+
+func (c *blockingLLMClient) Stream(_ context.Context, _ llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrUnsupported
+}
+
+func (c *blockingLLMClient) CompleteCalls() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.completeCalls

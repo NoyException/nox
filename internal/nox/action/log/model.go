@@ -77,9 +77,9 @@ func Summarize(ts time.Time, sid session.ID, aid uint64, act action.Action) Entr
 			entry.Text = summarizeReason(fmt.Sprintf("stop %d", act.Stop.TargetSessionID), act.Stop.Reason)
 			break
 		}
-	case action.KindKill:
-		if act.Kill != nil {
-			entry.Text = summarizeReason(fmt.Sprintf("kill %d", act.Kill.TargetSessionID), act.Kill.Reason)
+	case action.KindInterrupt:
+		if act.Interrupt != nil {
+			entry.Text = summarizeReason(fmt.Sprintf("interrupt %d", act.Interrupt.TargetSessionID), act.Interrupt.Reason)
 			break
 		}
 	}

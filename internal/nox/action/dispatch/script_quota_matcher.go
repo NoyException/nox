@@ -15,7 +15,7 @@ func starlarkQuotaMethodNames() []string {
 		"session.add_child", "session.patch", "session.delete",
 		"durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread",
 		"term.run", "term.exec", "term.write", "term.wait", "term.tail", "term.status", "term.cancel",
-		"control.say", "control.stop", "control.kill",
+		"control.say", "control.stop", "control.interrupt",
 	}
 }
 

@@ -161,7 +161,7 @@ func permissionGroupForAction(act action.Action) (PermissionGroup, error) {
 		return PermissionGroupSession, nil
 	case action.KindDurable:
 		return PermissionGroupDurable, nil
-	case action.KindSay, action.KindStop, action.KindKill:
+	case action.KindSay, action.KindStop, action.KindInterrupt:
 		return PermissionGroupControl, nil
 	default:
 		return "", fmt.Errorf("unknown action kind: %s", act.Kind)
@@ -278,12 +278,12 @@ func (g *PermissionGroups) ValidateAction(act action.Action) error {
 			return fmt.Errorf("stop.target_session_id is 0")
 		}
 		return nil
-	case action.KindKill:
-		if act.Kill == nil {
-			return fmt.Errorf("kill payload is nil")
+	case action.KindInterrupt:
+		if act.Interrupt == nil {
+			return fmt.Errorf("interrupt payload is nil")
 		}
-		if act.Kill.TargetSessionID == 0 {
-			return fmt.Errorf("kill.target_session_id is 0")
+		if act.Interrupt.TargetSessionID == 0 {
+			return fmt.Errorf("interrupt.target_session_id is 0")
 		}
 		return nil
 	default:

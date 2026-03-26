@@ -15,7 +15,7 @@ type Controller interface {
 	SyncProviders() error
 	PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error // TODO: Deprecated
 	StopSession(ctx context.Context, sid session.ID, reason string) error
-	KillSession(ctx context.Context, sid session.ID, reason string) error
+	InterruptSession(ctx context.Context, sid session.ID, reason string) error
 	CheckSession(ctx context.Context, sid session.ID) error
 	CompressSession(ctx context.Context, sid session.ID, targetTokens int) error
 	ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error

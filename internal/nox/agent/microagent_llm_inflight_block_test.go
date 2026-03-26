@@ -478,7 +478,7 @@ func TestAgent_ContinueBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T
 	t.Fatalf("expected continue plus queued say delivery, continues=%d delivered=%#v", provider.continueDeliveredCount(), provider.delivered)
 }
 
-func TestAgent_Stop_DiscardsMatchingInflightLLMResponse(t *testing.T) {
+func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
 	a := NewAgentWithTools(1, 1, requester)
@@ -498,7 +498,12 @@ func TestAgent_Stop_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
-	deadline := time.Now().Add(500 * time.Millisecond)
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: call.req.RequestID,
+		Text:      reply("<working_memory>\nfinish the current reasoning turn, then pause for user input before the next one.\n</working_memory>\n<status>\n<state>working</state>\n<summary>current step done</summary>\n</status>\n<speech>finished the current reasoning turn and should now stay paused</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
 			break
@@ -506,29 +511,22 @@ func TestAgent_Stop_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
-		t.Fatalf("expected stop to leave agent idle-blocked, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
+		t.Fatalf("expected stop to block the next llm request after the current response, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
-
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      reply("<working_memory>\nlate response should be discarded after stop.\n</working_memory>\n<status>\n<state>working</state>\n<summary>late reply</summary>\n</status>\n<speech>late reply should not land</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-	})}
-
-	time.Sleep(150 * time.Millisecond)
+	if len(requester.Calls()) != 1 {
+		t.Fatalf("expected stop to prevent follow-up llm request, calls=%d", len(requester.Calls()))
+	}
+	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+		t.Fatalf("expected stop to retain the accepted llm reply, got bundles=%#v", a.local.TurnBundles)
+	}
 	select {
 	case act := <-got:
-		t.Fatalf("expected stopped agent to discard late llm reply without emitting script, got %+v", act)
+		t.Fatalf("expected no script emission for reply without script, got %+v", act)
 	default:
-	}
-	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" {
-		t.Fatalf("expected stopped agent not to store discarded llm reply, got bundles=%#v", a.local.TurnBundles)
-	}
-	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
-		t.Fatalf("late llm reply should not change stopped status, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 }
 
-func TestAgent_Stop_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *testing.T) {
+func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
 	a := NewAgentWithTools(1, 1, requester)
@@ -547,7 +545,122 @@ func TestAgent_Stop_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *test
 		t.Fatal("expected initial llm request")
 	}
 
-	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on stop.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"accepted reply\")")
+	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		t.Fatalf("expected interrupt to leave agent idle-blocked, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: call.req.RequestID,
+		Text:      reply("<working_memory>\nlate response should be discarded after interrupt.\n</working_memory>\n<status>\n<state>working</state>\n<summary>late reply</summary>\n</status>\n<speech>late reply should not land</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
+	})}
+
+	time.Sleep(150 * time.Millisecond)
+	select {
+	case act := <-got:
+		t.Fatalf("expected interrupted agent to discard late llm reply without emitting script, got %+v", act)
+	default:
+	}
+	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" {
+		t.Fatalf("expected interrupted agent not to store discarded llm reply, got bundles=%#v", a.local.TurnBundles)
+	}
+	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		t.Fatalf("late llm reply should not change interrupted status, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
+	}
+}
+
+func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	got := make(chan action.Action, 4)
+	a := NewAgentWithTools(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(act action.Action) {
+		got <- act
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	var call llmRequestCall
+	select {
+	case call = <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
+	replyText := reply("<working_memory>\nfinish this script and then pause before the next llm turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"accepted reply\")")
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: call.req.RequestID,
+		Text:      replyText,
+	})}
+
+	var emitted action.Action
+	select {
+	case emitted = <-got:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected accepted llm reply to emit a script before pausing")
+	}
+	if emitted.Kind != action.KindScript || emitted.Script == nil {
+		t.Fatalf("expected emitted script action, got %+v", emitted)
+	}
+
+	meta := parseGeneratedReplyScriptMeta(t, emitted.Script.Source)
+	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:    string(action.KindScript),
+		Name:    "starlark",
+		Status:  "completed",
+		Summary: "starlark script completed",
+		Output: map[string]any{
+			"nox": meta,
+		},
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		t.Fatalf("expected stop to block after the reply script completed, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
+	}
+	if len(requester.Calls()) != 1 {
+		t.Fatalf("expected stop to prevent the follow-up llm request after script completion, calls=%d", len(requester.Calls()))
+	}
+	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+		t.Fatalf("expected stop to keep the accepted reply after the script finished, got bundles=%#v", a.local.TurnBundles)
+	}
+}
+
+func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	got := make(chan action.Action, 4)
+	a := NewAgentWithTools(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(act action.Action) {
+		got <- act
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	var call llmRequestCall
+	select {
+	case call = <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on interrupt.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"accepted reply\")")
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
 		Text:      replyText,
@@ -574,7 +687,7 @@ func TestAgent_Stop_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *test
 		t.Fatalf("expected accepted reply to be stored before stop, got bundles=%#v", a.local.TurnBundles)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
+	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.local.SelfStatus.State == llmreply.StateIdle && strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
@@ -583,7 +696,7 @@ func TestAgent_Stop_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *test
 		time.Sleep(10 * time.Millisecond)
 	}
 	if strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" || strings.TrimSpace(a.local.TurnBundles[0].AssistantSpeech) != "" {
-		t.Fatalf("expected stop to roll back stored assistant reply, got bundle=%#v", a.local.TurnBundles[0])
+		t.Fatalf("expected interrupt to roll back stored assistant reply, got bundle=%#v", a.local.TurnBundles[0])
 	}
 
 	meta := parseGeneratedReplyScriptMeta(t, emitted.Script.Source)
@@ -599,7 +712,7 @@ func TestAgent_Stop_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *test
 
 	time.Sleep(150 * time.Millisecond)
 	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
-		t.Fatalf("late script completion from discarded reply should not change stopped status, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
+		t.Fatalf("late script completion from discarded reply should not change interrupted status, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 	if strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" || strings.TrimSpace(a.local.TurnBundles[0].AssistantSpeech) != "" {
 		t.Fatalf("late script completion from discarded reply should not restore assistant reply, got bundle=%#v", a.local.TurnBundles[0])

@@ -131,8 +131,8 @@ The TUI supports these command families:
 - `exit` or `quit`
 - `SAY <message>`
 - `PATCH <json>`
-- `STOP`
-- `KILL`
+- `STOP [reason]`
+- `INTERRUPT [reason]`
 - `CHECK`
 - `APPROVE [message]`
 - `REJECT [message]`
@@ -141,6 +141,8 @@ Examples:
 
 ```text
 SAY 1 continue from the current plan
+STOP 1 wait for my next instruction
+INTERRUPT 1 cancel the current step now
 CHECK 1
 APPROVE 1 ALL
 ```

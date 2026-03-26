@@ -18,7 +18,7 @@ import (
 type patchActionHandler struct{ rt *runtime.Runtime }
 type sayActionHandler struct{ rt *runtime.Runtime }
 type stopActionHandler struct{ rt *runtime.Runtime }
-type killActionHandler struct{ rt *runtime.Runtime }
+type interruptActionHandler struct{ rt *runtime.Runtime }
 type durableUpdateActionHandler struct{}
 
 var addChildLocalRefs = struct {
@@ -32,11 +32,11 @@ var addChildLocalRefs = struct {
 
 func NewDefaultInstantHandlers(rt *runtime.Runtime) map[action.ActionKind]protocol.InstantHandler {
 	return map[action.ActionKind]protocol.InstantHandler{
-		action.KindSession: patchActionHandler{rt: rt},
-		action.KindSay:     sayActionHandler{rt: rt},
-		action.KindStop:    stopActionHandler{rt: rt},
-		action.KindKill:    killActionHandler{rt: rt},
-		action.KindDurable: durableUpdateActionHandler{},
+		action.KindSession:   patchActionHandler{rt: rt},
+		action.KindSay:       sayActionHandler{rt: rt},
+		action.KindStop:      stopActionHandler{rt: rt},
+		action.KindInterrupt: interruptActionHandler{rt: rt},
+		action.KindDurable:   durableUpdateActionHandler{},
 	}
 }
 
@@ -198,23 +198,23 @@ func (h stopActionHandler) Handle(ctx context.Context, inv protocol.Invocation) 
 	return nil
 }
 
-func (h killActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
+func (h interruptActionHandler) Handle(ctx context.Context, inv protocol.Invocation) error {
 	inv.EmitRequested(ctx, inv.ActionID, "")
 	reason := ""
-	if inv.Action.Kill == nil {
+	if inv.Action.Interrupt == nil {
 		return nil
 	}
-	reason = strings.TrimSpace(inv.Action.Kill.Reason)
-	target, ok := requireDirectChildSession(h.rt, inv.SessionID, session.ID(inv.Action.Kill.TargetSessionID))
+	reason = strings.TrimSpace(inv.Action.Interrupt.Reason)
+	target, ok := requireDirectChildSession(h.rt, inv.SessionID, session.ID(inv.Action.Interrupt.TargetSessionID))
 	if !ok {
-		inv.EmitFailed(ctx, inv.ActionID, "kill", directChildControlError(h.rt, inv.SessionID, session.ID(inv.Action.Kill.TargetSessionID), "target_session_id is required"))
+		inv.EmitFailed(ctx, inv.ActionID, "interrupt", directChildControlError(h.rt, inv.SessionID, session.ID(inv.Action.Interrupt.TargetSessionID), "target_session_id is required"))
 		return nil
 	}
-	if err := h.rt.KillSession(ctx, target, reason); err != nil {
-		inv.EmitFailed(ctx, inv.ActionID, "kill", err.Error())
+	if err := h.rt.InterruptSession(ctx, target, reason); err != nil {
+		inv.EmitFailed(ctx, inv.ActionID, "interrupt", err.Error())
 		return nil
 	}
-	inv.FinishResult(ctx, fmt.Sprintf("kill session %d", target))
+	inv.FinishResult(ctx, fmt.Sprintf("interrupt session %d", target))
 	return nil
 }
 

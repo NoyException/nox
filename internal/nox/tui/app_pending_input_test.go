@@ -1331,7 +1331,7 @@ func (s *stubController) StopSession(ctx context.Context, sid session.ID, reason
 	return nil
 }
 
-func (s *stubController) KillSession(ctx context.Context, sid session.ID, reason string) error {
+func (s *stubController) InterruptSession(ctx context.Context, sid session.ID, reason string) error {
 	return nil
 }
 

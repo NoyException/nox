@@ -26,8 +26,8 @@ func (noopController) CreateSession(_ context.Context, _ string, _ session.Role,
 func (noopController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
 	return nil
 }
-func (noopController) StopSession(_ context.Context, _ session.ID, _ string) error { return nil }
-func (noopController) KillSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (noopController) StopSession(_ context.Context, _ session.ID, _ string) error      { return nil }
+func (noopController) InterruptSession(_ context.Context, _ session.ID, _ string) error { return nil }
 func (noopController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }
@@ -67,7 +67,7 @@ func (c createSessionController) PatchSession(_ context.Context, _ session.ID, _
 func (c createSessionController) StopSession(_ context.Context, _ session.ID, _ string) error {
 	return nil
 }
-func (c createSessionController) KillSession(_ context.Context, _ session.ID, _ string) error {
+func (c createSessionController) InterruptSession(_ context.Context, _ session.ID, _ string) error {
 	return nil
 }
 func (c createSessionController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
@@ -93,8 +93,8 @@ func (*sayController) CreateSession(_ context.Context, _ string, _ session.Role,
 func (*sayController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
 	return nil
 }
-func (*sayController) StopSession(_ context.Context, _ session.ID, _ string) error { return nil }
-func (*sayController) KillSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (*sayController) StopSession(_ context.Context, _ session.ID, _ string) error      { return nil }
+func (*sayController) InterruptSession(_ context.Context, _ session.ID, _ string) error { return nil }
 func (*sayController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }

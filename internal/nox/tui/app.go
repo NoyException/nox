@@ -2483,8 +2483,8 @@ func (a *App) handleCommand(line string) {
 		callErr = a.ctrl.PatchSession(ctx, cmd.SID, *cmd.Patch)
 	case CmdSTOP:
 		callErr = a.ctrl.StopSession(ctx, cmd.SID, cmd.Text)
-	case CmdKILL:
-		callErr = a.ctrl.KillSession(ctx, cmd.SID, cmd.Text)
+	case CmdINTERRUPT:
+		callErr = a.ctrl.InterruptSession(ctx, cmd.SID, cmd.Text)
 	case CmdAPPROVE:
 		callErr = a.ctrl.ApproveUserTool(ctx, cmd.SID, 0, cmd.Text)
 	case CmdREJECT:
@@ -2550,8 +2550,8 @@ func tuiHelpLines() []string {
 		"  /help                     show this help",
 		"  /exit                     quit the TUI",
 		"  /patch <json>             patch the selected session",
-		"  /stop [reason]            request graceful stop for the selected session",
-		"  /kill [reason]            force stop the selected session",
+		"  /stop [reason]            pause after the current LLM request finishes",
+		"  /interrupt [reason]       interrupt current work and cancel the in-flight LLM request",
 		"  /check                    run a readiness/status check for the selected session",
 		"  /compress [target_tokens] compact the selected session context",
 		"  /approve [reason]         approve the current pending session approval",
@@ -2573,8 +2573,8 @@ func availableSlashCommandHints() []slashCommandHint {
 		{command: "/help", usage: "/help", detail: "show this help"},
 		{command: "/exit", usage: "/exit", detail: "quit the TUI"},
 		{command: "/patch", usage: "/patch", detail: "patch the selected session with JSON"},
-		{command: "/stop", usage: "/stop", detail: "request graceful stop for the selected session"},
-		{command: "/kill", usage: "/kill", detail: "force stop the selected session"},
+		{command: "/stop", usage: "/stop", detail: "pause after the current LLM request finishes"},
+		{command: "/interrupt", usage: "/interrupt", detail: "interrupt current work immediately"},
 		{command: "/check", usage: "/check", detail: "run a readiness/status check"},
 		{command: "/compress", usage: "/compress", detail: "compact the selected session context"},
 		{command: "/approve", usage: "/approve", detail: "approve the current pending request"},

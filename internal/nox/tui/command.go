@@ -12,15 +12,15 @@ import (
 type CommandKind string
 
 const (
-	CmdSAY      CommandKind = "SAY"
-	CmdCONTINUE CommandKind = "CONTINUE"
-	CmdPATCH    CommandKind = "PATCH"
-	CmdSTOP     CommandKind = "STOP"
-	CmdKILL     CommandKind = "KILL"
-	CmdAPPROVE  CommandKind = "APPROVE"
-	CmdREJECT   CommandKind = "REJECT"
-	CmdCHECK    CommandKind = "CHECK"
-	CmdCOMPRESS CommandKind = "COMPRESS"
+	CmdSAY       CommandKind = "SAY"
+	CmdCONTINUE  CommandKind = "CONTINUE"
+	CmdPATCH     CommandKind = "PATCH"
+	CmdSTOP      CommandKind = "STOP"
+	CmdINTERRUPT CommandKind = "INTERRUPT"
+	CmdAPPROVE   CommandKind = "APPROVE"
+	CmdREJECT    CommandKind = "REJECT"
+	CmdCHECK     CommandKind = "CHECK"
+	CmdCOMPRESS  CommandKind = "COMPRESS"
 
 	// Local-only commands (handled by the TUI itself).
 	CmdHELP CommandKind = "HELP"
@@ -111,7 +111,7 @@ func parseCommandUsingSelectedSession(kind CommandKind, parts []string, defaultS
 		}
 		cmd.Patch = &p
 		return cmd, true, nil
-	case CmdSTOP, CmdKILL:
+	case CmdSTOP, CmdINTERRUPT:
 		if len(parts) >= 3 && isDecimalToken(rest) {
 			return Command{}, false, nil
 		}
@@ -209,7 +209,7 @@ func ParseCommand(input string) (Command, error) {
 			return Command{}, fmt.Errorf("CONTINUE does not accept extra arguments")
 		}
 		return cmd, nil
-	case CmdSTOP, CmdKILL, CmdCHECK:
+	case CmdSTOP, CmdINTERRUPT, CmdCHECK:
 		cmd.Text = rest
 		return cmd, nil
 	case CmdCOMPRESS:

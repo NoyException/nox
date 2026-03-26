@@ -62,10 +62,10 @@ const (
 	TypeContinueRequested = "continue_requested"
 	TypeContinueDelivered = "continue_delivered"
 
-	TypeStopRequested = "stop_requested"
-	TypeStopApplied   = "stop_applied"
-	TypeKillRequested = "kill_requested"
-	TypeKillApplied   = "kill_applied"
+	TypeStopRequested      = "stop_requested"
+	TypeStopApplied        = "stop_applied"
+	TypeInterruptRequested = "interrupt_requested"
+	TypeInterruptApplied   = "interrupt_applied"
 
 	// Permission queue (serial arbitration).
 	TypePermissionRequested   = "permission_requested"
@@ -210,7 +210,7 @@ type StopRequestedPayload struct {
 	Reason string `json:"reason"`
 }
 
-type KillRequestedPayload struct {
+type InterruptRequestedPayload struct {
 	Reason string `json:"reason"`
 }
 

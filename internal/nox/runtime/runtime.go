@@ -57,6 +57,8 @@ type Runtime struct {
 
 	replayNoLLM bool
 	llmReplay   map[string]event.LLMRespondedPayload
+	llmReqMu    sync.Mutex
+	llmReqs     map[session.ID]map[string]context.CancelFunc
 
 	// permission queue (serial arbitration). Minimal MVP: FIFO.
 	permMu    sync.Mutex
@@ -185,6 +187,7 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
 		replayNoLLM:                          false,
 		llmReplay:                            map[string]event.LLMRespondedPayload{},
+		llmReqs:                              map[session.ID]map[string]context.CancelFunc{},
 	}
 	rt.syncProviders = deps.SyncProviders
 	rt.actions = deps.ActionEngine
@@ -651,8 +654,8 @@ func (r *Runtime) StopSession(ctx context.Context, sid session.ID, reason string
 	return err
 }
 
-func (r *Runtime) KillSession(ctx context.Context, sid session.ID, reason string) error {
-	_, _ = r.emit(ctx, event.TypeKillRequested, "runtime", &sid, nil, event.KillRequestedPayload{Reason: reason})
+func (r *Runtime) InterruptSession(ctx context.Context, sid session.ID, reason string) error {
+	_, _ = r.emit(ctx, event.TypeInterruptRequested, "runtime", &sid, nil, event.InterruptRequestedPayload{Reason: reason})
 
 	from := ""
 	if t, ok := r.store.Graph.Get(sid); ok {
@@ -663,23 +666,13 @@ func (r *Runtime) KillSession(ctx context.Context, sid session.ID, reason string
 	r.clearAgentStatus(sid)
 
 	if aid, ok := r.store.AgentForSession(sid); ok {
-		r.bus.Deliver(aid, event.Event{Type: event.TypeKillRequested, Payload: event.MustMarshalPayload(event.KillRequestedPayload{Reason: reason})})
-
-		r.bus.Unregister(aid)
-		r.mu.Lock()
-		cancel := r.agents[aid]
-		if cancel != nil {
-			cancel()
-		}
-		delete(r.agents, aid)
-		delete(r.agentObjs, aid)
-		if r.runningAgents > 0 {
-			r.runningAgents--
-		}
-		r.mu.Unlock()
+		// Interrupt is immediate but resumable: cancel in-flight work, then keep the
+		// agent alive so SAY/CHECK can still reach the paused session.
+		r.bus.Deliver(aid, event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: reason})})
 	}
+	r.cancelSessionLLMRequests(sid)
 
-	_, err := r.emit(ctx, event.TypeKillApplied, "runtime", &sid, nil, event.KillRequestedPayload{Reason: reason})
+	_, err := r.emit(ctx, event.TypeInterruptApplied, "runtime", &sid, nil, event.InterruptRequestedPayload{Reason: reason})
 	return err
 }
 

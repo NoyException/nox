@@ -103,6 +103,8 @@ type Agent struct {
 	llmResumeRequested        bool
 	discardReplyScriptTurn    uint64
 	pendingContinueDelivery   bool
+	stopRequested             bool
+	stopReason                string
 
 	// Local-only state.
 	local   LocalContext
@@ -908,6 +910,47 @@ func (a *Agent) requestLLMResume() {
 	}
 }
 
+func stopReasonText(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "stopped; waiting for SAY to resume"
+	}
+	return fmt.Sprintf("stopped: %s; waiting for SAY to resume", reason)
+}
+
+func interruptReasonText(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "interrupted; waiting for SAY to resume"
+	}
+	return fmt.Sprintf("interrupted: %s; waiting for SAY to resume", reason)
+}
+
+func (a *Agent) clearStopRequest() {
+	a.stopRequested = false
+	a.stopReason = ""
+}
+
+func (a *Agent) queueStop(reason string) {
+	a.stopRequested = true
+	a.stopReason = stopReasonText(reason)
+}
+
+func (a *Agent) applyPendingStopLocked() bool {
+	if !a.stopRequested || a.llmInFlight || a.awaitingReplyScriptResult {
+		return false
+	}
+	a.llmResumeRequested = false
+	a.local.LLMParseErrors = nil
+	a.local.SelfStatus = llmreply.Status{
+		State:  llmreply.StateIdle,
+		Target: a.stopReason,
+	}
+	a.setStatusBlocked(true)
+	a.publishStatus(a.blocked)
+	return true
+}
+
 func (a *Agent) tryRequestLLM(ctx context.Context) {
 	if a.blocked || a.sessionID == 0 || a.llmRequester == nil {
 		return
@@ -924,6 +967,9 @@ func (a *Agent) tryRequestLLM(ctx context.Context) {
 
 func (a *Agent) tryResumeLLM(ctx context.Context) {
 	if !a.canResumeLLM() {
+		return
+	}
+	if a.applyPendingStopLocked() {
 		return
 	}
 	a.llmResumeRequested = false
@@ -1016,6 +1062,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeSayRequested:
 				var p event.SayRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					a.clearStopRequest()
 					msg := strings.TrimSpace(p.Message)
 					appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
 					if a.statusBlocked {
@@ -1030,6 +1077,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				}
 			case event.TypeContinueRequested:
 				if a.statusBlocked {
+					a.clearStopRequest()
 					a.pendingContinueDelivery = true
 					a.local.SelfStatus.State = llmreply.StateWorking
 					if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Target) == "" {
@@ -1043,12 +1091,13 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeStopRequested:
 				var p event.StopRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					reason := strings.TrimSpace(p.Reason)
-					if reason == "" {
-						reason = "stopped; waiting for SAY to resume"
-					} else {
-						reason = fmt.Sprintf("stopped: %s; waiting for SAY to resume", reason)
-					}
+					a.queueStop(p.Reason)
+				}
+
+			case event.TypeInterruptRequested:
+				var p event.InterruptRequestedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					a.clearStopRequest()
 					if requestID := strings.TrimSpace(a.activeLLMRequestID); requestID != "" {
 						a.lastSettledRequestID = requestID
 						if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
@@ -1061,6 +1110,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						a.discardReplyScriptTurn = a.local.CurrentTurn
 					}
 					a.awaitingReplyScriptResult = false
+					a.llmResumeRequested = false
 					a.local.LLMParseErrors = nil
 					for actionID := range a.pendingActionIDs {
 						cancelActionIDs = append(cancelActionIDs, actionID)
@@ -1079,7 +1129,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 					a.local.SelfStatus = llmreply.Status{
 						State:  llmreply.StateIdle,
-						Target: reason,
+						Target: interruptReasonText(p.Reason),
 					}
 					a.setLLMInFlight(false)
 					a.setStatusBlocked(true)

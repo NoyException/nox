@@ -118,7 +118,7 @@ The current migration should use these defaults:
   - visibility: `ephemeral`
   - close policy: `manual`
 
-- `kill`
+- `interrupt`
   - execution mode: `inline`
   - visibility: `ephemeral`
   - close policy: `manual`
