@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -159,8 +160,8 @@ func TestRequestLLMAsync_RetriesNetworkErrorAndEmitsSessionInfo(t *testing.T) {
 		if payload.Text == "" {
 			continue
 		}
-		if payload.Text == "LLM network error on attempt 1/3: connection reset by peer; retrying..." ||
-			payload.Text == "LLM network error on attempt 2/3: tls handshake timeout; retrying..." {
+		if payload.Text == "LLM error on attempt 1/3: connection reset by peer; retrying..." ||
+			payload.Text == "LLM error on attempt 2/3: tls handshake timeout; retrying..." {
 			infoCount++
 		}
 	}
@@ -219,13 +220,113 @@ func TestRequestLLMAsync_RetriesDeadlineExceeded(t *testing.T) {
 		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
 			t.Fatalf("unmarshal session_info: %v", err)
 		}
-		if payload.Text == "LLM network error on attempt 1/3: context deadline exceeded; retrying..." ||
-			payload.Text == "LLM network error on attempt 2/3: context deadline exceeded; retrying..." {
+		if payload.Text == "LLM error on attempt 1/3: context deadline exceeded; retrying..." ||
+			payload.Text == "LLM error on attempt 2/3: context deadline exceeded; retrying..." {
 			infoCount++
 		}
 	}
 	if infoCount != 2 {
 		t.Fatalf("deadline retry session info notices = %d, want 2", infoCount)
+	}
+}
+
+func TestRequestLLMAsync_503FinalFailureMarksSessionAborted(t *testing.T) {
+	client := &recordingLLMClient{
+		providerType: llm.ProviderType("streamtest"),
+		completeErrors: []error{
+			errors.New("POST \"http://10.214.211.52:5835/v1/chat/completions\": 503 Service Unavailable"),
+			errors.New("POST \"http://10.214.211.52:5835/v1/chat/completions\": 503 Service Unavailable"),
+			errors.New("POST \"http://10.214.211.52:5835/v1/chat/completions\": 503 Service Unavailable"),
+		},
+	}
+	rt, logPath := newStreamRuntimeForTest(t, client, false)
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "503 final failure session", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid := agent.AgentID(44)
+	mailbox := make(chan event.Event, 8)
+	rt.RegisterAgentMailbox(aid, mailbox)
+
+	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+		RequestID: "req-503-final-1",
+		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+	})
+
+	select {
+	case msg := <-mailbox:
+		if msg.Type != event.TypeLLMFailed {
+			t.Fatalf("mailbox event = %s, want %s", msg.Type, event.TypeLLMFailed)
+		}
+		var payload event.LLMFailedPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal llm_failed: %v", err)
+		}
+		if !payload.Retryable {
+			t.Fatalf("llm_failed retryable = false, want true")
+		}
+		if !strings.Contains(payload.Reason, "503") {
+			t.Fatalf("llm_failed reason = %q, want 503", payload.Reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm_failed")
+	}
+
+	if client.CompleteCalls() != 3 {
+		t.Fatalf("complete calls = %d, want 3", client.CompleteCalls())
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		st, ok := rt.SessionByID(tid)
+		if ok && st.Status == session.StatusAborted {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	st, ok := rt.SessionByID(tid)
+	if !ok {
+		t.Fatal("missing session")
+	}
+	if st.Status != session.StatusAborted {
+		t.Fatalf("session status = %s, want %s", st.Status, session.StatusAborted)
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	infoCount := 0
+	sawAborted := false
+	for _, evt := range evts {
+		switch evt.Type {
+		case event.TypeSessionInfo:
+			var payload event.SessionInfoPayload
+			if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+				t.Fatalf("unmarshal session_info: %v", err)
+			}
+			if payload.Text == "LLM error on attempt 1/3: POST \"http://10.214.211.52:5835/v1/chat/completions\": 503 Service Unavailable; retrying..." ||
+				payload.Text == "LLM error on attempt 2/3: POST \"http://10.214.211.52:5835/v1/chat/completions\": 503 Service Unavailable; retrying..." {
+				infoCount++
+			}
+		case event.TypeSessionStatusChanged:
+			var payload event.SessionStatusChangedPayload
+			if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+				t.Fatalf("unmarshal session_status_changed: %v", err)
+			}
+			if payload.To == string(session.StatusAborted) {
+				sawAborted = true
+			}
+		}
+	}
+	if infoCount != 2 {
+		t.Fatalf("503 retry session info notices = %d, want 2", infoCount)
+	}
+	if !sawAborted {
+		t.Fatal("expected session_status_changed to aborted after final 503 failure")
 	}
 }
 

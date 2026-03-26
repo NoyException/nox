@@ -129,32 +129,31 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		if err == nil {
 			break
 		}
-		if !isRetryableLLMNetworkError(err) || attempt == maxAttempts {
+		if !isRetryableLLMError(err) || attempt == maxAttempts {
 			break
 		}
-		if infoErr := r.EmitSessionInfo(sid, fmt.Sprintf("LLM network error on attempt %d/%d: %v; retrying...", attempt, maxAttempts, err)); infoErr != nil {
+		if infoErr := r.EmitSessionInfo(sid, fmt.Sprintf("LLM error on attempt %d/%d: %v; retrying...", attempt, maxAttempts, err)); infoErr != nil {
 			zap.L().Warn("failed to emit llm retry session info", zap.Error(infoErr), zap.Uint64("agent_id", uint64(aid)), zap.Uint64("session_id", uint64(sid)), zap.String("request_id", requestID))
 		}
 	}
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			from := ""
-			if t, ok := r.store.Graph.Get(sid); ok && t != nil {
-				from = string(t.Status)
-			}
-			if from != string(session.StatusAborted) {
-				_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
-					From: from,
-					To:   string(session.StatusAborted),
-				})
-			}
+		retryable := isRetryableLLMError(err)
+		from := ""
+		if t, ok := r.store.Graph.Get(sid); ok && t != nil {
+			from = string(t.Status)
+		}
+		if from != string(session.StatusAborted) {
+			_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
+				From: from,
+				To:   string(session.StatusAborted),
+			})
 		}
 		payload := event.LLMFailedPayload{
 			RequestID: requestID,
 			Provider:  providerName,
 			Model:     model,
 			Reason:    err.Error(),
-			Retryable: errors.Is(err, context.DeadlineExceeded),
+			Retryable: retryable,
 		}
 		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
 		return
@@ -163,7 +162,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
 }
 
-func isRetryableLLMNetworkError(err error) bool {
+func isRetryableLLMError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -181,6 +180,16 @@ func isRetryableLLMNetworkError(err error) bool {
 		return true
 	}
 	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	if strings.Contains(msg, "429") ||
+		strings.Contains(msg, "too many requests") ||
+		strings.Contains(msg, "503") ||
+		strings.Contains(msg, "service unavailable") ||
+		strings.Contains(msg, "502") ||
+		strings.Contains(msg, "bad gateway") ||
+		strings.Contains(msg, "504") ||
+		strings.Contains(msg, "gateway timeout") {
+		return true
+	}
 	return strings.Contains(msg, "connection reset") ||
 		strings.Contains(msg, "connection refused") ||
 		strings.Contains(msg, "connection aborted") ||

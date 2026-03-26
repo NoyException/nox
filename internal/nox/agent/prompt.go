@@ -202,7 +202,7 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 		b.WriteString("- If state is `idle`, `finished`, or `request_decision`, you MUST include one `<speak>...</speak>` block.\n")
 		b.WriteString("- If state is `working`, `<speak>...</speak>` is optional. Omit it only when the user did not send a new message and you have no new progress worth reporting.\n")
 	}
-	b.WriteString("- Only when state is `working`, you MAY include one `<script lang=\"starlark\">...</script>` block.\n")
+	b.WriteString("- Only when state is working, you MUST include exactly one `<script lang=\"starlark\">...</script>` block; in all other states, you MUST NOT include any script block.\n")
 	b.WriteString("- Do NOT place a raw closing tag like `</reply>`, `</state>`, `</target>`, `</speak>`, or `</script>` alone on a line inside block content.\n")
 	b.WriteString("- If you must mention `</speak>` literally in user-facing text, write `` `</speak>` `` instead so it is not a standalone tag line.\n")
 	b.WriteString("\n## Exact example\n")
