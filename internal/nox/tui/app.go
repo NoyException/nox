@@ -1990,6 +1990,13 @@ func (a *App) refreshCmdLogView() {
 	}
 	prevRow, _ := a.cmdlogView.GetSelection()
 	prevItem := a.cmdlogEntryIndexForRow(prevRow)
+	prevItemOffset := 0
+	if prevRow >= 0 && prevItem >= 0 && prevRow < len(a.cmdlogRowToItem) {
+		prevItemOffset = prevRow - a.cmdlogStartRowForItem(prevItem)
+		if prevItemOffset < 0 {
+			prevItemOffset = 0
+		}
+	}
 	selected := session.ID(0)
 	if a.proj != nil {
 		selected = a.proj.SelectedSession()
@@ -2046,12 +2053,35 @@ func (a *App) refreshCmdLogView() {
 	case a.cmdlogFollowTail:
 		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 	case prevItem >= 0 && prevItem < len(startRows):
-		a.cmdlogView.Select(startRows[prevItem], 0)
+		row := startRows[prevItem] + prevItemOffset
+		nextStart := len(a.cmdlogRowToItem)
+		if prevItem+1 < len(startRows) {
+			nextStart = startRows[prevItem+1]
+		}
+		if row >= nextStart {
+			row = nextStart - 1
+		}
+		if row < startRows[prevItem] {
+			row = startRows[prevItem]
+		}
+		a.cmdlogView.Select(row, 0)
 	case prevRow >= 0 && prevRow < len(a.cmdlogRowToItem):
 		a.cmdlogView.Select(prevRow, 0)
 	default:
 		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
 	}
+}
+
+func (a *App) cmdlogStartRowForItem(item int) int {
+	if a == nil || item < 0 || item >= len(a.cmdlogItems) {
+		return -1
+	}
+	for row, rowItem := range a.cmdlogRowToItem {
+		if rowItem == item {
+			return row
+		}
+	}
+	return -1
 }
 
 func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendResult) bool {

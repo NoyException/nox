@@ -239,6 +239,44 @@ func TestApp_RefreshCmdLogView_FiltersEntriesBySelectedSession(t *testing.T) {
 	}
 }
 
+func TestApp_RefreshCmdLogView_PreservesSelectionWithinWrappedEntry(t *testing.T) {
+	app := NewApp(noopController{}, NewProjection(10, 10))
+	app.cmdlog = NewCmdLog(20)
+	app.cmdlog.Append(CmdLogEntry{
+		Kind: CmdLogReply,
+		Text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu",
+	})
+	app.cmdlog.Append(CmdLogEntry{
+		Kind: CmdLogReply,
+		Text: "tail",
+	})
+
+	app.cmdlogRenderWidth = 24
+	app.cmdlogView.SetRect(0, 0, 24, 8)
+	app.cmdlogFollowTail = false
+	app.refreshCmdLogView()
+
+	if len(app.cmdlogRowToItem) < 3 {
+		t.Fatalf("expected wrapped rows, got %d", len(app.cmdlogRowToItem))
+	}
+
+	app.cmdlogView.Select(2, 0)
+
+	app.cmdlog.Append(CmdLogEntry{
+		Kind: CmdLogReply,
+		Text: "new tail entry",
+	})
+	app.refreshCmdLogView()
+
+	row, _ := app.cmdlogView.GetSelection()
+	if row != 2 {
+		t.Fatalf("selection row=%d want 2", row)
+	}
+	if item := app.cmdlogEntryIndexForRow(row); item != 0 {
+		t.Fatalf("selected item=%d want 0", item)
+	}
+}
+
 func TestParseSessionIDFromMain_ExtractsNestedSessionID(t *testing.T) {
 	if got := parseSessionIDFromMain("prefix 42 [yellow](working)[-] child"); got != 42 {
 		t.Fatalf("got %d want 42", got)
