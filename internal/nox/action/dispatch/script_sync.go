@@ -324,7 +324,7 @@ func (s *scriptExecutor) executeActionNow(act action.Action) (scriptActionOutcom
 
 	actionID := s.engine.allocateActionID()
 	capture := newScriptEventCapture(actionID)
-	eventCh, unsubscribe := s.engine.rt.SubscribeEvents(64)
+	eventCh, unsubscribe := s.engine.rt.SubscribeSessionEvents(s.inv.SessionID, 64)
 	defer unsubscribe()
 	waitTimeout := scriptActionWaitTimeoutFor(act)
 	inv := protocol.Invocation{

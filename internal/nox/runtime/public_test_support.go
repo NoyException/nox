@@ -133,3 +133,28 @@ func (r *Runtime) RegisteredAgentCount() int {
 	defer r.mu.Unlock()
 	return len(r.agents)
 }
+
+func (r *Runtime) SessionHistoricalEvents(sid session.ID) ([]event.Event, error) {
+	if r == nil || r.lazy == nil {
+		return nil, nil
+	}
+	return r.lazy.SessionEvents(sid)
+}
+
+func (r *Runtime) SessionEventSubscriptionCount(sid session.ID) int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.sessionEventSubs[sid])
+}
+
+func (r *Runtime) ControlEventSubscriptionCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.controlEventSubs)
+}

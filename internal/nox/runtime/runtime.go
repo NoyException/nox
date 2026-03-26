@@ -19,6 +19,7 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/session"
 	"github.com/nox/internal/nox/state"
 	"github.com/nox/internal/nox/store"
@@ -64,8 +65,36 @@ type Runtime struct {
 	permMu    sync.Mutex
 	permQueue []permissionRequest
 
-	actionSubs []chan log.Entry
-	eventSubs  []chan event.Event
+	actionSubs       []chan log.Entry
+	controlEventSubs []chan event.Event
+	sessionEventSubs map[session.ID][]chan event.Event
+	pers             *persist.SessionStore
+	lazy             *sessionLazyLoader
+}
+
+type sessionLazyLoader struct {
+	store *persist.SessionStore
+}
+
+func newSessionLazyLoader(store *persist.SessionStore) *sessionLazyLoader {
+	if store == nil {
+		return nil
+	}
+	return &sessionLazyLoader{store: store}
+}
+
+func (l *sessionLazyLoader) SessionEvents(sid session.ID) ([]event.Event, error) {
+	if l == nil || sid == 0 {
+		return nil, nil
+	}
+	return l.store.ReadSessionEvents(sid)
+}
+
+func (l *sessionLazyLoader) AllEvents() ([]event.Event, error) {
+	if l == nil {
+		return nil, nil
+	}
+	return l.store.ReadAllEvents()
 }
 
 type sessionLLMConfig struct {
@@ -164,11 +193,12 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 	compressionTargetBudget := global.HistoryCompression.TargetTokenBudget
 
 	memStore := store.NewMemStore()
+	pers := persist.NewSessionStoreFromLogPath(logPath)
 	rt := &Runtime{
 		store:                                memStore,
 		bus:                                  NewEventBus(),
 		scheduler:                            NewScheduler(8),
-		state:                                state.New(w, memStore),
+		state:                                state.New(w, memStore, pers),
 		tools:                                reg,
 		toolCleanup:                          toolCleanup,
 		agentConfig:                          agentCfg,
@@ -188,6 +218,10 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		replayNoLLM:                          false,
 		llmReplay:                            map[string]event.LLMRespondedPayload{},
 		llmReqs:                              map[session.ID]map[string]context.CancelFunc{},
+		controlEventSubs:                     []chan event.Event{},
+		sessionEventSubs:                     map[session.ID][]chan event.Event{},
+		pers:                                 pers,
+		lazy:                                 newSessionLazyLoader(pers),
 	}
 	rt.syncProviders = deps.SyncProviders
 	rt.actions = deps.ActionEngine
@@ -197,6 +231,11 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 func (r *Runtime) Close() error {
 	if r != nil && r.toolCleanup != nil {
 		r.toolCleanup()
+	}
+	if r != nil {
+		if err := r.flushSessionPersistence(); err != nil {
+			return err
+		}
 	}
 	if r == nil || r.state == nil {
 		return nil
@@ -1164,12 +1203,82 @@ func (r *Runtime) Snapshot() Snapshot {
 		agents[aid] = sid
 	}
 
-	return Snapshot{
-		Seq:    r.state.Seq(),
-		Graph:  g,
-		Agents: agents,
-		Now:    time.Now(),
+	logPath := ""
+	if r.pers != nil {
+		logPath = r.pers.RootDir()
 	}
+	return Snapshot{
+		Seq:     r.state.Seq(),
+		Graph:   g,
+		Agents:  agents,
+		Now:     time.Now(),
+		LogPath: logPath,
+	}
+}
+
+func (r *Runtime) flushSessionPersistence() error {
+	if r == nil || r.pers == nil {
+		return nil
+	}
+	type pendingRecord struct {
+		record persist.SessionRecord
+		agent  *agent.Agent
+	}
+
+	r.mu.Lock()
+	pending := make([]pendingRecord, 0, len(r.store.Graph.Sessions))
+	for sid, sess := range r.store.Graph.Sessions {
+		if sess == nil {
+			continue
+		}
+		item := pendingRecord{
+			record: persist.SessionRecord{
+				SessionID:    uint64(sid),
+				Session:      cloneRuntimeSession(sess),
+				Status:       string(sess.Status),
+				LastEventSeq: r.state.Seq(),
+			},
+		}
+		if aid, ok := r.store.AgentForSession(sid); ok {
+			item.record.AgentID = uint64(aid)
+			if agentObj, ok := r.agentObjs[aid]; ok {
+				if a, ok := agentObj.(*agent.Agent); ok {
+					item.agent = a
+				}
+			}
+		}
+		if st, ok := r.agentStatuses[sid]; ok {
+			item.record.AgentStatus = st
+		}
+		pending = append(pending, item)
+	}
+	r.mu.Unlock()
+
+	records := make([]persist.SessionRecord, 0, len(pending))
+	for _, item := range pending {
+		if item.agent != nil {
+			item.record.LocalContext = item.agent.LocalContextSnapshot()
+		}
+		records = append(records, item.record)
+	}
+	return r.pers.WriteIndex(records)
+}
+
+func cloneRuntimeSession(in *session.Session) *session.Session {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if len(in.Deps) > 0 {
+		cp.Deps = append([]session.ID(nil), in.Deps...)
+	}
+	if len(in.Children) > 0 {
+		cp.Children = append([]session.ID(nil), in.Children...)
+	}
+	if len(in.Notes) > 0 {
+		cp.Notes = append([]string(nil), in.Notes...)
+	}
+	return &cp
 }
 
 func (r *Runtime) initIDsFromStoreLocked() {
@@ -1195,7 +1304,7 @@ func (r *Runtime) initIDsFromStoreLocked() {
 
 func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStore, error) {
 	_ = ctx
-	evts, err := event.ReadFile(eventsPath)
+	evts, err := replayEvents(eventsPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1246,6 +1355,26 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	return s, nil
 }
 
+func replayEvents(eventsPath string) ([]event.Event, error) {
+	if _, err := os.Stat(eventsPath); err == nil {
+		return event.ReadFile(eventsPath)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	pers := persist.NewSessionStoreFromLogPath(eventsPath)
+	loader := newSessionLazyLoader(pers)
+	if loader != nil {
+		evts, err := loader.AllEvents()
+		if err != nil {
+			return nil, err
+		}
+		if len(evts) > 0 {
+			return evts, nil
+		}
+	}
+	return event.ReadFile(eventsPath)
+}
+
 const defaultRootSessionSummary = "satisfy user requests; if none, wait for the user"
 
 func DefaultRootSessionSummary() string {
@@ -1280,7 +1409,7 @@ func (r *Runtime) SubscribeActions(buffer int) (<-chan log.Entry, func()) {
 	}
 }
 
-func (r *Runtime) SubscribeEvents(buffer int) (<-chan event.Event, func()) {
+func (r *Runtime) SubscribeControlEvents(buffer int) (<-chan event.Event, func()) {
 	if r == nil {
 		ch := make(chan event.Event)
 		close(ch)
@@ -1292,18 +1421,52 @@ func (r *Runtime) SubscribeEvents(buffer int) (<-chan event.Event, func()) {
 	ch := make(chan event.Event, buffer)
 
 	r.mu.Lock()
-	r.eventSubs = append(r.eventSubs, ch)
+	r.controlEventSubs = append(r.controlEventSubs, ch)
 	r.mu.Unlock()
 
 	return ch, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		for i, sub := range r.eventSubs {
+		for i, sub := range r.controlEventSubs {
 			if sub == ch {
-				r.eventSubs = append(r.eventSubs[:i], r.eventSubs[i+1:]...)
+				r.controlEventSubs = append(r.controlEventSubs[:i], r.controlEventSubs[i+1:]...)
 				close(ch)
 				break
 			}
+		}
+	}
+}
+
+func (r *Runtime) SubscribeSessionEvents(sid session.ID, buffer int) (<-chan event.Event, func()) {
+	if r == nil || sid == 0 {
+		ch := make(chan event.Event)
+		close(ch)
+		return ch, func() {}
+	}
+	if buffer <= 0 {
+		buffer = 64
+	}
+	ch := make(chan event.Event, buffer)
+
+	r.mu.Lock()
+	r.sessionEventSubs[sid] = append(r.sessionEventSubs[sid], ch)
+	r.mu.Unlock()
+
+	return ch, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		subs := r.sessionEventSubs[sid]
+		for i, sub := range subs {
+			if sub == ch {
+				subs = append(subs[:i], subs[i+1:]...)
+				close(ch)
+				break
+			}
+		}
+		if len(subs) == 0 {
+			delete(r.sessionEventSubs, sid)
+		} else {
+			r.sessionEventSubs[sid] = subs
 		}
 	}
 }
@@ -1328,12 +1491,30 @@ func (r *Runtime) publishEvent(evt event.Event) {
 		return
 	}
 	r.mu.Lock()
-	subs := append([]chan event.Event(nil), r.eventSubs...)
+	controlSubs := append([]chan event.Event(nil), r.controlEventSubs...)
+	var sessionSubs []chan event.Event
+	if evt.SessionID != nil {
+		sessionSubs = append([]chan event.Event(nil), r.sessionEventSubs[session.ID(*evt.SessionID)]...)
+	}
 	r.mu.Unlock()
-	for _, ch := range subs {
+
+	sendToControl := evt.SessionID == nil
+	switch evt.Type {
+	case event.TypeSessionCreated, event.TypeSessionStatusChanged, event.TypePatchApplied, event.TypeStatusUpdated:
+		sendToControl = true
+	}
+	for _, ch := range sessionSubs {
 		select {
 		case ch <- evt:
 		default:
+		}
+	}
+	if sendToControl {
+		for _, ch := range controlSubs {
+			select {
+			case ch <- evt:
+			default:
+			}
 		}
 	}
 }

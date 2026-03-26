@@ -67,10 +67,23 @@ type Projection struct {
 	pendingUserApprovals map[uint64]PendingApproval
 	llmCalls             map[string]LLMCallSnapshot
 
-	// Dedup guard: when tailers reconnect or files are re-read, we may see the
-	// same historical events again. Since event logs are append-only and seq is
-	// monotonic, drop anything we've already applied.
-	lastSeq event.Seq
+	// Exact dedupe guard. Session history may be lazy-loaded out of order across
+	// sessions, so global "max seq" dedupe would wrongly drop valid older events.
+	seenSeqs map[event.Seq]struct{}
+	seenIDs  map[string]struct{}
+}
+
+func (p *Projection) SeedOverview(overview *session.Overview) {
+	if p == nil || overview == nil || overview.Graph == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.graph = overview.Graph.Clone()
+	p.agentStatusBySession = map[session.ID]llmreply.Status{}
+	for sid, status := range overview.AgentStatuses {
+		p.agentStatusBySession[sid] = status
+	}
 }
 
 func NewProjection(maxEvents, _ int) *Projection {
@@ -83,6 +96,8 @@ func NewProjection(maxEvents, _ int) *Projection {
 		maxEvents:            maxEvents,
 		pendingUserApprovals: map[uint64]PendingApproval{},
 		llmCalls:             map[string]LLMCallSnapshot{},
+		seenSeqs:             map[event.Seq]struct{}{},
+		seenIDs:              map[string]struct{}{},
 	}
 }
 
@@ -90,14 +105,10 @@ func (p *Projection) Apply(evt event.Event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// Dedupe: ignore events older than or equal to what we've already applied.
-	// Seq starts at 1 in runtime and is stable during replay.
-	if evt.Seq != 0 && evt.Seq <= p.lastSeq {
+	if projectionEventSeenLocked(p, evt) {
 		return
 	}
-	if evt.Seq != 0 {
-		p.lastSeq = evt.Seq
-	}
+	projectionMarkSeenLocked(p, evt)
 
 	p.events = appendRing(p.events, evt, p.maxEvents)
 
@@ -348,16 +359,43 @@ func (p *Projection) Apply(evt event.Event) {
 }
 
 func (p *Projection) ApplyIfNew(evt event.Event) bool {
-	if evt.Seq != 0 {
-		p.mu.RLock()
-		dup := evt.Seq <= p.lastSeq
-		p.mu.RUnlock()
-		if dup {
-			return false
-		}
+	p.mu.RLock()
+	dup := projectionEventSeenLocked(p, evt)
+	p.mu.RUnlock()
+	if dup {
+		return false
 	}
 	p.Apply(evt)
 	return true
+}
+
+func projectionEventSeenLocked(p *Projection, evt event.Event) bool {
+	if p == nil {
+		return false
+	}
+	if evt.Seq != 0 {
+		if _, ok := p.seenSeqs[evt.Seq]; ok {
+			return true
+		}
+	}
+	if evt.ID != "" {
+		if _, ok := p.seenIDs[evt.ID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func projectionMarkSeenLocked(p *Projection, evt event.Event) {
+	if p == nil {
+		return
+	}
+	if evt.Seq != 0 {
+		p.seenSeqs[evt.Seq] = struct{}{}
+	}
+	if evt.ID != "" {
+		p.seenIDs[evt.ID] = struct{}{}
+	}
 }
 
 func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {

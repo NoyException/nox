@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -74,5 +75,52 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	}
 	if _, ok := s3.Graph.Get(c); !ok {
 		t.Fatalf("expected replay of continuation log to include session %d", c)
+	}
+}
+
+func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLogOrIndex(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+
+	rt1, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt1.Close() }()
+
+	a, err := rt1.CreateWorkerSession(ctx, "A", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := rt1.CreateWorkerSession(ctx, "B", []session.ID{a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rt1.Close()
+
+	sessionRoot := persist.SessionStateRoot(logPath)
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(sessionRoot, "index.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2, err := newRuntimeForTest(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt2.Close() }()
+
+	replayed, err := rt2.Replay(ctx, logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := replayed.Graph.Get(a); !ok {
+		t.Fatalf("expected replay to include session %d from per-session logs", a)
+	}
+	if _, ok := replayed.Graph.Get(b); !ok {
+		t.Fatalf("expected replay to include session %d from per-session logs", b)
 	}
 }

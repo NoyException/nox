@@ -7,6 +7,7 @@ import (
 
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/session"
 	"github.com/nox/internal/nox/store"
 )
@@ -16,10 +17,11 @@ type Backend struct {
 	seq   event.Seq
 	log   *event.Writer
 	store *store.MemStore
+	pers  *persist.SessionStore
 }
 
-func New(log *event.Writer, mem *store.MemStore) *Backend {
-	return &Backend{log: log, store: mem}
+func New(log *event.Writer, mem *store.MemStore, pers *persist.SessionStore) *Backend {
+	return &Backend{log: log, store: mem, pers: pers}
 }
 
 func (b *Backend) SetStore(mem *store.MemStore) {
@@ -74,6 +76,11 @@ func (b *Backend) Emit(typ, actor string, sid *session.ID, agentID *agent.AgentI
 	}
 	if err := log.Flush(); err != nil {
 		return event.Event{}, err
+	}
+	if b.pers != nil {
+		if err := b.pers.AppendEvent(evt); err != nil {
+			return event.Event{}, err
+		}
 	}
 	if err := mem.Apply(evt); err != nil {
 		return event.Event{}, err

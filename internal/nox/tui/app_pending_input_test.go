@@ -273,6 +273,110 @@ func TestApp_HandleInputMoveLeft_JumpsAcrossPlaceholder(t *testing.T) {
 	}
 }
 
+type saySubscribeController struct {
+	stubController
+	lastSubscribed session.ID
+}
+
+func (c *saySubscribeController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
+	return 42, nil
+}
+
+func (c *saySubscribeController) SubscribeSessionEvents(sid session.ID, _ int) (<-chan event.Event, func()) {
+	c.lastSubscribed = sid
+	ch := make(chan event.Event)
+	return ch, func() { close(ch) }
+}
+
+func TestApp_CreateSessionAndSelect_BindsSelectedSessionLiveStream(t *testing.T) {
+	ctrl := &saySubscribeController{}
+	proj := NewProjection(10, 10)
+	app := NewApp(ctrl, proj)
+
+	if err := app.createSessionAndSelect(context.Background(), session.RoleWorker, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if ctrl.lastSubscribed == 0 {
+		t.Fatal("expected createSessionAndSelect to bind selected session live stream")
+	}
+}
+
+type historicalSessionController struct {
+	stubController
+	history map[session.ID][]event.Event
+}
+
+func (c *historicalSessionController) SessionHistoricalEvents(sid session.ID) ([]event.Event, error) {
+	return append([]event.Event(nil), c.history[sid]...), nil
+}
+
+func TestApp_BindSelectedSessionLiveStream_ReloadsMissedSessionHistoryWhenReselecting(t *testing.T) {
+	ctrl := &historicalSessionController{
+		history: map[session.ID][]event.Event{},
+	}
+	proj := NewProjection(20, 20)
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "one", Status: session.StatusRunning})
+	_ = proj.graph.Add(&session.Session{ID: 2, Summary: "two", Status: session.StatusRunning})
+	app := NewApp(ctrl, proj)
+
+	sid1 := uint64(1)
+	sid2 := uint64(2)
+	ctrl.history[1] = []event.Event{
+		{
+			Seq:       1,
+			ID:        "1",
+			TS:        time.Unix(1, 0),
+			Type:      event.TypeSayDelivered,
+			SessionID: &sid1,
+			Payload:   event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"}),
+		},
+	}
+	ctrl.history[2] = []event.Event{
+		{
+			Seq:       10,
+			ID:        "10",
+			TS:        time.Unix(10, 0),
+			Type:      event.TypeAgentSpoke,
+			SessionID: &sid2,
+			Payload:   event.MustMarshalPayload(event.AgentSpokePayload{Speech: "other session advanced"}),
+		},
+	}
+
+	proj.SelectSession(1)
+	app.bindSelectedSessionLiveStream()
+	snap := app.cmdlog.Snapshot()
+	if got := snap[len(snap)-1].Text; got != "User: first" {
+		t.Fatalf("unexpected initial session history snapshot: %#v", snap)
+	}
+
+	proj.SelectSession(2)
+	app.bindSelectedSessionLiveStream()
+
+	ctrl.history[1] = append(ctrl.history[1], event.Event{
+		Seq:       3,
+		ID:        "3",
+		TS:        time.Unix(3, 0),
+		Type:      event.TypeAgentSpoke,
+		SessionID: &sid1,
+		Payload:   event.MustMarshalPayload(event.AgentSpokePayload{Speech: "caught up later"}),
+	})
+
+	proj.SelectSession(1)
+	app.bindSelectedSessionLiveStream()
+
+	foundCatchUp := false
+	for _, item := range app.cmdlog.Snapshot() {
+		if item.Text == "Agent: caught up later" {
+			foundCatchUp = true
+			break
+		}
+	}
+	if !foundCatchUp {
+		t.Fatalf("expected reselecting a session to reload missed history, got %#v", app.cmdlog.Snapshot())
+	}
+}
+
 func TestApp_InputDraw_ColorsPlaceholderPurple(t *testing.T) {
 	app := NewApp(&stubController{}, NewProjection(10, 10))
 	app.input.SetRect(0, 0, 40, 1)

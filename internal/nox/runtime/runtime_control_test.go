@@ -267,6 +267,35 @@ func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing
 	t.Fatalf("expected ContinueDelivered after agent consumption, got events=%v", evts)
 }
 
+func TestRuntime_SubscribeControlEvents_ReceivesSessionCreated(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	controlCh, unsubscribe := rt.SubscribeControlEvents(8)
+	defer unsubscribe()
+
+	sid, err := rt.CreateWorkerSession(ctx, "live tree update", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case evt := <-controlCh:
+		if evt.Type != event.TypeSessionCreated {
+			t.Fatalf("event type=%q want %q", evt.Type, event.TypeSessionCreated)
+		}
+		if evt.SessionID == nil || session.ID(*evt.SessionID) != sid {
+			t.Fatalf("event session=%v want %v", evt.SessionID, sid)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for session_created on control stream")
+	}
+}
+
 func TestRuntime_ContinueSession_WhileRunning_DoesNotEmitContinueDelivered(t *testing.T) {
 	ctx := context.Background()
 

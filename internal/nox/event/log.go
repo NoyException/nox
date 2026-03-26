@@ -25,6 +25,14 @@ func NewWriter(path string) (*Writer, error) {
 	return &Writer{f: f, bw: bufio.NewWriterSize(f, 256*1024)}, nil
 }
 
+func NewWriterAppend(path string) (*Writer, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &Writer{f: f, bw: bufio.NewWriterSize(f, 256*1024)}, nil
+}
+
 func (w *Writer) Append(evt Event) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

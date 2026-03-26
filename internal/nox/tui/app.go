@@ -24,6 +24,22 @@ type actionSource interface {
 	log.Source
 }
 
+type overviewSource interface {
+	Overview() *session.Overview
+}
+
+type sessionHistoricalEventSource interface {
+	SessionHistoricalEvents(sid session.ID) ([]event.Event, error)
+}
+
+type sessionEventSource interface {
+	SubscribeSessionEvents(sid session.ID, buffer int) (<-chan event.Event, func())
+}
+
+type controlEventSource interface {
+	SubscribeControlEvents(buffer int) (<-chan event.Event, func())
+}
+
 type runtimeLogBuffer struct {
 	mu    sync.Mutex
 	items []CmdLogEntry
@@ -136,6 +152,8 @@ type App struct {
 	refreshingLeftSelection bool
 	inputHintActive         []slashCommandHint
 	inputHintPreviewed      bool
+	sessionEventUnsub       func()
+	controlEventUnsub       func()
 }
 
 type cmdLogPreviewTab struct {
@@ -149,7 +167,14 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		proj = NewProjection(300, 0)
 	}
 
-	a := &App{ctrl: ctrl, proj: proj, actionsBuf: NewActionBuffer(300), runtimeLog: newRuntimeLogBuffer(800), uiUpdates: &uiUpdateBuffer{}, inputBuf: newInputBuffer()}
+	a := &App{
+		ctrl:       ctrl,
+		proj:       proj,
+		actionsBuf: NewActionBuffer(300),
+		runtimeLog: newRuntimeLogBuffer(800),
+		uiUpdates:  &uiUpdateBuffer{},
+		inputBuf:   newInputBuffer(),
+	}
 	a.ui = tview.NewApplication()
 	a.ui.EnablePaste(true)
 	a.pages = tview.NewPages()
@@ -172,6 +197,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		} else {
 			a.proj.SelectSession(0)
 		}
+		a.bindSelectedSessionLiveStream()
 		a.refreshCmdLogView()
 		a.refreshRight()
 	})
@@ -187,6 +213,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 			} else {
 				a.proj.SelectSession(0)
 			}
+			a.bindSelectedSessionLiveStream()
 			a.refreshCmdLogView()
 			a.refreshRight()
 			return nil
@@ -498,8 +525,18 @@ func (a *App) appendCmdLogs(entries []CmdLogEntry) {
 
 func (a *App) Run(ctx context.Context, eventLogPath string) error {
 	debugPrintf("app.run start log=%s", eventLogPath)
-	eventCh := make(chan event.Event, 1024)
-	errCh := make(chan error, 1)
+
+	if a.ctrl != nil {
+		if src, ok := a.ctrl.(overviewSource); ok {
+			if overview := src.Overview(); overview != nil {
+				a.seedProjectionFromOverview(overview)
+				a.refreshLeft()
+				a.refreshRight()
+			}
+		}
+	}
+	a.bindSelectedSessionLiveStream()
+	a.bindControlLiveStream()
 
 	go func() {
 		ticker := time.NewTicker(50 * time.Millisecond)
@@ -559,41 +596,23 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 		}()
 	}
 
-	go func() {
-		defer close(eventCh)
-		errCh <- TailEvents(ctx, eventLogPath, 200*time.Millisecond, eventCh)
-	}()
-
-	go func() {
-		for evt := range eventCh {
-			e := evt
-			applied := a.proj.ApplyIfNew(e)
-			if !applied {
-				continue
-			}
-			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(e), a.proj.PendingUserMessage(e), true, true)
-		}
-	}()
-
 	// stop UI on ctx cancel
 	go func() {
 		<-ctx.Done()
+		if a.sessionEventUnsub != nil {
+			a.sessionEventUnsub()
+			a.sessionEventUnsub = nil
+		}
+		if a.controlEventUnsub != nil {
+			a.controlEventUnsub()
+			a.controlEventUnsub = nil
+		}
 		a.ui.Stop()
 	}()
 
-	if err := a.ui.Run(); err != nil {
-		return err
-	}
-
-	select {
-	case err := <-errCh:
-		if err == context.Canceled {
-			return nil
-		}
-		return err
-	default:
-		return nil
-	}
+	runErr := a.ui.Run()
+	debugPrintf("app.run exit err=%v", runErr)
+	return runErr
 }
 
 func (a *App) refreshLeft() {
@@ -658,10 +677,6 @@ func (a *App) refreshRight() {
 
 	// Command log is append-only; don't Clear()/rewrite it here.
 	// We keep selection info as a hint entry when the selected session changes.
-	if selected != 0 {
-		// This is called often; only add the hint if it differs from the last line.
-		// Best-effort: avoid extra state, just add a lightweight hint occasionally.
-	}
 }
 
 func (a *App) focusNextPane() {
@@ -1977,11 +1992,97 @@ func (a *App) createSessionAndSelect(ctx context.Context, role session.Role, pro
 	}
 	a.pendingSelectedSession = sid
 	a.proj.SelectSession(sid)
+	a.bindSelectedSessionLiveStream()
 	a.refreshLeft()
 	a.refreshCmdLogView()
 	a.refreshRight()
 	a.focusInputFromLog()
 	return nil
+}
+
+func (a *App) seedProjectionFromOverview(overview *session.Overview) {
+	if a == nil || a.proj == nil {
+		return
+	}
+	a.proj.SeedOverview(overview)
+}
+
+func (a *App) loadSelectedSessionHistory(sid session.ID) {
+	if a == nil || sid == 0 {
+		return
+	}
+	src, ok := a.ctrl.(sessionHistoricalEventSource)
+	if !ok {
+		return
+	}
+	evts, err := src.SessionHistoricalEvents(sid)
+	if err != nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: sid, Text: "load session history failed: " + err.Error()})
+		return
+	}
+	for _, evt := range evts {
+		if !a.proj.ApplyIfNew(evt) {
+			continue
+		}
+		a.appendCmdLogs(a.proj.EventToCmdLogEntries(evt))
+	}
+}
+
+func (a *App) bindSelectedSessionLiveStream() {
+	if a == nil {
+		return
+	}
+	if a.sessionEventUnsub != nil {
+		a.sessionEventUnsub()
+		a.sessionEventUnsub = nil
+	}
+	sid := a.proj.SelectedSession()
+	if sid == 0 {
+		return
+	}
+	src, ok := a.ctrl.(sessionEventSource)
+	if !ok {
+		a.loadSelectedSessionHistory(sid)
+		return
+	}
+	ch, unsub := src.SubscribeSessionEvents(sid, 128)
+	a.sessionEventUnsub = unsub
+	a.loadSelectedSessionHistory(sid)
+	go func(boundSID session.ID, eventCh <-chan event.Event) {
+		for evt := range eventCh {
+			if a.proj.SelectedSession() != boundSID {
+				continue
+			}
+			if !a.proj.ApplyIfNew(evt) {
+				continue
+			}
+			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(evt), a.proj.PendingUserMessage(evt), true, true)
+		}
+	}(sid, ch)
+}
+
+func (a *App) bindControlLiveStream() {
+	if a == nil {
+		return
+	}
+	if a.controlEventUnsub != nil {
+		a.controlEventUnsub()
+		a.controlEventUnsub = nil
+	}
+	src, ok := a.ctrl.(controlEventSource)
+	if !ok {
+		return
+	}
+	ch, unsub := src.SubscribeControlEvents(128)
+	a.controlEventUnsub = unsub
+	go func(eventCh <-chan event.Event) {
+		for evt := range eventCh {
+			if !a.proj.ApplyIfNew(evt) {
+				continue
+			}
+			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(evt), a.proj.PendingUserMessage(evt), true, true)
+		}
+	}(ch)
 }
 
 func (a *App) refreshCmdLogView() {

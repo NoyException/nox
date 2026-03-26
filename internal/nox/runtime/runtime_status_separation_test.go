@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
@@ -278,5 +279,45 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("expected spawn to emit an initial status_updated event")
+	}
+}
+
+func TestRuntime_SubscribeControlEvents_ReceivesInitialIdleStatusForSpawnedSession(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	controlCh, unsubscribe := rt.SubscribeControlEvents(16)
+	defer unsubscribe()
+
+	sid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case evt := <-controlCh:
+			if evt.Type != event.TypeStatusUpdated || evt.SessionID == nil || session.ID(*evt.SessionID) != sid {
+				continue
+			}
+			var status event.StatusUpdatedPayload
+			if err := json.Unmarshal(evt.Payload, &status); err != nil {
+				t.Fatalf("unmarshal status_updated: %v", err)
+			}
+			if status.Status.State != llmreply.StateIdle {
+				t.Fatalf("initial control status state = %q, want %q", status.Status.State, llmreply.StateIdle)
+			}
+			return
+		case <-deadline:
+			t.Fatal("timed out waiting for initial idle status on control stream")
+		}
 	}
 }

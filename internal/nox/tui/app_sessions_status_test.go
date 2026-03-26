@@ -2,8 +2,10 @@ package tui
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/nox/internal/nox/action"
@@ -237,6 +239,107 @@ func TestApp_RefreshCmdLogView_FiltersEntriesBySelectedSession(t *testing.T) {
 	if app.cmdlogItems[0].SID != 1 || app.cmdlogItems[0].Text != "session one" {
 		t.Fatalf("visible item=%#v", app.cmdlogItems[0])
 	}
+}
+
+type liveSessionCreateController struct {
+	overview *session.Overview
+	control  chan event.Event
+	nextID   session.ID
+}
+
+func newLiveSessionCreateController() *liveSessionCreateController {
+	return &liveSessionCreateController{
+		overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}},
+		control:  make(chan event.Event, 8),
+		nextID:   1,
+	}
+}
+
+func (c *liveSessionCreateController) SyncProviders() error { return nil }
+func (c *liveSessionCreateController) SaySession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (c *liveSessionCreateController) ContinueSession(_ context.Context, _ session.ID) error {
+	return nil
+}
+func (c *liveSessionCreateController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
+	return nil
+}
+func (c *liveSessionCreateController) StopSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (c *liveSessionCreateController) InterruptSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (c *liveSessionCreateController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (c *liveSessionCreateController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (c *liveSessionCreateController) CheckSession(_ context.Context, _ session.ID) error { return nil }
+func (c *liveSessionCreateController) CompressSession(_ context.Context, _ session.ID, _ int) error {
+	return nil
+}
+func (c *liveSessionCreateController) Overview() *session.Overview { return c.overview }
+func (c *liveSessionCreateController) SubscribeControlEvents(_ int) (<-chan event.Event, func()) {
+	return c.control, func() {}
+}
+func (c *liveSessionCreateController) SubscribeSessionEvents(_ session.ID, _ int) (<-chan event.Event, func()) {
+	ch := make(chan event.Event)
+	close(ch)
+	return ch, func() {}
+}
+func (c *liveSessionCreateController) SessionHistoricalEvents(_ session.ID) ([]event.Event, error) {
+	return nil, nil
+}
+func (c *liveSessionCreateController) CreateSession(_ context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error) {
+	sid := c.nextID
+	c.nextID++
+	sess := &session.Session{ID: sid, Summary: summary, Role: role, Status: session.StatusRunning}
+	_ = c.overview.Graph.Add(sess)
+	sid64 := uint64(sid)
+	c.control <- event.Event{
+		Seq:       event.Seq(sid),
+		Type:      event.TypeSessionCreated,
+		SessionID: &sid64,
+		Payload: event.MustMarshalPayload(struct {
+			Session session.Session `json:"session"`
+		}{Session: *sess}),
+	}
+	return sid, nil
+}
+
+func TestApp_RunShowsNewSessionFromControlStream(t *testing.T) {
+	ctrl := newLiveSessionCreateController()
+	app := NewApp(ctrl, NewProjection(10, 10))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx, "")
+	}()
+	defer func() {
+		cancel()
+		app.ui.Stop()
+		<-done
+	}()
+
+	sid, err := ctrl.CreateSession(ctx, "live session", session.RoleWorker, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cell := app.sessions.GetCell(1, 0)
+		if cell != nil && strings.Contains(cell.Text, strconv.FormatUint(uint64(sid), 10)) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("new session %v did not appear in sessions table", sid)
 }
 
 func TestApp_RefreshCmdLogView_PreservesSelectionWithinWrappedEntry(t *testing.T) {

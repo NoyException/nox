@@ -16,6 +16,7 @@ import (
 	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/logging"
+	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/tui"
 )
@@ -89,8 +90,10 @@ func runTUI(args []string) int {
 		}
 
 		*logPath = filepath.Join(runDirAbs, "events.jsonl")
+		sessionRoot := persist.SessionStateRoot(*logPath)
 		_, _ = fmt.Fprintf(os.Stderr, "nox tui: created new run dir: %s\n", runDirAbs)
 		_, _ = fmt.Fprintf(os.Stderr, "nox tui: events log: %s\n", *logPath)
+		_, _ = fmt.Fprintf(os.Stderr, "nox tui: session state dir: %s\n", sessionRoot)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

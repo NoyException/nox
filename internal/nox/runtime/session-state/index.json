@@ -1,0 +1,40 @@
+{
+  "sessions": [
+    {
+      "session_id": 1,
+      "status": "pending",
+      "session": {
+        "id": 1,
+        "role": "worker",
+        "priority": "P2",
+        "status": "pending",
+        "summary": "after",
+        "acceptance": "",
+        "scope": {
+          "paths": [
+            "D:\\Projects\\Go\\nox\\internal\\nox\\runtime"
+          ],
+          "perms": "rw",
+          "network": "deny"
+        },
+        "deps": null,
+        "parent": null,
+        "children": null,
+        "splittable": true,
+        "notes": null
+      },
+      "local_context": {
+        "status_updates": {},
+        "durable_state": {},
+        "plan_state": {},
+        "self_status": {
+          "state": ""
+        }
+      },
+      "agent_status": {
+        "state": ""
+      },
+      "last_event_seq": 3
+    }
+  ]
+}
