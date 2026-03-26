@@ -40,6 +40,7 @@ func (noopController) CheckSession(_ context.Context, _ session.ID) error { retu
 func (noopController) CompressSession(_ context.Context, _ session.ID, _ int) error {
 	return nil
 }
+func (noopController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error { return nil }
 
 type exitAwareController struct {
 	noopController
@@ -92,6 +93,9 @@ func (c createSessionController) CheckSession(_ context.Context, _ session.ID) e
 func (c createSessionController) CompressSession(_ context.Context, _ session.ID, _ int) error {
 	return nil
 }
+func (c createSessionController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error {
+	return nil
+}
 
 func (c *sayController) SaySession(_ context.Context, sid session.ID, message string) error {
 	c.sid = sid
@@ -117,6 +121,116 @@ func (*sayController) CheckSession(_ context.Context, _ session.ID) error { retu
 func (*sayController) CompressSession(_ context.Context, _ session.ID, _ int) error {
 	return nil
 }
+func (*sayController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error { return nil }
+
+type deleteController struct {
+	sid       session.ID
+	recursive bool
+}
+
+func (*deleteController) SyncProviders() error { return nil }
+func (*deleteController) SaySession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (*deleteController) ContinueSession(_ context.Context, _ session.ID) error { return nil }
+func (*deleteController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
+	return 0, nil
+}
+func (*deleteController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
+	return nil
+}
+func (*deleteController) StopSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (*deleteController) InterruptSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (*deleteController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (*deleteController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (*deleteController) CheckSession(_ context.Context, _ session.ID) error { return nil }
+func (*deleteController) CompressSession(_ context.Context, _ session.ID, _ int) error {
+	return nil
+}
+func (c *deleteController) DeleteSession(_ context.Context, sid session.ID, allowChildren ...bool) error {
+	c.sid = sid
+	c.recursive = len(allowChildren) > 0 && allowChildren[0]
+	return nil
+}
+
+type overviewDeleteController struct {
+	overview *session.Overview
+	sid      session.ID
+}
+
+func (c *overviewDeleteController) SyncProviders() error { return nil }
+func (c *overviewDeleteController) SaySession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (c *overviewDeleteController) ContinueSession(_ context.Context, _ session.ID) error { return nil }
+func (c *overviewDeleteController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
+	return 0, nil
+}
+func (c *overviewDeleteController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
+	return nil
+}
+func (c *overviewDeleteController) StopSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (c *overviewDeleteController) InterruptSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (c *overviewDeleteController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (c *overviewDeleteController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (c *overviewDeleteController) CheckSession(_ context.Context, _ session.ID) error { return nil }
+func (c *overviewDeleteController) CompressSession(_ context.Context, _ session.ID, _ int) error {
+	return nil
+}
+func (c *overviewDeleteController) Overview() *session.Overview { return c.overview }
+func (c *overviewDeleteController) DeleteSession(_ context.Context, sid session.ID, _ ...bool) error {
+	c.sid = sid
+	if c.overview != nil && c.overview.Graph != nil {
+		_ = c.overview.Graph.DeleteSession(sid)
+	}
+	return nil
+}
+
+type checkController struct {
+	sid session.ID
+}
+
+func (*checkController) SyncProviders() error { return nil }
+func (*checkController) SaySession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (*checkController) ContinueSession(_ context.Context, _ session.ID) error { return nil }
+func (*checkController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
+	return 0, nil
+}
+func (*checkController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
+	return nil
+}
+func (*checkController) StopSession(_ context.Context, _ session.ID, _ string) error      { return nil }
+func (*checkController) InterruptSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (*checkController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (*checkController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (c *checkController) CheckSession(_ context.Context, sid session.ID) error {
+	c.sid = sid
+	return nil
+}
+func (*checkController) CompressSession(_ context.Context, _ session.ID, _ int) error {
+	return nil
+}
+func (*checkController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error { return nil }
 
 func TestApp_RefreshLeftShowsSessionStatusInlineInMainText(t *testing.T) {
 	proj := NewProjection(10, 10)
@@ -221,9 +335,12 @@ func TestApp_ProviderChoicesFallbackToEditOnly(t *testing.T) {
 }
 
 func TestApp_HandleCommand_CheckDoesNotAppendSuccessLog(t *testing.T) {
-	app := NewApp(noopController{}, NewProjection(10, 10))
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "one"})
+	proj.SelectSession(1)
+	app := NewApp(noopController{}, proj)
 	before := len(app.cmdlog.Snapshot())
-	app.handleCommand("/check 1")
+	app.handleCommand("/check")
 
 	entries := app.cmdlog.Snapshot()
 	if len(entries) != before {
@@ -232,13 +349,68 @@ func TestApp_HandleCommand_CheckDoesNotAppendSuccessLog(t *testing.T) {
 }
 
 func TestApp_HandleCommand_CompressDoesNotAppendSuccessLog(t *testing.T) {
-	app := NewApp(noopController{}, NewProjection(10, 10))
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "one"})
+	proj.SelectSession(1)
+	app := NewApp(noopController{}, proj)
 	before := len(app.cmdlog.Snapshot())
-	app.handleCommand("/compress 1")
+	app.handleCommand("/compress")
 
 	entries := app.cmdlog.Snapshot()
 	if len(entries) != before {
 		t.Fatalf("COMPRESS should not append a success log; before=%d after=%d", before, len(entries))
+	}
+}
+
+func TestApp_HandleCommand_DeleteRecursiveUsesSelectedSession(t *testing.T) {
+	ctrl := &deleteController{}
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "root"})
+	proj.SelectSession(7)
+	app := NewApp(ctrl, proj)
+	app.ui.SetFocus(app.input)
+
+	app.handleCommand("/delete recursive")
+
+	if ctrl.sid != 7 {
+		t.Fatalf("delete sid=%d want 7", ctrl.sid)
+	}
+	if !ctrl.recursive {
+		t.Fatal("expected recursive delete flag")
+	}
+	if got := len(app.sessionRows); got != 0 {
+		t.Fatalf("session rows=%d want 0 after delete", got)
+	}
+	if got := proj.SelectedSession(); got != 0 {
+		t.Fatalf("selected session=%d want 0 after delete", got)
+	}
+	if got := app.ui.GetFocus(); got != app.sessions {
+		t.Fatalf("focus = %T want sessions", got)
+	}
+}
+
+func TestApp_HandleCommand_DeleteRefreshesFromOverview(t *testing.T) {
+	graph := session.NewGraph()
+	_ = graph.Add(&session.Session{ID: 7, Summary: "first"})
+	_ = graph.Add(&session.Session{ID: 8, Summary: "second"})
+	ctrl := &overviewDeleteController{
+		overview: &session.Overview{Graph: graph, AgentStatuses: map[session.ID]llmreply.Status{}},
+	}
+	proj := NewProjection(10, 10)
+	proj.SeedOverview(ctrl.Overview())
+	proj.SelectSession(7)
+	app := NewApp(ctrl, proj)
+
+	app.handleCommand("/delete")
+
+	if ctrl.sid != 7 {
+		t.Fatalf("delete sid=%d want 7", ctrl.sid)
+	}
+	if got := len(app.sessionRows); got != 1 {
+		t.Fatalf("session rows=%d want 1", got)
+	}
+	if got := app.sessionRows[0]; got != 8 {
+		t.Fatalf("remaining session=%d want 8", got)
 	}
 }
 
@@ -262,6 +434,42 @@ func TestApp_RefreshCmdLogView_FiltersEntriesBySelectedSession(t *testing.T) {
 	}
 	if app.cmdlogItems[0].SID != 1 || app.cmdlogItems[0].Text != "session one" {
 		t.Fatalf("visible item=%#v", app.cmdlogItems[0])
+	}
+}
+
+func TestApp_RefreshLeft_PrevRowFallbackSynchronizesProjectionSelection(t *testing.T) {
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "one"})
+	_ = proj.graph.Add(&session.Session{ID: 2, Summary: "two"})
+	app := NewApp(noopController{}, proj)
+
+	app.refreshLeft()
+	app.sessions.Select(2, 0)
+	proj.SelectSession(0)
+
+	app.refreshLeft()
+
+	if got := proj.SelectedSession(); got != 2 {
+		t.Fatalf("selected session=%d want 2", got)
+	}
+	row, _ := app.sessions.GetSelection()
+	if row != 2 {
+		t.Fatalf("selected row=%d want 2", row)
+	}
+}
+
+func TestApp_HandleCommand_UsesManuallySelectedRestoredSession(t *testing.T) {
+	ctrl := &checkController{}
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "restored"})
+	_ = proj.graph.Add(&session.Session{ID: 8, Summary: "other"})
+	app := NewApp(ctrl, proj)
+
+	app.sessions.Select(1, 0)
+	app.handleCommand("/check")
+
+	if ctrl.sid != 7 {
+		t.Fatalf("checked sid=%d want 7", ctrl.sid)
 	}
 }
 
@@ -303,6 +511,9 @@ func (c *liveSessionCreateController) RejectUserTool(_ context.Context, _ sessio
 }
 func (c *liveSessionCreateController) CheckSession(_ context.Context, _ session.ID) error { return nil }
 func (c *liveSessionCreateController) CompressSession(_ context.Context, _ session.ID, _ int) error {
+	return nil
+}
+func (c *liveSessionCreateController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error {
 	return nil
 }
 func (c *liveSessionCreateController) Overview() *session.Overview { return c.overview }
@@ -364,6 +575,91 @@ func TestApp_RunShowsNewSessionFromControlStream(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("new session %v did not appear in sessions table", sid)
+}
+
+func TestApp_RunCreateSessionAndSelect_ShowsAllCreatedSessions(t *testing.T) {
+	ctrl := newLiveSessionCreateController()
+	app := NewApp(ctrl, NewProjection(10, 10))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx, "")
+	}()
+	defer func() {
+		cancel()
+		app.ui.Stop()
+		<-done
+	}()
+
+	if err := app.createSessionAndSelect(context.Background(), session.RoleWorker, "", ""); err != nil {
+		t.Fatalf("createSessionAndSelect first: %v", err)
+	}
+	if err := app.createSessionAndSelect(context.Background(), session.RoleWorker, "", ""); err != nil {
+		t.Fatalf("createSessionAndSelect second: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(app.sessionRows) == 2 && app.sessionRows[0] == 1 && app.sessionRows[1] == 2 {
+			cell1 := app.sessions.GetCell(1, 0)
+			cell2 := app.sessions.GetCell(2, 0)
+			if cell1 != nil && cell2 != nil && strings.Contains(cell1.Text, "1") && strings.Contains(cell2.Text, "2") {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("created sessions not fully rendered: rows=%v", app.sessionRows)
+}
+
+func TestApp_RunSyncsSessionsFromOverviewOnControlDeleteEvent(t *testing.T) {
+	ctrl := newLiveSessionCreateController()
+	_ = ctrl.overview.Graph.Add(&session.Session{ID: 1, Summary: "one"})
+	_ = ctrl.overview.Graph.Add(&session.Session{ID: 2, Summary: "two"})
+	app := NewApp(ctrl, NewProjection(10, 10))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx, "")
+	}()
+	defer func() {
+		cancel()
+		app.ui.Stop()
+		<-done
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(app.sessionRows) == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	_ = ctrl.overview.Graph.DeleteSession(1)
+	sid := uint64(1)
+	ctrl.control <- event.Event{
+		Seq:       99,
+		Type:      event.TypeSessionDeleted,
+		SessionID: &sid,
+		Payload: event.MustMarshalPayload(event.SessionDeletedPayload{
+			SessionID:         1,
+			DeletedSessionIDs: []uint64{1},
+		}),
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(app.sessionRows) == 1 && app.sessionRows[0] == 2 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("sessions not synced after control delete event: rows=%v", app.sessionRows)
 }
 
 func TestApp_RefreshCmdLogView_PreservesSelectionWithinWrappedEntry(t *testing.T) {
@@ -449,6 +745,27 @@ func TestApp_GlobalTabReturnsToInputBeforeSessions(t *testing.T) {
 	}
 }
 
+func TestApp_SessionsEnterFocusesInput(t *testing.T) {
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 1, Summary: "one"})
+	app := NewApp(noopController{}, proj)
+
+	app.sessions.Select(1, 0)
+	captured := app.sessions.GetInputCapture()
+	if captured == nil {
+		t.Fatal("missing sessions input capture")
+	}
+	if next := captured(tcell.NewEventKey(tcell.KeyEnter, 0, 0)); next != nil {
+		t.Fatalf("expected Enter to be consumed, got %#v", next)
+	}
+	if got := app.ui.GetFocus(); got != app.input {
+		t.Fatalf("focus = %T want input", got)
+	}
+	if got := app.currentSelectedSession(); got != 1 {
+		t.Fatalf("selected session=%d want 1", got)
+	}
+}
+
 func TestApp_CreateSessionDialogSelectsCreatedSession(t *testing.T) {
 	proj := NewProjection(10, 10)
 	_ = proj.graph.Add(&session.Session{ID: 42, Role: session.RoleWorker, Summary: "created", Status: session.StatusPending})
@@ -493,8 +810,8 @@ func TestApp_CreateSessionDialogSelectsCreatedSessionAfterSessionAppears(t *test
 		t.Fatalf("focus = %T want input", got)
 	}
 	row, _ := app.sessions.GetSelection()
-	if row != 0 {
-		t.Fatalf("selected row before session appears=%d want 0", row)
+	if row != 1 {
+		t.Fatalf("selected row before session appears=%d want 1", row)
 	}
 
 	_ = proj.graph.Add(&session.Session{ID: 42, Role: session.RoleWorker, Summary: "created", Status: session.StatusPending})
@@ -509,6 +826,29 @@ func TestApp_CreateSessionDialogSelectsCreatedSessionAfterSessionAppears(t *test
 	}
 	if len(app.cmdlogItems) != 1 || app.cmdlogItems[0].SID != 42 {
 		t.Fatalf("visible cmdlog items after session appears=%#v want only session 42", app.cmdlogItems)
+	}
+}
+
+func TestApp_CreateSessionAndSelect_ShowsCreatedSessionImmediatelyOnEmptyProjection(t *testing.T) {
+	proj := NewProjection(10, 10)
+	app := NewApp(createSessionController{createdID: 42}, proj)
+
+	if err := app.createSessionAndSelect(context.Background(), session.RoleWorker, "", ""); err != nil {
+		t.Fatalf("createSessionAndSelect() error = %v", err)
+	}
+
+	if got := len(app.sessionRows); got != 1 {
+		t.Fatalf("session rows=%d want 1", got)
+	}
+	if got := app.sessionRows[0]; got != 42 {
+		t.Fatalf("sessionRows[0]=%d want 42", got)
+	}
+	cell := app.sessions.GetCell(1, 0)
+	if cell == nil {
+		t.Fatal("expected created session cell")
+	}
+	if !strings.Contains(cell.Text, "42") {
+		t.Fatalf("cell text=%q want session id 42", cell.Text)
 	}
 }
 

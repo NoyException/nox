@@ -67,6 +67,10 @@ type sayDeliveryPublisher interface {
 	EmitContinueDelivered(sid session.ID) error
 }
 
+type snapshotPersistencePublisher interface {
+	PersistSessionState(sid session.ID) error
+}
+
 // Agent is the unified MicroAgent implementation.
 //
 // It runs a cheap loop by default (reacting to events, maintaining tiny local state).
@@ -260,6 +264,15 @@ func (a *Agent) publishSpeech(speech string) {
 	}
 	if publisher, ok := a.overviewProvider.(speechPublisher); ok {
 		_ = publisher.EmitAgentSpeech(a.sessionID, speech)
+	}
+}
+
+func (a *Agent) persistSessionState() {
+	if a == nil || a.sessionID == 0 || a.overviewProvider == nil {
+		return
+	}
+	if publisher, ok := a.overviewProvider.(snapshotPersistencePublisher); ok {
+		_ = publisher.PersistSessionState(a.sessionID)
 	}
 }
 
@@ -979,6 +992,7 @@ func (a *Agent) tryRequestLLM(ctx context.Context) {
 		a.activeLLMRequestID = ""
 		a.setLLMInFlight(false)
 	}
+	a.persistSessionState()
 }
 
 func (a *Agent) tryResumeLLM(ctx context.Context) {
@@ -1029,6 +1043,12 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 		shouldContinue := false
 		var cancelActionIDs []uint64
 		shouldRequestLLM := false
+		shouldPersist := false
+		defer func() {
+			if shouldPersist {
+				a.persistSessionState()
+			}
+		}()
 		func() {
 			a.localMu.Lock()
 			defer a.localMu.Unlock()
@@ -1074,6 +1094,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						a.pendingActionIDs[p.ActionID] = struct{}{}
 						a.refreshBlocked()
 					}
+					shouldPersist = true
 				}
 			case event.TypeSayRequested:
 				var p event.SayRequestedPayload
@@ -1090,6 +1111,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.setStatusBlocked(false)
 					a.publishStatus(a.blocked)
 					shouldRequestLLM = true
+					shouldPersist = true
 				}
 			case event.TypeContinueRequested:
 				if a.statusBlocked {
@@ -1102,12 +1124,14 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.setStatusBlocked(false)
 					a.publishStatus(a.blocked)
 					shouldRequestLLM = true
+					shouldPersist = true
 				}
 
 			case event.TypeStopRequested:
 				var p event.StopRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					a.queueStop(p.Reason)
+					shouldPersist = true
 				}
 
 			case event.TypeInterruptRequested:
@@ -1150,17 +1174,20 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.setLLMInFlight(false)
 					a.setStatusBlocked(true)
 					a.publishStatus(a.blocked)
+					shouldPersist = true
 				}
 
 			case event.TypeUserApprovalRequested:
 				var p event.UserApprovalRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					a.addApprovalBlock(p.ActionID)
+					shouldPersist = true
 				}
 			case event.TypePermissionRequested:
 				var p event.PermissionRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					a.addApprovalBlock(p.ActionID)
+					shouldPersist = true
 				}
 			case event.TypeUserApprovalGranted:
 				var p event.UserApprovalGrantedPayload
@@ -1168,6 +1195,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
 					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldPersist = true
 				}
 			case event.TypeUserApprovalRejected:
 				var p event.UserApprovalRejectedPayload
@@ -1175,6 +1203,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
 					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldPersist = true
 				}
 			case event.TypePermissionGranted:
 				var p event.PermissionGrantedPayload
@@ -1182,6 +1211,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
 					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldPersist = true
 				}
 			case event.TypePermissionRejected:
 				var p event.PermissionRejectedPayload
@@ -1189,12 +1219,14 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
 					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldPersist = true
 				}
 			case event.TypeSessionApprovalBlocked:
 				var p event.SessionApprovalBlockedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					a.addDescendantApprovalBlock(session.ID(p.SourceSessionID))
 					markSessionTreeStatusUpdate(&a.local)
+					shouldPersist = true
 				}
 			case event.TypeSessionApprovalUnblocked:
 				var p event.SessionApprovalUnblockedPayload
@@ -1203,6 +1235,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.removeDescendantApprovalBlock(session.ID(p.SourceSessionID))
 					markSessionTreeStatusUpdate(&a.local)
 					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldPersist = true
 				}
 			case event.TypeStatusUpdated, event.TypeSessionStatusChanged, event.TypeSessionCreated, event.TypeSessionDeleted, event.TypePatchApplied, event.TypePatchRejected:
 				markSessionTreeStatusUpdate(&a.local)
@@ -1245,13 +1278,16 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 					if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
 						shouldRequestLLM = true
+						shouldPersist = true
 					}
 					if applyPlanUpdateOutput(&a.local, p) {
 						shouldRequestLLM = true
+						shouldPersist = true
 					}
 					if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindSession)) {
 						markSessionTreeStatusUpdate(&a.local)
 						shouldRequestLLM = true
+						shouldPersist = true
 					}
 					if item, ok := actionEventFromProgress(p); ok {
 						upsertActionEvent(&a.local, item)
@@ -1275,6 +1311,9 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					} else if actionUnblockedNow {
 						shouldRequestLLM = true
 					}
+					if !strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning)) || actionUnblockedNow {
+						shouldPersist = true
+					}
 				}
 
 			case event.TypeActionEnd:
@@ -1289,6 +1328,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					removeActionSnapshotsByActionID(&a.local, p.ActionID)
 					a.refreshBlocked()
 					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldPersist = true
 				}
 
 			case event.TypeActionTimeout:
@@ -1307,6 +1347,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						shouldRequestLLM = true
 					}
 					removeActionSnapshotsByActionID(&a.local, p.ActionID)
+					shouldPersist = true
 				}
 
 			case event.TypeLLMResultReady:
@@ -1350,6 +1391,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.setStatusBlocked(false)
 					a.publishStatus(a.blocked)
 					shouldRequestLLM = true
+					shouldPersist = true
 					break
 				}
 				parsed := llmreply.ParseLLMReply(replyText)
@@ -1366,6 +1408,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.setStatusBlocked(false)
 					a.publishStatus(a.blocked)
 					shouldRequestLLM = true
+					shouldPersist = true
 					break
 				}
 
@@ -1394,16 +1437,19 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					a.setStatusBlocked(false)
 					a.publishStatus(a.blocked)
 					shouldRequestLLM = true
+					shouldPersist = true
 					break
 				}
 
 				if strings.TrimSpace(parsed.Script) == "" {
 					shouldRequestLLM = parsed.Status.State == llmreply.StateWorking
+					shouldPersist = true
 					break
 				}
 
 				a.awaitingReplyScriptResult = true
 				emit(action.NewScriptActionWithPlan(parsed.Script, scriptPlanItemsFromState(a.local.PlanState)))
+				shouldPersist = true
 
 			case event.TypeLLMFailed:
 				var p event.LLMFailedPayload
@@ -1448,6 +1494,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 					a.setStatusBlocked(true)
 					a.publishStatus(a.blocked)
+					shouldPersist = true
 				}
 			}
 		}()

@@ -79,12 +79,29 @@ func (s *MemStore) Apply(evt event.Event) error {
 		if evt.SessionID == nil {
 			return fmt.Errorf("session_deleted missing session_id")
 		}
-		tid := session.ID(*evt.SessionID)
-		if err := s.Graph.DeleteSession(tid); err != nil {
+		var p event.SessionDeletedPayload
+		if err := json.Unmarshal(evt.Payload, &p); err != nil {
 			return err
 		}
+		deleteIDs := make([]session.ID, 0, len(p.DeletedSessionIDs))
+		for _, rawID := range p.DeletedSessionIDs {
+			if rawID == 0 {
+				continue
+			}
+			deleteIDs = append(deleteIDs, session.ID(rawID))
+		}
+		if len(deleteIDs) == 0 {
+			deleteIDs = append(deleteIDs, session.ID(*evt.SessionID))
+		}
+		if err := s.Graph.DeleteSessions(deleteIDs); err != nil {
+			return err
+		}
+		deleteSet := make(map[session.ID]struct{}, len(deleteIDs))
+		for _, tid := range deleteIDs {
+			deleteSet[tid] = struct{}{}
+		}
 		for aid, bound := range s.Agents {
-			if bound == tid {
+			if _, ok := deleteSet[bound]; ok {
 				delete(s.Agents, aid)
 			}
 		}

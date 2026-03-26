@@ -152,6 +152,7 @@ type App struct {
 	cmdlogFollowTail  bool
 
 	minRuntimeLevel         LogLevel
+	selectedSession         session.ID
 	pendingSelectedSession  session.ID
 	refreshingLeftSelection bool
 	inputHintActive         []slashCommandHint
@@ -179,6 +180,9 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		uiUpdates:  &uiUpdateBuffer{},
 		inputBuf:   newInputBuffer(),
 	}
+	if proj != nil {
+		a.selectedSession = proj.SelectedSession()
+	}
 	a.ui = tview.NewApplication()
 	a.ui.EnablePaste(true)
 	a.pages = tview.NewPages()
@@ -194,13 +198,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		if a.refreshingLeftSelection {
 			return
 		}
-		if row == 0 {
-			a.proj.SelectSession(0)
-		} else if row > 0 && row-1 < len(a.sessionRows) {
-			a.proj.SelectSession(a.sessionRows[row-1])
-		} else {
-			a.proj.SelectSession(0)
-		}
+		a.setSelectedSession(a.sessionIDForRow(row))
 		a.bindSelectedSessionLiveStream()
 		a.refreshCmdLogView()
 		a.refreshRight()
@@ -212,14 +210,11 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 				a.openCreateSessionDialog()
 				return nil
 			}
-			if row > 0 && row-1 < len(a.sessionRows) {
-				a.proj.SelectSession(a.sessionRows[row-1])
-			} else {
-				a.proj.SelectSession(0)
-			}
+			a.setSelectedSession(a.sessionIDForRow(row))
 			a.bindSelectedSessionLiveStream()
 			a.refreshCmdLogView()
 			a.refreshRight()
+			a.focusInputFromLog()
 			return nil
 		}
 		return ev
@@ -633,9 +628,58 @@ func (a *App) requestExit(reason string) {
 	}
 }
 
+func (a *App) setSelectedSession(sid session.ID) {
+	if a == nil {
+		return
+	}
+	a.selectedSession = sid
+	if a.proj != nil {
+		a.proj.SelectSession(sid)
+	}
+}
+
+func (a *App) currentSelectedSession() session.ID {
+	if a == nil {
+		return 0
+	}
+	if a.selectedSession == 0 && a.proj != nil {
+		if sid := a.proj.SelectedSession(); sid != 0 {
+			a.selectedSession = sid
+		}
+	}
+	return a.selectedSession
+}
+
+func (a *App) sessionIDForRow(row int) session.ID {
+	if a == nil {
+		return 0
+	}
+	switch {
+	case row <= 0:
+		return 0
+	case row-1 < len(a.sessionRows):
+		return a.sessionRows[row-1]
+	default:
+		return 0
+	}
+}
+
+func (a *App) reconcileSelectedSession() {
+	if a == nil || a.proj == nil {
+		return
+	}
+	selected := a.currentSelectedSession()
+	if selected == 0 {
+		return
+	}
+	if !a.proj.HasSession(selected) {
+		a.setSelectedSession(0)
+	}
+}
+
 func (a *App) refreshLeft() {
 	lines := a.proj.SnapshotSessionsTreeLines()
-	selected := a.proj.SelectedSession()
+	selected := a.currentSelectedSession()
 	if a.pendingSelectedSession != 0 && selected == 0 {
 		selected = a.pendingSelectedSession
 	}
@@ -677,6 +721,7 @@ func (a *App) refreshLeft() {
 	case selected != 0:
 		for row, sid := range a.sessionRows {
 			if sid == selected {
+				a.setSelectedSession(sid)
 				if a.pendingSelectedSession == sid {
 					a.pendingSelectedSession = 0
 				}
@@ -687,14 +732,18 @@ func (a *App) refreshLeft() {
 			}
 		}
 	case prevRow >= 0 && prevRow <= len(a.sessionRows):
+		a.setSelectedSession(a.sessionIDForRow(prevRow))
 		a.sessions.Select(prevRow, 0)
+		a.refreshCmdLogView()
+		a.refreshRight()
 		return
 	}
+	a.setSelectedSession(0)
 	a.sessions.Select(0, 0)
 }
 
 func (a *App) refreshRight() {
-	selected := a.proj.SelectedSession()
+	selected := a.currentSelectedSession()
 
 	a.renderPendingApprovals(selected)
 
@@ -955,7 +1004,7 @@ func (a *App) openCreateSessionDialog() {
 	providerState := newProviderDropDownState(providerOptions, "")
 	closeDialog := func() {
 		a.pages.RemovePage("create-session")
-		if a.proj != nil && a.proj.SelectedSession() != 0 {
+		if a.currentSelectedSession() != 0 {
 			a.focusInputFromLog()
 			return
 		}
@@ -2013,8 +2062,16 @@ func (a *App) createSessionAndSelect(ctx context.Context, role session.Role, pro
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: " + err.Error()})
 		return err
 	}
+	if !a.syncProjectionFromControllerOverview() && a.proj != nil {
+		a.proj.ApplyLocalSessionCreate(session.Session{
+			ID:      sid,
+			Role:    role.Normalize(),
+			Status:  session.StatusPending,
+			Summary: "",
+		})
+	}
 	a.pendingSelectedSession = sid
-	a.proj.SelectSession(sid)
+	a.setSelectedSession(sid)
 	a.bindSelectedSessionLiveStream()
 	a.refreshLeft()
 	a.refreshCmdLogView()
@@ -2028,6 +2085,37 @@ func (a *App) seedProjectionFromOverview(overview *session.Overview) {
 		return
 	}
 	a.proj.SeedOverview(overview)
+	if a.selectedSession == 0 {
+		a.selectedSession = a.proj.SelectedSession()
+	}
+}
+
+func (a *App) syncProjectionFromControllerOverview() bool {
+	if a == nil || a.ctrl == nil {
+		return false
+	}
+	src, ok := a.ctrl.(overviewSource)
+	if !ok {
+		return false
+	}
+	overview := src.Overview()
+	if overview == nil {
+		return false
+	}
+	a.seedProjectionFromOverview(overview)
+	return true
+}
+
+func (a *App) shouldSyncProjectionFromOverviewForEvent(evt event.Event) bool {
+	if a == nil {
+		return false
+	}
+	switch evt.Type {
+	case event.TypeSessionCreated, event.TypeSessionDeleted, event.TypePatchApplied:
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *App) loadSelectedSessionHistory(sid session.ID) {
@@ -2064,7 +2152,7 @@ func (a *App) bindSelectedSessionLiveStream() {
 		a.sessionEventUnsub()
 		a.sessionEventUnsub = nil
 	}
-	sid := a.proj.SelectedSession()
+	sid := a.currentSelectedSession()
 	if sid == 0 {
 		return
 	}
@@ -2078,12 +2166,13 @@ func (a *App) bindSelectedSessionLiveStream() {
 	a.loadSelectedSessionHistory(sid)
 	go func(boundSID session.ID, eventCh <-chan event.Event) {
 		for evt := range eventCh {
-			if a.proj.SelectedSession() != boundSID {
+			if a.currentSelectedSession() != boundSID {
 				continue
 			}
 			if !a.proj.ApplyIfNew(evt) {
 				continue
 			}
+			a.reconcileSelectedSession()
 			a.syncPendingInputsFromProjection(boundSID)
 			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(evt), a.proj.PendingUserMessage(evt), true, true)
 		}
@@ -2106,9 +2195,13 @@ func (a *App) bindControlLiveStream() {
 	a.controlEventUnsub = unsub
 	go func(eventCh <-chan event.Event) {
 		for evt := range eventCh {
+			if a.shouldSyncProjectionFromOverviewForEvent(evt) {
+				_ = a.syncProjectionFromControllerOverview()
+			}
 			if !a.proj.ApplyIfNew(evt) {
 				continue
 			}
+			a.reconcileSelectedSession()
 			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(evt), a.proj.PendingUserMessage(evt), true, true)
 		}
 	}(ch)
@@ -2127,10 +2220,7 @@ func (a *App) refreshCmdLogView() {
 			prevItemOffset = 0
 		}
 	}
-	selected := session.ID(0)
-	if a.proj != nil {
-		selected = a.proj.SelectedSession()
-	}
+	selected := a.currentSelectedSession()
 	a.cmdlogItems = filterCmdLogEntriesForSession(a.cmdlog.Snapshot(), selected)
 	a.cmdlogRowToItem = a.cmdlogRowToItem[:0]
 	a.cmdlogView.Clear()
@@ -2218,10 +2308,7 @@ func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendRes
 	if a == nil || a.cmdlogView == nil {
 		return false
 	}
-	selected := session.ID(0)
-	if a.proj != nil {
-		selected = a.proj.SelectedSession()
-	}
+	selected := a.currentSelectedSession()
 	if !cmdLogEntryMatchesSession(entry, selected) {
 		return false
 	}
@@ -2585,10 +2672,7 @@ func (a *App) setApprovalsHeight(height int) {
 
 func (a *App) handleCommand(line string) {
 	debugPrintf("parseCommand begin line=%q", line)
-	selected := session.ID(0)
-	if a.proj != nil {
-		selected = a.proj.SelectedSession()
-	}
+	selected := a.currentCommandSession()
 	cmd, err := ParseCommandInContext(line, selected)
 	if err != nil {
 		debugPrintf("parseCommand end line=%q err=%v", line, err)
@@ -2650,6 +2734,8 @@ func (a *App) handleCommand(line string) {
 		callErr = a.ctrl.CheckSession(ctx, cmd.SID)
 	case CmdCOMPRESS:
 		callErr = a.ctrl.CompressSession(ctx, cmd.SID, cmd.TargetTokens)
+	case CmdDELETE:
+		callErr = a.ctrl.DeleteSession(ctx, cmd.SID, cmd.Recursive)
 	default:
 		callErr = fmt.Errorf("unsupported command: %s", cmd.Kind)
 	}
@@ -2663,6 +2749,42 @@ func (a *App) handleCommand(line string) {
 		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: cmd.SID, Text: callErr.Error()})
 		return
 	}
+	if cmd.Kind == CmdDELETE && a.proj != nil {
+		synced := a.syncProjectionFromControllerOverview()
+		if !synced {
+			synced = a.proj.ApplyLocalSessionDelete(cmd.SID, cmd.Recursive)
+		}
+		if synced {
+			if !a.proj.HasSession(a.currentSelectedSession()) {
+				a.setSelectedSession(0)
+			}
+			a.bindSelectedSessionLiveStream()
+			a.refreshCmdLogView()
+			a.refreshLeft()
+			a.refreshRight()
+			if a.ui != nil && a.sessions != nil {
+				a.ui.SetFocus(a.sessions)
+			}
+		}
+	}
+}
+
+func (a *App) currentCommandSession() session.ID {
+	if a == nil {
+		return 0
+	}
+	if selected := a.currentSelectedSession(); selected != 0 {
+		return selected
+	}
+	if a.sessions == nil {
+		return 0
+	}
+	row, _ := a.sessions.GetSelection()
+	selected := a.sessionIDForRow(row)
+	if selected != 0 {
+		a.setSelectedSession(selected)
+	}
+	return selected
 }
 
 func (a *App) submitInput() {
@@ -2711,6 +2833,8 @@ func tuiHelpLines() []string {
 		"  /interrupt [reason]       interrupt current work and cancel the in-flight LLM request",
 		"  /check                    run a readiness/status check for the selected session",
 		"  /compress [target_tokens] compact the selected session context",
+		"  /delete [recursive]       delete the selected session; recursive deletes its subtree",
+		"  /to <sid> run <cmd>       run a command against another session without changing selection",
 		"  /approve [reason]         approve the current pending session approval",
 		"  /reject [reason]          reject the current pending session approval",
 		"Keys: Enter sends; Alt+Enter inserts newline; Tab returns to input, then switches to Sessions; Ctrl+L=log",
@@ -2734,6 +2858,8 @@ func availableSlashCommandHints() []slashCommandHint {
 		{command: "/interrupt", usage: "/interrupt", detail: "interrupt current work immediately"},
 		{command: "/check", usage: "/check", detail: "run a readiness/status check"},
 		{command: "/compress", usage: "/compress", detail: "compact the selected session context"},
+		{command: "/delete", usage: "/delete", detail: "delete the selected session"},
+		{command: "/to", usage: "/to <sid> run <cmd>", detail: "run a command against another session"},
 		{command: "/approve", usage: "/approve", detail: "approve the current pending request"},
 		{command: "/reject", usage: "/reject", detail: "reject the current pending request"},
 	}

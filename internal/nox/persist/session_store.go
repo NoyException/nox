@@ -295,6 +295,28 @@ func (s *SessionStore) WriteSessionRecords(records []SessionRecord) error {
 	return nil
 }
 
+func (s *SessionStore) WriteSessionRecord(record SessionRecord) error {
+	if s == nil {
+		return nil
+	}
+	sid := session.ID(record.SessionID)
+	if sid == 0 {
+		return nil
+	}
+	if err := s.Ensure(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.sessionDir(sid), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(s.sessionContextPath(sid), data, 0o600)
+}
+
 func (s *SessionStore) removeStaleSessionContexts(keep map[session.ID]struct{}) error {
 	if s == nil {
 		return nil
@@ -320,6 +342,21 @@ func (s *SessionStore) removeStaleSessionContexts(keep map[session.ID]struct{}) 
 			continue
 		}
 		if err := os.Remove(s.sessionContextPath(sid)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SessionStore) DeleteSessionData(ids []session.ID) error {
+	if s == nil || len(ids) == 0 {
+		return nil
+	}
+	for _, sid := range ids {
+		if sid == 0 {
+			continue
+		}
+		if err := os.RemoveAll(s.sessionDir(sid)); err != nil {
 			return err
 		}
 	}

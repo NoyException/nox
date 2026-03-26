@@ -127,20 +127,7 @@ func (p *Projection) Apply(evt event.Event) {
 		if pl.Session.ID == 0 && evt.SessionID != nil {
 			pl.Session.ID = session.ID(*evt.SessionID)
 		}
-		_ = p.graph.Add(&pl.Session)
-
-		// Maintain parent/child links best-effort.
-		if pl.Session.Parent != nil {
-			if parent, ok := p.graph.Sessions[*pl.Session.Parent]; ok {
-				parent.Children = appendUnique(parent.Children, pl.Session.ID)
-			}
-		}
-		for _, cid := range pl.Session.Children {
-			if child, ok := p.graph.Sessions[cid]; ok {
-				pid := pl.Session.ID
-				child.Parent = &pid
-			}
-		}
+		projectionUpsertSessionLocked(p.graph, &pl.Session)
 
 	case event.TypeSessionStatusChanged:
 		if evt.SessionID == nil {
@@ -199,6 +186,34 @@ func (p *Projection) Apply(evt event.Event) {
 		_ = p.graph.PatchSession(session.ID(*evt.SessionID), pl.Patch)
 
 		// NOTE: current session.Patch doesn't include parent/children, so nothing extra to link here.
+	case event.TypeSessionDeleted:
+		if evt.SessionID == nil {
+			return
+		}
+		var pl event.SessionDeletedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
+			return
+		}
+		deleteIDs := sessionDeleteIDsFromPayload(evt.SessionID, pl)
+		if len(deleteIDs) == 0 {
+			return
+		}
+		_ = p.graph.DeleteSessions(deleteIDs)
+		deleteSet := make(map[session.ID]struct{}, len(deleteIDs))
+		for _, sid := range deleteIDs {
+			deleteSet[sid] = struct{}{}
+			delete(p.agentStatusBySession, sid)
+			delete(p.pendingUserMessages, sid)
+			delete(p.sessionDataIssues, sid)
+		}
+		for actionID, approval := range p.pendingUserApprovals {
+			if _, ok := deleteSet[approval.SessionID]; ok {
+				delete(p.pendingUserApprovals, actionID)
+			}
+		}
+		if _, ok := deleteSet[p.selectedSession]; ok {
+			p.selectedSession = 0
+		}
 	case event.TypeUserApprovalRequested:
 		var pl event.UserApprovalRequestedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
@@ -391,6 +406,86 @@ func (p *Projection) Apply(evt event.Event) {
 		}
 		call.FailedReason = strings.TrimSpace(pl.Reason)
 		p.llmCalls[call.RequestID] = call
+	}
+}
+
+func (p *Projection) ApplyLocalSessionCreate(sess session.Session) bool {
+	if p == nil || sess.ID == 0 {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	projectionUpsertSessionLocked(p.graph, &sess)
+	return true
+}
+
+func (p *Projection) ApplyLocalSessionDelete(rootID session.ID, recursive bool) bool {
+	if p == nil || rootID == 0 {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	deleteIDs := []session.ID{rootID}
+	if recursive {
+		deleteIDs = projectionCollectSubtreeIDsLocked(p.graph, rootID)
+	}
+	if len(deleteIDs) == 0 {
+		return false
+	}
+	if err := p.graph.DeleteSessions(deleteIDs); err != nil {
+		return false
+	}
+	deleteSet := make(map[session.ID]struct{}, len(deleteIDs))
+	selectedDeleted := false
+	for _, sid := range deleteIDs {
+		deleteSet[sid] = struct{}{}
+		delete(p.agentStatusBySession, sid)
+		delete(p.pendingUserMessages, sid)
+		delete(p.sessionDataIssues, sid)
+		if p.selectedSession == sid {
+			selectedDeleted = true
+		}
+	}
+	for actionID, approval := range p.pendingUserApprovals {
+		if _, ok := deleteSet[approval.SessionID]; ok {
+			delete(p.pendingUserApprovals, actionID)
+		}
+	}
+	if selectedDeleted {
+		p.selectedSession = 0
+	}
+	return true
+}
+
+func projectionUpsertSessionLocked(graph *session.Graph, sess *session.Session) {
+	if graph == nil || sess == nil || sess.ID == 0 {
+		return
+	}
+	if existing, ok := graph.Get(sess.ID); ok && existing != nil {
+		cp := *sess
+		if cp.Parent != nil {
+			pid := *cp.Parent
+			cp.Parent = &pid
+		}
+		cp.Deps = append([]session.ID(nil), cp.Deps...)
+		cp.Children = append([]session.ID(nil), cp.Children...)
+		cp.Notes = append([]string(nil), cp.Notes...)
+		cp.Scope.Paths = append([]string(nil), cp.Scope.Paths...)
+		*existing = cp
+	} else {
+		_ = graph.Add(sess)
+	}
+	if sess.Parent != nil {
+		if parent, ok := graph.Sessions[*sess.Parent]; ok && parent != nil {
+			parent.Children = appendUnique(parent.Children, sess.ID)
+		}
+	}
+	for _, cid := range sess.Children {
+		if child, ok := graph.Sessions[cid]; ok && child != nil {
+			pid := sess.ID
+			child.Parent = &pid
+		}
 	}
 }
 
@@ -642,6 +737,48 @@ func (p *Projection) removePendingUserMessageLocked(sid session.ID, msg string) 
 	}
 }
 
+func sessionDeleteIDsFromPayload(evtSessionID *uint64, pl event.SessionDeletedPayload) []session.ID {
+	out := make([]session.ID, 0, len(pl.DeletedSessionIDs))
+	for _, rawID := range pl.DeletedSessionIDs {
+		if rawID == 0 {
+			continue
+		}
+		out = append(out, session.ID(rawID))
+	}
+	if len(out) == 0 && evtSessionID != nil && *evtSessionID != 0 {
+		out = append(out, session.ID(*evtSessionID))
+	}
+	return out
+}
+
+func projectionCollectSubtreeIDsLocked(graph *session.Graph, rootID session.ID) []session.ID {
+	if graph == nil || rootID == 0 {
+		return nil
+	}
+	seen := map[session.ID]struct{}{}
+	out := make([]session.ID, 0, 8)
+	var walk func(session.ID)
+	walk = func(id session.ID) {
+		if id == 0 {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		t, ok := graph.Get(id)
+		if !ok || t == nil {
+			return
+		}
+		for _, childID := range t.Children {
+			walk(childID)
+		}
+	}
+	walk(rootID)
+	return out
+}
+
 func (p *Projection) SnapshotLLMCall(requestID string) LLMCallSnapshot {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -663,6 +800,16 @@ func (p *Projection) SelectedSession() session.ID {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.selectedSession
+}
+
+func (p *Projection) HasSession(sid session.ID) bool {
+	if p == nil || sid == 0 {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, ok := p.graph.Get(sid)
+	return ok
 }
 
 func (p *Projection) SnapshotSessions() []*session.Session {

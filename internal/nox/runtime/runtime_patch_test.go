@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/nox/internal/nox/session"
@@ -10,7 +11,7 @@ import (
 
 func TestRuntime_PatchSession_WritesAppliedEventAndReplays(t *testing.T) {
 	ctx := context.Background()
-	logPath := "test_events_patch.jsonl"
+	logPath := filepath.Join(t.TempDir(), "test_events_patch.jsonl")
 	_ = os.Remove(logPath)
 	defer os.Remove(logPath)
 

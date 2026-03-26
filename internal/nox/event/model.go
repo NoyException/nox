@@ -90,7 +90,8 @@ type SessionCreatedPayload struct {
 }
 
 type SessionDeletedPayload struct {
-	SessionID uint64 `json:"session_id"`
+	SessionID         uint64   `json:"session_id"`
+	DeletedSessionIDs []uint64 `json:"deleted_session_ids,omitempty"`
 }
 
 type SessionStatusChangedPayload struct {

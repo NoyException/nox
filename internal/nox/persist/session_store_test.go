@@ -269,3 +269,37 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 		t.Fatalf("ReadSessionRecord() agent_meta = %+v, want %+v", got.AgentMeta, want.AgentMeta)
 	}
 }
+
+func TestSessionStore_DeleteSessionData_RemovesSessionDirectory(t *testing.T) {
+	dir := t.TempDir()
+	store := NewSessionStoreFromLogPath(filepath.Join(dir, metadataDirName, sessionEventsRelPath))
+	sid := uint64(7)
+	evt := event.Event{
+		Seq:       1,
+		ID:        "1",
+		TS:        time.Now(),
+		Type:      event.TypeSessionCreated,
+		Actor:     "runtime",
+		SessionID: &sid,
+		Payload:   event.MustMarshalPayload(map[string]any{"session_id": sid}),
+	}
+	if err := store.AppendEvent(evt); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteSessionRecords([]SessionRecord{{SessionID: sid, Status: "pending"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(store.SessionEventsPath(7)); err != nil {
+		t.Fatalf("stat events before delete: %v", err)
+	}
+	if _, err := os.Stat(store.SessionContextPath(7)); err != nil {
+		t.Fatalf("stat context before delete: %v", err)
+	}
+
+	if err := store.DeleteSessionData([]session.ID{7}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(store.SessionEventsPath(7))); !os.IsNotExist(err) {
+		t.Fatalf("session dir still exists after delete, err=%v", err)
+	}
+}

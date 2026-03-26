@@ -2,6 +2,9 @@ package runtime_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,12 +56,21 @@ func llmRequestContextForTest(ctx context.Context, timeout time.Duration, hasTim
 }
 
 func newRuntimeForTest(logPath string) (*Runtime, error) {
+	var err error
+	logPath, err = normalizeRuntimeTestLogPath(logPath)
+	if err != nil {
+		return nil, err
+	}
 	return bootstrap.NewRuntime(noxconfig.DefaultRuntimeWithLogPath(logPath))
 }
 
 func newRuntimeWithConfigForTest(cfg Config) (*Runtime, error) {
+	logPath, err := normalizeRuntimeTestLogPath(cfg.LogPath)
+	if err != nil {
+		return nil, err
+	}
 	rtCfg := noxconfig.DefaultRuntime()
-	rtCfg.Global.LogPath = cfg.LogPath
+	rtCfg.Global.LogPath = logPath
 	rtCfg.Global.LLM.Provider = cfg.LLMProvider
 	rtCfg.Global.LLM.Model = cfg.LLMModel
 	rtCfg.Global.LLM.Stream = cfg.LLMStream
@@ -72,10 +84,56 @@ func newRuntimeWithConfigForTest(cfg Config) (*Runtime, error) {
 	return bootstrap.NewRuntime(rtCfg)
 }
 
+func newRuntimeWithLLMRegistryForTest(cfg Config, reg *llm.Registry) (*Runtime, error) {
+	logPath, err := normalizeRuntimeTestLogPath(cfg.LogPath)
+	if err != nil {
+		return nil, err
+	}
+	rtCfg := noxconfig.DefaultRuntime()
+	rtCfg.Global.LogPath = logPath
+	rtCfg.Global.LLM.Provider = cfg.LLMProvider
+	rtCfg.Global.LLM.Model = cfg.LLMModel
+	rtCfg.Global.LLM.Stream = cfg.LLMStream
+	rtCfg.Global.HistoryCompression.TriggerTokenBudget = cfg.HistoryCompressionTriggerTokenBudget
+	rtCfg.Global.HistoryCompression.TargetTokenBudget = cfg.HistoryCompressionTargetTokenBudget
+	rtCfg.Global.Providers.OpenAI.APIKey = cfg.OpenAIAPIKey
+	rtCfg.Global.Providers.OpenAI.BaseURL = cfg.OpenAIBaseURL
+	rtCfg.Global.Providers.DeepSeek.APIKey = cfg.DeepSeekAPIKey
+	rtCfg.Global.Providers.DeepSeek.BaseURL = cfg.DeepSeekBaseURL
+	rtCfg.Agent.WorkspaceRoot = cfg.WorkspaceRoot
+
+	builder, err := bootstrap.NewRuntimeBuilder(rtCfg)
+	if err != nil {
+		return nil, err
+	}
+	if reg != nil {
+		builder.Deps.LLMRegistry = reg
+		builder.Deps.SyncProviders = func() (*llm.Registry, error) {
+			return reg, nil
+		}
+	}
+	return builder.Build()
+}
+
 func requireRuntime(tb testing.TB, rt *Runtime, err error) *Runtime {
 	tb.Helper()
 	if err != nil {
 		tb.Fatalf("new runtime: %v", err)
 	}
 	return rt
+}
+
+func normalizeRuntimeTestLogPath(logPath string) (string, error) {
+	logPath = strings.TrimSpace(logPath)
+	if logPath != "" && filepath.IsAbs(logPath) {
+		return filepath.Clean(logPath), nil
+	}
+	baseDir, err := os.MkdirTemp("", "nox-runtime-test-")
+	if err != nil {
+		return "", err
+	}
+	if logPath == "" {
+		return filepath.Join(baseDir, ".nox", "events.jsonl"), nil
+	}
+	return filepath.Join(baseDir, filepath.Clean(logPath)), nil
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
@@ -117,6 +118,7 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 type recordingOverviewProvider struct {
 	overview  *session.Overview
 	delivered []string
+	persisted []session.ID
 }
 
 func (p *recordingOverviewProvider) Overview() *session.Overview {
@@ -150,6 +152,11 @@ func (p *recordingOverviewProvider) EmitContinueDelivered(_ session.ID) error {
 	return nil
 }
 
+func (p *recordingOverviewProvider) PersistSessionState(sid session.ID) error {
+	p.persisted = append(p.persisted, sid)
+	return nil
+}
+
 func (p *recordingOverviewProvider) deliveredCount(message string) int {
 	count := 0
 	for _, item := range p.delivered {
@@ -180,4 +187,90 @@ func (p *recordingOverviewProvider) hasDiscarded(message string) bool {
 		}
 	}
 	return false
+}
+
+func (p *recordingOverviewProvider) persistCount(sid session.ID) int {
+	count := 0
+	for _, item := range p.persisted {
+		if item == sid {
+			count++
+		}
+	}
+	return count
+}
+
+func TestAgent_QueuedPendingSayRequestsPersistence(t *testing.T) {
+	requester := newRecordingLLMRequester(4)
+	provider := &recordingOverviewProvider{
+		overview: &session.Overview{
+			Graph:         session.NewGraph(),
+			AgentStatuses: map[session.ID]llmreply.Status{},
+		},
+	}
+	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
+
+	a := NewAgentWithTools(1, 1, provider, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeSayRequested,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"}),
+	}
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeSayRequested,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "queued while inflight"}),
+	}
+
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if provider.persistCount(1) > 0 && hasPendingUserMessages(a.local) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected queued pending say to request persistence, persisted=%v bundles=%#v", provider.persisted, a.local.TurnBundles)
+}
+
+func TestAgent_CompletedActionProgressRequestsPersistence(t *testing.T) {
+	provider := &recordingOverviewProvider{
+		overview: &session.Overview{
+			Graph:         session.NewGraph(),
+			AgentStatuses: map[session.ID]llmreply.Status{},
+		},
+	}
+	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
+
+	a := NewAgentWithTools(1, 1, provider)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{
+		Type: event.TypeActionProgress,
+		Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+			Kind:     string(action.KindScript),
+			ActionID: 7,
+			Status:   string(tool.StatusCompleted),
+			Summary:  "script done",
+		}),
+	}
+
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if provider.persistCount(1) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected completed action progress to request persistence, persisted=%v", provider.persisted)
 }

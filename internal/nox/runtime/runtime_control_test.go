@@ -296,6 +296,40 @@ func TestRuntime_SubscribeControlEvents_ReceivesSessionCreated(t *testing.T) {
 	}
 }
 
+func TestRuntime_SubscribeControlEvents_ReceivesSessionDeleted(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	controlCh, unsubscribe := rt.SubscribeControlEvents(8)
+	defer unsubscribe()
+
+	sid, err := rt.CreateWorkerSession(ctx, "delete me", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-controlCh // session_created
+
+	if err := rt.DeleteSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case evt := <-controlCh:
+		if evt.Type != event.TypeSessionDeleted {
+			t.Fatalf("event type=%q want %q", evt.Type, event.TypeSessionDeleted)
+		}
+		if evt.SessionID == nil || session.ID(*evt.SessionID) != sid {
+			t.Fatalf("event session=%v want %v", evt.SessionID, sid)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for session_deleted on control stream")
+	}
+}
+
 func TestRuntime_ContinueSession_WhileRunning_DoesNotEmitContinueDelivered(t *testing.T) {
 	ctx := context.Background()
 

@@ -2,11 +2,15 @@ package runtime_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -225,4 +229,143 @@ func TestRuntime_HandleAction_SessionDeleteDeletesFinishedLeafSession(t *testing
 	if len(root.Children) != 0 {
 		t.Fatalf("root children = %#v", root.Children)
 	}
+}
+
+func TestRuntime_DeleteSession_RejectsParentWithoutRecursive(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if _, err := rt.CreateChildSession(ctx, rootID, "child", nil, false); err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+
+	err = rt.DeleteSession(ctx, rootID)
+	if err == nil {
+		t.Fatal("expected delete rejection")
+	}
+	if got := err.Error(); got == "" || !containsAll(got, "child sessions", "/delete recursive") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRuntime_DeleteSession_RecursiveDeletesSubtree(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	childID, err := rt.CreateChildSession(ctx, rootID, "child", nil, true)
+	if err != nil {
+		t.Fatalf("CreateChildSession: %v", err)
+	}
+	grandID, err := rt.CreateChildSession(ctx, childID, "grand", nil, false)
+	if err != nil {
+		t.Fatalf("CreateChildSession grand: %v", err)
+	}
+
+	if err := rt.DeleteSession(ctx, rootID, true); err != nil {
+		t.Fatalf("DeleteSession recursive: %v", err)
+	}
+	if _, ok := rt.SessionByID(rootID); ok {
+		t.Fatalf("root session %d should have been deleted", rootID)
+	}
+	if _, ok := rt.SessionByID(childID); ok {
+		t.Fatalf("child session %d should have been deleted", childID)
+	}
+	if _, ok := rt.SessionByID(grandID); ok {
+		t.Fatalf("grandchild session %d should have been deleted", grandID)
+	}
+}
+
+func TestRuntime_DeleteSession_AllowsRunningSessionWhenAgentNotWorking(t *testing.T) {
+	ctx := context.Background()
+	rt, err := newRuntimeForTest("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	sid, err := rt.CreateWorkerSession(ctx, "idle session", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if _, err := rt.SpawnAgent(ctx, sid); err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if err := rt.UpdateAgentStatus(sid, llmreply.Status{
+		State:  llmreply.StateIdle,
+		Target: "waiting for input",
+	}, true); err != nil {
+		t.Fatalf("UpdateAgentStatus: %v", err)
+	}
+
+	if err := rt.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("DeleteSession idle running session: %v", err)
+	}
+	if _, ok := rt.SessionByID(sid); ok {
+		t.Fatalf("session %d should have been deleted", sid)
+	}
+}
+
+func TestRuntime_DeleteSession_RemovesPersistedSessionData(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+	rt1, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = rt1.Close() }()
+
+	sid, err := rt1.CreateWorkerSession(ctx, "persisted", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if err := rt1.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	sessionDir := filepath.Join(dir, ".nox", "sessions", "1")
+	if _, err := os.Stat(sessionDir); err != nil {
+		t.Fatalf("expected persisted session dir before delete: %v", err)
+	}
+
+	rt2, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatalf("New reopen: %v", err)
+	}
+	defer func() { _ = rt2.Close() }()
+	if _, err := rt2.Replay(ctx, logPath); err != nil {
+		t.Fatalf("Replay: %v", err)
+	}
+
+	if err := rt2.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
+		t.Fatalf("persisted session dir still exists after delete, err=%v", err)
+	}
+}
+
+func containsAll(s string, want ...string) bool {
+	for _, item := range want {
+		if !strings.Contains(s, item) {
+			return false
+		}
+	}
+	return true
 }

@@ -46,10 +46,21 @@ func TestParseCommand_HelpAndExit(t *testing.T) {
 	}
 }
 
-func TestParseCommand_Check(t *testing.T) {
-	cmd, err := ParseCommand("CHECK 42")
+func TestParseCommand_RequiresContextForSessionCommands(t *testing.T) {
+	_, err := ParseCommand("CHECK")
 	if err != nil {
-		t.Fatalf("ParseCommand(CHECK) error: %v", err)
+		if !strings.Contains(err.Error(), "requires a selected session") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		return
+	}
+	t.Fatal("expected error")
+}
+
+func TestParseCommandInContext_CheckUsesSelectedSession(t *testing.T) {
+	cmd, err := ParseCommandInContext("/check", 42)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(/check) error: %v", err)
 	}
 	if cmd.Kind != CmdCHECK {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCHECK)
@@ -59,26 +70,10 @@ func TestParseCommand_Check(t *testing.T) {
 	}
 }
 
-func TestParseCommand_Compress(t *testing.T) {
-	cmd, err := ParseCommand("COMPRESS 42")
+func TestParseCommandInContext_CompressWithTargetUsesSelectedSession(t *testing.T) {
+	cmd, err := ParseCommandInContext("/compress 8192", 42)
 	if err != nil {
-		t.Fatalf("ParseCommand(COMPRESS) error: %v", err)
-	}
-	if cmd.Kind != CmdCOMPRESS {
-		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCOMPRESS)
-	}
-	if cmd.SID != 42 {
-		t.Fatalf("sessionID=%d want 42", cmd.SID)
-	}
-	if cmd.TargetTokens != 0 {
-		t.Fatalf("targetTokens=%d want 0", cmd.TargetTokens)
-	}
-}
-
-func TestParseCommand_CompressWithTarget(t *testing.T) {
-	cmd, err := ParseCommand("COMPRESS 42 8192")
-	if err != nil {
-		t.Fatalf("ParseCommand(COMPRESS target) error: %v", err)
+		t.Fatalf("ParseCommandInContext(/compress) error: %v", err)
 	}
 	if cmd.Kind != CmdCOMPRESS {
 		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCOMPRESS)
@@ -88,19 +83,6 @@ func TestParseCommand_CompressWithTarget(t *testing.T) {
 	}
 	if cmd.TargetTokens != 8192 {
 		t.Fatalf("targetTokens=%d want 8192", cmd.TargetTokens)
-	}
-}
-
-func TestParseCommand_ContinueAllowsExplicitTask(t *testing.T) {
-	cmd, err := ParseCommand("/continue 42")
-	if err != nil {
-		t.Fatalf("ParseCommand(/continue) error: %v", err)
-	}
-	if cmd.Kind != CmdCONTINUE {
-		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCONTINUE)
-	}
-	if cmd.SID != 42 {
-		t.Fatalf("sessionID=%d want 42", cmd.SID)
 	}
 }
 
@@ -172,5 +154,50 @@ func TestParseCommandInContext_CommandRequiresSlashPrefix(t *testing.T) {
 	}
 	if cmd.Text != "approve 123 ok" {
 		t.Fatalf("text=%q want %q", cmd.Text, "approve 123 ok")
+	}
+}
+
+func TestParseCommandInContext_DeleteRecursiveUsesSelectedSession(t *testing.T) {
+	cmd, err := ParseCommandInContext("/delete recursive", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(/delete recursive) error: %v", err)
+	}
+	if cmd.Kind != CmdDELETE {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdDELETE)
+	}
+	if cmd.SID != 7 {
+		t.Fatalf("sessionID=%d want 7", cmd.SID)
+	}
+	if !cmd.Recursive {
+		t.Fatal("expected recursive delete")
+	}
+}
+
+func TestParseCommandInContext_ToRunTargetsAnotherSession(t *testing.T) {
+	cmd, err := ParseCommandInContext("/to 42 run /continue", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(/to ... run /continue) error: %v", err)
+	}
+	if cmd.Kind != CmdCONTINUE {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdCONTINUE)
+	}
+	if cmd.SID != 42 {
+		t.Fatalf("sessionID=%d want 42", cmd.SID)
+	}
+}
+
+func TestParseCommandInContext_ToRunAllowsSay(t *testing.T) {
+	cmd, err := ParseCommandInContext("/to 42 run hello there", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(/to ... run SAY) error: %v", err)
+	}
+	if cmd.Kind != CmdSAY {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdSAY)
+	}
+	if cmd.SID != 42 {
+		t.Fatalf("sessionID=%d want 42", cmd.SID)
+	}
+	if cmd.Text != "hello there" {
+		t.Fatalf("text=%q want hello there", cmd.Text)
 	}
 }

@@ -1544,3 +1544,7 @@ func (s *stubController) CheckSession(ctx context.Context, sid session.ID) error
 func (s *stubController) CompressSession(ctx context.Context, sid session.ID, targetTokens int) error {
 	return nil
 }
+
+func (s *stubController) DeleteSession(ctx context.Context, sid session.ID, allowChildren ...bool) error {
+	return nil
+}

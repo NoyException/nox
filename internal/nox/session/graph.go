@@ -180,30 +180,75 @@ func (g *Graph) AddChild(parentID ID, child *Session) error {
 }
 
 func (g *Graph) DeleteSession(id ID) error {
+	return g.DeleteSessions([]ID{id})
+}
+
+func (g *Graph) DeleteSessions(ids []ID) error {
 	if g == nil {
 		return fmt.Errorf("graph is nil")
 	}
-	t, ok := g.Sessions[id]
-	if !ok {
-		return fmt.Errorf("unknown session %d", id)
+	if len(ids) == 0 {
+		return fmt.Errorf("no sessions to delete")
 	}
-	if len(t.Children) > 0 {
-		return fmt.Errorf("session %d still has child sessions", id)
+	deleteSet := make(map[ID]struct{}, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return fmt.Errorf("session id is 0")
+		}
+		if _, ok := g.Sessions[id]; !ok {
+			return fmt.Errorf("unknown session %d", id)
+		}
+		deleteSet[id] = struct{}{}
 	}
+
+	for id := range deleteSet {
+		t := g.Sessions[id]
+		if t == nil {
+			return fmt.Errorf("unknown session %d", id)
+		}
+		for _, childID := range t.Children {
+			if childID == 0 {
+				continue
+			}
+			if _, ok := deleteSet[childID]; !ok {
+				return fmt.Errorf("session %d still has child sessions; delete them first or allow recursive delete", id)
+			}
+		}
+	}
+
 	for otherID, other := range g.Sessions {
-		if otherID == id || other == nil {
+		if other == nil {
 			continue
 		}
-		if slices.Contains(other.Deps, id) {
-			return fmt.Errorf("session %d is still depended on by session %d", id, otherID)
+		if _, deleting := deleteSet[otherID]; deleting {
+			continue
+		}
+		for depID := range deleteSet {
+			if slices.Contains(other.Deps, depID) {
+				return fmt.Errorf("session %d is still depended on by session %d", depID, otherID)
+			}
 		}
 	}
-	if t.Parent != nil {
+
+	for id := range deleteSet {
+		t := g.Sessions[id]
+		if t == nil || t.Parent == nil {
+			continue
+		}
+		if _, deletingParent := deleteSet[*t.Parent]; deletingParent {
+			continue
+		}
 		if parent, ok := g.Sessions[*t.Parent]; ok && parent != nil {
-			parent.Children = slices.DeleteFunc(parent.Children, func(childID ID) bool { return childID == id || childID == 0 })
+			parent.Children = slices.DeleteFunc(parent.Children, func(childID ID) bool {
+				_, deletingChild := deleteSet[childID]
+				return childID == 0 || deletingChild
+			})
 		}
 	}
-	delete(g.Sessions, id)
+
+	for id := range deleteSet {
+		delete(g.Sessions, id)
+	}
 	return nil
 }
 

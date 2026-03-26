@@ -18,6 +18,7 @@ type Controller interface {
 	InterruptSession(ctx context.Context, sid session.ID, reason string) error
 	CheckSession(ctx context.Context, sid session.ID) error
 	CompressSession(ctx context.Context, sid session.ID, targetTokens int) error
+	DeleteSession(ctx context.Context, sid session.ID, allowChildren ...bool) error
 	ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error
 	RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error
 }

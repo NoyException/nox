@@ -27,7 +27,8 @@ import (
 )
 
 type Runtime struct {
-	mu sync.Mutex
+	mu        sync.Mutex
+	persistMu sync.Mutex
 
 	rootCtx          context.Context
 	rootCancel       context.CancelFunc
@@ -77,6 +78,12 @@ type Runtime struct {
 	sessionEventSubs map[session.ID][]chan event.Event
 	pers             *persist.SessionStore
 	lazy             *sessionLazyLoader
+}
+
+type sessionPersistenceCandidate struct {
+	record           persist.SessionRecord
+	agent            *agent.Agent
+	shutdownPrepared bool
 }
 
 type sessionLazyLoader struct {
@@ -456,6 +463,105 @@ func (r *Runtime) UpdateAgentStatus(sid session.ID, status llmreply.Status, bloc
 	return err
 }
 
+func (r *Runtime) PersistSessionState(sid session.ID) error {
+	if r == nil || r.pers == nil || sid == 0 {
+		return nil
+	}
+	candidate, ok := r.sessionPersistenceCandidate(sid)
+	if !ok {
+		return nil
+	}
+	record := finalizeSessionPersistenceRecord(candidate)
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+	return r.pers.WriteSessionRecord(record)
+}
+
+func (r *Runtime) PersistSessionStates(ids ...session.ID) error {
+	if r == nil || r.pers == nil || len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[session.ID]struct{}, len(ids))
+	candidates := make([]sessionPersistenceCandidate, 0, len(ids))
+	for _, sid := range ids {
+		if sid == 0 {
+			continue
+		}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		seen[sid] = struct{}{}
+		candidate, ok := r.sessionPersistenceCandidate(sid)
+		if !ok {
+			continue
+		}
+		candidates = append(candidates, candidate)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+	for _, candidate := range candidates {
+		if err := r.pers.WriteSessionRecord(finalizeSessionPersistenceRecord(candidate)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) sessionPersistenceCandidate(sid session.ID) (sessionPersistenceCandidate, bool) {
+	if r == nil || r.store == nil || r.store.Graph == nil || sid == 0 {
+		return sessionPersistenceCandidate{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, ok := r.store.Graph.Get(sid)
+	if !ok || sess == nil {
+		return sessionPersistenceCandidate{}, false
+	}
+	llmCfg := r.persistedLLMConfigLocked(sid, sess)
+	item := sessionPersistenceCandidate{
+		record: persist.SessionRecord{
+			SessionID: uint64(sid),
+			Session:   cloneRuntimeSession(sess),
+			LLMConfig: persist.SessionLLMConfig{
+				ProviderName: llmCfg.ProviderName,
+			},
+			Status:       string(sess.Status),
+			LastEventSeq: r.state.Seq(),
+		},
+		shutdownPrepared: r.shutdownPrepared,
+	}
+	if aid, ok := r.store.AgentForSession(sid); ok {
+		item.record.AgentID = uint64(aid)
+		if agentObj, ok := r.agentObjs[aid]; ok {
+			if a, ok := agentObj.(*agent.Agent); ok {
+				item.agent = a
+			}
+		}
+	}
+	if st, ok := r.agentStatuses[sid]; ok {
+		item.record.AgentStatus = st
+	}
+	return item, true
+}
+
+func finalizeSessionPersistenceRecord(item sessionPersistenceCandidate) persist.SessionRecord {
+	record := item.record
+	if item.agent != nil {
+		record.LocalContext = item.agent.LocalContextSnapshot()
+		record.AgentMeta = item.agent.PersistedMetaSnapshot()
+	}
+	if record.Status == string(session.StatusRunning) && item.shutdownPrepared && record.AgentStatus.State == llmreply.StateWorking {
+		record.Status = string(session.StatusAborted)
+		if record.Session != nil {
+			record.Session.Status = session.StatusAborted
+		}
+	}
+	return record
+}
+
 func (r *Runtime) EmitAgentSpeech(sid session.ID, speech string) error {
 	if r == nil {
 		return nil
@@ -604,6 +710,15 @@ func (r *Runtime) CreateSessionWithIDDetailedAs(ctx context.Context, id session.
 	if err != nil {
 		return 0, err
 	}
+	if parent != nil {
+		if err := r.PersistSessionStates(id, *parent); err != nil {
+			return 0, err
+		}
+	} else {
+		if err := r.PersistSessionState(id); err != nil {
+			return 0, err
+		}
+	}
 	return id, nil
 }
 
@@ -623,10 +738,10 @@ func (r *Runtime) PatchSession(ctx context.Context, sid session.ID, patch sessio
 	if err != nil {
 		return err
 	}
-	return nil
+	return r.PersistSessionState(sid)
 }
 
-func (r *Runtime) DeleteSession(ctx context.Context, sid session.ID) error {
+func (r *Runtime) DeleteSession(ctx context.Context, sid session.ID, allowChildren ...bool) error {
 	if sid == 0 {
 		return fmt.Errorf("session id is 0")
 	}
@@ -634,27 +749,125 @@ func (r *Runtime) DeleteSession(ctx context.Context, sid session.ID) error {
 	if !ok {
 		return fmt.Errorf("unknown session %d", sid)
 	}
-	if t.Status == session.StatusRunning {
-		return fmt.Errorf("session %d is still working", sid)
+	parentID := session.ID(0)
+	if t.Parent != nil {
+		parentID = *t.Parent
 	}
+	recursive := len(allowChildren) > 0 && allowChildren[0]
+	if !recursive && len(t.Children) > 0 {
+		return fmt.Errorf("session %d still has child sessions; use /delete recursive to delete the subtree", sid)
+	}
+
+	deleteIDs := []session.ID{sid}
+	if recursive {
+		deleteIDs = collectSessionSubtreeIDs(r.store.Graph, sid)
+	}
+	for _, deleteID := range deleteIDs {
+		target, exists := r.store.Graph.Get(deleteID)
+		if !exists || target == nil {
+			return fmt.Errorf("unknown session %d", deleteID)
+		}
+		if target.Status == session.StatusRunning && r.sessionDeleteIsWorking(deleteID) {
+			return fmt.Errorf("session %d is still working", deleteID)
+		}
+	}
+
 	snap := r.Snapshot().Graph
-	if err := snap.DeleteSession(sid); err != nil {
+	if err := snap.DeleteSessions(deleteIDs); err != nil {
 		return err
 	}
-	if aid, ok := r.store.AgentForSession(sid); ok {
-		r.bus.Unregister(aid)
-		r.mu.Lock()
-		cancel := r.agents[aid]
-		if cancel != nil {
-			cancel()
+
+	for _, deleteID := range deleteIDs {
+		if aid, ok := r.store.AgentForSession(deleteID); ok {
+			r.bus.Unregister(aid)
+			r.mu.Lock()
+			cancel := r.agents[aid]
+			if cancel != nil {
+				cancel()
+			}
+			delete(r.agents, aid)
+			delete(r.agentObjs, aid)
+			r.mu.Unlock()
 		}
-		delete(r.agents, aid)
-		delete(r.agentObjs, aid)
+		r.clearAgentStatus(deleteID)
+		r.mu.Lock()
+		delete(r.sessionProviders, deleteID)
 		r.mu.Unlock()
 	}
-	r.clearAgentStatus(sid)
-	_, err := r.emit(ctx, event.TypeSessionDeleted, "runtime", &sid, nil, event.SessionDeletedPayload{SessionID: uint64(sid)})
-	return err
+	_, err := r.emit(ctx, event.TypeSessionDeleted, "runtime", &sid, nil, event.SessionDeletedPayload{
+		SessionID:         uint64(sid),
+		DeletedSessionIDs: sessionIDsToUint64(deleteIDs),
+	})
+	if err != nil {
+		return err
+	}
+	if r.pers != nil {
+		if err := r.pers.DeleteSessionData(deleteIDs); err != nil {
+			return err
+		}
+	}
+	if parentID != 0 {
+		if err := r.PersistSessionState(parentID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) sessionDeleteIsWorking(sid session.ID) bool {
+	if r == nil || sid == 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st, ok := r.agentStatuses[sid]
+	if !ok {
+		return true
+	}
+	return st.State == llmreply.StateWorking
+}
+
+func collectSessionSubtreeIDs(graph *session.Graph, rootID session.ID) []session.ID {
+	if graph == nil || rootID == 0 {
+		return nil
+	}
+	seen := map[session.ID]struct{}{}
+	out := make([]session.ID, 0, 8)
+	var walk func(session.ID)
+	walk = func(id session.ID) {
+		if id == 0 {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		t, ok := graph.Get(id)
+		if !ok || t == nil {
+			return
+		}
+		for _, childID := range t.Children {
+			walk(childID)
+		}
+	}
+	walk(rootID)
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func sessionIDsToUint64(ids []session.ID) []uint64 {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]uint64, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		out = append(out, uint64(id))
+	}
+	return out
 }
 
 func (r *Runtime) SaySession(ctx context.Context, sid session.ID, message string) error {
@@ -672,6 +885,9 @@ func (r *Runtime) SaySession(ctx context.Context, sid session.ID, message string
 			From: string(session.StatusAborted),
 			To:   string(session.StatusRunning),
 		}); err != nil {
+			return err
+		}
+		if err := r.PersistSessionState(sid); err != nil {
 			return err
 		}
 	}
@@ -698,6 +914,9 @@ func (r *Runtime) ContinueSession(ctx context.Context, sid session.ID) error {
 			From: string(session.StatusAborted),
 			To:   string(session.StatusRunning),
 		}); err != nil {
+			return err
+		}
+		if err := r.PersistSessionState(sid); err != nil {
 			return err
 		}
 	}
@@ -887,7 +1106,10 @@ func (r *Runtime) StopSession(ctx context.Context, sid session.ID, reason string
 	}
 
 	_, err := r.emit(ctx, event.TypeStopApplied, "runtime", &sid, nil, event.StopRequestedPayload{Reason: reason})
-	return err
+	if err != nil {
+		return err
+	}
+	return r.PersistSessionState(sid)
 }
 
 func (r *Runtime) InterruptSession(ctx context.Context, sid session.ID, reason string) error {
@@ -909,7 +1131,10 @@ func (r *Runtime) InterruptSession(ctx context.Context, sid session.ID, reason s
 	r.cancelSessionLLMRequests(sid)
 
 	_, err := r.emit(ctx, event.TypeInterruptApplied, "runtime", &sid, nil, event.InterruptRequestedPayload{Reason: reason})
-	return err
+	if err != nil {
+		return err
+	}
+	return r.PersistSessionState(sid)
 }
 
 func (r *Runtime) SpawnAgent(ctx context.Context, sid session.ID) (agent.AgentID, error) {
@@ -1424,58 +1649,27 @@ func (r *Runtime) flushSessionPersistence() error {
 	if r == nil || r.pers == nil {
 		return nil
 	}
-	type pendingRecord struct {
-		record persist.SessionRecord
-		agent  *agent.Agent
-	}
-
 	r.mu.Lock()
-	pending := make([]pendingRecord, 0, len(r.store.Graph.Sessions))
-	for sid, sess := range r.store.Graph.Sessions {
-		if sess == nil {
+	ids := make([]session.ID, 0, len(r.store.Graph.Sessions))
+	for sid := range r.store.Graph.Sessions {
+		ids = append(ids, sid)
+	}
+	r.mu.Unlock()
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	pending := make([]sessionPersistenceCandidate, 0, len(ids))
+	for _, sid := range ids {
+		item, ok := r.sessionPersistenceCandidate(sid)
+		if !ok {
 			continue
-		}
-		llmCfg := r.persistedLLMConfigLocked(sid, sess)
-		item := pendingRecord{
-			record: persist.SessionRecord{
-				SessionID: uint64(sid),
-				Session:   cloneRuntimeSession(sess),
-				LLMConfig: persist.SessionLLMConfig{
-					ProviderName: llmCfg.ProviderName,
-				},
-				Status:       string(sess.Status),
-				LastEventSeq: r.state.Seq(),
-			},
-		}
-		if aid, ok := r.store.AgentForSession(sid); ok {
-			item.record.AgentID = uint64(aid)
-			if agentObj, ok := r.agentObjs[aid]; ok {
-				if a, ok := agentObj.(*agent.Agent); ok {
-					item.agent = a
-				}
-			}
-		}
-		if st, ok := r.agentStatuses[sid]; ok {
-			item.record.AgentStatus = st
 		}
 		pending = append(pending, item)
 	}
-	r.mu.Unlock()
-
 	records := make([]persist.SessionRecord, 0, len(pending))
 	for _, item := range pending {
-		if item.agent != nil {
-			item.record.LocalContext = item.agent.LocalContextSnapshot()
-			item.record.AgentMeta = item.agent.PersistedMetaSnapshot()
-		}
-		if item.record.Status == string(session.StatusRunning) && r.shutdownPrepared && item.record.AgentStatus.State == llmreply.StateWorking {
-			item.record.Status = string(session.StatusAborted)
-			if item.record.Session != nil {
-				item.record.Session.Status = session.StatusAborted
-			}
-		}
-		records = append(records, item.record)
+		records = append(records, finalizeSessionPersistenceRecord(item))
 	}
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
 	return r.pers.WriteSessionRecords(records)
 }
 
@@ -1922,7 +2116,7 @@ func (r *Runtime) publishEvent(evt event.Event) {
 
 	sendToControl := evt.SessionID == nil
 	switch evt.Type {
-	case event.TypeSessionCreated, event.TypeSessionStatusChanged, event.TypePatchApplied, event.TypeStatusUpdated:
+	case event.TypeSessionCreated, event.TypeSessionDeleted, event.TypeSessionStatusChanged, event.TypePatchApplied, event.TypeStatusUpdated:
 		sendToControl = true
 	}
 	for _, ch := range sessionSubs {
