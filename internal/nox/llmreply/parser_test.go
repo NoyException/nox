@@ -130,6 +130,19 @@ func TestAcceptedReplyText_IgnoresLiteralReplyCloseTagInsideScript(t *testing.T)
 	}
 }
 
+func TestAcceptedReplyText_TruncatesAtConcatenatedReplyBoundary(t *testing.T) {
+	accepted, err := AcceptedReplyText("<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\none\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\ntwo\n</speak>\n</reply>")
+	if err != nil {
+		t.Fatalf("AcceptedReplyText: %v", err)
+	}
+	if strings.Contains(accepted, "second") {
+		t.Fatalf("accepted=%q", accepted)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(accepted), "</reply>") {
+		t.Fatalf("accepted=%q", accepted)
+	}
+}
+
 func TestParseLLMReply_RejectsInlineStateTag(t *testing.T) {
 	reply := ParseLLMReply("<reply>\n<state>working</state>\n<target>\nreading\n</target>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `<state>` opening tag") {
@@ -152,6 +165,13 @@ func TestParseLLMReply_RejectsInlineTargetClosingTag(t *testing.T) {
 
 func TestAcceptedReplyText_RejectsInlineReplyClosingTag(t *testing.T) {
 	_, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target></reply>\n")
+	if err == nil || !strings.Contains(err.Error(), "invalid `</reply>` closing tag") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAcceptedReplyText_RejectsInlineReplyClosingTagWithSuffix(t *testing.T) {
+	_, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target>\n</reply>123\n")
 	if err == nil || !strings.Contains(err.Error(), "invalid `</reply>` closing tag") {
 		t.Fatalf("err=%v", err)
 	}

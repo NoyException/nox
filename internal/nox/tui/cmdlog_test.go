@@ -276,6 +276,48 @@ func TestEventToCmdLogEntries_LLMResponded_MarksIgnoredOuterContent(t *testing.T
 	}
 }
 
+func TestEventToCmdLogEntries_LLMResponded_MarksConcatenatedReplyBoundaryAsAbnormal(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(3)
+	reqEvt := event.Event{
+		TS:        time.Unix(9, 0),
+		Type:      event.TypeLLMRequested,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
+			RequestID: "r5",
+			Provider:  "mock",
+			Model:     "m",
+			Messages: []json.RawMessage{
+				json.RawMessage(`{"role":"user","content":"hello"}`),
+			},
+		}),
+	}
+	proj.Apply(reqEvt)
+	evt := event.Event{
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID: "r5",
+			Provider:  "mock",
+			Model:     "m",
+			Text:      "<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\nfirst reply\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\nsecond reply\n</speak>\n</reply>",
+		}),
+	}
+	proj.Apply(evt)
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if !strings.Contains(entries[0].Text, "abnormal") {
+		t.Fatalf("text=%q", entries[0].Text)
+	}
+	if !strings.Contains(entries[0].Detail, "extra content outside the first <reply>...</reply> block was ignored") {
+		t.Fatalf("detail=%q", entries[0].Detail)
+	}
+}
+
 func TestEventToCmdLogEntries_ActionProgressCodeMoveCompleted(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(7)

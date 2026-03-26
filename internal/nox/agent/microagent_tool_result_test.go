@@ -479,6 +479,36 @@ func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t
 	t.Fatalf("expected canonical assistant reply to be stored, got %#v", a.local.TurnBundles)
 }
 
+func TestAgent_LLMResultReady_StoresOnlyFirstReplyFromConcatenatedBoundary(t *testing.T) {
+	a := NewAgent(1, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		Text: "<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\nfirst reply\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\nsecond reply\n</speak>\n</reply>",
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(a.local.TurnBundles) == 1 {
+			entry := a.local.TurnBundles[0]
+			if strings.TrimSpace(entry.AssistantReply) != "" {
+				if strings.Contains(entry.AssistantReply, "second reply") || strings.Contains(entry.AssistantReply, "<target>\nsecond\n</target>") {
+					t.Fatalf("assistant reply kept concatenated second reply: %q", entry.AssistantReply)
+				}
+				if !strings.Contains(entry.AssistantReply, "first reply") {
+					t.Fatalf("assistant reply=%q", entry.AssistantReply)
+				}
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected first accepted assistant reply to be stored, got %#v", a.local.TurnBundles)
+}
+
 func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *testing.T) {
 	a := NewAgent(1, 1)
 	a.local.ActionSnapshots = map[string]ActionSnapshot{

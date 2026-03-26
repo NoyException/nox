@@ -110,14 +110,14 @@ func AcceptedReplyText(text string) (string, error) {
 	if bodyStart < len(text) && text[bodyStart] == '\n' {
 		bodyStart++
 	}
-	_, closeLineEnd, ok := findStandaloneTagLine(text[bodyStart:], replyCloseTag)
+	closeEnd, ok, invalidClose := findAcceptedReplyClose(text[bodyStart:])
 	if !ok {
-		if containsTag(text[bodyStart:], replyCloseTag) {
+		if invalidClose || containsTag(text[bodyStart:], replyCloseTag) {
 			return "", invalidClosingTagError(replyCloseTag)
 		}
 		return "", fmt.Errorf("missing %s", replyCloseTag)
 	}
-	end := bodyStart + closeLineEnd
+	end := bodyStart + closeEnd
 	return strings.TrimSpace(text[:end]), nil
 }
 
@@ -279,6 +279,30 @@ func findStandaloneTagLine(text, tag string) (lineStart int, lineEnd int, found 
 
 func findReplyCloseTagLine(text, closeTag string) (lineStart int, lineEnd int, found bool) {
 	return findStandaloneTagLine(text, closeTag)
+}
+
+func findAcceptedReplyClose(text string) (end int, found bool, invalid bool) {
+	lineStart := 0
+	for {
+		lineEnd := len(text)
+		if idx := strings.IndexByte(text[lineStart:], '\n'); idx >= 0 {
+			lineEnd = lineStart + idx
+		}
+		line := text[lineStart:lineEnd]
+		lineNoTrail := strings.TrimRight(line, " \t")
+		switch {
+		case strings.HasPrefix(line, replyCloseTag) && lineNoTrail == replyCloseTag:
+			return lineEnd, true, false
+		case strings.HasPrefix(line, replyCloseTag+replyOpenTag) && lineNoTrail == replyCloseTag+replyOpenTag:
+			return lineStart + len(replyCloseTag), true, false
+		case strings.Contains(line, replyCloseTag):
+			invalid = true
+		}
+		if lineEnd >= len(text) {
+			return 0, false, invalid
+		}
+		lineStart = lineEnd + 1
+	}
 }
 
 func containsTag(text, tag string) bool {
