@@ -156,9 +156,6 @@ func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID,
 		if updates := renderTurnHistoryUpdates(overview, sid, bundle, historyLC); updates != "" {
 			msgs = append(msgs, LLMMessage{Role: "developer", Content: updates})
 		}
-		if receipt := renderTurnSpeechReceipt(bundle); receipt != "" {
-			msgs = append(msgs, LLMMessage{Role: "developer", Content: receipt})
-		}
 	}
 	return msgs
 }

@@ -76,6 +76,9 @@ func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID
 	if block := renderCurrentPlanState(lc.PlanState); block != "" {
 		sections = append(sections, block)
 	}
+	if block := renderMostRecentDeliveredSpeech(lc); block != "" {
+		sections = append(sections, block)
+	}
 	_ = overview
 	_ = sid
 	if len(sections) == 0 {
@@ -1016,12 +1019,38 @@ func renderTurnParseErrors(items []string) string {
 	return b.String()
 }
 
-func renderTurnSpeechReceipt(bundle TurnBundle) string {
-	speech := strings.TrimSpace(bundle.AssistantSpeech)
-	if speech == "" {
+func renderMostRecentDeliveredSpeech(lc LocalContext) string {
+	speech, turnsAgo := mostRecentDeliveredSpeech(lc)
+	if speech == "" || turnsAgo < 0 {
 		return ""
 	}
-	return "# Speech Delivered\n```text\n" + speech + "\n```"
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Most Recent Delivered Speech (%d turn", turnsAgo)
+	if turnsAgo != 1 {
+		b.WriteString("s")
+	}
+	b.WriteString(" ago)\n```text\n")
+	b.WriteString(speech)
+	b.WriteString("\n```")
+	return b.String()
+}
+
+func mostRecentDeliveredSpeech(lc LocalContext) (string, int) {
+	if len(lc.TurnBundles) == 0 || lc.CurrentTurn == 0 {
+		return "", -1
+	}
+	bundles := sortedTurnBundles(lc.TurnBundles)
+	for i := len(bundles) - 1; i >= 0; i-- {
+		speech := strings.TrimSpace(bundles[i].AssistantSpeech)
+		if speech == "" {
+			continue
+		}
+		if bundles[i].Turn == 0 || bundles[i].Turn > lc.CurrentTurn {
+			return speech, 0
+		}
+		return speech, int(lc.CurrentTurn-bundles[i].Turn) + 1
+	}
+	return "", -1
 }
 
 type applyPatchTurnResult struct {

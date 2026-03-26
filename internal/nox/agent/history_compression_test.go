@@ -93,15 +93,14 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		t.Fatalf("compressed history should now show only update blocks, got %#v", msgs[0])
 	}
 	foundEmptyResults := false
-	foundSpeechReceipt := false
 	foundRecentAssistant := false
 	foundCurrentAssistant := false
 	for _, msg := range msgs {
 		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "(empty)") {
 			foundEmptyResults = true
 		}
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered") && strings.Contains(msg.Content, "recent speech") {
-			foundSpeechReceipt = true
+		if msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered") {
+			t.Fatalf("delivered speech should no longer appear in history, got %#v", msgs)
 		}
 		if msg.Role != "assistant" || !strings.Contains(msg.Content, "<state>") {
 			continue
@@ -113,7 +112,7 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 			foundCurrentAssistant = true
 		}
 	}
-	if !foundEmptyResults || !foundSpeechReceipt || !foundRecentAssistant || !foundCurrentAssistant {
+	if !foundEmptyResults || !foundRecentAssistant || !foundCurrentAssistant {
 		t.Fatalf("expected all uncompressed assistant replies to stay raw, got %#v", msgs)
 	}
 }

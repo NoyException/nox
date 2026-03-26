@@ -77,8 +77,8 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 
 func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
-	if len(req.Messages) != 12 {
-		t.Fatalf("expected 12 messages, got %d: %#v", len(req.Messages), req.Messages)
+	if len(req.Messages) != 10 {
+		t.Fatalf("expected 10 messages, got %d: %#v", len(req.Messages), req.Messages)
 	}
 	if req.Messages[0].Role != "system" {
 		t.Fatalf("message 0 role=%q", req.Messages[0].Role)
@@ -130,7 +130,6 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
 	foundAssistantOlder := false
-	foundSpeechReceipt := false
 	scriptOutputs := 0
 	foundUser := false
 	for _, msg := range req.Messages {
@@ -139,13 +138,13 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 			foundAssistantOlder = true
 		case msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output"):
 			scriptOutputs++
-		case msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered") && strings.Contains(msg.Content, "I will inspect the current state first."):
-			foundSpeechReceipt = true
+		case msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered"):
+			t.Fatalf("delivered speech should no longer appear in history, got %#v", req.Messages)
 		case msg.Role == "user" && msg.Content == "please continue":
 			foundUser = true
 		}
 	}
-	if !foundAssistantOlder || !foundSpeechReceipt || !foundUser {
+	if !foundAssistantOlder || !foundUser {
 		t.Fatalf("missing expected history messages, got %#v", req.Messages)
 	}
 	if scriptOutputs != 2 {
@@ -270,6 +269,15 @@ func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.
 	}
 	if strings.Contains(currentState, "## Session Tree Update") || strings.Contains(currentState, "## Durable Update") || strings.Contains(currentState, "## Plan Update") || strings.Contains(currentState, "### Current Child Status") {
 		t.Fatalf("current active state should only render durable and plan state, got:\n%s", currentState)
+	}
+	if strings.Contains(statusUpdate, "# Speech Delivered") || strings.Contains(statusUpdate, "# Most Recent Delivered Speech") {
+		t.Fatalf("speech receipt leaked into status update/history block:\n%s", statusUpdate)
+	}
+	if !strings.Contains(currentState, "# Most Recent Delivered Speech (1 turn ago)") {
+		t.Fatalf("missing recent delivered speech in current state:\n%s", currentState)
+	}
+	if !strings.Contains(currentState, "I will inspect the current state first.") {
+		t.Fatalf("missing delivered speech text in current state:\n%s", currentState)
 	}
 }
 
@@ -993,6 +1001,54 @@ func TestBuildDeveloperCurrentStatePrompt_RendersPlanState(t *testing.T) {
 	})
 	if !strings.Contains(rendered, "# Current Durable State") || !strings.Contains(rendered, "# Current Plan") || !strings.Contains(rendered, "1. [InProgress] inspect auth flow") || !strings.Contains(rendered, "2. [Pending] edit nonce validation") {
 		t.Fatalf("expected current plan rendering, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperCurrentStatePrompt_RendersMostRecentDeliveredSpeechWithTurnDistance(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	rendered := BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
+		CurrentTurn: 4,
+		TurnBundles: []TurnBundle{
+			{Turn: 1, AssistantSpeech: "first delivered speech"},
+			{Turn: 2},
+			{Turn: 3, AssistantSpeech: "latest delivered speech"},
+		},
+	})
+	if !strings.Contains(rendered, "# Most Recent Delivered Speech (2 turns ago)") {
+		t.Fatalf("missing delivered speech heading, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "latest delivered speech") {
+		t.Fatalf("missing delivered speech content, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "first delivered speech") {
+		t.Fatalf("expected only latest delivered speech, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperCurrentStatePrompt_RendersLatestDeliveredSpeechAcrossSilentTurns(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	rendered := BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
+		CurrentTurn: 6,
+		TurnBundles: []TurnBundle{
+			{Turn: 1, AssistantSpeech: "old delivered speech"},
+			{Turn: 2},
+			{Turn: 3, AssistantSpeech: "most recent delivered speech"},
+			{Turn: 4},
+			{Turn: 5},
+		},
+	})
+	if !strings.Contains(rendered, "# Most Recent Delivered Speech (4 turns ago)") {
+		t.Fatalf("missing delivered speech heading with silent-turn distance, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "most recent delivered speech") {
+		t.Fatalf("missing latest delivered speech content, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "old delivered speech") {
+		t.Fatalf("expected only the latest delivered speech across silent turns, got:\n%s", rendered)
 	}
 }
 
