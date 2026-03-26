@@ -81,7 +81,7 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 			RequestID:   "r1",
 			Provider:    "mock",
 			Model:       "m",
-			Text:        "<reply>\n<state>idle</state>\n<target>done</target>\n<speak>\nhello world\n</speak>\n</reply>",
+			Text:        "<reply>\n<state>\nidle\n</state>\n<target>\ndone\n</target>\n<speak>\nhello world\n</speak>\n</reply>",
 			TotalTokens: 42,
 		}),
 	}
@@ -214,7 +214,7 @@ func TestEventToCmdLogEntries_LLMResponded_MarksAbnormalReply(t *testing.T) {
 			RequestID: "r3",
 			Provider:  "mock",
 			Model:     "m",
-			Text:      "<reply>\n<state>idle</state>\n</reply>",
+			Text:      "<reply>\n<state>\nidle\n</state>\n</reply>",
 		}),
 	}
 	proj.Apply(evt)
@@ -229,7 +229,7 @@ func TestEventToCmdLogEntries_LLMResponded_MarksAbnormalReply(t *testing.T) {
 	if !strings.Contains(entries[0].Detail, "reply_status: abnormal") {
 		t.Fatalf("detail=%q", entries[0].Detail)
 	}
-	if !strings.Contains(entries[0].Detail, "missing `<target>` block") {
+	if !strings.Contains(entries[0].Detail, "missing required `<target>...</target>` block") {
 		t.Fatalf("detail=%q", entries[0].Detail)
 	}
 }
@@ -259,7 +259,7 @@ func TestEventToCmdLogEntries_LLMResponded_MarksIgnoredOuterContent(t *testing.T
 			RequestID: "r4",
 			Provider:  "mock",
 			Model:     "m",
-			Text:      "preamble\n<reply>\n<state>idle</state>\n<target>ok</target>\n<speak>\nhi\n</speak>\n</reply>\ntail",
+			Text:      "preamble\n<reply>\n<state>\nidle\n</state>\n<target>\nok\n</target>\n<speak>\nhi\n</speak>\n</reply>\ntail",
 		}),
 	}
 	proj.Apply(evt)

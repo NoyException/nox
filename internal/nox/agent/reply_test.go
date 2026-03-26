@@ -13,8 +13,12 @@ func reply(body string) string {
 
 	var lines []string
 	lines = append(lines, "<reply>")
-	lines = append(lines, "<state>"+state+"</state>")
-	lines = append(lines, "<target>"+target+"</target>")
+	lines = append(lines, "<state>")
+	lines = append(lines, state)
+	lines = append(lines, "</state>")
+	lines = append(lines, "<target>")
+	lines = append(lines, target)
+	lines = append(lines, "</target>")
 	if strings.TrimSpace(speech) != "" {
 		lines = append(lines, "<speak>")
 		lines = append(lines, strings.TrimSpace(speech))

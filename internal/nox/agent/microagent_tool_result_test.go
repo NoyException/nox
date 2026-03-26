@@ -439,7 +439,7 @@ func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 	for time.Now().Before(deadline) {
 		if len(a.local.TurnBundles) == 1 {
 			entry := a.local.TurnBundles[0]
-			if strings.Contains(entry.AssistantReply, "<state>idle</state>") &&
+			if strings.Contains(entry.AssistantReply, "<state>\nidle\n</state>") &&
 				strings.Contains(entry.AssistantSpeech, "new filesystem result was incorporated") {
 				return
 			}
@@ -457,7 +457,7 @@ func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t
 	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak>\nwaiting\n</speak>\n</reply>\ntrailing tail should be dropped",
+		Text: "<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting\n</speak>\n</reply>\ntrailing tail should be dropped",
 	})}
 
 	deadline := time.Now().Add(750 * time.Millisecond)

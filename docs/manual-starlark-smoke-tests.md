@@ -6,8 +6,12 @@ All examples below use the current reply protocol. Do not wrap them in XML or ma
 
 ```text
 <reply>
-<state>working</state>
-<target>running smoke test</target>
+<state>
+working
+</state>
+<target>
+running smoke test
+</target>
 <script lang="starlark">
 </script>
 </reply>
@@ -19,8 +23,12 @@ Append raw Starlark inside `<script lang="starlark">...</script>`.
 
 ```text
 <reply>
-<state>working</state>
-<target>bootstrapping smoke test workspace</target>
+<state>
+working
+</state>
+<target>
+bootstrapping smoke test workspace
+</target>
 <script lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Add File: test/a.txt
@@ -59,8 +67,12 @@ Goal:
 
 ```text
 <reply>
-<state>working</state>
-<target>running read-side smoke test</target>
+<state>
+working
+</state>
+<target>
+running read-side smoke test
+</target>
 <script lang="starlark">
 matches, err = fs.grep(path="test", content="TODO", recurse=True, max_matched_files=20)
 if err:
@@ -99,8 +111,12 @@ Goal:
 
 ```text
 <reply>
-<state>working</state>
-<target>running write-side success smoke test</target>
+<state>
+working
+</state>
+<target>
+running write-side success smoke test
+</target>
 <script lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/a.txt
@@ -141,8 +157,12 @@ Goal:
 
 ```text
 <reply>
-<state>working</state>
-<target>running write-side partial-failure smoke test</target>
+<state>
+working
+</state>
+<target>
+running write-side partial-failure smoke test
+</target>
 <script lang="starlark">
 results, err = code.apply_patch(content=r"""*** Begin Patch
 *** Update File: test/c.txt

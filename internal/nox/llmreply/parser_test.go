@@ -16,28 +16,28 @@ func TestParseLLMReply_ParsesWorkingReplyWithScript(t *testing.T) {
 }
 
 func TestParseLLMReply_RequiresSpeakForNonWorkingStates(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>idle</state>\n<target>waiting for input</target>\n</reply>")
+	reply := ParseLLMReply("<reply>\n<state>\nidle\n</state>\n<target>\nwaiting for input\n</target>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "speak") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_RejectsScriptForNonWorkingStates(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak>\nwaiting\n</speak>\n<script>\nprint(\"nope\")\n</script>\n</reply>")
+	reply := ParseLLMReply("<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting\n</speak>\n<script>\nprint(\"nope\")\n</script>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "script blocks") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_RejectsUnexpectedTrailingContent(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>working</state>\n<target>ok</target>\n<extra>nope</extra>\n</reply>")
+	reply := ParseLLMReply("<reply>\n<state>\nworking\n</state>\n<target>\nok\n</target>\n<extra>nope</extra>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "unexpected trailing content") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_AcceptsLeadingPreambleAndIgnoresTrailingTail(t *testing.T) {
-	reply := mustParseReply(t, "preamble\n<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak>\nwaiting on user\n</speak>\n</reply>\nthis tail should be ignored")
+	reply := mustParseReply(t, "preamble\n<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting on user\n</speak>\n</reply>\nthis tail should be ignored")
 	if reply.Status.State != StateIdle {
 		t.Fatalf("state=%q", reply.Status.State)
 	}
@@ -49,8 +49,15 @@ func TestParseLLMReply_AcceptsLeadingPreambleAndIgnoresTrailingTail(t *testing.T
 	}
 }
 
+func TestParseLLMReply_FoldsMultilineTargetIntoSingleLine(t *testing.T) {
+	reply := mustParseReply(t, "<reply>\n<state>\nworking\n</state>\n<target>\ninspect current\nfile state\n</target>\n</reply>")
+	if reply.Status.Target != "inspect current file state" {
+		t.Fatalf("target=%q", reply.Status.Target)
+	}
+}
+
 func TestParseLLMReply_ParsesMultilineSpeakAndScriptContainingLiteralClosingTagText(t *testing.T) {
-	reply := mustParseReply(t, "<reply>\n<state>working</state>\n<target>updating parser</target>\n<speak>\nline one\nline two\n</speak>\n<script>\ntext = \"<\" + \"/script>\"\nprint(text)\n</script>\n</reply>")
+	reply := mustParseReply(t, "<reply>\n<state>\nworking\n</state>\n<target>\nupdating parser\n</target>\n<speak>\nline one\nline two\n</speak>\n<script>\ntext = \"<\" + \"/script>\"\nprint(text)\n</script>\n</reply>")
 	if reply.Status.Speech != "line one\nline two" {
 		t.Fatalf("speech=%q", reply.Status.Speech)
 	}
@@ -60,14 +67,14 @@ func TestParseLLMReply_ParsesMultilineSpeakAndScriptContainingLiteralClosingTagT
 }
 
 func TestParseLLMReply_StripsDirectLeadingNewlinesFromSpeak(t *testing.T) {
-	reply := mustParseReply(t, "<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak>\n\nfirst line\nsecond line\n</speak>\n</reply>")
+	reply := mustParseReply(t, "<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\n\nfirst line\nsecond line\n</speak>\n</reply>")
 	if reply.Status.Speech != "first line\nsecond line" {
 		t.Fatalf("speech=%q", reply.Status.Speech)
 	}
 }
 
 func TestParseLLMReply_ScriptCloseTagMustStartAtColumnZero(t *testing.T) {
-	reply := mustParseReply(t, "<reply>\n<state>working</state>\n<target>updating parser</target>\n<script>\nif True:\n    print(\"still inside\")\n    </script>\nprint(\"after prefixed close tag\")\n</script>\n</reply>")
+	reply := mustParseReply(t, "<reply>\n<state>\nworking\n</state>\n<target>\nupdating parser\n</target>\n<script>\nif True:\n    print(\"still inside\")\n    </script>\nprint(\"after prefixed close tag\")\n</script>\n</reply>")
 	if !strings.Contains(reply.Script, "    </script>") {
 		t.Fatalf("script=%q", reply.Script)
 	}
@@ -77,7 +84,7 @@ func TestParseLLMReply_ScriptCloseTagMustStartAtColumnZero(t *testing.T) {
 }
 
 func TestParseLLMReply_SpeakCloseTagMustStartAtColumnZero(t *testing.T) {
-	reply := mustParseReply(t, "<reply>\n<state>idle</state>\n<target>waiting</target>\n<speak>\nstatus text\n`</speak>`\n prefixed close tag should stay literal\n</speak>\n</reply>")
+	reply := mustParseReply(t, "<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nstatus text\n`</speak>`\n prefixed close tag should stay literal\n</speak>\n</reply>")
 	if !strings.Contains(reply.Status.Speech, "`</speak>`") {
 		t.Fatalf("speech=%q", reply.Status.Speech)
 	}
@@ -94,18 +101,58 @@ func TestParseLLMReply_RejectsLegacyFormat(t *testing.T) {
 }
 
 func TestParseLLMReply_RejectsLegacyDynamicScriptTag(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>working</state>\n<target>reading</target>\n<script_cd34>\nprint(\"legacy\")\n</script_cd34>\n</reply>")
-	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `script` opening tag") {
+	reply := ParseLLMReply("<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target>\n<script_cd34>\nprint(\"legacy\")\n</script_cd34>\n</reply>")
+	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `<script>` opening tag") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestAcceptedReplyText_TruncatesAtFirstClosingReply(t *testing.T) {
-	accepted, err := AcceptedReplyText("prefix\n<reply>\n<state>working</state>\n<target>ok</target>\n</reply>\n<reply>\nignored\n</reply>")
+	accepted, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nok\n</target>\n</reply>\n<reply>\nignored\n</reply>")
 	if err != nil {
 		t.Fatalf("AcceptedReplyText: %v", err)
 	}
-	if accepted != "<reply>\n<state>working</state>\n<target>ok</target>\n</reply>" {
+	if accepted != "<reply>\n<state>\nworking\n</state>\n<target>\nok\n</target>\n</reply>" {
 		t.Fatalf("accepted=%q", accepted)
+	}
+}
+
+func TestAcceptedReplyText_IgnoresLiteralReplyCloseTagInsideScript(t *testing.T) {
+	accepted, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nupdating parser\n</target>\n<script>\ntext = \"</reply>\"\nprint(text)\n</script>\n</reply>\ntail")
+	if err != nil {
+		t.Fatalf("AcceptedReplyText: %v", err)
+	}
+	if !strings.Contains(accepted, "text = \"</reply>\"") {
+		t.Fatalf("accepted=%q", accepted)
+	}
+	if !strings.HasSuffix(accepted, "</reply>") {
+		t.Fatalf("accepted=%q", accepted)
+	}
+}
+
+func TestParseLLMReply_RejectsInlineStateTag(t *testing.T) {
+	reply := ParseLLMReply("<reply>\n<state>working</state>\n<target>\nreading\n</target>\n</reply>")
+	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `<state>` opening tag") {
+		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
+	}
+	if !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "must appear alone on its own line") {
+		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
+	}
+}
+
+func TestParseLLMReply_RejectsInlineTargetClosingTag(t *testing.T) {
+	reply := ParseLLMReply("<reply>\n<state>\nworking\n</state>\n<target>\nreading</target>\n</reply>")
+	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `</target>` closing tag") {
+		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
+	}
+	if !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "column 0") {
+		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
+	}
+}
+
+func TestAcceptedReplyText_RejectsInlineReplyClosingTag(t *testing.T) {
+	_, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target></reply>\n")
+	if err == nil || !strings.Contains(err.Error(), "invalid `</reply>` closing tag") {
+		t.Fatalf("err=%v", err)
 	}
 }

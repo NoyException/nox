@@ -75,3 +75,29 @@ func TestExtractReplyTagBlock_OnlyTreatsColumnZeroCloseTagAsBoundary(t *testing.
 		t.Fatalf("rest=%q", rest)
 	}
 }
+
+func TestExtractReplyTagBlock_RejectsInlineOpeningTag(t *testing.T) {
+	_, _, found, err := extractReplyTagBlock("<script>print(\"hello\")\n</script>", "script")
+	if found {
+		t.Fatal("did not expect inline script opening tag to be accepted")
+	}
+	if err == nil || !strings.Contains(err.Error(), "invalid `<script>` opening tag") {
+		t.Fatalf("err=%v", err)
+	}
+	if !strings.Contains(err.Error(), "own line") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestExtractReplyTagBlock_RejectsInlineClosingTag(t *testing.T) {
+	_, _, found, err := extractReplyTagBlock("<script>\nprint(\"hello\")</script>\n", "script")
+	if !found {
+		t.Fatal("expected script block to be recognized before validating its closing tag")
+	}
+	if err == nil || !strings.Contains(err.Error(), "invalid `</script>` closing tag") {
+		t.Fatalf("err=%v", err)
+	}
+	if !strings.Contains(err.Error(), "column 0") {
+		t.Fatalf("err=%v", err)
+	}
+}

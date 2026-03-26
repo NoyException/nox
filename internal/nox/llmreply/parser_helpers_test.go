@@ -8,12 +8,12 @@ import (
 func replyEnvelope(_ string, state, target, speech, _ string, _ string, script string) string {
 	var b strings.Builder
 	b.WriteString("<reply>\n")
-	b.WriteString("<state>")
+	b.WriteString("<state>\n")
 	b.WriteString(strings.TrimSpace(state))
-	b.WriteString("</state>\n")
-	b.WriteString("<target>")
+	b.WriteString("\n</state>\n")
+	b.WriteString("<target>\n")
 	b.WriteString(strings.TrimSpace(target))
-	b.WriteString("</target>")
+	b.WriteString("\n</target>")
 	if strings.TrimSpace(speech) != "" {
 		b.WriteString("\n<speak>\n")
 		b.WriteString(strings.TrimSpace(speech))

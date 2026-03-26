@@ -162,7 +162,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{{
 			Turn:           1,
-			AssistantReply: "<reply>\n<state>working</state>\n<target>patching auth</target>\n<script>\nprint(\"done\")\n</script>\n</reply>",
+			AssistantReply: "<reply>\n<state>\nworking\n</state>\n<target>\npatching auth\n</target>\n<script>\nprint(\"done\")\n</script>\n</reply>",
 			ActionEvents: []ActionEventEntry{{
 				ActionID:  9,
 				Kind:      string(action.KindApplyPatch),
@@ -206,7 +206,7 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{{
 			Turn:           1,
-			AssistantReply: "<reply>\n<state>broken</state>\n</reply>",
+			AssistantReply: "<reply>\n<state>\nbroken\n</state>\n</reply>",
 			ParseErrors: []string{
 				"status: invalid status.state \"broken\"",
 				"status: missing `<target>` block",
@@ -226,8 +226,8 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 			if !strings.Contains(msg.Content, "exactly one `<reply>...</reply>` block") {
 				t.Fatalf("missing correction guidance in:\n%s", msg.Content)
 			}
-			if !strings.Contains(msg.Content, "\"<\"+\"/script>\"") || !strings.Contains(msg.Content, "`</speak>`") {
-				t.Fatalf("missing closing-tag escape guidance in:\n%s", msg.Content)
+			if !strings.Contains(msg.Content, "putting every protocol tag on its own line at column 0") || !strings.Contains(msg.Content, "`</speak>`") {
+				t.Fatalf("missing standalone-tag guidance in:\n%s", msg.Content)
 			}
 			if !strings.Contains(msg.Content, "invalid status.state") {
 				t.Fatalf("missing parser error details in:\n%s", msg.Content)
@@ -408,8 +408,8 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	if !strings.Contains(outputMsg, "You MUST use one `<speak>...</speak>` block to reply to the user.") {
 		t.Fatalf("final developer message should require speak block when the current round has user input, got:\n%s", outputMsg)
 	}
-	if !strings.Contains(outputMsg, "\"<\"+\"/script>\"") || !strings.Contains(outputMsg, "`</speak>`") {
-		t.Fatalf("final developer message should explain close-tag escaping, got:\n%s", outputMsg)
+	if !strings.Contains(outputMsg, "Every protocol tag must be on its own line") || !strings.Contains(outputMsg, "`</speak>`") {
+		t.Fatalf("final developer message should explain standalone-tag semantics, got:\n%s", outputMsg)
 	}
 	if strings.Contains(outputMsg, "If state is `idle`, `finished`, or `request_decision`") || strings.Contains(outputMsg, "If state is `working`, `<speak>...</speak>` is optional") {
 		t.Fatalf("final developer message should replace the old speak rules when the current round has user input, got:\n%s", outputMsg)
@@ -443,8 +443,8 @@ func TestBuildDeveloperReturnFormatPrompt_WithoutPendingUserMessagesKeepsDefault
 	if !strings.Contains(rendered, "If state is `working`, `<speak>...</speak>` is optional.") {
 		t.Fatalf("expected default working-state speak rule, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "\"<\"+\"/script>\"") || !strings.Contains(rendered, "`</speak>`") {
-		t.Fatalf("expected close-tag escaping guidance, got:\n%s", rendered)
+	if !strings.Contains(rendered, "Every protocol tag must be on its own line") || !strings.Contains(rendered, "`</speak>`") {
+		t.Fatalf("expected standalone-tag guidance, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "You MUST use one `<speak>...</speak>` block to reply to the user.") {
 		t.Fatalf("did not expect forced user-reply speak wording without pending user messages, got:\n%s", rendered)

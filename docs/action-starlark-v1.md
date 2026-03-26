@@ -6,9 +6,15 @@ Current nox agent replies use an XML-like reply envelope plus an optional Starla
 
 ```text
 <reply>
-<state>working | idle | finished | request_decision</state>
-<target>one-sentence runtime-visible target</target>
-<speak>optional multi-line user-facing text</speak>
+<state>
+working | idle | finished | request_decision
+</state>
+<target>
+one-sentence runtime-visible target
+</target>
+<speak>
+optional multi-line user-facing text
+</speak>
 <script lang="starlark">
 ...raw multi-line Starlark script...
 </script>
@@ -19,13 +25,13 @@ Rules:
 
 - `<reply>` must wrap the entire response.
 - `<state>` and `<target>` are required exactly once.
-- `<speak>` is optional only while `<state>working</state>`.
+- Every protocol tag must be on its own line. The parser only recognizes a tag when it starts at column 0 and the line contains nothing else except optional trailing spaces.
+- `<speak>` is optional only while `<state>` contains `working`.
 - While still `working`, omit `<speak>` only when the user did not send a new message and you have no new progress worth reporting.
-- `<script lang="starlark">` is allowed only while `<state>working</state>`. Bare `<script>` is also accepted, but the explicit `lang` form is preferred.
+- `<script lang="starlark">` is allowed only while `<state>` contains `working`. Bare `<script>` is also accepted, but the explicit `lang` form is preferred.
 - The content inside `<script ...>` is raw multi-line Starlark source.
-- If the script source needs the literal string `</script>`, write it as `"<"+"/script>"`.
-- Do not place a raw `</speak>` at the start of a line inside `<speak>`. If you must mention it literally, write `` `</speak>` `` instead.
-- Parser boundaries only recognize `</speak>` and `</script>` when they start at column 0 with no prefix.
+- Do not place a raw closing tag like `</reply>`, `</state>`, `</target>`, `</speak>`, or `</script>` alone on a line inside block content.
+- If you must mention `</speak>` literally inside user-facing text, write `` `</speak>` `` instead so it is not a standalone tag line.
 
 ## Core Model
 
@@ -40,8 +46,12 @@ Example:
 
 ```text
 <reply>
-<state>working</state>
-<target>editing config loader</target>
+<state>
+working
+</state>
+<target>
+editing config loader
+</target>
 <speak>
 config.go is being updated now.
 </speak>

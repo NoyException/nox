@@ -95,15 +95,23 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 	reg := llm.NewRegistry()
 	if err := reg.Register("mock", llmmock.New([]string{
 		"<reply>\n" +
-			"<state>request_decision</state>\n" +
-			"<target>mock response waiting for supervisor guidance</target>\n" +
+			"<state>\n" +
+			"request_decision\n" +
+			"</state>\n" +
+			"<target>\n" +
+			"mock response waiting for supervisor guidance\n" +
+			"</target>\n" +
 			"<speak>\n" +
 			"mock provider needs supervisor guidance before choosing the next branch, so it requests a parent decision first\n" +
 			"</speak>\n" +
 			"</reply>",
 		"<reply>\n" +
-			"<state>working</state>\n" +
-			"<target>mock response 2</target>\n" +
+			"<state>\n" +
+			"working\n" +
+			"</state>\n" +
+			"<target>\n" +
+			"mock response 2\n" +
+			"</target>\n" +
 			"<speak>\n" +
 			"mock provider completed the previous turn and is immediately starting the next actionable tool step\n" +
 			"</speak>\n" +
@@ -115,8 +123,12 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 			"</script>\n" +
 			"</reply>",
 		"<reply>\n" +
-			"<state>working</state>\n" +
-			"<target>mock response 2</target>\n" +
+			"<state>\n" +
+			"working\n" +
+			"</state>\n" +
+			"<target>\n" +
+			"mock response 2\n" +
+			"</target>\n" +
 			"<speak>\n" +
 			"mock provider keeps progressing with the terminal session and immediately continues with the next available step\n" +
 			"</speak>\n" +

@@ -47,7 +47,7 @@ func ParseLLMReply(text string) *LLMReply {
 		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("status: %v", err))
 		return &out
 	}
-	target = strings.TrimSpace(target)
+	target = normalizeReplyTarget(target)
 	if target == "" {
 		out.ParseErrors = append(out.ParseErrors, "status: status.target is required")
 		return &out
@@ -98,16 +98,26 @@ func normalizeReplyText(text string) string {
 
 func AcceptedReplyText(text string) (string, error) {
 	text = normalizeReplyText(text)
-	start := strings.Index(text, replyOpenTag)
-	if start < 0 {
+	start, openLineEnd, ok := findStandaloneTagLine(text, replyOpenTag)
+	if !ok {
+		if containsTag(text, replyOpenTag) {
+			return "", invalidOpeningTagError(replyOpenTag)
+		}
 		return "", fmt.Errorf("missing %s", replyOpenTag)
 	}
 	text = text[start:]
-	end := strings.Index(text, replyCloseTag)
-	if end < 0 {
+	bodyStart := openLineEnd
+	if bodyStart < len(text) && text[bodyStart] == '\n' {
+		bodyStart++
+	}
+	_, closeLineEnd, ok := findStandaloneTagLine(text[bodyStart:], replyCloseTag)
+	if !ok {
+		if containsTag(text[bodyStart:], replyCloseTag) {
+			return "", invalidClosingTagError(replyCloseTag)
+		}
 		return "", fmt.Errorf("missing %s", replyCloseTag)
 	}
-	end += len(replyCloseTag)
+	end := bodyStart + closeLineEnd
 	return strings.TrimSpace(text[:end]), nil
 }
 
@@ -116,6 +126,12 @@ func normalizeReplySpeech(text string) string {
 	text = strings.ReplaceAll(text, "\r", "\n")
 	text = strings.TrimLeft(text, "\n")
 	return strings.TrimSpace(text)
+}
+
+func normalizeReplyTarget(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func splitReplyLines(text string) []string {
@@ -131,7 +147,11 @@ func extractReplyBody(text string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	body := strings.TrimSpace(accepted[len(replyOpenTag) : len(accepted)-len(replyCloseTag)])
+	lines := splitReplyLines(accepted)
+	if len(lines) < 2 {
+		return "", fmt.Errorf("missing reply body")
+	}
+	body := strings.TrimSpace(strings.Join(lines[1:len(lines)-1], "\n"))
 	return body, nil
 }
 
@@ -139,16 +159,30 @@ func extractFixedTag(text, tag string) (content string, rest string, err error) 
 	text = strings.TrimSpace(text)
 	openTag := "<" + tag + ">"
 	closeTag := "</" + tag + ">"
-	if !strings.HasPrefix(text, openTag) {
-		return "", text, fmt.Errorf("missing `%s` block", openTag)
+	if !hasStandaloneOpenTag(text, openTag) {
+		if strings.HasPrefix(text, "<"+tag) {
+			return "", text, invalidOpeningTagError(openTag)
+		}
+		return "", text, fmt.Errorf("missing `%s` opening tag", openTag)
 	}
 	tail := text[len(openTag):]
-	idx := strings.Index(tail, closeTag)
-	if idx < 0 {
-		return "", text, fmt.Errorf("missing `%s` block", closeTag)
+	if len(tail) == 0 || tail[0] != '\n' {
+		return "", text, invalidOpeningTagError(openTag)
 	}
-	content = strings.TrimSpace(tail[:idx])
-	rest = strings.TrimSpace(tail[idx+len(closeTag):])
+	tail = tail[1:]
+	closeStart, closeLineEnd, ok := findStandaloneTagLine(tail, closeTag)
+	if !ok {
+		if containsTag(tail, closeTag) {
+			return "", text, invalidClosingTagError(closeTag)
+		}
+		return "", text, fmt.Errorf("missing `%s` closing tag", closeTag)
+	}
+	content = strings.TrimSpace(tail[:closeStart])
+	afterClose := closeLineEnd
+	if afterClose < len(tail) && tail[afterClose] == '\n' {
+		afterClose++
+	}
+	rest = strings.TrimSpace(tail[afterClose:])
 	return content, rest, nil
 }
 
@@ -163,9 +197,16 @@ func extractReplyTagBlock(text, kind string) (content string, rest string, found
 	}
 
 	tail := text[len(openTag):]
+	if len(tail) == 0 || tail[0] != '\n' {
+		return "", text, true, invalidOpeningTagError(openTag)
+	}
+	tail = tail[1:]
 	closeStart, closeLineEnd, ok := findReplyCloseTagLine(tail, closeTag)
 	if !ok {
-		return "", text, true, fmt.Errorf("missing line-start `%s` block", closeTag)
+		if containsTag(tail, closeTag) {
+			return "", text, true, invalidClosingTagError(closeTag)
+		}
+		return "", text, true, fmt.Errorf("missing `%s` closing tag", closeTag)
 	}
 
 	content = strings.TrimSpace(tail[:closeStart])
@@ -184,21 +225,21 @@ func matchReplyOpenTag(text, kind string) (openTag string, closeTag string, foun
 	}
 	switch kind {
 	case "speak":
-		if strings.HasPrefix(text, speakOpenTag) {
+		if hasStandaloneOpenTag(text, speakOpenTag) {
 			return speakOpenTag, speakCloseTag, true, nil
 		}
 		if strings.HasPrefix(text, "<speak") {
-			return "", "", false, fmt.Errorf("invalid `speak` opening tag; use `%s` exactly", speakOpenTag)
+			return "", "", false, invalidOpeningTagError(speakOpenTag)
 		}
 		return "", "", false, nil
 	case "script":
 		switch {
-		case strings.HasPrefix(text, scriptOpenTagLang):
+		case hasStandaloneOpenTag(text, scriptOpenTagLang):
 			return scriptOpenTagLang, scriptCloseTag, true, nil
-		case strings.HasPrefix(text, scriptOpenTag):
+		case hasStandaloneOpenTag(text, scriptOpenTag):
 			return scriptOpenTag, scriptCloseTag, true, nil
 		case strings.HasPrefix(text, "<script"):
-			return "", "", false, fmt.Errorf("invalid `script` opening tag; use `%s` or `%s`", scriptOpenTag, scriptOpenTagLang)
+			return "", "", false, fmt.Errorf("invalid `<script>` opening tag; use `%s` or `%s` alone on its own line", scriptOpenTag, scriptOpenTagLang)
 		default:
 			return "", "", false, nil
 		}
@@ -207,7 +248,17 @@ func matchReplyOpenTag(text, kind string) (openTag string, closeTag string, foun
 	}
 }
 
-func findReplyCloseTagLine(text, closeTag string) (lineStart int, lineEnd int, found bool) {
+func hasStandaloneOpenTag(text, openTag string) bool {
+	if !strings.HasPrefix(text, openTag) {
+		return false
+	}
+	if len(text) == len(openTag) {
+		return true
+	}
+	return text[len(openTag)] == '\n'
+}
+
+func findStandaloneTagLine(text, tag string) (lineStart int, lineEnd int, found bool) {
 	lineStart = 0
 	for {
 		lineEnd = len(text)
@@ -216,7 +267,7 @@ func findReplyCloseTagLine(text, closeTag string) (lineStart int, lineEnd int, f
 		}
 		line := text[lineStart:lineEnd]
 		lineNoTrail := strings.TrimRight(line, " \t")
-		if strings.HasPrefix(line, closeTag) && lineNoTrail == closeTag {
+		if strings.HasPrefix(line, tag) && lineNoTrail == tag {
 			return lineStart, lineEnd, true
 		}
 		if lineEnd >= len(text) {
@@ -224,4 +275,20 @@ func findReplyCloseTagLine(text, closeTag string) (lineStart int, lineEnd int, f
 		}
 		lineStart = lineEnd + 1
 	}
+}
+
+func findReplyCloseTagLine(text, closeTag string) (lineStart int, lineEnd int, found bool) {
+	return findStandaloneTagLine(text, closeTag)
+}
+
+func containsTag(text, tag string) bool {
+	return strings.Contains(text, tag)
+}
+
+func invalidOpeningTagError(tag string) error {
+	return fmt.Errorf("invalid `%s` opening tag; `%s` must appear alone on its own line", tag, tag)
+}
+
+func invalidClosingTagError(tag string) error {
+	return fmt.Errorf("invalid `%s` closing tag; `%s` must appear alone on its own line at column 0", tag, tag)
 }

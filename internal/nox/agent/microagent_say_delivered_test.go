@@ -94,7 +94,7 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 		Type: event.TypeLLMResultReady,
 		Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 			RequestID: calls[0].req.RequestID,
-			Text:      "<reply>\n<state>request_decision</state>\n<target>need decision</target>\n<speak>\nneed user decision\n</speak>\n</reply>",
+			Text:      "<reply>\n<state>\nrequest_decision\n</state>\n<target>\nneed decision\n</target>\n<speak>\nneed user decision\n</speak>\n</reply>",
 		}),
 	}
 

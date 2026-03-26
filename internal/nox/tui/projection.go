@@ -1408,13 +1408,32 @@ func analyzeLLMReplyAnomalies(text string) []string {
 	}
 	parsed := llmreply.ParseLLMReply(accepted)
 	for _, item := range parsed.ParseErrors {
-		item = strings.TrimSpace(item)
+		item = normalizeReplyAnomaly(strings.TrimSpace(item))
 		if item == "" {
 			continue
 		}
 		anomalies = append(anomalies, item)
 	}
 	return anomalies
+}
+
+func normalizeReplyAnomaly(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	for _, field := range []string{"state", "target", "speak", "script"} {
+		openTag := "<" + field + ">"
+		closeTag := "</" + field + ">"
+		if text == fmt.Sprintf("status: missing `%s` opening tag", openTag) ||
+			text == fmt.Sprintf("status: missing `%s` closing tag", closeTag) ||
+			text == fmt.Sprintf("%s: missing `%s` opening tag", field, openTag) ||
+			text == fmt.Sprintf("%s: missing `%s` closing tag", field, closeTag) {
+			prefix := text[:strings.Index(text, ":")+1]
+			return prefix + " missing required `" + openTag + "..." + closeTag + "` block"
+		}
+	}
+	return text
 }
 
 func terminalPreviewCmdLogEntry(ts time.Time, sid session.ID, pld event.ActionProgressPayload) (CmdLogEntry, bool) {

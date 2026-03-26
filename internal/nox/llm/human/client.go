@@ -17,8 +17,14 @@ import (
 
 const defaultDialogTitle = "nox human llm"
 const defaultAnswerTemplate = `<reply>
-<state>working</state>
-<target>running smoke test</target>
+<state>
+working
+</state>
+<target>
+running smoke test
+</target>
+<speak>
+</speak>
 <script lang="starlark">
 
 </script>

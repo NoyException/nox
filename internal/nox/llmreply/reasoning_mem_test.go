@@ -6,14 +6,14 @@ import (
 )
 
 func TestParseLLMReply_InvalidState(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>blocked</state>\n<target>hello</target>\n<speak>\nneed help\n</speak>\n</reply>")
+	reply := ParseLLMReply("<reply>\n<state>\nblocked\n</state>\n<target>\nhello\n</target>\n<speak>\nneed help\n</speak>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "invalid status.state") {
 		t.Fatalf("expected invalid state error, got %#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_AllowsOmittedSpeakForWorking(t *testing.T) {
-	reply := mustParseReply(t, "<reply>\n<state>working</state>\n<target>hello</target>\n<script>\nprint(\"ok\")\n</script>\n</reply>")
+	reply := mustParseReply(t, "<reply>\n<state>\nworking\n</state>\n<target>\nhello\n</target>\n<script>\nprint(\"ok\")\n</script>\n</reply>")
 	if reply.Status.Speech != "" {
 		t.Fatalf("speech=%q, want empty", reply.Status.Speech)
 	}
@@ -44,7 +44,7 @@ func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
 			Target: "mock response",
 		},
 		ParseErrors: []string{"status: some parse error"},
-	}, "<reply>\n<state>nope</state>\n</reply>", 1710000001, 1)
+	}, "<reply>\n<state>\nnope\n</state>\n</reply>", 1710000001, 1)
 	if len(mem.Entries) != 0 {
 		t.Fatalf("entries=%#v, want empty", mem.Entries)
 	}
