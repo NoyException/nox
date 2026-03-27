@@ -329,10 +329,12 @@ type AgentCompressionRequestedPayload struct {
 }
 
 type AgentDiagnosticSnapshotPayload struct {
-	RequestID       string `json:"request_id"`
-	Blocked         bool   `json:"blocked"`
-	StatusBlocked   bool   `json:"status_blocked"`
-	ApprovalBlocked bool   `json:"approval_blocked"`
-	LLMInFlight     bool   `json:"llm_in_flight"`
-	LocalContext    any    `json:"local_context,omitempty"`
+	RequestID        string   `json:"request_id"`
+	Blocked          bool     `json:"blocked"`
+	StatusBlocked    bool     `json:"status_blocked"`
+	ApprovalBlocked  bool     `json:"approval_blocked"`
+	ActionBlocked    bool     `json:"action_blocked"`
+	LLMInFlight      bool     `json:"llm_in_flight"`
+	PendingActionIDs []uint64 `json:"pending_action_ids,omitempty"`
+	LocalContext     any      `json:"local_context,omitempty"`
 }

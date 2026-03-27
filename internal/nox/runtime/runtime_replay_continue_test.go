@@ -9,6 +9,7 @@ import (
 
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -343,5 +344,65 @@ func TestRuntime_Replay_RestoresPersistedSessionLLMConfig(t *testing.T) {
 	}
 	if model != "model-a" {
 		t.Fatalf("model=%q want %q", model, "model-a")
+	}
+}
+
+func TestRuntime_CloseAndReplay_DoNotClearPerSessionEventLog(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+
+	rt1, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := rt1.CreateWorkerSession(ctx, "persist session events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt1.SaySession(ctx, sid, "hello before close"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if err := rt1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := persist.NewSessionStoreFromLogPath(logPath)
+	if store == nil {
+		t.Fatal("expected session store")
+	}
+	sessionEventsPath := store.SessionEventsPath(sid)
+	before, err := os.Stat(sessionEventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Size() == 0 {
+		t.Fatalf("expected non-empty session events at %s", sessionEventsPath)
+	}
+
+	rt2, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt2.Replay(ctx, logPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := os.Stat(sessionEventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Size() < before.Size() {
+		t.Fatalf("session events log shrank: before=%d after=%d", before.Size(), after.Size())
 	}
 }

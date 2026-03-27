@@ -18,6 +18,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/textutil"
 )
 
 const terminalRenderMaxLines = 200
@@ -313,7 +314,7 @@ func (m *terminalManager) forwardPipe(pid int, r io.Reader, isErr bool) {
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, 1024*1024)
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := sanitizeTerminalText(scanner.Text())
 		m.mu.Lock()
 		if s := m.sessions[pid]; s != nil {
 			if marker := strings.TrimSpace(parseTerminalActionMarkerLine(line)); marker != "" {
@@ -623,8 +624,8 @@ func (t Terminal) startExec(req StartRequest) (State, error) {
 	runErr := cmd.Run()
 	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	exitCode := terminalExecExitCode(cmd.ProcessState)
-	stdoutText := strings.TrimRight(stdout.String(), "\r\n")
-	stderrText := strings.TrimRight(stderr.String(), "\r\n")
+	stdoutText := strings.TrimRight(sanitizeTerminalText(stdout.String()), "\r\n")
+	stderrText := strings.TrimRight(sanitizeTerminalText(stderr.String()), "\r\n")
 	result := map[string]any{
 		"terminal_type": terminalType,
 		"operation":     "exec",
@@ -799,8 +800,10 @@ func renderTerminalExec(state State) action.Rendered {
 	exitCode, _ := numberToInt(output["exit_code"])
 	timedOut, _ := output["timed_out"].(bool)
 	terminalType := strings.TrimSpace(firstNonEmptyString(output["terminal_type"]))
-	stdout := strings.TrimSpace(firstNonEmptyString(output["stdout"]))
-	stderr := strings.TrimSpace(firstNonEmptyString(output["stderr"]))
+	stdout := strings.TrimSpace(sanitizeTerminalText(firstNonEmptyString(output["stdout"])))
+	stderr := strings.TrimSpace(sanitizeTerminalText(firstNonEmptyString(output["stderr"])))
+	output["stdout"] = stdout
+	output["stderr"] = stderr
 
 	var b strings.Builder
 	if terminalType != "" {
@@ -862,11 +865,11 @@ func splitTerminalCommandLines(content string) []string {
 func formatTerminalHistoryLine(line terminalHistoryLine) string {
 	switch line.Source {
 	case "input":
-		return "[sent] > " + line.Text
+		return "[sent] > " + sanitizeTerminalText(line.Text)
 	case "stderr":
-		return "[received][stderr] < " + line.Text
+		return "[received][stderr] < " + sanitizeTerminalText(line.Text)
 	default:
-		return "[received] < " + line.Text
+		return "[received] < " + sanitizeTerminalText(line.Text)
 	}
 }
 
@@ -905,6 +908,11 @@ func terminalRenderDisplay(status Status, meta map[string]any, content string) s
 		}
 	}
 	return b.String()
+}
+
+func sanitizeTerminalText(text string) string {
+	clean, _ := textutil.StripTerminalControl(text)
+	return clean
 }
 
 func (t Terminal) Run(ctx context.Context, req Request, _ func(delta string)) (Result, error) {

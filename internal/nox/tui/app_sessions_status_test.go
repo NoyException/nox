@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -63,7 +65,22 @@ type sayController struct {
 	message string
 }
 
-func (s *sayController) SyncProviders() error { return nil }
+type blockingSayController struct {
+	noopController
+	called  chan struct{}
+	release chan struct{}
+	sid     session.ID
+	message string
+}
+
+type panicSayController struct {
+	noopController
+	called chan struct{}
+}
+
+func (s *sayController) SyncProviders() error         { return nil }
+func (c *blockingSayController) SyncProviders() error { return nil }
+func (c *panicSayController) SyncProviders() error    { return nil }
 
 func (c createSessionController) SaySession(_ context.Context, _ session.ID, _ string) error {
 	return nil
@@ -102,26 +119,103 @@ func (c *sayController) SaySession(_ context.Context, sid session.ID, message st
 	c.message = message
 	return nil
 }
+func (c *blockingSayController) SaySession(ctx context.Context, sid session.ID, message string) error {
+	c.sid = sid
+	c.message = message
+	select {
+	case <-c.called:
+	default:
+		close(c.called)
+	}
+	select {
+	case <-c.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (c *panicSayController) SaySession(_ context.Context, _ session.ID, _ string) error {
+	select {
+	case <-c.called:
+	default:
+		close(c.called)
+	}
+	panic("boom from SaySession")
+}
 func (*sayController) ContinueSession(_ context.Context, _ session.ID) error { return nil }
+func (*blockingSayController) ContinueSession(_ context.Context, _ session.ID) error {
+	return nil
+}
+func (*panicSayController) ContinueSession(_ context.Context, _ session.ID) error { return nil }
 func (*sayController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
+	return 0, nil
+}
+func (*blockingSayController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
+	return 0, nil
+}
+func (*panicSayController) CreateSession(_ context.Context, _ string, _ session.Role, _ string, _ string) (session.ID, error) {
 	return 0, nil
 }
 func (*sayController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
 	return nil
 }
+func (*blockingSayController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
+	return nil
+}
+func (*panicSayController) PatchSession(_ context.Context, _ session.ID, _ session.Patch) error {
+	return nil
+}
 func (*sayController) StopSession(_ context.Context, _ session.ID, _ string) error      { return nil }
 func (*sayController) InterruptSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (*blockingSayController) StopSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (*blockingSayController) InterruptSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
+func (*panicSayController) StopSession(_ context.Context, _ session.ID, _ string) error { return nil }
+func (*panicSayController) InterruptSession(_ context.Context, _ session.ID, _ string) error {
+	return nil
+}
 func (*sayController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (*blockingSayController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (*panicSayController) ApproveUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }
 func (*sayController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
 	return nil
 }
+func (*blockingSayController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
+func (*panicSayController) RejectUserTool(_ context.Context, _ session.ID, _ uint64, _ string) error {
+	return nil
+}
 func (*sayController) CheckSession(_ context.Context, _ session.ID) error { return nil }
+func (*blockingSayController) CheckSession(_ context.Context, _ session.ID) error {
+	return nil
+}
+func (*panicSayController) CheckSession(_ context.Context, _ session.ID) error { return nil }
 func (*sayController) CompressSession(_ context.Context, _ session.ID, _ int) error {
 	return nil
 }
+func (*blockingSayController) CompressSession(_ context.Context, _ session.ID, _ int) error {
+	return nil
+}
+func (*panicSayController) CompressSession(_ context.Context, _ session.ID, _ int) error {
+	return nil
+}
 func (*sayController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error { return nil }
+func (*blockingSayController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error {
+	return nil
+}
+func (*panicSayController) DeleteSession(_ context.Context, _ session.ID, _ ...bool) error {
+	return nil
+}
 
 type deleteController struct {
 	sid       session.ID
@@ -1155,6 +1249,13 @@ func TestApp_SubmitInputSendsMultilineMessage(t *testing.T) {
 	app.refreshInputHeight()
 	app.submitInput()
 
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if ctrl.sid == 7 && ctrl.message == "hello\nworld" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if ctrl.sid != 7 {
 		t.Fatalf("sent sid=%d want 7", ctrl.sid)
 	}
@@ -1167,6 +1268,68 @@ func TestApp_SubmitInputSendsMultilineMessage(t *testing.T) {
 	if got := app.input.GetFieldHeight(); got != 1 {
 		t.Fatalf("input height=%d want 1", got)
 	}
+}
+
+func TestApp_SubmitInput_DoesNotBlockOnControllerCall(t *testing.T) {
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
+	ctrl := &blockingSayController{
+		called:  make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	app := NewApp(ctrl, proj)
+	app.input.SetText("hello", true)
+
+	start := time.Now()
+	app.submitInput()
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("submitInput blocked for %v", elapsed)
+	}
+
+	select {
+	case <-ctrl.called:
+	case <-time.After(time.Second):
+		t.Fatal("SaySession was not called")
+	}
+
+	if got := app.input.GetText(); got != "" {
+		t.Fatalf("input text=%q want empty", got)
+	}
+
+	close(ctrl.release)
+}
+
+func TestApp_SubmitInput_PanicWritesCrashLog(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+
+	proj := NewProjection(10, 10)
+	_ = proj.graph.Add(&session.Session{ID: 7, Summary: "selected"})
+	proj.SelectSession(7)
+	ctrl := &panicSayController{called: make(chan struct{})}
+	app := NewApp(ctrl, proj)
+	app.crash = newCrashLogger(logPath)
+	app.input.SetText("panic", true)
+
+	app.submitInput()
+
+	select {
+	case <-ctrl.called:
+	case <-time.After(time.Second):
+		t.Fatal("SaySession panic path was not reached")
+	}
+
+	diagDir := filepath.Join(dir, ".nox", "diagnostics", "tui")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir(diagDir)
+		if err == nil && len(entries) > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected crash log in %s", diagDir)
 }
 
 func TestApp_RefreshInputHeightGrowsWithNewlines(t *testing.T) {

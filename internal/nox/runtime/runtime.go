@@ -552,6 +552,11 @@ func finalizeSessionPersistenceRecord(item sessionPersistenceCandidate) persist.
 	if item.agent != nil {
 		record.LocalContext = item.agent.LocalContextSnapshot()
 		record.AgentMeta = item.agent.PersistedMetaSnapshot()
+		// Detached actions do not survive restart, so persisting their blocking
+		// state only creates unrecoverable stale blocks on replay.
+		record.AgentMeta.ActionBlocked = false
+		record.AgentMeta.PendingActionIDs = nil
+		record.AgentMeta.Blocked = record.AgentMeta.StatusBlocked || record.AgentMeta.ApprovalBlocked
 	}
 	if record.Status == string(session.StatusRunning) && item.shutdownPrepared && record.AgentStatus.State == llmreply.StateWorking {
 		record.Status = string(session.StatusAborted)

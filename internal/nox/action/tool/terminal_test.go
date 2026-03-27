@@ -295,6 +295,44 @@ func TestTerminalExecTimeoutReturnsStructuredTimeout(t *testing.T) {
 	}
 }
 
+func TestRenderTerminalExecStripsTerminalControlSequences(t *testing.T) {
+	rendered := renderTerminalExec(State{
+		ActionID:  11,
+		RenderKey: "terminal_exec:11",
+		Result: map[string]any{
+			"terminal_type": "powershell.exe",
+			"stdout":        "\x1b[31mFAIL\x1b[0m",
+			"stderr":        "warn\x1b]0;title\x07",
+			"exit_code":     1,
+			"timed_out":     false,
+		},
+	})
+	if strings.ContainsRune(rendered.Display, '\x1b') {
+		t.Fatalf("display contains raw escape bytes: %q", rendered.Display)
+	}
+	if !strings.Contains(rendered.Display, "FAIL") || !strings.Contains(rendered.Display, "warn") {
+		t.Fatalf("display = %q, want sanitized stdout/stderr text", rendered.Display)
+	}
+	gotStdout, _ := rendered.Output["stdout"].(string)
+	if gotStdout != "FAIL" {
+		t.Fatalf("stdout = %q, want %q", gotStdout, "FAIL")
+	}
+	gotStderr, _ := rendered.Output["stderr"].(string)
+	if gotStderr != "warn" {
+		t.Fatalf("stderr = %q, want %q", gotStderr, "warn")
+	}
+}
+
+func TestFormatTerminalHistoryLineStripsTerminalControlSequences(t *testing.T) {
+	got := formatTerminalHistoryLine(terminalHistoryLine{Source: "stdout", Text: "ok\x1b[2Jdone"})
+	if strings.ContainsRune(got, '\x1b') {
+		t.Fatalf("history line contains raw escape bytes: %q", got)
+	}
+	if !strings.Contains(got, "okdone") {
+		t.Fatalf("history line = %q, want sanitized output", got)
+	}
+}
+
 func terminalExecFixture(t *testing.T, windowsScript, posixScript, envName string) (terminalType string, cmd string, args []string, allowlist []string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {

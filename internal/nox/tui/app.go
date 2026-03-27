@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -84,8 +85,22 @@ func (b *runtimeLogBuffer) Drain() []CmdLogEntry {
 type uiUpdateBatch struct {
 	cmdEntries        []CmdLogEntry
 	clearPendingTexts []string
+	projectionEvents  []projectionEventUpdate
+	commandResults    []commandResultUpdate
 	refreshLeft       bool
 	refreshRight      bool
+}
+
+type projectionEventUpdate struct {
+	sessionID    session.ID
+	syncOverview bool
+	evt          event.Event
+}
+
+type commandResultUpdate struct {
+	cmd          Command
+	queuePending bool
+	errText      string
 }
 
 type uiUpdateBuffer struct {
@@ -109,6 +124,24 @@ func (b *uiUpdateBuffer) Enqueue(cmdEntries []CmdLogEntry, clearPendingText stri
 	b.batch.refreshRight = b.batch.refreshRight || refreshRight
 }
 
+func (b *uiUpdateBuffer) EnqueueProjectionEvent(update projectionEventUpdate) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.batch.projectionEvents = append(b.batch.projectionEvents, update)
+}
+
+func (b *uiUpdateBuffer) EnqueueCommandResult(update commandResultUpdate) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.batch.commandResults = append(b.batch.commandResults, update)
+}
+
 func (b *uiUpdateBuffer) Drain() uiUpdateBatch {
 	if b == nil {
 		return uiUpdateBatch{}
@@ -127,6 +160,8 @@ type App struct {
 	actionsBuf *ActionBuffer
 	runtimeLog *runtimeLogBuffer
 	uiUpdates  *uiUpdateBuffer
+	crash      *crashLogger
+	closing    atomic.Bool
 
 	pages           *tview.Pages
 	ui              *tview.Application
@@ -493,6 +528,7 @@ func (a *App) appendCmdLog(e CmdLogEntry) {
 	if a.cmdlog == nil {
 		a.cmdlog = NewCmdLog(800)
 	}
+	e = a.sanitizeCmdLogEntryForDisplay(e)
 	a.cmdlog.AppendTracked(e)
 	a.refreshCmdLogView()
 }
@@ -501,6 +537,7 @@ func (a *App) appendCmdLogNoRefresh(e CmdLogEntry) bool {
 	if a.cmdlog == nil {
 		a.cmdlog = NewCmdLog(800)
 	}
+	e = a.sanitizeCmdLogEntryForDisplay(e)
 	result := a.cmdlog.AppendTracked(e)
 	return a.tryAppendCmdLogViewEntry(e, result)
 }
@@ -520,8 +557,24 @@ func (a *App) appendCmdLogs(entries []CmdLogEntry) {
 	}
 }
 
-func (a *App) Run(ctx context.Context, eventLogPath string) error {
+func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
 	debugPrintf("app.run start log=%s", eventLogPath)
+	a.closing.Store(false)
+	a.crash = newCrashLogger(eventLogPath)
+	defer a.closing.Store(true)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if a.crash != nil {
+				a.crash.RecordPanic("app.run", recovered, map[string]any{
+					"event_log_path": strings.TrimSpace(eventLogPath),
+				})
+			}
+			if a.ui != nil {
+				a.ui.Stop()
+			}
+			runErr = fmt.Errorf("tui panic: %v", recovered)
+		}
+	}()
 
 	if a.ctrl != nil {
 		if src, ok := a.ctrl.(overviewSource); ok {
@@ -535,7 +588,7 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 	a.bindSelectedSessionLiveStream()
 	a.bindControlLiveStream()
 
-	go func() {
+	a.goSafe("ui-update-loop", func() {
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -545,11 +598,27 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 			case <-ticker.C:
 				runtimeEntries := a.runtimeLog.Drain()
 				uiBatch := a.uiUpdates.Drain()
-				if len(runtimeEntries) == 0 && len(uiBatch.cmdEntries) == 0 && !uiBatch.refreshLeft && !uiBatch.refreshRight && len(uiBatch.clearPendingTexts) == 0 {
+				if len(runtimeEntries) == 0 &&
+					len(uiBatch.cmdEntries) == 0 &&
+					len(uiBatch.projectionEvents) == 0 &&
+					len(uiBatch.commandResults) == 0 &&
+					!uiBatch.refreshLeft &&
+					!uiBatch.refreshRight &&
+					len(uiBatch.clearPendingTexts) == 0 {
 					continue
 				}
-				a.ui.QueueUpdateDraw(func() {
+				if !a.queueUIUpdateDraw("ui-update-loop", func() {
 					logDirty := false
+					for _, update := range uiBatch.projectionEvents {
+						if a.applyProjectionEventUpdate(update) {
+							logDirty = true
+						}
+					}
+					for _, update := range uiBatch.commandResults {
+						if a.applyCommandResult(update) {
+							logDirty = true
+						}
+					}
 					for _, msg := range uiBatch.clearPendingTexts {
 						if a.clearPendingInputByText(msg) {
 							logDirty = true
@@ -576,25 +645,27 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 					if uiBatch.refreshRight {
 						a.refreshRight()
 					}
-				})
+				}) {
+					return
+				}
 			}
 		}
-	}()
+	})
 
 	if src, ok := a.ctrl.(actionSource); ok {
 		actionCh, unsubscribe := src.SubscribeActions(256)
 		defer unsubscribe()
-		go func() {
+		a.goSafe("action-live-stream", func() {
 			for entry := range actionCh {
 				e := entry
 				a.actionsBuf.Append(e)
 				a.uiUpdates.Enqueue(nil, "", false, true)
 			}
-		}()
+		})
 	}
 
 	// stop UI on ctx cancel
-	go func() {
+	a.goSafe("ctx-cancel-stop", func() {
 		<-ctx.Done()
 		if a.sessionEventUnsub != nil {
 			a.sessionEventUnsub()
@@ -605,17 +676,46 @@ func (a *App) Run(ctx context.Context, eventLogPath string) error {
 			a.controlEventUnsub = nil
 		}
 		a.ui.Stop()
-	}()
+	})
 
-	runErr := a.ui.Run()
+	runErr = a.ui.Run()
 	debugPrintf("app.run exit err=%v", runErr)
+	if runErr != nil && runErr != context.Canceled && a.crash != nil {
+		a.crash.RecordError("app.run", runErr, map[string]any{
+			"event_log_path": strings.TrimSpace(eventLogPath),
+		}, true)
+	}
 	return runErr
+}
+
+func (a *App) sanitizeCmdLogEntryForDisplay(entry CmdLogEntry) CmdLogEntry {
+	entry, fields := sanitizeCmdLogEntry(entry)
+	if a == nil || a.crash == nil || len(fields) == 0 {
+		return entry
+	}
+	summaries := make([]map[string]any, 0, len(fields))
+	for _, field := range fields {
+		summaries = append(summaries, map[string]any{
+			"field":             field.Name,
+			"removed_bytes":     field.Stats.RemovedBytes,
+			"removed_sequences": field.Stats.RemovedSequences,
+			"had_invalid_utf8":  field.Stats.HadInvalidUTF8,
+			"raw_preview":       truncateDiagnosticPreview(field.Raw),
+			"clean_preview":     truncateDiagnosticPreview(field.Clean),
+		})
+	}
+	a.crash.RecordAnomaly("tui.text_sanitized", "stripped terminal control bytes from TUI-bound text", map[string]any{
+		"field_count": len(fields),
+		"fields":      summaries,
+	})
+	return entry
 }
 
 func (a *App) requestExit(reason string) {
 	if a == nil {
 		return
 	}
+	a.closing.Store(true)
 	if ctrl, ok := a.ctrl.(exitController); ok && ctrl != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -626,6 +726,61 @@ func (a *App) requestExit(reason string) {
 	if a.ui != nil {
 		a.ui.Stop()
 	}
+}
+
+func (a *App) goSafe(area string, fn func()) {
+	if a == nil || fn == nil {
+		return
+	}
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if a.crash != nil {
+					a.crash.RecordPanic(area, recovered, nil)
+				}
+				a.closing.Store(true)
+				if a.ui != nil {
+					a.ui.Stop()
+				}
+			}
+		}()
+		fn()
+	}()
+}
+
+func (a *App) queueUIUpdateDraw(area string, fn func()) bool {
+	if a == nil || a.ui == nil || fn == nil {
+		return false
+	}
+	if a.closing.Load() {
+		return false
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if a.crash != nil {
+				a.crash.RecordPanic(area, recovered, map[string]any{
+					"stage": "queue_update_draw",
+				})
+			}
+			a.closing.Store(true)
+			a.ui.Stop()
+		}
+	}()
+	a.ui.QueueUpdateDraw(func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if a.crash != nil {
+					a.crash.RecordPanic(area, recovered, map[string]any{
+						"stage": "update_draw_callback",
+					})
+				}
+				a.closing.Store(true)
+				a.ui.Stop()
+			}
+		}()
+		fn()
+	})
+	return true
 }
 
 func (a *App) setSelectedSession(sid session.ID) {
@@ -2164,19 +2319,16 @@ func (a *App) bindSelectedSessionLiveStream() {
 	ch, unsub := src.SubscribeSessionEvents(sid, 128)
 	a.sessionEventUnsub = unsub
 	a.loadSelectedSessionHistory(sid)
-	go func(boundSID session.ID, eventCh <-chan event.Event) {
+	boundSID := sid
+	eventCh := ch
+	a.goSafe("session-live-stream", func() {
 		for evt := range eventCh {
-			if a.currentSelectedSession() != boundSID {
-				continue
-			}
-			if !a.proj.ApplyIfNew(evt) {
-				continue
-			}
-			a.reconcileSelectedSession()
-			a.syncPendingInputsFromProjection(boundSID)
-			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(evt), a.proj.PendingUserMessage(evt), true, true)
+			a.uiUpdates.EnqueueProjectionEvent(projectionEventUpdate{
+				sessionID: boundSID,
+				evt:       evt,
+			})
 		}
-	}(sid, ch)
+	})
 }
 
 func (a *App) bindControlLiveStream() {
@@ -2193,18 +2345,47 @@ func (a *App) bindControlLiveStream() {
 	}
 	ch, unsub := src.SubscribeControlEvents(128)
 	a.controlEventUnsub = unsub
-	go func(eventCh <-chan event.Event) {
+	eventCh := ch
+	a.goSafe("control-live-stream", func() {
 		for evt := range eventCh {
-			if a.shouldSyncProjectionFromOverviewForEvent(evt) {
-				_ = a.syncProjectionFromControllerOverview()
-			}
-			if !a.proj.ApplyIfNew(evt) {
-				continue
-			}
-			a.reconcileSelectedSession()
-			a.uiUpdates.Enqueue(a.proj.EventToCmdLogEntries(evt), a.proj.PendingUserMessage(evt), true, true)
+			a.uiUpdates.EnqueueProjectionEvent(projectionEventUpdate{
+				syncOverview: a.shouldSyncProjectionFromOverviewForEvent(evt),
+				evt:          evt,
+			})
 		}
-	}(ch)
+	})
+}
+
+func (a *App) applyProjectionEventUpdate(update projectionEventUpdate) bool {
+	if a == nil || a.proj == nil {
+		return false
+	}
+	if update.sessionID != 0 && a.currentSelectedSession() != update.sessionID {
+		return false
+	}
+	if update.syncOverview {
+		_ = a.syncProjectionFromControllerOverview()
+	}
+	if !a.proj.ApplyIfNew(update.evt) {
+		return false
+	}
+	a.reconcileSelectedSession()
+	if update.sessionID != 0 {
+		a.syncPendingInputsFromProjection(update.sessionID)
+	}
+	logDirty := false
+	if text := a.proj.PendingUserMessage(update.evt); text != "" {
+		if a.clearPendingInputByText(text) {
+			logDirty = true
+		}
+	}
+	if entries := a.proj.EventToCmdLogEntries(update.evt); len(entries) > 0 {
+		a.appendCmdLogs(entries)
+		logDirty = true
+	}
+	a.refreshLeft()
+	a.refreshRight()
+	return logDirty
 }
 
 func (a *App) refreshCmdLogView() {
@@ -2367,11 +2548,11 @@ func (a *App) setPendingInput(cmd Command) {
 		a.refreshCmdLogView()
 		return
 	}
-	a.pendingInputs = append(a.pendingInputs, CmdLogEntry{
+	a.pendingInputs = append(a.pendingInputs, a.sanitizeCmdLogEntryForDisplay(CmdLogEntry{
 		Kind: CmdLogPending,
 		SID:  cmd.SID,
 		Text: text,
-	})
+	}))
 	a.refreshCmdLogView()
 }
 
@@ -2392,11 +2573,11 @@ func (a *App) syncPendingInputsFromProjection(sid session.ID) {
 		if msg == "" {
 			continue
 		}
-		a.pendingInputs = append(a.pendingInputs, CmdLogEntry{
+		a.pendingInputs = append(a.pendingInputs, a.sanitizeCmdLogEntryForDisplay(CmdLogEntry{
 			Kind: CmdLogPending,
 			SID:  sid,
 			Text: msg,
-		})
+		}))
 	}
 }
 
@@ -2465,7 +2646,7 @@ func (a *App) openCmdLogPreview(index int) {
 		return content
 	}
 	render := func(note string) {
-		text := currentDisplay()
+		text := sanitizePreviewText(currentDisplay())
 		if note != "" {
 			text += "\n\n[gray]" + note + "[-]"
 		}
@@ -2603,7 +2784,7 @@ func (a *App) renderPendingApprovals(selected session.ID) {
 		line := fmt.Sprintf("[yellow]%s[-]  [white]%s %s[-]  [gray](%s)[-]", label, requestType, current.Tool, target)
 		if actionText := strings.TrimSpace(current.Action); actionText != "" {
 			for _, part := range strings.Split(actionText, "\n") {
-				part = strings.TrimSpace(part)
+				part = sanitizeApprovalText(strings.TrimSpace(part))
 				if part == "" {
 					continue
 				}
@@ -2612,11 +2793,11 @@ func (a *App) renderPendingApprovals(selected session.ID) {
 			}
 		}
 		if strings.TrimSpace(current.Reason) != "" {
-			line += fmt.Sprintf("\n  [white]reason:[-] %s", strings.TrimSpace(current.Reason))
+			line += fmt.Sprintf("\n  [white]reason:[-] %s", sanitizeApprovalText(strings.TrimSpace(current.Reason)))
 			contentLines++
 		}
 		if workspacePath := approvalWorkspacePath(*current); workspacePath != "" {
-			line += fmt.Sprintf("\n  [white]workspace:[-] %s", workspacePath)
+			line += fmt.Sprintf("\n  [white]workspace:[-] %s", sanitizeApprovalText(workspacePath))
 			contentLines++
 		}
 		line += "\n  [green]" + tview.Escape("/approve [reason]") + "[-]  |  [red]" + tview.Escape("/reject [reason]") + "[-]\n"
@@ -2671,6 +2852,10 @@ func (a *App) setApprovalsHeight(height int) {
 }
 
 func (a *App) handleCommand(line string) {
+	a.handleCommandWithMode(line, false)
+}
+
+func (a *App) handleCommandWithMode(line string, async bool) {
 	debugPrintf("parseCommand begin line=%q", line)
 	selected := a.currentCommandSession()
 	cmd, err := ParseCommandInContext(line, selected)
@@ -2711,6 +2896,14 @@ func (a *App) handleCommand(line string) {
 		a.setPendingInput(cmd)
 	}
 
+	if async {
+		a.executeCommandAsync(cmd, queuePending)
+		return
+	}
+	a.finishCommand(cmd, queuePending, a.executeControllerCommand(cmd))
+}
+
+func (a *App) executeControllerCommand(cmd Command) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -2739,6 +2932,53 @@ func (a *App) handleCommand(line string) {
 	default:
 		callErr = fmt.Errorf("unsupported command: %s", cmd.Kind)
 	}
+	return callErr
+}
+
+func (a *App) executeCommandAsync(cmd Command, queuePending bool) {
+	if a == nil {
+		return
+	}
+	done := make(chan struct{})
+	a.goSafe("command-"+strings.ToLower(string(cmd.Kind)), func() {
+		if a.crash != nil {
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			go func() {
+				select {
+				case <-done:
+					return
+				case <-timer.C:
+					a.crash.RecordWatchdog("controller-command-stall", map[string]any{
+						"command": string(cmd.Kind),
+						"session": uint64(cmd.SID),
+						"text":    strings.TrimSpace(cmd.Text),
+					})
+				}
+			}()
+		}
+		err := a.executeControllerCommand(cmd)
+		close(done)
+		result := commandResultUpdate{
+			cmd:          cmd,
+			queuePending: queuePending,
+		}
+		if err != nil {
+			result.errText = err.Error()
+		}
+		a.uiUpdates.EnqueueCommandResult(result)
+	})
+}
+
+func (a *App) applyCommandResult(update commandResultUpdate) bool {
+	if a == nil {
+		return false
+	}
+	a.finishCommand(update.cmd, update.queuePending, errorFromString(update.errText))
+	return true
+}
+
+func (a *App) finishCommand(cmd Command, queuePending bool, callErr error) {
 	if callErr != nil {
 		if queuePending {
 			if text := strings.TrimSpace(cmd.Text); text != "" {
@@ -2767,6 +3007,13 @@ func (a *App) handleCommand(line string) {
 			}
 		}
 	}
+}
+
+func errorFromString(text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	return fmt.Errorf("%s", text)
 }
 
 func (a *App) currentCommandSession() session.ID {
@@ -2813,7 +3060,7 @@ func (a *App) submitInput() {
 		return
 	}
 	debugPrintf("handleCommand begin line=%q", line)
-	a.handleCommand(line)
+	a.handleCommandWithMode(line, true)
 	debugPrintf("handleCommand returned line=%q", line)
 }
 

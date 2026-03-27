@@ -67,10 +67,11 @@ func (a *Agent) RestorePersistedMeta(meta PersistedMeta) {
 	if a == nil {
 		return
 	}
-	a.blocked = meta.Blocked
 	a.statusBlocked = meta.StatusBlocked
 	a.approvalBlocked = meta.ApprovalBlocked
-	a.actionBlocked = meta.ActionBlocked
+	// Detached actions are not restorable across runtime restarts, so any
+	// persisted action block is stale by definition and must not survive replay.
+	a.actionBlocked = false
 	a.stopRequested = meta.StopRequested
 	a.stopReason = meta.StopReason
 	a.pendingContinueDelivery = meta.PendingContinueDelivery
@@ -93,13 +94,8 @@ func (a *Agent) RestorePersistedMeta(meta PersistedMeta) {
 		}
 		a.pendingDescendantBlockers[sid] = struct{}{}
 	}
-	a.pendingActionIDs = make(map[uint64]struct{}, len(meta.PendingActionIDs))
-	for _, actionID := range meta.PendingActionIDs {
-		if actionID == 0 {
-			continue
-		}
-		a.pendingActionIDs[actionID] = struct{}{}
-	}
+	a.pendingActionIDs = map[uint64]struct{}{}
+	a.refreshBlocked()
 	a.lastPublishedBlocked = a.blocked
 	a.hasPublishedStatus = false
 }

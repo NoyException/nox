@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/nox/internal/nox/event"
@@ -34,13 +35,23 @@ func diagnosticProviderModel(a *Agent) (string, string) {
 }
 
 func (a *Agent) buildDiagnosticSnapshot(requestID string) event.AgentDiagnosticSnapshotPayload {
+	pendingActionIDs := make([]uint64, 0, len(a.pendingActionIDs))
+	for actionID := range a.pendingActionIDs {
+		if actionID == 0 {
+			continue
+		}
+		pendingActionIDs = append(pendingActionIDs, actionID)
+	}
+	sort.Slice(pendingActionIDs, func(i, j int) bool { return pendingActionIDs[i] < pendingActionIDs[j] })
 	return event.AgentDiagnosticSnapshotPayload{
-		RequestID:       requestID,
-		Blocked:         a.blocked,
-		StatusBlocked:   a.statusBlocked,
-		ApprovalBlocked: a.approvalBlocked,
-		LLMInFlight:     a.llmInFlight,
-		LocalContext:    cloneLocalContext(a.local),
+		RequestID:        requestID,
+		Blocked:          a.blocked,
+		StatusBlocked:    a.statusBlocked,
+		ApprovalBlocked:  a.approvalBlocked,
+		ActionBlocked:    a.actionBlocked,
+		LLMInFlight:      a.llmInFlight,
+		PendingActionIDs: pendingActionIDs,
+		LocalContext:     cloneLocalContext(a.local),
 	}
 }
 
@@ -127,7 +138,11 @@ func formatDiagnosticSnapshot(sid session.ID, agentID AgentID, provider string, 
 		fmt.Sprintf("blocked: %t", snap.Blocked),
 		fmt.Sprintf("status_blocked: %t", snap.StatusBlocked),
 		fmt.Sprintf("approval_blocked: %t", snap.ApprovalBlocked),
+		fmt.Sprintf("action_blocked: %t", snap.ActionBlocked),
 		fmt.Sprintf("llm_in_flight: %t", snap.LLMInFlight),
+	}
+	if len(snap.PendingActionIDs) > 0 {
+		lines = append(lines, fmt.Sprintf("pending_action_ids: %v", snap.PendingActionIDs))
 	}
 	lines = append(lines, formatDiagnosticLocalContext(snap.LocalContext)...)
 	return strings.Join(lines, "\n")
@@ -150,7 +165,11 @@ func (a *Agent) logDiagnosticSnapshot(requestID string) {
 		zap.Bool("blocked", snap.Blocked),
 		zap.Bool("status_blocked", snap.StatusBlocked),
 		zap.Bool("approval_blocked", snap.ApprovalBlocked),
+		zap.Bool("action_blocked", snap.ActionBlocked),
 		zap.Bool("llm_in_flight", snap.LLMInFlight),
+	}
+	if len(snap.PendingActionIDs) > 0 {
+		zFields = append(zFields, zap.Uint64s("pending_action_ids", snap.PendingActionIDs))
 	}
 	if len(strings.TrimSpace(message)) != 0 {
 		zFields = append(zFields, zap.String("diagnostic", message))
