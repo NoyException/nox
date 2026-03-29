@@ -34,7 +34,6 @@ func slashCompletionCatalog() []slashCompletionItem {
 		{name: "delete", display: "/delete [recursive]", insert: "delete "},
 		{name: "approve", display: "/approve [reason]", insert: "approve "},
 		{name: "reject", display: "/reject [reason]", insert: "reject "},
-		{name: "patch", display: "/patch <json>", insert: "patch "},
 		{name: "to", display: "/to <sid> run <cmd>", insert: "to "},
 	}
 	slices.SortFunc(items, func(a, b slashCompletionItem) int {

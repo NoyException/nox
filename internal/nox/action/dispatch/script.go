@@ -174,7 +174,7 @@ func starlarkQuotaGroupForMethod(name string) string {
 		return "read_only"
 	case "code.apply_patch", "code.transcode":
 		return "edit"
-	case "session.add_child", "session.patch", "session.delete":
+	case "session.add_child", "session.delete":
 		return "session_graph"
 	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return "durable_memory"
@@ -224,7 +224,7 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 		return agent.PermissionGroupQuota
 	case "code.apply_patch", "code.move", "code.transcode":
 		return agent.PermissionGroupCode
-	case "session.add_child", "session.patch", "session.delete":
+	case "session.add_child", "session.delete":
 		return agent.PermissionGroupSession
 	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return agent.PermissionGroupDurable
@@ -714,7 +714,6 @@ func (s *scriptExecutor) codeModule() starlark.StringDict {
 func (s *scriptExecutor) sessionModule() starlark.StringDict {
 	return starlark.StringDict{
 		"add_child": starlark.NewBuiltin("session.add_child", s.builtinSessionAddChild),
-		"patch":     starlark.NewBuiltin("session.patch", s.builtinSessionPatch),
 		"delete":    starlark.NewBuiltin("session.delete", s.builtinSessionDelete),
 	}
 }

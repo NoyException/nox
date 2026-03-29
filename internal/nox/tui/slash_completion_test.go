@@ -34,10 +34,6 @@ func (c *slashCompletionControllerStub) SyncProviders() error {
 	return nil
 }
 
-func (c *slashCompletionControllerStub) PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error {
-	return nil
-}
-
 func (c *slashCompletionControllerStub) StopSession(ctx context.Context, sid session.ID, reason string) error {
 	if c != nil && c.stopCh != nil {
 		c.stopCh <- reason

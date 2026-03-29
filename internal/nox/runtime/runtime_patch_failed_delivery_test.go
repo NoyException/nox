@@ -9,7 +9,7 @@ import (
 	"github.com/nox/internal/nox/agent"
 )
 
-func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing.T) {
+func TestRuntime_SessionDeleteFailure_IsDeliveredToAgentAsActionProgressError(t *testing.T) {
 	ctx := context.Background()
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -28,11 +28,10 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 
 	act := action.Action{
 		Kind:    action.KindSession,
-		RawText: "session.patch(session_id=1, scope={\"paths\": \"not-an-array\"})",
+		RawText: "session.delete(session_id=0)",
 		Session: &action.SessionPayload{
-			Method:    "patch",
-			SessionID: uint64(tid),
-			Scope:     map[string]any{"paths": "not-an-array"},
+			Method:    "delete",
+			SessionID: 0,
 		},
 	}
 	if err := rt.HandleAction(ctx, aid, tid, act); err != nil {
@@ -52,7 +51,7 @@ func TestRuntime_PatchFailure_IsDeliveredToAgentAsActionProgressError(t *testing
 	}
 
 	if snap, ok := rt.AgentLocalContextSnapshot(aid); ok {
-		t.Fatalf("expected patch failure delivered to agent action events, got %#v", snap.FlattenActionEvents())
+		t.Fatalf("expected session delete failure delivered to agent action events, got %#v", snap.FlattenActionEvents())
 	}
 	t.Fatalf("agent %d not found", aid)
 }

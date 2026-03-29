@@ -70,62 +70,6 @@ func (s *scriptExecutor) builtinSessionAddChild(_ *starlark.Thread, _ *starlark.
 	return starlarkValueAndErr(starlark.MakeInt64(sid), nil)
 }
 
-func (s *scriptExecutor) builtinSessionPatch(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var sid uint64
-	summary := ""
-	acceptance := ""
-	priority := ""
-	var depsVal starlark.Value = starlark.None
-	var scopeVal starlark.Value = starlark.None
-	note := ""
-	var splittableVal starlark.Value = starlark.None
-	if err := starlark.UnpackArgs("session.patch", args, kwargs,
-		"session_id", &sid,
-		"summary?", &summary,
-		"acceptance?", &acceptance,
-		"priority?", &priority,
-		"deps?", &depsVal,
-		"scope?", &scopeVal,
-		"note?", &note,
-		"splittable?", &splittableVal,
-	); err != nil {
-		return nil, err
-	}
-	if err := s.consumeMethodQuota("session.patch"); err != nil {
-		return starlarkErrOnly(err)
-	}
-	deps, err := starlarkValueToSessionIDs(depsVal)
-	if err != nil {
-		return nil, fmt.Errorf("session.patch: %w", err)
-	}
-	scope, err := starlarkValueToScope(scopeVal)
-	if err != nil {
-		return nil, fmt.Errorf("session.patch: %w", err)
-	}
-	splittable, err := starlarkValueToOptionalBool(splittableVal)
-	if err != nil {
-		return nil, fmt.Errorf("session.patch: %w", err)
-	}
-	payload := action.SessionPayload{
-		Method:     "patch",
-		SessionID:  sid,
-		Summary:    summary,
-		Acceptance: acceptance,
-		Priority:   priority,
-		Deps:       deps,
-		Scope:      scope,
-		Splittable: splittable,
-	}
-	if strings.TrimSpace(note) != "" {
-		payload.Notes = []string{note}
-	}
-	outcome, err := s.executeActionNow(action.NewSessionAction(payload))
-	if err != nil {
-		return starlarkErrOnly(err)
-	}
-	return starlarkErrOnly(errStringAsError(outcome.errString()))
-}
-
 func (s *scriptExecutor) builtinSessionDelete(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var sid uint64
 	if err := starlark.UnpackArgs("session.delete", args, kwargs, "session_id", &sid); err != nil {

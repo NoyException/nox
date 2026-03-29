@@ -46,8 +46,6 @@ func (h patchActionHandler) Handle(ctx context.Context, inv protocol.Invocation)
 	}
 	inv.EmitRequested(ctx, inv.ActionID, "")
 	switch strings.TrimSpace(inv.Action.Session.Method) {
-	case "patch":
-		return h.handleSessionPatch(ctx, inv)
 	case "add_child":
 		return h.handleSessionAddChild(ctx, inv)
 	case "delete":
@@ -74,7 +72,7 @@ func (h patchActionHandler) handleSessionPatch(ctx context.Context, inv protocol
 		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
-	inv.FinishResult(ctx, fmt.Sprintf("session patch session %d", target))
+	inv.FinishResult(ctx, fmt.Sprintf("session updated %d", target))
 	return nil
 }
 
@@ -419,10 +417,10 @@ func buildSessionPatch(payload *action.SessionPayload) (session.Patch, error) {
 		pr := session.Priority(p)
 		patch.Priority = &pr
 	}
-	if s := strings.TrimSpace(payload.Summary); s != "" && strings.TrimSpace(payload.Method) == "patch" {
+	if s := strings.TrimSpace(payload.Summary); s != "" {
 		patch.Summary = &s
 	}
-	if len(payload.Deps) > 0 && strings.TrimSpace(payload.Method) == "patch" {
+	if len(payload.Deps) > 0 {
 		deps := make([]session.ID, 0, len(payload.Deps))
 		for _, dep := range payload.Deps {
 			deps = append(deps, session.ID(dep))

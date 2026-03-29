@@ -29,7 +29,7 @@ func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlockin
 			ActionID: 1,
 			Name:     "session",
 			Status:   "completed",
-			Summary:  "session patch applied",
+			Summary:  "session deleted",
 		})}
 		a.Mailbox() <- event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(event.PermissionRequestedPayload{
 			ActionID: 2,
@@ -46,11 +46,11 @@ func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlockin
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular session update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"update note\")\ncode.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** End Patch\"\"\")")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular session update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)\ncode.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** End Patch\"\"\")")})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.approvalBlocked && a.blocked && hasActionEventSummary(a.local.FlattenActionEvents(), ActionEventKindResult, "session patch applied") {
+		if a.approvalBlocked && a.blocked && hasActionEventSummary(a.local.FlattenActionEvents(), ActionEventKindResult, "session deleted") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -58,7 +58,7 @@ func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlockin
 	if !a.approvalBlocked || !a.blocked {
 		t.Fatalf("expected approval blocking after script permission request, got blocked=%v approvalBlocked=%v", a.blocked, a.approvalBlocked)
 	}
-	if !hasActionEventSummary(a.local.FlattenActionEvents(), ActionEventKindResult, "session patch applied") {
+	if !hasActionEventSummary(a.local.FlattenActionEvents(), ActionEventKindResult, "session deleted") {
 		t.Fatalf("expected normal action result event to land before next llm, got %#v", a.local.FlattenActionEvents())
 	}
 

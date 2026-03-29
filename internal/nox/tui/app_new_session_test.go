@@ -40,9 +40,6 @@ func (c *createSessionCaptureController) CreateSession(ctx context.Context, summ
 	return 42, nil
 }
 func (c *createSessionCaptureController) SyncProviders() error { return nil }
-func (c *createSessionCaptureController) PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error {
-	return nil
-}
 func (c *createSessionCaptureController) StopSession(ctx context.Context, sid session.ID, reason string) error {
 	return nil
 }

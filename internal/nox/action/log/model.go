@@ -230,9 +230,9 @@ func summarizeSessionAction(current session.ID, a action.SessionPayload) string 
 		}
 		keys := sessionPayloadKeys(a)
 		if len(keys) == 0 {
-			return fmt.Sprintf("session patch %d", target)
+			return fmt.Sprintf("session update %d", target)
 		}
-		return fmt.Sprintf("session patch %d [%s]", target, strings.Join(keys, ", "))
+		return fmt.Sprintf("session update %d [%s]", target, strings.Join(keys, ", "))
 	case "delete":
 		return fmt.Sprintf("session delete %d", a.SessionID)
 	default:

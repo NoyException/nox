@@ -13,7 +13,6 @@ type Controller interface {
 	ContinueSession(ctx context.Context, sid session.ID) error
 	CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error)
 	SyncProviders() error
-	PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error // TODO: Deprecated
 	StopSession(ctx context.Context, sid session.ID, reason string) error
 	InterruptSession(ctx context.Context, sid session.ID, reason string) error
 	CheckSession(ctx context.Context, sid session.ID) error

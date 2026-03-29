@@ -246,7 +246,7 @@ func (g *PermissionGroups) ValidateAction(act action.Action) error {
 			if strings.TrimSpace(act.Session.Summary) == "" {
 				return fmt.Errorf("session add_child summary is empty")
 			}
-		case "patch", "delete":
+		case "delete":
 			if act.Session.SessionID == 0 {
 				return fmt.Errorf("session %s session_id is 0", strings.TrimSpace(act.Session.Method))
 			}

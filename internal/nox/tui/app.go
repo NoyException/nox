@@ -1471,10 +1471,6 @@ func (a *App) invokeCommand(ctx context.Context, cmd Command) string {
 		if err := a.ctrl.ContinueSession(ctx, cmd.SID); err != nil {
 			return err.Error()
 		}
-	case CmdPATCH:
-		if err := a.ctrl.PatchSession(ctx, cmd.SID, *cmd.Patch); err != nil {
-			return err.Error()
-		}
 	case CmdSTOP:
 		if err := a.ctrl.StopSession(ctx, cmd.SID, cmd.Text); err != nil {
 			return err.Error()

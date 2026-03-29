@@ -6,7 +6,7 @@ import (
 )
 
 func TestMarshalAudit_SessionAction(t *testing.T) {
-	b, err := MarshalAudit(Action{Kind: KindSession, Session: &SessionPayload{Method: "patch", SessionID: 7, Summary: "done"}})
+	b, err := MarshalAudit(Action{Kind: KindSession, Session: &SessionPayload{Method: "delete", SessionID: 7}})
 	if err != nil {
 		t.Fatalf("MarshalAudit: %v", err)
 	}

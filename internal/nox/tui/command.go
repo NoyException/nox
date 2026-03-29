@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,7 +13,6 @@ type CommandKind string
 const (
 	CmdSAY       CommandKind = "SAY"
 	CmdCONTINUE  CommandKind = "CONTINUE"
-	CmdPATCH     CommandKind = "PATCH"
 	CmdSTOP      CommandKind = "STOP"
 	CmdINTERRUPT CommandKind = "INTERRUPT"
 	CmdAPPROVE   CommandKind = "APPROVE"
@@ -32,7 +30,6 @@ type Command struct {
 	Kind         CommandKind
 	SID          session.ID
 	Text         string
-	Patch        *session.Patch
 	ActionID     uint64
 	TargetTokens int
 	Recursive    bool
@@ -99,19 +96,6 @@ func parseCommandUsingSelectedSession(kind CommandKind, parts []string, defaultS
 	case CmdSAY:
 		cmd.Text = joinedRest
 		return cmd, nil
-	case CmdPATCH:
-		if rest == "" {
-			return Command{}, fmt.Errorf("PATCH requires json payload for session patch")
-		}
-		if len(rest) > 256*1024 {
-			return Command{}, fmt.Errorf("patch json too large (%d bytes)", len(rest))
-		}
-		var p session.Patch
-		if err := json.Unmarshal([]byte(rest), &p); err != nil {
-			return Command{}, fmt.Errorf("invalid patch json: %w", err)
-		}
-		cmd.Patch = &p
-		return cmd, nil
 	case CmdSTOP, CmdINTERRUPT:
 		cmd.Text = joinedRest
 		return cmd, nil
@@ -164,7 +148,7 @@ func ParseCommand(input string) (Command, error) {
 			return Command{Kind: CmdHELP}, nil
 		case "exit", "quit":
 			return Command{Kind: CmdEXIT}, nil
-		case "continue", "patch", "stop", "interrupt", "check", "compress", "delete", "approve", "reject", "say":
+		case "continue", "stop", "interrupt", "check", "compress", "delete", "approve", "reject", "say":
 			return Command{}, fmt.Errorf("this command requires a selected session or /to <sid> run <cmd>")
 		default:
 			return Command{}, fmt.Errorf("unknown command: %s", in)

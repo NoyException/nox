@@ -115,7 +115,6 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("`scope` is a dict with `paths: list[str]`, `perms: \"ro\"|\"rw\"|\"exec\"`, and `network: \"deny\"|\"allow\"`.\n")
 		b.WriteString("`splittable=True` means the session may be further decomposed into child sessions later; use `False` for leaf execution work.\n")
 		b.WriteString("- `session.add_child(summary: str, acceptance: str = \"\", priority: str = \"P2\", deps: list[int] | None = None, scope: dict | None = None, splittable: bool | None = None) -> (session_id: int, err: str)`: creates a new child session under the current focus session.\n")
-		b.WriteString("- `session.patch(session_id: int, summary: str | None = None, acceptance: str | None = None, priority: str | None = None, deps: list[int] | None = None, scope: dict | None = None, note: str | None = None, splittable: bool | None = None) -> err: str`: updates mutable fields on an existing session.\n")
 		b.WriteString("- `session.delete(session_id: int) -> err: str`: requests deletion of the specified session when runtime rules allow it.\n")
 	}
 

@@ -67,7 +67,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	if len(calls) == 0 || strings.TrimSpace(calls[0].req.RequestID) == "" {
 		t.Fatalf("expected recorded llm request id, got %#v", calls)
 	}
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: reply("<working_memory>\nuncertainty resolved; continue the planned patch now and verify the outcome next turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>resumed after llm response</summary>\n</status>\n<speech>the response removed the temporary uncertainty, so execution can continue immediately with the next planned step</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"llm response received\")")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: reply("<working_memory>\nuncertainty resolved; continue the planned delete now and verify the outcome next turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>resumed after llm response</summary>\n</status>\n<speech>the response removed the temporary uncertainty, so execution can continue immediately with the next planned step</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.local.SelfStatus.Target == "resumed after llm response" && len(requester.Calls()) >= 2 {
@@ -99,7 +99,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "agent:1:session:1:req:999",
-		Text:      reply("<working_memory>\nwrong response\n</working_memory>\n<status>\n<state>working</state>\n<summary>wrong</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"wrong\")"),
+		Text:      reply("<working_memory>\nwrong response\n</working_memory>\n<status>\n<state>working</state>\n<summary>wrong</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)"),
 	})}
 	time.Sleep(100 * time.Millisecond)
 	if !a.llmInFlight {
@@ -108,7 +108,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
-		Text:      reply("<working_memory>\ncorrect response\n</working_memory>\n<status>\n<state>working</state>\n<summary>correct</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"correct\")"),
+		Text:      reply("<working_memory>\ncorrect response\n</working_memory>\n<status>\n<state>working</state>\n<summary>correct</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)"),
 	})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -621,7 +621,7 @@ func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T)
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
-	replyText := reply("<working_memory>\nfinish this script and then pause before the next llm turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"accepted reply\")")
+	replyText := reply("<working_memory>\nfinish this script and then pause before the next llm turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
 		Text:      replyText,
@@ -685,7 +685,7 @@ func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t 
 		t.Fatal("expected initial llm request")
 	}
 
-	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on interrupt.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.patch(session_id=1, note=\"accepted reply\")")
+	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on interrupt.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: call.req.RequestID,
 		Text:      replyText,

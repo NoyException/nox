@@ -162,7 +162,7 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 				"<status>\n<state>working</state>\n<summary>ok</summary>\n</status>\n" +
 				"<next_wake>1s</next_wake>\n<cancel>none</cancel>\n" +
 				"<script>\n" +
-				"session.patch(session_id=1, note=\"first\")\n" +
+				"session.delete(session_id=1)\n" +
 				"</script>\n" +
 				"</reply>\n" +
 				"<reply>\n" +
@@ -178,7 +178,7 @@ func TestEventToCmdLogEntries_LLMResponded_ShowsRawReplyWithoutIgnoredTailDecora
 	if got, want := len(entries), 1; got != want {
 		t.Fatalf("len=%d want=%d", got, want)
 	}
-	if !strings.Contains(entries[0].Reply, "session.patch(session_id=1, note=\"first\")") {
+	if !strings.Contains(entries[0].Reply, "session.delete(session_id=1)") {
 		t.Fatalf("reply=%q", entries[0].Reply)
 	}
 	if strings.Contains(entries[0].Reply, "[red]Ignored tail") {

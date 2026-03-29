@@ -64,7 +64,7 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	if !strings.Contains(supervisorRendered, "### session") || !strings.Contains(supervisorRendered, "session.add_child(") {
 		t.Fatalf("expected supervisor session docs in actions, got:\n%s", supervisorRendered)
 	}
-	if !strings.Contains(supervisorRendered, "session.add_child(summary: str") || !strings.Contains(supervisorRendered, "session.patch(session_id: int") || !strings.Contains(supervisorRendered, "session.delete(session_id: int)") {
+	if !strings.Contains(supervisorRendered, "session.add_child(summary: str") || !strings.Contains(supervisorRendered, "session.delete(session_id: int)") {
 		t.Fatalf("expected supervisor typed session command signatures in actions, got:\n%s", supervisorRendered)
 	}
 	if !strings.Contains(supervisorLower, "splittable: bool | none") || !strings.Contains(supervisorLower, "deps: list[int] | none") || !strings.Contains(supervisorLower, "scope: dict | none") {
