@@ -38,6 +38,7 @@ const (
 
 	TypeAgentDiagnosticRequested  = "agent_diagnostic_requested"
 	TypeAgentCompressionRequested = "agent_compression_requested"
+	TypeSessionInputAccepted      = "session_input_accepted"
 
 	TypeAgentSpawned   = "agent_spawned"
 	TypeAgentExit      = "agent_exit"
@@ -165,6 +166,10 @@ type AgentSpokePayload struct {
 
 type SessionInfoPayload struct {
 	Text string `json:"text"`
+}
+
+type SessionInputAcceptedPayload struct {
+	Kind string `json:"kind,omitempty"`
 }
 
 // Legacy tool payload aliases kept for compatibility.

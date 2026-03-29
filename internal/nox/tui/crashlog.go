@@ -19,6 +19,7 @@ type crashLogger struct {
 	mu          sync.Mutex
 	dir         string
 	anomalySeen map[string]struct{}
+	anomalies   []crashRecord
 }
 
 type crashRecord struct {
@@ -54,7 +55,7 @@ func (l *crashLogger) RecordPanic(area string, recovered any, details map[string
 		return
 	}
 	message := fmt.Sprint(recovered)
-	l.write(crashRecord{
+	l.flushAndWrite(crashRecord{
 		Timestamp:  time.Now().Format(time.RFC3339Nano),
 		Kind:       "panic",
 		Area:       strings.TrimSpace(area),
@@ -84,14 +85,14 @@ func (l *crashLogger) RecordError(area string, err error, details map[string]any
 	if includeGoroutines {
 		record.Goroutines = dumpGoroutines()
 	}
-	l.write(record)
+	l.flushAndWrite(record)
 }
 
 func (l *crashLogger) RecordWatchdog(area string, details map[string]any) {
 	if l == nil {
 		return
 	}
-	l.write(crashRecord{
+	l.flushAndWrite(crashRecord{
 		Timestamp:  time.Now().Format(time.RFC3339Nano),
 		Kind:       "watchdog",
 		Area:       strings.TrimSpace(area),
@@ -115,8 +116,7 @@ func (l *crashLogger) RecordAnomaly(area, message string, details map[string]any
 		return
 	}
 	l.anomalySeen[key] = struct{}{}
-	l.mu.Unlock()
-	l.write(crashRecord{
+	l.anomalies = append(l.anomalies, crashRecord{
 		Timestamp: time.Now().Format(time.RFC3339Nano),
 		Kind:      "anomaly",
 		Area:      strings.TrimSpace(area),
@@ -125,6 +125,21 @@ func (l *crashLogger) RecordAnomaly(area, message string, details map[string]any
 		PID:       os.Getpid(),
 		Details:   cloneDetails(details),
 	})
+	l.mu.Unlock()
+}
+
+func (l *crashLogger) flushAndWrite(record crashRecord) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	pending := append([]crashRecord(nil), l.anomalies...)
+	l.anomalies = nil
+	l.mu.Unlock()
+	for _, item := range pending {
+		l.write(item)
+	}
+	l.write(record)
 }
 
 func (l *crashLogger) write(record crashRecord) {

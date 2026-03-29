@@ -60,6 +60,8 @@ type Runtime struct {
 	llmDefaultModel    string
 	llmStream          bool
 	sessionProviders   map[session.ID]sessionLLMConfig
+	sessionOrder       []session.ID
+	sessionLastInputAt map[session.ID]time.Time
 
 	historyCompressionTriggerTokenBudget int
 	historyCompressionTargetTokenBudget  int
@@ -123,16 +125,19 @@ func (r *Runtime) Overview() *session.Overview {
 		graph = r.store.Graph.Clone()
 	}
 	agentStatuses := make(map[session.ID]llmreply.Status)
+	sessionOrder := []session.ID{}
 	if r != nil {
 		r.mu.Lock()
 		for sid, st := range r.agentStatuses {
 			agentStatuses[sid] = st
 		}
+		sessionOrder = normalizedSessionOrder(r.store.Graph, r.sessionOrder)
 		r.mu.Unlock()
 	}
 	return &session.Overview{
 		Graph:         graph,
 		AgentStatuses: agentStatuses,
+		SessionOrder:  sessionOrder,
 	}
 }
 
@@ -230,6 +235,8 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		llmDefaultModel:                      defModel,
 		llmStream:                            defStream,
 		sessionProviders:                     map[session.ID]sessionLLMConfig{},
+		sessionOrder:                         []session.ID{},
+		sessionLastInputAt:                   map[session.ID]time.Time{},
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
 		replayNoLLM:                          false,
@@ -374,9 +381,194 @@ func (r *Runtime) SyncProviders() error {
 func (r *Runtime) emit(_ context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
 	evt, err := r.state.Emit(typ, actor, sid, agentID, payload)
 	if err == nil {
+		r.mu.Lock()
+		r.applySessionOrderEventLocked(evt)
+		r.mu.Unlock()
 		r.publishEvent(evt)
 	}
 	return evt, err
+}
+
+func (r *Runtime) applySessionOrderEventLocked(evt event.Event) {
+	if r == nil {
+		return
+	}
+	if !runtimeShouldTouchSessionOrder(evt) {
+		if evt.Type == event.TypeSessionDeleted {
+			var pl event.SessionDeletedPayload
+			if err := json.Unmarshal(evt.Payload, &pl); err == nil {
+				ids := runtimeSessionDeleteIDsFromPayload(evt.SessionID, pl)
+				for _, sid := range ids {
+					r.removeSessionOrderLocked(sid)
+					delete(r.sessionLastInputAt, sid)
+				}
+			}
+		}
+		return
+	}
+	if evt.Type == event.TypeSessionDeleted {
+		var pl event.SessionDeletedPayload
+		if err := json.Unmarshal(evt.Payload, &pl); err == nil {
+			ids := runtimeSessionDeleteIDsFromPayload(evt.SessionID, pl)
+			for _, sid := range ids {
+				r.removeSessionOrderLocked(sid)
+				delete(r.sessionLastInputAt, sid)
+			}
+			return
+		}
+	}
+	sid := runtimeEventSessionID(evt)
+	if sid == 0 {
+		return
+	}
+	r.touchSessionOrderLocked(sid)
+	r.setSessionLastInputAtLocked(sid, evt.TS)
+}
+
+func runtimeShouldTouchSessionOrder(evt event.Event) bool {
+	switch evt.Type {
+	case event.TypeSessionInputAccepted:
+		return true
+	default:
+		return false
+	}
+}
+
+func runtimeEventSessionID(evt event.Event) session.ID {
+	if evt.SessionID != nil && *evt.SessionID != 0 {
+		return session.ID(*evt.SessionID)
+	}
+	if evt.Type != event.TypeSessionCreated {
+		return 0
+	}
+	var created struct {
+		Session session.Session `json:"session"`
+	}
+	if err := json.Unmarshal(evt.Payload, &created); err == nil && created.Session.ID != 0 {
+		return created.Session.ID
+	}
+	return 0
+}
+
+func (r *Runtime) markSessionUserInputAccepted(ctx context.Context, sid session.ID, kind string) error {
+	if r == nil || sid == 0 {
+		return nil
+	}
+	_, err := r.emit(ctx, event.TypeSessionInputAccepted, "runtime", &sid, nil, event.SessionInputAcceptedPayload{
+		Kind: strings.TrimSpace(kind),
+	})
+	return err
+}
+
+func (r *Runtime) touchSessionOrderLocked(sid session.ID) {
+	if r == nil || sid == 0 {
+		return
+	}
+	touchSessionOrder(&r.sessionOrder, sid)
+}
+
+func (r *Runtime) removeSessionOrderLocked(sid session.ID) {
+	if r == nil || sid == 0 {
+		return
+	}
+	removeSessionOrder(&r.sessionOrder, sid)
+}
+
+func (r *Runtime) setSessionLastInputAtLocked(sid session.ID, ts time.Time) {
+	if r == nil || sid == 0 || ts.IsZero() {
+		return
+	}
+	if r.sessionLastInputAt == nil {
+		r.sessionLastInputAt = map[session.ID]time.Time{}
+	}
+	if current := r.sessionLastInputAt[sid]; current.Before(ts) {
+		r.sessionLastInputAt[sid] = ts
+	}
+}
+
+func runtimeSessionDeleteIDsFromPayload(evtSessionID *uint64, pl event.SessionDeletedPayload) []session.ID {
+	out := make([]session.ID, 0, len(pl.DeletedSessionIDs))
+	for _, rawID := range pl.DeletedSessionIDs {
+		if rawID == 0 {
+			continue
+		}
+		out = append(out, session.ID(rawID))
+	}
+	if len(out) == 0 && evtSessionID != nil && *evtSessionID != 0 {
+		out = append(out, session.ID(*evtSessionID))
+	}
+	return out
+}
+
+func touchSessionOrder(order *[]session.ID, sid session.ID) {
+	if order == nil || sid == 0 {
+		return
+	}
+	items := *order
+	for i, id := range items {
+		if id != sid {
+			continue
+		}
+		if i == 0 {
+			return
+		}
+		copy(items[1:i+1], items[0:i])
+		items[0] = sid
+		*order = items
+		return
+	}
+	*order = append([]session.ID{sid}, items...)
+}
+
+func removeSessionOrder(order *[]session.ID, sid session.ID) {
+	if order == nil || sid == 0 {
+		return
+	}
+	items := *order
+	for i, id := range items {
+		if id != sid {
+			continue
+		}
+		*order = append(items[:i], items[i+1:]...)
+		return
+	}
+}
+
+func maxTime(current, candidate time.Time) time.Time {
+	if current.Before(candidate) {
+		return candidate
+	}
+	return current
+}
+
+func normalizedSessionOrder(graph *session.Graph, order []session.ID) []session.ID {
+	if graph == nil || len(graph.Sessions) == 0 {
+		return nil
+	}
+	out := make([]session.ID, 0, len(graph.Sessions))
+	seen := make(map[session.ID]struct{}, len(graph.Sessions))
+	for _, sid := range order {
+		if sid == 0 {
+			continue
+		}
+		if _, ok := graph.Get(sid); !ok {
+			continue
+		}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		out = append(out, sid)
+		seen[sid] = struct{}{}
+	}
+	rest := make([]session.ID, 0, len(graph.Sessions)-len(out))
+	for sid := range graph.Sessions {
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		rest = append(rest, sid)
+	}
+	sort.Slice(rest, func(i, j int) bool { return rest[i] > rest[j] })
+	return append(out, rest...)
 }
 
 func (r *Runtime) emitAndDeliver(ctx context.Context, aid agent.AgentID, typ string, actor string, sid session.ID, payload any) error {
@@ -523,8 +715,9 @@ func (r *Runtime) sessionPersistenceCandidate(sid session.ID) (sessionPersistenc
 	llmCfg := r.persistedLLMConfigLocked(sid, sess)
 	item := sessionPersistenceCandidate{
 		record: persist.SessionRecord{
-			SessionID: uint64(sid),
-			Session:   cloneRuntimeSession(sess),
+			SessionID:       uint64(sid),
+			Session:         cloneRuntimeSession(sess),
+			LastUserInputAt: r.sessionLastInputAt[sid],
 			LLMConfig: persist.SessionLLMConfig{
 				ProviderName: llmCfg.ProviderName,
 			},
@@ -626,9 +819,9 @@ func (r *Runtime) CreateSession(ctx context.Context, summary string, role sessio
 		return 0, err
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	t, ok := r.store.Graph.Get(sid)
 	if !ok || t == nil {
+		r.mu.Unlock()
 		return sid, nil
 	}
 	providerName = strings.TrimSpace(providerName)
@@ -653,6 +846,13 @@ func (r *Runtime) CreateSession(ctx context.Context, summary string, role sessio
 		ProviderName: providerName,
 		ProviderType: providerType,
 		Model:        model,
+	}
+	r.mu.Unlock()
+	if err := r.markSessionUserInputAccepted(ctx, sid, "create"); err != nil {
+		return 0, err
+	}
+	if err := r.PersistSessionState(sid); err != nil {
+		return 0, err
 	}
 	return sid, nil
 }
@@ -728,6 +928,14 @@ func (r *Runtime) CreateSessionWithIDDetailedAs(ctx context.Context, id session.
 }
 
 func (r *Runtime) PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error {
+	return r.patchSession(ctx, sid, patch, true)
+}
+
+func (r *Runtime) PatchSessionWithoutUserInput(ctx context.Context, sid session.ID, patch session.Patch) error {
+	return r.patchSession(ctx, sid, patch, false)
+}
+
+func (r *Runtime) patchSession(ctx context.Context, sid session.ID, patch session.Patch, recordUserInput bool) error {
 	// Emit requested for audit/replay friendliness.
 	_, _ = r.emit(ctx, event.TypePatchRequested, "runtime", &sid, nil, event.PatchRequestedPayload{Patch: patch})
 
@@ -742,6 +950,11 @@ func (r *Runtime) PatchSession(ctx context.Context, sid session.ID, patch sessio
 	_, err := r.emit(ctx, event.TypePatchApplied, "runtime", &sid, nil, event.PatchAppliedPayload{Patch: patch})
 	if err != nil {
 		return err
+	}
+	if recordUserInput {
+		if err := r.markSessionUserInputAccepted(ctx, sid, "patch"); err != nil {
+			return err
+		}
 	}
 	return r.PersistSessionState(sid)
 }
@@ -876,6 +1089,14 @@ func sessionIDsToUint64(ids []session.ID) []uint64 {
 }
 
 func (r *Runtime) SaySession(ctx context.Context, sid session.ID, message string) error {
+	return r.saySession(ctx, sid, message, true)
+}
+
+func (r *Runtime) SaySessionWithoutUserInput(ctx context.Context, sid session.ID, message string) error {
+	return r.saySession(ctx, sid, message, false)
+}
+
+func (r *Runtime) saySession(ctx context.Context, sid session.ID, message string, recordUserInput bool) error {
 	if strings.TrimSpace(message) == "" {
 		return fmt.Errorf("say message is empty")
 	}
@@ -896,10 +1117,27 @@ func (r *Runtime) SaySession(ctx context.Context, sid session.ID, message string
 			return err
 		}
 	}
-	return r.emitAndDeliver(ctx, aid, event.TypeSayRequested, "runtime", sid, pl)
+	if err := r.emitAndDeliver(ctx, aid, event.TypeSayRequested, "runtime", sid, pl); err != nil {
+		return err
+	}
+	if recordUserInput {
+		if err := r.markSessionUserInputAccepted(ctx, sid, "say"); err != nil {
+			return err
+		}
+		return r.PersistSessionState(sid)
+	}
+	return nil
 }
 
 func (r *Runtime) ContinueSession(ctx context.Context, sid session.ID) error {
+	return r.continueSession(ctx, sid, true)
+}
+
+func (r *Runtime) ContinueSessionWithoutUserInput(ctx context.Context, sid session.ID) error {
+	return r.continueSession(ctx, sid, false)
+}
+
+func (r *Runtime) continueSession(ctx context.Context, sid session.ID, recordUserInput bool) error {
 	pl := event.ContinueRequestedPayload{TargetSessionID: uint64(sid)}
 	if sid == 0 {
 		return fmt.Errorf("session id is 0")
@@ -925,7 +1163,16 @@ func (r *Runtime) ContinueSession(ctx context.Context, sid session.ID) error {
 			return err
 		}
 	}
-	return r.emitAndDeliver(ctx, aid, event.TypeContinueRequested, "runtime", sid, pl)
+	if err := r.emitAndDeliver(ctx, aid, event.TypeContinueRequested, "runtime", sid, pl); err != nil {
+		return err
+	}
+	if recordUserInput {
+		if err := r.markSessionUserInputAccepted(ctx, sid, "continue"); err != nil {
+			return err
+		}
+		return r.PersistSessionState(sid)
+	}
+	return nil
 }
 
 func (r *Runtime) EmitSayDelivered(sid session.ID, message string) error {
@@ -1095,6 +1342,14 @@ func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agen
 }
 
 func (r *Runtime) StopSession(ctx context.Context, sid session.ID, reason string) error {
+	return r.stopSession(ctx, sid, reason, true)
+}
+
+func (r *Runtime) StopSessionWithoutUserInput(ctx context.Context, sid session.ID, reason string) error {
+	return r.stopSession(ctx, sid, reason, false)
+}
+
+func (r *Runtime) stopSession(ctx context.Context, sid session.ID, reason string, recordUserInput bool) error {
 	_, _ = r.emit(ctx, event.TypeStopRequested, "runtime", &sid, nil, event.StopRequestedPayload{Reason: reason})
 
 	from := ""
@@ -1114,10 +1369,23 @@ func (r *Runtime) StopSession(ctx context.Context, sid session.ID, reason string
 	if err != nil {
 		return err
 	}
+	if recordUserInput {
+		if err := r.markSessionUserInputAccepted(ctx, sid, "stop"); err != nil {
+			return err
+		}
+	}
 	return r.PersistSessionState(sid)
 }
 
 func (r *Runtime) InterruptSession(ctx context.Context, sid session.ID, reason string) error {
+	return r.interruptSession(ctx, sid, reason, true)
+}
+
+func (r *Runtime) InterruptSessionWithoutUserInput(ctx context.Context, sid session.ID, reason string) error {
+	return r.interruptSession(ctx, sid, reason, false)
+}
+
+func (r *Runtime) interruptSession(ctx context.Context, sid session.ID, reason string, recordUserInput bool) error {
 	_, _ = r.emit(ctx, event.TypeInterruptRequested, "runtime", &sid, nil, event.InterruptRequestedPayload{Reason: reason})
 
 	from := ""
@@ -1138,6 +1406,11 @@ func (r *Runtime) InterruptSession(ctx context.Context, sid session.ID, reason s
 	_, err := r.emit(ctx, event.TypeInterruptApplied, "runtime", &sid, nil, event.InterruptRequestedPayload{Reason: reason})
 	if err != nil {
 		return err
+	}
+	if recordUserInput {
+		if err := r.markSessionUserInputAccepted(ctx, sid, "interrupt"); err != nil {
+			return err
+		}
 	}
 	return r.PersistSessionState(sid)
 }
@@ -1407,7 +1680,7 @@ func (r *Runtime) GrantPermission(ctx context.Context, sid session.ID, aid agent
 	if scopeReason == "" {
 		scopeReason = "supervisor permission granted"
 	}
-	if err := r.PatchSession(ctx, sid, session.Patch{Scope: &scope}); err != nil {
+	if err := r.PatchSessionWithoutUserInput(ctx, sid, session.Patch{Scope: &scope}); err != nil {
 		return err
 	}
 
@@ -1434,6 +1707,14 @@ func (r *Runtime) GrantPermission(ctx context.Context, sid session.ID, aid agent
 }
 
 func (r *Runtime) ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return r.approveUserTool(ctx, sid, actionID, reason, true)
+}
+
+func (r *Runtime) ApproveUserToolWithoutUserInput(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return r.approveUserTool(ctx, sid, actionID, reason, false)
+}
+
+func (r *Runtime) approveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string, recordUserInput bool) error {
 	aid, ok := r.store.AgentForSession(sid)
 	if !ok {
 		return fmt.Errorf("no agent bound to session %d", sid)
@@ -1494,7 +1775,7 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, sid session.ID, actionID 
 			if scopeReason == "" {
 				scopeReason = "supervisor permission granted"
 			}
-			if err := r.PatchSession(ctx, sid, session.Patch{Scope: &item.req.Scope}); err != nil {
+			if err := r.PatchSessionWithoutUserInput(ctx, sid, session.Patch{Scope: &item.req.Scope}); err != nil {
 				return err
 			}
 			payload := event.PermissionGrantedPayload{Reason: scopeReason, GrantedScope: item.req.Scope, ActionID: resume.ActionID, Tool: toolName}
@@ -1526,10 +1807,24 @@ func (r *Runtime) ApproveUserTool(ctx context.Context, sid session.ID, actionID 
 	if hasNext {
 		r.emitPendingApproval(ctx, next)
 	}
+	if recordUserInput {
+		if err := r.markSessionUserInputAccepted(ctx, sid, "approve"); err != nil {
+			return err
+		}
+		return r.PersistSessionState(sid)
+	}
 	return nil
 }
 
 func (r *Runtime) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return r.rejectUserTool(ctx, sid, actionID, reason, true)
+}
+
+func (r *Runtime) RejectUserToolWithoutUserInput(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return r.rejectUserTool(ctx, sid, actionID, reason, false)
+}
+
+func (r *Runtime) rejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string, recordUserInput bool) error {
 	aid, ok := r.store.AgentForSession(sid)
 	if !ok {
 		return fmt.Errorf("no agent bound to session %d", sid)
@@ -1608,6 +1903,12 @@ func (r *Runtime) RejectUserTool(ctx context.Context, sid session.ID, actionID u
 	}
 	if hasNext {
 		r.emitPendingApproval(ctx, next)
+	}
+	if recordUserInput {
+		if err := r.markSessionUserInputAccepted(ctx, sid, "reject"); err != nil {
+			return err
+		}
+		return r.PersistSessionState(sid)
 	}
 	return nil
 }
@@ -1735,16 +2036,16 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	_ = ctx
 	evts, err := replayEvents(eventsPath)
 	if err != nil {
-		s, lastSeq, agentStatuses, sessionProviders, snapErr := replaySessionSnapshot(eventsPath)
+		s, lastSeq, agentStatuses, sessionProviders, sessionOrder, sessionLastInputAt, snapErr := replaySessionSnapshot(eventsPath)
 		if snapErr != nil {
 			return nil, err
 		}
-		r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, sessionProviders)
+		r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, sessionProviders, sessionOrder, sessionLastInputAt)
 		return s, nil
 	}
 	if len(evts) == 0 {
-		if s, lastSeq, agentStatuses, sessionProviders, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
-			r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, sessionProviders)
+		if s, lastSeq, agentStatuses, sessionProviders, sessionOrder, sessionLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
+			r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, sessionProviders, sessionOrder, sessionLastInputAt)
 			return s, nil
 		}
 	}
@@ -1753,8 +2054,12 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	llmReplay := map[string]event.LLMRespondedPayload{}
 	agentStatuses := map[session.ID]llmreply.Status{}
 	restoredProviders := map[session.ID]sessionLLMConfig{}
-	if _, _, _, snapProviders, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
+	sessionOrder := []session.ID{}
+	sessionLastInputAt := map[session.ID]time.Time{}
+	if _, _, _, snapProviders, snapOrder, snapLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
 		restoredProviders = snapProviders
+		sessionOrder = snapOrder
+		sessionLastInputAt = snapLastInputAt
 	}
 	var lastSeq event.Seq
 	for _, e := range evts {
@@ -1784,14 +2089,29 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 				delete(agentStatuses, sid)
 			}
 		}
+		if runtimeShouldTouchSessionOrder(e) {
+			if sid := runtimeEventSessionID(e); sid != 0 {
+				touchSessionOrder(&sessionOrder, sid)
+				sessionLastInputAt[sid] = maxTime(sessionLastInputAt[sid], e.TS)
+			}
+		}
+		if e.Type == event.TypeSessionDeleted {
+			var pl event.SessionDeletedPayload
+			if err := json.Unmarshal(e.Payload, &pl); err == nil {
+				for _, sid := range runtimeSessionDeleteIDsFromPayload(e.SessionID, pl) {
+					removeSessionOrder(&sessionOrder, sid)
+					delete(sessionLastInputAt, sid)
+				}
+			}
+		}
 	}
 
-	r.applyReplayedState(s, lastSeq, llmReplay, agentStatuses, restoredProviders)
+	r.applyReplayedState(s, lastSeq, llmReplay, agentStatuses, restoredProviders, sessionOrder, sessionLastInputAt)
 
 	return s, nil
 }
 
-func (r *Runtime) applyReplayedState(s *store.MemStore, lastSeq event.Seq, llmReplay map[string]event.LLMRespondedPayload, agentStatuses map[session.ID]llmreply.Status, restoredProviders map[session.ID]sessionLLMConfig) {
+func (r *Runtime) applyReplayedState(s *store.MemStore, lastSeq event.Seq, llmReplay map[string]event.LLMRespondedPayload, agentStatuses map[session.ID]llmreply.Status, restoredProviders map[session.ID]sessionLLMConfig, sessionOrder []session.ID, sessionLastInputAt map[session.ID]time.Time) {
 	if r == nil {
 		return
 	}
@@ -1805,24 +2125,31 @@ func (r *Runtime) applyReplayedState(s *store.MemStore, lastSeq event.Seq, llmRe
 	r.llmReplay = llmReplay
 	r.agentStatuses = agentStatuses
 	r.sessionProviders = r.restoreSessionProvidersLocked(s, restoredProviders)
+	r.sessionOrder = normalizedSessionOrder(s.Graph, sessionOrder)
+	r.sessionLastInputAt = make(map[session.ID]time.Time, len(sessionLastInputAt))
+	for sid, ts := range sessionLastInputAt {
+		r.sessionLastInputAt[sid] = ts
+	}
 }
 
-func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[session.ID]llmreply.Status, map[session.ID]sessionLLMConfig, error) {
+func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[session.ID]llmreply.Status, map[session.ID]sessionLLMConfig, []session.ID, map[session.ID]time.Time, error) {
 	pers := persist.NewSessionStoreFromLogPath(eventsPath)
 	if pers == nil {
-		return nil, 0, nil, nil, os.ErrNotExist
+		return nil, 0, nil, nil, nil, nil, os.ErrNotExist
 	}
 	records, err := pers.ReadAllRecords()
 	if err != nil {
-		return nil, 0, nil, nil, err
+		return nil, 0, nil, nil, nil, nil, err
 	}
 	if len(records) == 0 {
-		return nil, 0, nil, nil, os.ErrNotExist
+		return nil, 0, nil, nil, nil, nil, os.ErrNotExist
 	}
 
 	s := store.NewMemStore()
 	agentStatuses := map[session.ID]llmreply.Status{}
 	sessionProviders := map[session.ID]sessionLLMConfig{}
+	sessionLastInputAt := map[session.ID]time.Time{}
+	sessionOrder := make([]session.ID, 0, len(records))
 	var lastSeq event.Seq
 	for _, record := range records {
 		sid := session.ID(record.SessionID)
@@ -1844,11 +2171,11 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 		}
 		if sess.Parent != nil {
 			if err := s.Graph.AddChild(*sess.Parent, sess); err != nil {
-				return nil, 0, nil, nil, err
+				return nil, 0, nil, nil, nil, nil, err
 			}
 		} else {
 			if err := s.Graph.Add(sess); err != nil {
-				return nil, 0, nil, nil, err
+				return nil, 0, nil, nil, nil, nil, err
 			}
 		}
 		if record.AgentID != 0 {
@@ -1865,11 +2192,18 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 		if record.LastEventSeq > lastSeq {
 			lastSeq = record.LastEventSeq
 		}
+		sessionLastInputAt[sid] = record.LastUserInputAt
+		sessionOrder = append(sessionOrder, sid)
 	}
 	if len(s.Graph.Sessions) == 0 {
-		return nil, 0, nil, nil, os.ErrNotExist
+		return nil, 0, nil, nil, nil, nil, os.ErrNotExist
 	}
-	return s, lastSeq, agentStatuses, sessionProviders, nil
+	sort.SliceStable(sessionOrder, func(i, j int) bool {
+		si := sessionLastInputAt[sessionOrder[i]]
+		sj := sessionLastInputAt[sessionOrder[j]]
+		return si.After(sj)
+	})
+	return s, lastSeq, agentStatuses, sessionProviders, sessionOrder, sessionLastInputAt, nil
 }
 
 func (r *Runtime) restoreSessionProvidersLocked(s *store.MemStore, restored map[session.ID]sessionLLMConfig) map[session.ID]sessionLLMConfig {
@@ -2190,7 +2524,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 	return r.state.Flush()
 }
 
-func (r *Runtime) CheckSession(_ context.Context, sid session.ID) error {
+func (r *Runtime) CheckSession(ctx context.Context, sid session.ID) error {
 	if sid == 0 {
 		return fmt.Errorf("session id is 0")
 	}
@@ -2211,10 +2545,13 @@ func (r *Runtime) CheckSession(_ context.Context, sid session.ID) error {
 	}
 	requestID := fmt.Sprintf("check-%d-%d-%d", sid, aid, time.Now().UnixNano())
 	r.bus.Deliver(aid, event.Event{Type: event.TypeAgentDiagnosticRequested, Payload: event.MustMarshalPayload(event.AgentDiagnosticRequestedPayload{RequestID: requestID})})
-	return nil
+	if err := r.markSessionUserInputAccepted(ctx, sid, "check"); err != nil {
+		return err
+	}
+	return r.PersistSessionState(sid)
 }
 
-func (r *Runtime) CompressSession(_ context.Context, sid session.ID, targetTokens int) error {
+func (r *Runtime) CompressSession(ctx context.Context, sid session.ID, targetTokens int) error {
 	if sid == 0 {
 		return fmt.Errorf("session id is 0")
 	}
@@ -2238,7 +2575,10 @@ func (r *Runtime) CompressSession(_ context.Context, sid session.ID, targetToken
 		Type:    event.TypeAgentCompressionRequested,
 		Payload: event.MustMarshalPayload(event.AgentCompressionRequestedPayload{RequestID: requestID, TargetTokens: targetTokens}),
 	})
-	return nil
+	if err := r.markSessionUserInputAccepted(ctx, sid, "compress"); err != nil {
+		return err
+	}
+	return r.PersistSessionState(sid)
 }
 
 func (r *Runtime) CreateChildSession(ctx context.Context, parentID session.ID, summary string, deps []session.ID, splittable bool) (session.ID, error) {

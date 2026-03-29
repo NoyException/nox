@@ -2,16 +2,13 @@ package runtime_test
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestRuntime_ControlPlane_SayStopInterrupt_EventsAndState(t *testing.T) {
@@ -374,14 +371,6 @@ func TestRuntime_ContinueSession_WhileRunning_DoesNotEmitContinueDelivered(t *te
 
 func TestRuntime_CheckSession_AfterStop_StillReachesPausedAgent(t *testing.T) {
 	ctx := context.Background()
-	core, logs := observer.New(zap.InfoLevel)
-	logger := zap.New(core)
-	prev := zap.L()
-	zap.ReplaceGlobals(logger)
-	defer func() {
-		_ = logger.Sync()
-		zap.ReplaceGlobals(prev)
-	}()
 
 	rt, err := newRuntimeForTest("")
 	if err != nil {
@@ -396,27 +385,33 @@ func TestRuntime_CheckSession_AfterStop_StillReachesPausedAgent(t *testing.T) {
 	if _, err := rt.SpawnAgent(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
+	eventsCh, unsubscribe := rt.SubscribeSessionEvents(sid, 128)
+	defer unsubscribe()
 	if err := rt.StopSession(ctx, sid, "pause"); err != nil {
 		t.Fatalf("StopSession: %v", err)
 	}
 
-	before := logs.Len()
 	if err := rt.CheckSession(ctx, sid); err != nil {
 		t.Fatalf("CheckSession: %v", err)
 	}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
-	wantSession := fmt.Sprintf("session: %d", sid)
 	for time.Now().Before(deadline) {
-		entries := logs.All()
-		if len(entries) > before {
-			for _, entry := range entries[before:] {
-				if strings.Contains(entry.Message, "agent diagnostic") && strings.Contains(entry.Message, wantSession) {
-					return
-				}
+		select {
+		case evt := <-eventsCh:
+			if evt.Type != event.TypeSessionInfo {
+				continue
 			}
+			var payload event.SessionInfoPayload
+			if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+				t.Fatalf("Unmarshal session info payload: %v", err)
+			}
+			if payload.Text != "" && evt.SessionID != nil && session.ID(*evt.SessionID) == sid {
+				return
+			}
+		default:
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected CheckSession after STOP to still reach the paused agent; logs=%v", logs.All())
+	t.Fatal("expected CheckSession after STOP to still emit a diagnostic session info event")
 }

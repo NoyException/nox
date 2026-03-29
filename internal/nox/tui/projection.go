@@ -58,6 +58,9 @@ type Projection struct {
 	graph                *session.Graph
 	agentStatusBySession map[session.ID]llmreply.Status
 	pendingUserMessages  map[session.ID][]string
+	sessionOrder         []session.ID
+	sessionCreatedAt     map[session.ID]time.Time
+	sessionLastEventAt   map[session.ID]time.Time
 
 	// ring buffers
 	events []event.Event
@@ -83,8 +86,35 @@ func (p *Projection) SeedOverview(overview *session.Overview) {
 	defer p.mu.Unlock()
 	p.graph = overview.Graph.Clone()
 	p.agentStatusBySession = map[session.ID]llmreply.Status{}
+	p.sessionCreatedAt = map[session.ID]time.Time{}
+	p.sessionLastEventAt = map[session.ID]time.Time{}
+	p.sessionOrder = p.sessionOrder[:0]
 	for sid, status := range overview.AgentStatuses {
 		p.agentStatusBySession[sid] = status
+	}
+	seen := map[session.ID]struct{}{}
+	for _, sid := range overview.SessionOrder {
+		if _, ok := p.graph.Get(sid); !ok {
+			continue
+		}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		p.sessionOrder = append(p.sessionOrder, sid)
+		seen[sid] = struct{}{}
+	}
+	rest := make([]session.ID, 0, len(p.graph.Sessions)-len(seen))
+	for sid := range p.graph.Sessions {
+		p.sessionCreatedAt[sid] = time.Time{}
+		p.sessionLastEventAt[sid] = time.Time{}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		rest = append(rest, sid)
+	}
+	sort.Slice(rest, func(i, j int) bool { return rest[i] > rest[j] })
+	for _, sid := range rest {
+		p.sessionOrder = append(p.sessionOrder, sid)
 	}
 }
 
@@ -96,6 +126,9 @@ func NewProjection(maxEvents, _ int) *Projection {
 		graph:                session.NewGraph(),
 		agentStatusBySession: map[session.ID]llmreply.Status{},
 		pendingUserMessages:  map[session.ID][]string{},
+		sessionOrder:         []session.ID{},
+		sessionCreatedAt:     map[session.ID]time.Time{},
+		sessionLastEventAt:   map[session.ID]time.Time{},
 		maxEvents:            maxEvents,
 		sessionDataIssues:    map[session.ID]string{},
 		pendingUserApprovals: map[uint64]PendingApproval{},
@@ -115,6 +148,9 @@ func (p *Projection) Apply(evt event.Event) {
 	projectionMarkSeenLocked(p, evt)
 
 	p.events = appendRing(p.events, evt, p.maxEvents)
+	if sid := projectionEventSessionID(evt); sid != 0 {
+		projectionMarkSessionEventTime(p, sid, evt.TS)
+	}
 
 	switch evt.Type {
 	case event.TypeSessionCreated:
@@ -128,6 +164,7 @@ func (p *Projection) Apply(evt event.Event) {
 			pl.Session.ID = session.ID(*evt.SessionID)
 		}
 		projectionUpsertSessionLocked(p.graph, &pl.Session)
+		projectionMarkSessionCreatedTime(p, pl.Session.ID, evt.TS)
 
 	case event.TypeSessionStatusChanged:
 		if evt.SessionID == nil {
@@ -205,6 +242,9 @@ func (p *Projection) Apply(evt event.Event) {
 			delete(p.agentStatusBySession, sid)
 			delete(p.pendingUserMessages, sid)
 			delete(p.sessionDataIssues, sid)
+			delete(p.sessionCreatedAt, sid)
+			delete(p.sessionLastEventAt, sid)
+			projectionRemoveSessionOrderLocked(p, sid)
 		}
 		for actionID, approval := range p.pendingUserApprovals {
 			if _, ok := deleteSet[approval.SessionID]; ok {
@@ -529,6 +569,79 @@ func projectionMarkSeenLocked(p *Projection, evt event.Event) {
 	}
 }
 
+func projectionEventSessionID(evt event.Event) session.ID {
+	if evt.SessionID != nil && *evt.SessionID != 0 {
+		return session.ID(*evt.SessionID)
+	}
+	if evt.Type != event.TypeSessionCreated {
+		return 0
+	}
+	var created struct {
+		Session session.Session `json:"session"`
+	}
+	if err := json.Unmarshal(evt.Payload, &created); err == nil && created.Session.ID != 0 {
+		return created.Session.ID
+	}
+	var payload event.SessionCreatedPayload
+	if err := json.Unmarshal(evt.Payload, &payload); err == nil && payload.SessionID != 0 {
+		return session.ID(payload.SessionID)
+	}
+	return 0
+}
+
+func projectionMarkSessionCreatedTime(p *Projection, sid session.ID, ts time.Time) {
+	if p == nil || sid == 0 {
+		return
+	}
+	if current := p.sessionCreatedAt[sid]; current.IsZero() || (!ts.IsZero() && ts.Before(current)) {
+		p.sessionCreatedAt[sid] = ts
+	}
+	projectionMarkSessionEventTime(p, sid, ts)
+}
+
+func projectionMarkSessionEventTime(p *Projection, sid session.ID, ts time.Time) {
+	if p == nil || sid == 0 {
+		return
+	}
+	if current := p.sessionLastEventAt[sid]; current.IsZero() || current.Before(ts) {
+		p.sessionLastEventAt[sid] = ts
+	}
+	if _, ok := p.sessionCreatedAt[sid]; !ok {
+		p.sessionCreatedAt[sid] = time.Time{}
+	}
+}
+
+func projectionTouchSessionOrderLocked(p *Projection, sid session.ID) {
+	if p == nil || sid == 0 {
+		return
+	}
+	for i, id := range p.sessionOrder {
+		if id != sid {
+			continue
+		}
+		if i == 0 {
+			return
+		}
+		copy(p.sessionOrder[1:i+1], p.sessionOrder[0:i])
+		p.sessionOrder[0] = sid
+		return
+	}
+	p.sessionOrder = append([]session.ID{sid}, p.sessionOrder...)
+}
+
+func projectionRemoveSessionOrderLocked(p *Projection, sid session.ID) {
+	if p == nil || sid == 0 {
+		return
+	}
+	for i, id := range p.sessionOrder {
+		if id != sid {
+			continue
+		}
+		p.sessionOrder = append(p.sessionOrder[:i], p.sessionOrder[i+1:]...)
+		return
+	}
+}
+
 func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	sid := session.ID(0)
 	if evt.SessionID != nil {
@@ -545,7 +658,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		}
 		return []CmdLogEntry{{
 			TS:   evt.TS,
-			Kind: CmdLogReply,
+			Kind: CmdLogDelivered,
 			SID:  sid,
 			Text: "User: " + msg,
 			Body: msg,
@@ -559,7 +672,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 		}
 		return []CmdLogEntry{{
 			TS:        evt.TS,
-			Kind:      CmdLogReply,
+			Kind:      CmdLogDiscarded,
 			SID:       sid,
 			Text:      "User: " + msg,
 			Body:      msg,
@@ -817,12 +930,57 @@ func (p *Projection) SnapshotSessions() []*session.Session {
 	defer p.mu.RUnlock()
 
 	out := make([]*session.Session, 0, len(p.graph.Sessions))
-	for _, t := range p.graph.Sessions {
+	seen := make(map[session.ID]struct{}, len(p.graph.Sessions))
+	for _, sid := range p.sessionOrder {
+		t, ok := p.graph.Get(sid)
+		if !ok || t == nil {
+			continue
+		}
+		cp := *t
+		out = append(out, &cp)
+		seen[sid] = struct{}{}
+	}
+	rest := make([]session.ID, 0, len(p.graph.Sessions)-len(seen))
+	for sid := range p.graph.Sessions {
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		rest = append(rest, sid)
+	}
+	sort.Slice(rest, func(i, j int) bool { return rest[i] > rest[j] })
+	for _, sid := range rest {
+		t, ok := p.graph.Get(sid)
+		if !ok || t == nil {
+			continue
+		}
 		cp := *t
 		out = append(out, &cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+func (p *Projection) SessionSortTime(sid session.ID) time.Time {
+	if p == nil || sid == 0 {
+		return time.Time{}
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if ts := p.sessionLastEventAt[sid]; !ts.IsZero() {
+		return ts
+	}
+	return p.sessionCreatedAt[sid]
+}
+
+func (p *Projection) TouchSessionOrder(sid session.ID) {
+	if p == nil || sid == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.graph.Get(sid); !ok {
+		return
+	}
+	projectionTouchSessionOrderLocked(p, sid)
 }
 
 func (p *Projection) SnapshotAgentStatus(sid session.ID) llmreply.Status {

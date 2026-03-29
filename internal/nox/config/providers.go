@@ -43,6 +43,9 @@ func (p ProviderConfig) Validate() error {
 	case "mock", "human":
 		return nil
 	}
+	if p.BaseURL == "" {
+		return fmt.Errorf("provider %q base_url is required", p.Name)
+	}
 	if p.APIKey == "" {
 		return fmt.Errorf("provider %q api key is required", p.Name)
 	}

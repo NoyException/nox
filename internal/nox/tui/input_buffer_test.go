@@ -22,7 +22,7 @@ func TestInputBufferInsertPaste_LargePasteUsesPlaceholderButPreservesSubmitText(
 	large := strings.Repeat("a", largePasteThreshold+1)
 	buf.InsertPaste(large)
 
-	if got := buf.VisibleText(); got != "[Pasted 501 chars]" {
+	if got := buf.VisibleText(); got != "[Pasted 501 runes]" {
 		t.Fatalf("visible=%q", got)
 	}
 	if got := buf.SubmitText(); got != large {
@@ -39,7 +39,7 @@ func TestInputBufferDeleteBackward_RemovesWholePlaceholder(t *testing.T) {
 	if !buf.DeleteBackward() {
 		t.Fatal("expected delete backward to remove trailing text")
 	}
-	if got := buf.VisibleText(); got != "A[Pasted 501 chars]" {
+	if got := buf.VisibleText(); got != "A[Pasted 501 runes]" {
 		t.Fatalf("visible after deleting C=%q", got)
 	}
 	if !buf.DeleteBackward() {

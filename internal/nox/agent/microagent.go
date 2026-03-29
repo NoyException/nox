@@ -1042,6 +1042,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 	processEvent := func(e event.Event) bool {
 		shouldContinue := false
 		var cancelActionIDs []uint64
+		diagnosticRequestID := ""
 		shouldRequestLLM := false
 		shouldPersist := false
 		defer func() {
@@ -1056,8 +1057,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 			case event.TypeAgentDiagnosticRequested:
 				var p event.AgentDiagnosticRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					requestID := p.RequestID
-					a.logDiagnosticSnapshot(requestID)
+					diagnosticRequestID = p.RequestID
 				}
 				shouldContinue = true
 				return
@@ -1131,6 +1131,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.StopRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					a.queueStop(p.Reason)
+					a.applyPendingStopLocked()
 					shouldPersist = true
 				}
 
@@ -1498,6 +1499,9 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				}
 			}
 		}()
+		if diagnosticRequestID != "" {
+			a.logDiagnosticSnapshot(diagnosticRequestID)
+		}
 		if shouldRequestLLM {
 			a.requestLLMResume()
 		}

@@ -70,7 +70,7 @@ func (h patchActionHandler) handleSessionPatch(ctx context.Context, inv protocol
 		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
-	if err := h.rt.PatchSession(ctx, target, p); err != nil {
+	if err := h.rt.PatchSessionWithoutUserInput(ctx, target, p); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 		return nil
 	}
@@ -115,7 +115,7 @@ func (h patchActionHandler) handleSessionAddChild(ctx context.Context, inv proto
 		return nil
 	}
 	if p.Acceptance != nil || p.Priority != nil || p.Scope != nil || p.Splittable != nil || len(p.AppendNotes) > 0 {
-		if err := h.rt.PatchSession(ctx, childID, p); err != nil {
+		if err := h.rt.PatchSessionWithoutUserInput(ctx, childID, p); err != nil {
 			inv.EmitFailed(ctx, inv.ActionID, "session", err.Error())
 			return nil
 		}
@@ -173,7 +173,7 @@ func (h sayActionHandler) Handle(ctx context.Context, inv protocol.Invocation) e
 		inv.EmitFailed(ctx, inv.ActionID, "say", fmt.Sprintf("session %d is not a direct child of session %d", target, inv.SessionID))
 		return nil
 	}
-	_ = h.rt.SaySession(ctx, target, msg)
+	_ = h.rt.SaySessionWithoutUserInput(ctx, target, msg)
 	inv.FinishResult(ctx, msg)
 	return nil
 }
@@ -190,7 +190,7 @@ func (h stopActionHandler) Handle(ctx context.Context, inv protocol.Invocation) 
 		inv.EmitFailed(ctx, inv.ActionID, "stop", directChildControlError(h.rt, inv.SessionID, session.ID(inv.Action.Stop.TargetSessionID), "target_session_id is required"))
 		return nil
 	}
-	if err := h.rt.StopSession(ctx, target, reason); err != nil {
+	if err := h.rt.StopSessionWithoutUserInput(ctx, target, reason); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "stop", err.Error())
 		return nil
 	}
@@ -210,7 +210,7 @@ func (h interruptActionHandler) Handle(ctx context.Context, inv protocol.Invocat
 		inv.EmitFailed(ctx, inv.ActionID, "interrupt", directChildControlError(h.rt, inv.SessionID, session.ID(inv.Action.Interrupt.TargetSessionID), "target_session_id is required"))
 		return nil
 	}
-	if err := h.rt.InterruptSession(ctx, target, reason); err != nil {
+	if err := h.rt.InterruptSessionWithoutUserInput(ctx, target, reason); err != nil {
 		inv.EmitFailed(ctx, inv.ActionID, "interrupt", err.Error())
 		return nil
 	}

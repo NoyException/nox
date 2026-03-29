@@ -5,6 +5,7 @@ import "github.com/nox/internal/nox/llmreply"
 type Overview struct {
 	Graph         *Graph                 `json:"graph"`
 	AgentStatuses map[ID]llmreply.Status `json:"agent_statuses"`
+	SessionOrder  []ID                   `json:"session_order,omitempty"`
 }
 
 func (o Overview) DisplayStatus(sid ID) string {

@@ -1,0 +1,1022 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v3"
+	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/session"
+)
+
+type createSessionCaptureController struct {
+	summaryCh  chan string
+	roleCh     chan session.Role
+	providerCh chan string
+	modelCh    chan string
+}
+
+func ptrSessionID(id session.ID) *uint64 {
+	v := uint64(id)
+	return &v
+}
+
+func (c *createSessionCaptureController) SaySession(ctx context.Context, sid session.ID, message string) error {
+	return nil
+}
+func (c *createSessionCaptureController) ContinueSession(ctx context.Context, sid session.ID) error {
+	return nil
+}
+func (c *createSessionCaptureController) CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error) {
+	c.summaryCh <- summary
+	c.roleCh <- role
+	c.providerCh <- providerName
+	c.modelCh <- model
+	return 42, nil
+}
+func (c *createSessionCaptureController) SyncProviders() error { return nil }
+func (c *createSessionCaptureController) PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error {
+	return nil
+}
+func (c *createSessionCaptureController) StopSession(ctx context.Context, sid session.ID, reason string) error {
+	return nil
+}
+func (c *createSessionCaptureController) InterruptSession(ctx context.Context, sid session.ID, reason string) error {
+	return nil
+}
+func (c *createSessionCaptureController) CheckSession(ctx context.Context, sid session.ID) error {
+	return nil
+}
+func (c *createSessionCaptureController) CompressSession(ctx context.Context, sid session.ID, targetTokens int) error {
+	return nil
+}
+func (c *createSessionCaptureController) DeleteSession(ctx context.Context, sid session.ID, allowChildren ...bool) error {
+	return nil
+}
+func (c *createSessionCaptureController) ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return nil
+}
+func (c *createSessionCaptureController) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return nil
+}
+
+func TestAppRebuildSessionRows_IncludesCreateRow(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{
+		ID:      7,
+		Status:  session.StatusPending,
+		Summary: "existing",
+	}); err != nil {
+		t.Fatalf("graph.Add: %v", err)
+	}
+
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{Graph: graph})
+
+	app := NewApp(nil, proj)
+	if len(app.sessionRows) < 2 {
+		t.Fatalf("expected create row plus existing session, got %d rows", len(app.sessionRows))
+	}
+	if !app.sessionRows[0].Create || app.sessionRows[0].Text != "+ session" {
+		t.Fatalf("unexpected create row: %+v", app.sessionRows[0])
+	}
+	if app.sessionRows[1].ID != 7 {
+		t.Fatalf("unexpected first session row: %+v", app.sessionRows[1])
+	}
+}
+
+func TestAppRebuildSessionRows_UsesOverviewSessionOrder(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{ID: 1, Status: session.StatusPending, Summary: "one"}); err != nil {
+		t.Fatalf("graph.Add 1: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "two"}); err != nil {
+		t.Fatalf("graph.Add 2: %v", err)
+	}
+
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{
+		Graph:        graph,
+		SessionOrder: []session.ID{2, 1},
+	})
+
+	app := NewApp(nil, proj)
+	if len(app.sessionRows) < 3 {
+		t.Fatalf("expected create row plus sessions, got %d rows", len(app.sessionRows))
+	}
+	if app.sessionRows[1].ID != 2 || app.sessionRows[2].ID != 1 {
+		t.Fatalf("session row order = [%d, %d], want [2, 1]", app.sessionRows[1].ID, app.sessionRows[2].ID)
+	}
+}
+
+func TestProjectionApply_NonInputEventDoesNotChangeSessionOrder(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{ID: 12, Status: session.StatusPending, Summary: "twelve"}); err != nil {
+		t.Fatalf("graph.Add 12: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 13, Status: session.StatusPending, Summary: "thirteen"}); err != nil {
+		t.Fatalf("graph.Add 13: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 14, Status: session.StatusPending, Summary: "fourteen"}); err != nil {
+		t.Fatalf("graph.Add 14: %v", err)
+	}
+
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{
+		Graph:        graph,
+		SessionOrder: []session.ID{13, 12, 14},
+	})
+
+	payload, err := json.Marshal(event.SessionStatusChangedPayload{From: "pending", To: "running"})
+	if err != nil {
+		t.Fatalf("Marshal status payload: %v", err)
+	}
+	proj.Apply(event.Event{
+		Type:      event.TypeSessionStatusChanged,
+		SessionID: ptrSessionID(14),
+		TS:        time.Date(2026, 3, 29, 10, 3, 0, 0, time.UTC),
+		Payload:   payload,
+	})
+
+	items := proj.SnapshotSessions()
+	if len(items) != 3 {
+		t.Fatalf("len(items)=%d want 3", len(items))
+	}
+	if items[0].ID != 13 || items[1].ID != 12 || items[2].ID != 14 {
+		t.Fatalf("order after non-input event = [%d, %d, %d], want [13, 12, 14]", items[0].ID, items[1].ID, items[2].ID)
+	}
+}
+
+func TestProjectionSeedOverview_WithoutSessionOrderFallsBackToDescendingIDs(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{ID: 12, Status: session.StatusPending, Summary: "twelve"}); err != nil {
+		t.Fatalf("graph.Add 12: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 13, Status: session.StatusPending, Summary: "thirteen"}); err != nil {
+		t.Fatalf("graph.Add 13: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 14, Status: session.StatusPending, Summary: "fourteen"}); err != nil {
+		t.Fatalf("graph.Add 14: %v", err)
+	}
+
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{Graph: graph})
+
+	items := proj.SnapshotSessions()
+	if len(items) != 3 {
+		t.Fatalf("len(items)=%d want 3", len(items))
+	}
+	if items[0].ID != 14 || items[1].ID != 13 || items[2].ID != 12 {
+		t.Fatalf("fallback order = [%d, %d, %d], want [14, 13, 12]", items[0].ID, items[1].ID, items[2].ID)
+	}
+}
+
+func TestSnapshotSessionsSorted_UsesLatestSessionActivityTime(t *testing.T) {
+	proj := NewProjection(32, 32)
+	t1 := time.Date(2026, 3, 29, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(1 * time.Minute)
+	t3 := t1.Add(2 * time.Minute)
+
+	payload1, err := json.Marshal(struct {
+		Session session.Session `json:"session"`
+	}{Session: session.Session{ID: 1, Status: session.StatusPending, Summary: "older created, newer log"}})
+	if err != nil {
+		t.Fatalf("Marshal session 1: %v", err)
+	}
+	payload2, err := json.Marshal(struct {
+		Session session.Session `json:"session"`
+	}{Session: session.Session{ID: 2, Status: session.StatusPending, Summary: "newer created"}})
+	if err != nil {
+		t.Fatalf("Marshal session 2: %v", err)
+	}
+	statusPayload, err := json.Marshal(event.SessionStatusChangedPayload{From: "pending", To: "running"})
+	if err != nil {
+		t.Fatalf("Marshal status payload: %v", err)
+	}
+
+	proj.Apply(event.Event{Type: event.TypeSessionCreated, TS: t1, SessionID: ptrSessionID(1), Payload: payload1})
+	proj.Apply(event.Event{Type: event.TypeSessionCreated, TS: t2, SessionID: ptrSessionID(2), Payload: payload2})
+	proj.Apply(event.Event{Type: event.TypeSessionStatusChanged, TS: t3, SessionID: ptrSessionID(1), Payload: statusPayload})
+
+	app := NewApp(nil, proj)
+	items := app.snapshotSessionsSorted()
+	if len(items) != 2 {
+		t.Fatalf("sorted sessions len=%d want 2", len(items))
+	}
+	if items[0].ID != 2 || items[1].ID != 1 {
+		t.Fatalf("sorted session IDs = [%d, %d], want [2, 1]", items[0].ID, items[1].ID)
+	}
+}
+
+func TestRebuildSessionRows_KeepsCursorBoundToSelectedSessionAfterResort(t *testing.T) {
+	proj := NewProjection(32, 32)
+	t1 := time.Date(2026, 3, 29, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(1 * time.Minute)
+	t3 := t1.Add(2 * time.Minute)
+
+	payload1, err := json.Marshal(struct {
+		Session session.Session `json:"session"`
+	}{Session: session.Session{ID: 1, Status: session.StatusPending, Summary: "one"}})
+	if err != nil {
+		t.Fatalf("Marshal session 1: %v", err)
+	}
+	payload2, err := json.Marshal(struct {
+		Session session.Session `json:"session"`
+	}{Session: session.Session{ID: 2, Status: session.StatusPending, Summary: "two"}})
+	if err != nil {
+		t.Fatalf("Marshal session 2: %v", err)
+	}
+	statusPayload, err := json.Marshal(event.SessionStatusChangedPayload{From: "pending", To: "running"})
+	if err != nil {
+		t.Fatalf("Marshal status payload: %v", err)
+	}
+
+	proj.Apply(event.Event{Type: event.TypeSessionCreated, TS: t1, SessionID: ptrSessionID(1), Payload: payload1})
+	proj.Apply(event.Event{Type: event.TypeSessionCreated, TS: t2, SessionID: ptrSessionID(2), Payload: payload2})
+
+	app := NewApp(nil, proj)
+	app.selectedSession = 1
+	proj.SelectSession(1)
+	app.rebuildSessionRows()
+	if app.sessionCursor != 2 {
+		t.Fatalf("initial cursor=%d want 2", app.sessionCursor)
+	}
+
+	proj.Apply(event.Event{Type: event.TypeSessionStatusChanged, TS: t3, SessionID: ptrSessionID(1), Payload: statusPayload})
+	app.rebuildSessionRows()
+
+	if app.selectedSession != 1 {
+		t.Fatalf("selectedSession=%d want 1", app.selectedSession)
+	}
+	if app.sessionCursor != 2 {
+		t.Fatalf("cursor=%d want 2 after non-input update", app.sessionCursor)
+	}
+	if app.sessionRows[2].ID != 1 {
+		t.Fatalf("row[2]=%+v want session 1", app.sessionRows[2])
+	}
+}
+
+func TestRebuildSessionRows_FallsBackToTopSessionWhenSelectedMissing(t *testing.T) {
+	proj := NewProjection(32, 32)
+	t1 := time.Date(2026, 3, 29, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(1 * time.Minute)
+
+	payload1, err := json.Marshal(struct {
+		Session session.Session `json:"session"`
+	}{Session: session.Session{ID: 1, Status: session.StatusPending, Summary: "one"}})
+	if err != nil {
+		t.Fatalf("Marshal session 1: %v", err)
+	}
+	payload2, err := json.Marshal(struct {
+		Session session.Session `json:"session"`
+	}{Session: session.Session{ID: 2, Status: session.StatusPending, Summary: "two"}})
+	if err != nil {
+		t.Fatalf("Marshal session 2: %v", err)
+	}
+
+	proj.Apply(event.Event{Type: event.TypeSessionCreated, TS: t1, SessionID: ptrSessionID(1), Payload: payload1})
+	proj.Apply(event.Event{Type: event.TypeSessionCreated, TS: t2, SessionID: ptrSessionID(2), Payload: payload2})
+
+	app := NewApp(nil, proj)
+	app.selectedSession = 99
+	proj.SelectSession(99)
+	app.rebuildSessionRows()
+
+	if app.selectedSession != 2 {
+		t.Fatalf("selectedSession=%d want 2", app.selectedSession)
+	}
+	if app.sessionCursor != 1 {
+		t.Fatalf("cursor=%d want 1", app.sessionCursor)
+	}
+	if app.sessionRows[1].ID != 2 {
+		t.Fatalf("row[1]=%+v want session 2", app.sessionRows[1])
+	}
+}
+
+func TestRebuildSessionRows_PreservesCreateCursor(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{ID: 1, Status: session.StatusPending, Summary: "one"}); err != nil {
+		t.Fatalf("graph.Add: %v", err)
+	}
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{Graph: graph, SessionOrder: []session.ID{1}})
+
+	app := NewApp(nil, proj)
+	app.focus = focusSessions
+	app.sessionCursor = 0
+	app.rebuildSessionRows()
+
+	if app.sessionCursor != 0 {
+		t.Fatalf("sessionCursor=%d want 0", app.sessionCursor)
+	}
+	if !app.sessionRows[0].Create {
+		t.Fatalf("row[0]=%+v want create row", app.sessionRows[0])
+	}
+}
+
+func TestSubmitInput_TouchesSessionOrderForSubmittedSession(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{ID: 12, Status: session.StatusPending, Summary: "twelve"}); err != nil {
+		t.Fatalf("graph.Add 12: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 13, Status: session.StatusPending, Summary: "thirteen"}); err != nil {
+		t.Fatalf("graph.Add 13: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 14, Status: session.StatusPending, Summary: "fourteen"}); err != nil {
+		t.Fatalf("graph.Add 14: %v", err)
+	}
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{
+		Graph:        graph,
+		SessionOrder: []session.ID{13, 12, 14},
+	})
+
+	ctrl := &slashCompletionControllerStub{sayCh: make(chan string, 1)}
+	app := NewApp(ctrl, proj)
+	app.selectedSession = 14
+	app.proj.SelectSession(14)
+	app.inputBuf.SetPlainText("hello")
+
+	app.submitInput(context.Background())
+
+	if app.sessionRows[1].ID != 14 || app.sessionRows[2].ID != 13 || app.sessionRows[3].ID != 12 {
+		t.Fatalf("rows after submit = [%d, %d, %d], want [14, 13, 12]", app.sessionRows[1].ID, app.sessionRows[2].ID, app.sessionRows[3].ID)
+	}
+}
+
+func TestNewSessionSummaryFromInput(t *testing.T) {
+	if got := newSessionSummaryFromInput("  plan runtime watchdog  "); got != "plan runtime watchdog" {
+		t.Fatalf("unexpected trimmed summary: %q", got)
+	}
+	if got := newSessionSummaryFromInput("   "); got != "new session" {
+		t.Fatalf("unexpected default summary: %q", got)
+	}
+}
+
+func TestInputUpFocusesLogTailAndLogDownReturnsToInput(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.selectedSession = 7
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 7, Text: "line one"})
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 7, Text: "line two"})
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 7, Text: "line three"})
+
+	lines, _ := app.currentLogLinesAndHeight()
+	if len(lines) < 3 {
+		t.Fatalf("expected log lines, got %d", len(lines))
+	}
+
+	app.focus = focusInput
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone))
+	if app.focus != focusLog {
+		t.Fatalf("expected focusLog, got %v", app.focus)
+	}
+	lines, _ = app.currentLogLinesAndHeight()
+	if app.logCursor != len(lines)-1 {
+		t.Fatalf("expected tail cursor %d, got %d", len(lines)-1, app.logCursor)
+	}
+
+	app.handleLogKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	if app.focus != focusInput {
+		t.Fatalf("expected focusInput after pressing down on log tail, got %v", app.focus)
+	}
+}
+
+func TestInputUpMovesCursorToPreviousInputLineBeforeFocusingLog(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("abc\ndef")
+	app.inputBuf.SetCursor(len([]rune("abc\nde")))
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone))
+
+	if app.focus != focusInput {
+		t.Fatalf("expected focusInput to remain, got %v", app.focus)
+	}
+	if got := app.inputBuf.Cursor(); got != 2 {
+		t.Fatalf("cursor=%d want 2", got)
+	}
+}
+
+func TestInputDownMovesCursorToNextInputLine(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("abc\ndef")
+	app.inputBuf.SetCursor(2)
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+
+	if app.focus != focusInput {
+		t.Fatalf("expected focusInput to remain, got %v", app.focus)
+	}
+	if got := app.inputBuf.Cursor(); got != len([]rune("abc\nde")) {
+		t.Fatalf("cursor=%d want %d", got, len([]rune("abc\nde")))
+	}
+}
+
+func TestInputUpDoesNotLandInsidePastePlaceholder(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.InsertText("A\n")
+	app.inputBuf.InsertPaste(strings.Repeat("x", largePasteThreshold+1))
+	app.inputBuf.InsertText("\nB")
+	app.inputBuf.SetCursor(app.inputBuf.Len())
+
+	spans := app.inputBuf.PlaceholderSpans()
+	if len(spans) != 1 {
+		t.Fatalf("placeholder spans=%d want 1", len(spans))
+	}
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone))
+
+	if got := app.inputBuf.Cursor(); got != spans[0].start {
+		t.Fatalf("cursor=%d want placeholder start %d", got, spans[0].start)
+	}
+}
+
+func TestInputDownDoesNotLandInsidePastePlaceholder(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.InsertText("1234567890123456\n")
+	app.inputBuf.InsertPaste(strings.Repeat("x", largePasteThreshold+1))
+	app.inputBuf.SetCursor(len([]rune("1234567890123456")))
+
+	spans := app.inputBuf.PlaceholderSpans()
+	if len(spans) != 1 {
+		t.Fatalf("placeholder spans=%d want 1", len(spans))
+	}
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+
+	if got := app.inputBuf.Cursor(); got != spans[0].end {
+		t.Fatalf("cursor=%d want placeholder end %d", got, spans[0].end)
+	}
+}
+
+func TestLogFocusMovesByLineBeforeReturningToInput(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.selectedSession = 9
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 9, Text: "alpha"})
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 9, Text: "beta"})
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 9, Text: "gamma"})
+
+	app.focusLogTail()
+	last := app.logCursor
+
+	app.handleLogKey(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone))
+	if app.focus != focusLog {
+		t.Fatalf("expected log focus to remain after moving up, got %v", app.focus)
+	}
+	if app.logCursor != last-1 {
+		t.Fatalf("expected cursor %d after moving up, got %d", last-1, app.logCursor)
+	}
+
+	app.handleLogKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
+	if app.focus != focusLog {
+		t.Fatalf("expected log focus to stay on last line before exiting, got %v", app.focus)
+	}
+	if app.logCursor != last {
+		t.Fatalf("expected cursor to return to tail %d, got %d", last, app.logCursor)
+	}
+}
+
+func TestTabOnlySwitchesBetweenSessionsAndInput(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+
+	app.focus = focusSessions
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
+	if app.focus != focusInput {
+		t.Fatalf("expected input focus after tab from sessions, got %v", app.focus)
+	}
+
+	app.focus = focusLog
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
+	if app.focus != focusSessions {
+		t.Fatalf("expected sessions focus after tab from log, got %v", app.focus)
+	}
+}
+
+func TestCurrentLayoutHidesSessionsOutsideSessionsFocus(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+
+	app.focus = focusSessions
+	layout := app.currentLayout()
+	if !layout.showSessions {
+		t.Fatalf("expected sessions to be visible when sessions pane is focused")
+	}
+
+	app.focus = focusInput
+	layout = app.currentLayout()
+	if layout.showSessions {
+		t.Fatalf("expected sessions to be hidden when input pane is focused")
+	}
+	if layout.rightX != 0 {
+		t.Fatalf("expected right pane to start at 0 when sessions are hidden, got %d", layout.rightX)
+	}
+}
+
+func TestCurrentLayoutInputHeightTracksRenderedLineCount(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("one\ntwo\nthree")
+
+	layout := app.layoutForSize(120, 32)
+
+	if got := layout.inputBoxH; got != 5 {
+		t.Fatalf("inputBoxH=%d want 5", got)
+	}
+	if got := layout.logBoxH; got != layout.contentH-layout.inputBoxH-1 {
+		t.Fatalf("logBoxH=%d inconsistent with content=%d input=%d", got, layout.contentH, layout.inputBoxH)
+	}
+}
+
+func TestCurrentLayoutInputHeightExpandsForWrappedText(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText(strings.Repeat("a", 80))
+
+	layout := app.layoutForSize(40, 20)
+
+	if got := layout.inputBoxH; got != 5 {
+		t.Fatalf("inputBoxH=%d want 5", got)
+	}
+}
+
+func TestCurrentLayoutInputHeightKeepsLogMinimum(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText(strings.Repeat("a", 2000))
+
+	layout := app.layoutForSize(40, 12)
+
+	if layout.logBoxH < 3 {
+		t.Fatalf("logBoxH=%d want at least 3", layout.logBoxH)
+	}
+	if got, max := layout.inputBoxH, layout.contentH-3-1; got != max {
+		t.Fatalf("inputBoxH=%d want capped value %d", got, max)
+	}
+}
+
+func TestLogEnterOpensPreviewAndEscapeClosesIt(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.selectedSession = 11
+	app.appendCmdLog(CmdLogEntry{
+		Kind:   CmdLogLLM,
+		SID:    11,
+		Text:   "llm reply",
+		Detail: "tokens: 42",
+		Reply:  "hello world",
+	})
+
+	app.focusLogTail()
+	app.handleLogKey(tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !app.previewOpen {
+		t.Fatalf("expected preview to open")
+	}
+	if len(app.previewTabs) == 0 {
+		t.Fatalf("expected preview tabs")
+	}
+
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyEscape, "", tcell.ModNone))
+	if app.previewOpen {
+		t.Fatalf("expected preview to close on escape")
+	}
+}
+
+func TestPreviewPressCUsesClipboardWriter(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.previewOpen = true
+	app.previewTabs = []cmdLogPreviewTab{{name: "Prompt", copy: "full prompt text"}}
+
+	var copied string
+	prev := clipboardWriteText
+	clipboardWriteText = func(text string) error {
+		copied = text
+		return nil
+	}
+	defer func() { clipboardWriteText = prev }()
+
+	app.handlePreviewKey(tcell.NewEventKey(tcell.KeyRune, "c", tcell.ModNone))
+	if copied != "full prompt text" {
+		t.Fatalf("copied=%q", copied)
+	}
+}
+
+func TestPreviewPromptDefaultsToTailForLongContent(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	longPrompt := strings.Repeat("line\n", 200)
+	app.previewTabs = []cmdLogPreviewTab{{name: "Prompt", display: longPrompt, copy: longPrompt}}
+	app.previewOpen = true
+
+	app.resetPreviewScrollForCurrentTab()
+	if app.previewScroll <= 0 {
+		t.Fatalf("expected prompt preview to default near tail, got %d", app.previewScroll)
+	}
+}
+
+func TestPreviewRenderLines_UsesRawPromptTextInsteadOfTagStripping(t *testing.T) {
+	tab := cmdLogPreviewTab{
+		name:    "Prompt",
+		display: tuiEscape("[system]\nabc\n[user]\ndef"),
+		copy:    "[system]\nabc\n[user]\ndef",
+	}
+	lines := previewRenderLines(tab, 80)
+	rendered := strings.Join(lines, "\n")
+	if !strings.Contains(rendered, "[system]") || !strings.Contains(rendered, "[user]") {
+		t.Fatalf("preview lost raw prompt markers: %q", rendered)
+	}
+}
+
+func TestSubmitCreateSessionDialog_UsesSelectedRoleAndProvider(t *testing.T) {
+	ctrl := &createSessionCaptureController{
+		summaryCh:  make(chan string, 1),
+		roleCh:     make(chan session.Role, 1),
+		providerCh: make(chan string, 1),
+		modelCh:    make(chan string, 1),
+	}
+	app := NewApp(ctrl, NewProjection(32, 32))
+	app.createDialog = createSessionDialogState{
+		open:          true,
+		field:         createFieldCreate,
+		summary:       "investigate crash path",
+		model:         newInputBuffer(),
+		roles:         []session.Role{session.RoleWorker, session.RoleReviewer, session.RoleSupervisor},
+		roleIndex:     2,
+		providers:     []providerChoice{{Label: "(default)"}, {Label: "demo", ProviderName: "demo", Model: "gpt-x"}},
+		providerIndex: 1,
+	}
+	app.createDialog.model.SetPlainText("gpt-x")
+
+	app.submitCreateSessionDialog(context.Background())
+
+	select {
+	case summary := <-ctrl.summaryCh:
+		if summary != "investigate crash path" {
+			t.Fatalf("summary=%q", summary)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for CreateSession summary")
+	}
+	if role := <-ctrl.roleCh; role != session.RoleSupervisor {
+		t.Fatalf("role=%q", role)
+	}
+	if provider := <-ctrl.providerCh; provider != "demo" {
+		t.Fatalf("provider=%q", provider)
+	}
+	if model := <-ctrl.modelCh; model != "gpt-x" {
+		t.Fatalf("model=%q", model)
+	}
+}
+
+func TestCreateDialogProviderDropdownStartsWithEdit(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.createDialog = createSessionDialogState{
+		open:          true,
+		field:         createFieldProvider,
+		providers:     []providerChoice{{Label: "demo", ProviderName: "demo"}, {Label: "prod", ProviderName: "prod"}},
+		providerIndex: 0,
+	}
+	app.openCreateDialogDropdown(createFieldProvider)
+	options := app.currentCreateDialogDropdownOptions()
+	if len(options) != 3 {
+		t.Fatalf("expected provider dropdown options, got %v", options)
+	}
+	if options[0] != "[edit]" {
+		t.Fatalf("first provider dropdown option = %q, want [edit]", options[0])
+	}
+	if options[1] != "demo" || options[2] != "prod" {
+		t.Fatalf("unexpected provider dropdown options: %v", options)
+	}
+}
+
+func TestCreateDialogEnterOnRoleOpensDropdown(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.createDialog = createSessionDialogState{
+		open:      true,
+		field:     createFieldRole,
+		roles:     []session.Role{session.RoleWorker, session.RoleReviewer},
+		roleIndex: 0,
+	}
+	app.handleCreateDialogEnter(context.Background())
+	if !app.createDialog.dropdownOpen {
+		t.Fatal("expected role dropdown to open")
+	}
+	if app.createDialog.dropdownField != createFieldRole {
+		t.Fatalf("dropdownField=%v", app.createDialog.dropdownField)
+	}
+}
+
+func TestProviderEditorSelectDropdownStartsWithNew(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.providerEdit = providerEditorDialogState{
+		open:      true,
+		field:     providerEditorSelect,
+		providers: []noxconfig.ProviderConfig{{Name: "demo"}},
+	}
+	app.openProviderEditorDropdown(providerEditorSelect)
+	options := app.currentProviderEditorDropdownOptions()
+	if len(options) != 2 {
+		t.Fatalf("unexpected provider editor options: %v", options)
+	}
+	if options[0] != "[new]" {
+		t.Fatalf("first provider editor option = %q, want [new]", options[0])
+	}
+	if options[1] != "demo" {
+		t.Fatalf("second provider editor option = %q, want demo", options[1])
+	}
+}
+
+func TestSaveProviderEditorDialogPersistsToProvidersFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+
+	app := NewApp(nil, NewProjection(32, 32))
+	app.providerEdit = providerEditorDialogState{
+		open:      true,
+		providers: []noxconfig.ProviderConfig{{}},
+		selected:  0,
+		name:      newInputBuffer(),
+		model:     newInputBuffer(),
+		baseURL:   newInputBuffer(),
+		apiKey:    newInputBuffer(),
+		types:     []string{"openai", "deepseek", "human", "mock"},
+		typeIndex: 0,
+	}
+	app.providerEdit.name.SetPlainText("demo")
+	app.providerEdit.model.SetPlainText("gpt-test")
+	app.providerEdit.baseURL.SetPlainText("https://example.com")
+	app.providerEdit.apiKey.SetPlainText("secret")
+
+	app.saveProviderEditorDialog()
+
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		t.Fatalf("LoadUserProviders: %v", err)
+	}
+	if len(providers) != 1 {
+		t.Fatalf("providers=%v", providers)
+	}
+	if providers[0].Name != "demo" || providers[0].Model != "gpt-test" || providers[0].BaseURL != "https://example.com" {
+		t.Fatalf("unexpected persisted provider: %+v", providers[0])
+	}
+}
+
+func TestSaveProviderEditorDialogPersistsEditedExistingProvider(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{{
+		Name:    "demo",
+		Type:    "openai",
+		Model:   "gpt-old",
+		BaseURL: "https://old.example.com",
+		APIKey:  "old-secret",
+	}}); err != nil {
+		t.Fatalf("SaveUserProviders seed: %v", err)
+	}
+
+	app := NewApp(nil, NewProjection(32, 32))
+	app.openProviderEditorDialog()
+	app.providerEdit.name.SetPlainText("demo-new")
+	app.providerEdit.model.SetPlainText("gpt-new")
+	app.providerEdit.baseURL.SetPlainText("https://new.example.com")
+	app.providerEdit.apiKey.SetPlainText("new-secret")
+
+	app.saveProviderEditorDialog()
+
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		t.Fatalf("LoadUserProviders: %v", err)
+	}
+	if len(providers) != 1 {
+		t.Fatalf("providers=%v", providers)
+	}
+	if got := providers[0]; got.Name != "demo-new" || got.Model != "gpt-new" || got.BaseURL != "https://new.example.com" || got.APIKey != "new-secret" {
+		t.Fatalf("unexpected persisted provider after edit: %+v", got)
+	}
+}
+
+func TestTopProviderEditorDialogPersistsOrder(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{
+		{Name: "alpha", Type: "openai", Model: "m1", BaseURL: "https://a", APIKey: "k1"},
+		{Name: "beta", Type: "openai", Model: "m2", BaseURL: "https://b", APIKey: "k2"},
+	}); err != nil {
+		t.Fatalf("SaveUserProviders seed: %v", err)
+	}
+
+	app := NewApp(nil, NewProjection(32, 32))
+	app.openProviderEditorDialog()
+	app.providerEdit.selected = 1
+	app.loadProviderEditorSelection()
+
+	app.topProviderEditorDialog()
+
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		t.Fatalf("LoadUserProviders: %v", err)
+	}
+	if len(providers) != 2 {
+		t.Fatalf("providers=%v", providers)
+	}
+	if providers[0].Name != "beta" || providers[1].Name != "alpha" {
+		t.Fatalf("unexpected provider order: %+v", providers)
+	}
+}
+
+func TestTopProviderEditorDialogPersistsEditedSelectionBeforeReordering(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{
+		{Name: "alpha", Type: "openai", Model: "m1", BaseURL: "https://a", APIKey: "k1"},
+		{Name: "beta", Type: "openai", Model: "m2", BaseURL: "https://b", APIKey: "k2"},
+	}); err != nil {
+		t.Fatalf("SaveUserProviders seed: %v", err)
+	}
+
+	app := NewApp(nil, NewProjection(32, 32))
+	app.openProviderEditorDialog()
+	app.providerEdit.selected = 1
+	app.loadProviderEditorSelection()
+	app.providerEdit.name.SetPlainText("beta-top")
+	app.providerEdit.model.SetPlainText("m2-new")
+	app.providerEdit.baseURL.SetPlainText("https://beta-new")
+	app.providerEdit.apiKey.SetPlainText("k2-new")
+
+	app.topProviderEditorDialog()
+
+	providers, err := noxconfig.LoadUserProviders()
+	if err != nil {
+		t.Fatalf("LoadUserProviders: %v", err)
+	}
+	if len(providers) != 2 {
+		t.Fatalf("providers=%v", providers)
+	}
+	if got := providers[0]; got.Name != "beta-top" || got.Model != "m2-new" || got.BaseURL != "https://beta-new" || got.APIKey != "k2-new" {
+		t.Fatalf("unexpected top provider after edit: %+v", got)
+	}
+	if providers[1].Name != "alpha" {
+		t.Fatalf("unexpected provider order after top: %+v", providers)
+	}
+}
+
+func TestSaveProviderEditorDialogSelectsInvalidProviderAndMarksMissingFields(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{
+		{Name: "test", Type: "openai", Model: "gpt-bad", APIKey: "bad-key"},
+		{Name: "wxb2", Type: "openai", Model: "gpt-5.4-free", BaseURL: "http://10.214.211.52:5835/v1", APIKey: "abcdefghijklmnopqrstuvwxyz1234567890ABCDEFGHIJKLMNO"},
+	}); err == nil {
+		t.Fatal("expected seed with missing base_url to fail")
+	}
+
+	app := NewApp(nil, NewProjection(32, 32))
+	app.providerEdit = providerEditorDialogState{
+		open: true,
+		providers: []noxconfig.ProviderConfig{
+			{Name: "test", Type: "openai", Model: "gpt-bad", APIKey: "bad-key"},
+			{Name: "wxb2", Type: "openai", Model: "gpt-5.4-free", BaseURL: "http://10.214.211.52:5835/v1", APIKey: "abcdefghijklmnopqrstuvwxyz1234567890ABCDEFGHIJKLMNO"},
+		},
+		selected:  1,
+		name:      newInputBuffer(),
+		model:     newInputBuffer(),
+		baseURL:   newInputBuffer(),
+		apiKey:    newInputBuffer(),
+		types:     []string{"openai", "deepseek", "human", "mock"},
+		typeIndex: 0,
+	}
+	app.loadProviderEditorSelection()
+
+	app.saveProviderEditorDialog()
+
+	if app.providerEdit.selected != 0 {
+		t.Fatalf("selected=%d want 0", app.providerEdit.selected)
+	}
+	if app.providerEdit.errorText == "" || !strings.Contains(app.providerEdit.errorText, `provider #1 "test" missing required fields: BaseURL`) {
+		t.Fatalf("errorText=%q", app.providerEdit.errorText)
+	}
+	if !app.providerEdit.invalidFields[providerEditorBaseURL] {
+		t.Fatalf("expected BaseURL field to be marked invalid, invalidFields=%v", app.providerEdit.invalidFields)
+	}
+	if got := app.providerEdit.name.VisibleText(); got != "test" {
+		t.Fatalf("name=%q want test", got)
+	}
+}
+
+func TestValidateProviderEditorConfig_MockDoesNotRequireAPIKey(t *testing.T) {
+	err := validateProviderEditorConfig(0, noxconfig.ProviderConfig{
+		Name:  "demo",
+		Type:  "mock",
+		Model: "mock-model",
+	})
+	if err != nil {
+		t.Fatalf("validateProviderEditorConfig: %v", err)
+	}
+}
+
+func TestHandleKeyCtrlCClearsInputBeforeExit(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.inputBuf.SetPlainText("draft command")
+	first := app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyCtrlC, "", tcell.ModNone))
+	if first {
+		t.Fatal("expected first Ctrl+C to clear input instead of exiting")
+	}
+	if app.inputBuf.Len() != 0 {
+		t.Fatalf("input length=%d want 0", app.inputBuf.Len())
+	}
+	if app.closing.Load() {
+		t.Fatal("expected app to remain open after clearing input")
+	}
+
+	second := app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyCtrlC, "", tcell.ModNone))
+	if !second {
+		t.Fatal("expected second Ctrl+C to exit when input is empty")
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to be marked closing after second Ctrl+C")
+	}
+}
+
+func TestExitCommandUsesSameExitPathAsCtrlC(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("/exit")
+
+	quit := app.handleEvent(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if !quit {
+		t.Fatal("expected /exit to terminate the event loop")
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to be marked closing after /exit")
+	}
+	if app.inputBuf.Len() != 0 {
+		t.Fatalf("input length=%d want 0", app.inputBuf.Len())
+	}
+}
+
+func TestLogEntriesForSelection_DoesNotShowSyntheticStatusLine(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{ID: 6, Status: session.StatusRunning, Summary: "demo"}); err != nil {
+		t.Fatalf("graph.Add: %v", err)
+	}
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{
+		Graph: graph,
+		AgentStatuses: map[session.ID]llmreply.Status{
+			6: {State: llmreply.StateIdle, Target: "Agent initialized and idle"},
+		},
+	})
+	app := NewApp(nil, proj)
+	app.selectedSession = 6
+
+	entries := app.logEntriesForSelection()
+	if len(entries) != 0 {
+		t.Fatalf("expected no synthetic status log entries, got %#v", entries)
+	}
+}
+
+func TestProjectionEventToCmdLogEntries_ShowsDeliveredAndDiscardedUserSayEvents(t *testing.T) {
+	proj := NewProjection(32, 32)
+	deliveredPayload, err := json.Marshal(event.SayRequestedPayload{Message: "123"})
+	if err != nil {
+		t.Fatalf("Marshal delivered payload: %v", err)
+	}
+	discardedPayload, err := json.Marshal(event.SayDiscardedPayload{Message: "123"})
+	if err != nil {
+		t.Fatalf("Marshal discarded payload: %v", err)
+	}
+
+	delivered := proj.EventToCmdLogEntries(event.Event{Type: event.TypeSayDelivered, Payload: deliveredPayload})
+	discarded := proj.EventToCmdLogEntries(event.Event{Type: event.TypeSayDiscarded, Payload: discardedPayload})
+	if len(delivered) != 1 {
+		t.Fatalf("expected delivered say logs, got %#v", delivered)
+	}
+	if delivered[0].Kind != CmdLogDelivered || delivered[0].Text != "User: 123" {
+		t.Fatalf("unexpected delivered entry: %#v", delivered[0])
+	}
+	if len(discarded) != 1 {
+		t.Fatalf("expected discarded say logs, got %#v", discarded)
+	}
+	if discarded[0].Kind != CmdLogDiscarded || discarded[0].Text != "User: 123" || !discarded[0].Discarded {
+		t.Fatalf("unexpected discarded entry: %#v", discarded[0])
+	}
+}
+
+func TestStyleForCmdLogEntry_DiscardedUsesGrayStrikeThrough(t *testing.T) {
+	style := styleForCmdLogEntry(CmdLogEntry{Kind: CmdLogDiscarded})
+	if !style.HasStrikeThrough() {
+		t.Fatal("expected discarded log style to use strike-through")
+	}
+	if got := style.GetForeground(); got != tcell.ColorGray {
+		t.Fatalf("foreground=%v want %v", got, tcell.ColorGray)
+	}
+}

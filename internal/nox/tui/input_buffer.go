@@ -8,7 +8,7 @@ import (
 
 const (
 	largePasteThreshold = 500
-	pastePlaceholderFmt = "[Pasted %d chars]"
+	pastePlaceholderFmt = "[Pasted %d runes]"
 )
 
 type inputSegment struct {
@@ -299,18 +299,37 @@ func (b *inputBuffer) NormalizeCursor(pos int, preferRight bool) int {
 	if b == nil {
 		return 0
 	}
-	if pos < 0 {
-		pos = 0
-	}
-	if pos > b.Len() {
-		pos = b.Len()
-	}
+	pos = b.clampCursor(pos)
 	for _, span := range b.PlaceholderSpans() {
 		if pos > span.start && pos < span.end {
 			if preferRight {
 				return span.end
 			}
 			return span.start
+		}
+	}
+	return pos
+}
+
+func (b *inputBuffer) NormalizeCursorNearest(pos int, preferRight bool) int {
+	if b == nil {
+		return 0
+	}
+	pos = b.clampCursor(pos)
+	for _, span := range b.PlaceholderSpans() {
+		if pos > span.start && pos < span.end {
+			leftDist := pos - span.start
+			rightDist := span.end - pos
+			switch {
+			case leftDist < rightDist:
+				return span.start
+			case rightDist < leftDist:
+				return span.end
+			case preferRight:
+				return span.end
+			default:
+				return span.start
+			}
 		}
 	}
 	return pos
@@ -331,6 +350,19 @@ func (b *inputBuffer) MoveCursorRight(pos int) int {
 		return b.Len()
 	}
 	return b.NormalizeCursor(pos+1, true)
+}
+
+func (b *inputBuffer) clampCursor(pos int) int {
+	if b == nil {
+		return 0
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > b.Len() {
+		pos = b.Len()
+	}
+	return pos
 }
 
 func (b *inputBuffer) insertSegment(seg inputSegment) {

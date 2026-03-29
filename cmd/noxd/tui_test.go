@@ -62,3 +62,33 @@ func TestTUIFlags_DefaultHistoryCompressionBudgetsFromEnv(t *testing.T) {
 		t.Fatalf("history-compression-target-tokens default = %d, want 2100", got)
 	}
 }
+
+func TestCleanupEmptyCrashOutput_RemovesEmptyFile(t *testing.T) {
+	path := t.TempDir() + string(os.PathSeparator) + "crash.log"
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	cleanupEmptyCrashOutput(path)
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected empty crash log to be removed, stat err=%v", err)
+	}
+}
+
+func TestCleanupEmptyCrashOutput_KeepsNonEmptyFile(t *testing.T) {
+	path := t.TempDir() + string(os.PathSeparator) + "crash.log"
+	if err := os.WriteFile(path, []byte("boom"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	cleanupEmptyCrashOutput(path)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(data) != "boom" {
+		t.Fatalf("data=%q want boom", string(data))
+	}
+}

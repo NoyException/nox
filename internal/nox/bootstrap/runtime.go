@@ -72,7 +72,7 @@ func BootstrapRuntime(ctx context.Context, rt *runtime.Runtime, spec BootstrapSp
 				if len(t.Notes) > 0 {
 					p.AppendNotes = append(p.AppendNotes, t.Notes...)
 				}
-				if err := rt.PatchSession(ctx, createdID, p); err != nil {
+				if err := rt.PatchSessionWithoutUserInput(ctx, createdID, p); err != nil {
 					return err
 				}
 			}

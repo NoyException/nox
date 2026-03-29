@@ -154,15 +154,17 @@ func (m *terminalManager) send(input map[string]any) (map[string]any, string, er
 	if strings.TrimSpace(content) == "" {
 		return nil, "", fmt.Errorf("terminal.content is required")
 	}
+	actionMarker := strings.TrimSpace(firstNonEmptyString(input["__action_marker"]))
+	lineEnding := terminalInputLineEnding()
 	payload := content
-	if marker := strings.TrimSpace(firstNonEmptyString(input["__action_marker"])); marker != "" {
-		if !strings.HasSuffix(payload, "\n") {
-			payload += "\n"
+	if actionMarker != "" {
+		if !strings.HasSuffix(payload, "\n") && !strings.HasSuffix(payload, "\r\n") {
+			payload += lineEnding
 		}
-		payload += "echo " + marker
+		payload += "echo " + actionMarker
 	}
-	if !strings.HasSuffix(payload, "\n") {
-		payload += "\n"
+	if !strings.HasSuffix(payload, "\n") && !strings.HasSuffix(payload, "\r\n") {
+		payload += lineEnding
 	}
 
 	m.mu.RLock()
@@ -181,6 +183,13 @@ func (m *terminalManager) send(input map[string]any) (map[string]any, string, er
 	m.mu.Unlock()
 	if _, err := io.WriteString(s.stdin, payload); err != nil {
 		return nil, "", err
+	}
+	if actionMarker != "" {
+		m.mu.Lock()
+		if s2 := m.sessions[pid]; s2 != nil {
+			s2.markers[actionMarker] = struct{}{}
+		}
+		m.mu.Unlock()
 	}
 	return map[string]any{
 		"pid":           pid,
@@ -241,8 +250,8 @@ func (m *terminalManager) firstPID() int {
 func (m *terminalManager) snapshot(pid int, actionMarker string) (map[string]any, string, Status, error) {
 	m.mu.RLock()
 	s := m.sessions[pid]
-	m.mu.RUnlock()
 	if s == nil {
+		m.mu.RUnlock()
 		return map[string]any{
 			"pid":          pid,
 			"running":      false,
@@ -250,46 +259,47 @@ func (m *terminalManager) snapshot(pid int, actionMarker string) (map[string]any
 			"recent_lines": []string{},
 		}, fmt.Sprintf("terminal pid=%d exited", pid), StatusCompleted, nil
 	}
-	actionMarker = strings.TrimSpace(actionMarker)
-	if actionMarker != "" {
-		if _, done := s.markers[actionMarker]; done {
-			summary := fmt.Sprintf("terminal pid=%d completed", pid)
-			recentLines := make([]string, 0, len(s.history))
-			for _, line := range s.history {
-				recentLines = append(recentLines, formatTerminalHistoryLine(line))
-			}
-			return map[string]any{
-				"pid":             pid,
-				"running":         false,
-				"exited":          true,
-				"session_running": true,
-				"terminal_type":   s.cmdName,
-				"last_input":      s.lastInput,
-				"last_output":     s.lastLine,
-				"last_error":      s.lastErr,
-				"action_marker":   actionMarker,
-				"terminal_types":  availableTerminalTypes(),
-				"created_at_unix": s.createdAt.UnixMilli(),
-				"recent_lines":    recentLines,
-			}, summary, StatusCompleted, nil
-		}
-	}
-	summary := fmt.Sprintf("terminal pid=%d running", pid)
+	cmdName := s.cmdName
+	lastInput := s.lastInput
+	lastLine := s.lastLine
+	lastErr := s.lastErr
+	createdAtUnix := s.createdAt.UnixMilli()
 	recentLines := make([]string, 0, len(s.history))
 	for _, line := range s.history {
 		recentLines = append(recentLines, formatTerminalHistoryLine(line))
 	}
+	actionMarker = strings.TrimSpace(actionMarker)
+	_, done := s.markers[actionMarker]
+	m.mu.RUnlock()
+	if actionMarker != "" && done {
+		summary := fmt.Sprintf("terminal pid=%d completed", pid)
+		return map[string]any{
+			"pid":             pid,
+			"running":         false,
+			"exited":          true,
+			"session_running": true,
+			"terminal_type":   cmdName,
+			"last_input":      lastInput,
+			"last_output":     lastLine,
+			"last_error":      lastErr,
+			"action_marker":   actionMarker,
+			"terminal_types":  availableTerminalTypes(),
+			"created_at_unix": createdAtUnix,
+			"recent_lines":    recentLines,
+		}, summary, StatusCompleted, nil
+	}
+	summary := fmt.Sprintf("terminal pid=%d running", pid)
 	return map[string]any{
 		"pid":             pid,
 		"running":         true,
 		"exited":          false,
-		"terminal_type":   s.cmdName,
-		"last_input":      s.lastInput,
-		"last_output":     s.lastLine,
-		"last_error":      s.lastErr,
+		"terminal_type":   cmdName,
+		"last_input":      lastInput,
+		"last_output":     lastLine,
+		"last_error":      lastErr,
 		"action_marker":   actionMarker,
 		"terminal_types":  availableTerminalTypes(),
-		"created_at_unix": s.createdAt.UnixMilli(),
+		"created_at_unix": createdAtUnix,
 		"recent_lines":    recentLines,
 	}, summary, StatusRunning, nil
 }
@@ -340,7 +350,7 @@ func (m *terminalManager) forwardPipe(pid int, r io.Reader, isErr bool) {
 func defaultTerminalCommand(input map[string]any) (string, []string) {
 	if runtime.GOOS == "windows" {
 		base := "powershell.exe"
-		args := []string{"-NoLogo", "-NoExit", "-Command", "-"}
+		args := []string{"-NoLogo", "-NoProfile", "-NoExit", "-Command", "-"}
 		if shell, _ := input["terminal_type"].(string); strings.TrimSpace(shell) != "" {
 			base = strings.TrimSpace(shell)
 			if strings.EqualFold(base, "cmd") || strings.EqualFold(base, "cmd.exe") {
@@ -364,6 +374,13 @@ func availableTerminalTypes() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func terminalInputLineEnding() string {
+	if runtime.GOOS == "windows" {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 func terminalTypeDescription() string {

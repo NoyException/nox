@@ -41,7 +41,11 @@ func TestRuntime_CheckSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() {
+		if rt != nil {
+			_ = rt.Close()
+		}
+	}()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -64,6 +68,9 @@ func TestRuntime_CheckSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("CheckSession blocked on logger path")
 	}
+
+	assertRuntimeCloseReturns(t, rt, 200*time.Millisecond)
+	rt = nil
 }
 
 func TestRuntime_CheckSession_NoAgentStillReturns(t *testing.T) {
@@ -112,7 +119,11 @@ func TestRuntime_CompressSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() {
+		if rt != nil {
+			_ = rt.Close()
+		}
+	}()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -135,6 +146,9 @@ func TestRuntime_CompressSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T)
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("CompressSession blocked on logger path")
 	}
+
+	assertRuntimeCloseReturns(t, rt, 200*time.Millisecond)
+	rt = nil
 }
 
 func TestRuntime_CompressSession_NoAgentStillReturns(t *testing.T) {
@@ -161,5 +175,22 @@ func TestRuntime_CompressSession_NoAgentStillReturns(t *testing.T) {
 		}
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("CompressSession without agent blocked")
+	}
+}
+
+func assertRuntimeCloseReturns(t *testing.T, rt interface{ Close() error }, timeout time.Duration) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		done <- rt.Close()
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(timeout):
+		t.Fatal("Close blocked on logger path")
 	}
 }

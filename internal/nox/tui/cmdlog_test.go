@@ -749,7 +749,7 @@ func TestFormatCmdLogEntryLines_PendingUsesPendingKindAndBody(t *testing.T) {
 		TS:   time.Unix(10, 0),
 		Kind: CmdLogPending,
 		SID:  3,
-		Text: "queued user message",
+		Text: "User: queued user message",
 	}
 	lines := FormatCmdLogEntryLines(entry, 120)
 	if len(lines) == 0 {
@@ -759,15 +759,15 @@ func TestFormatCmdLogEntryLines_PendingUsesPendingKindAndBody(t *testing.T) {
 	if !strings.Contains(joined, "pending") {
 		t.Fatalf("render=%q", joined)
 	}
-	if !strings.Contains(joined, "queued user message") {
+	if !strings.Contains(joined, "User: queued user message") {
 		t.Fatalf("render=%q", joined)
 	}
 }
 
-func TestFormatCmdLogEntryLines_DiscardedReplyUsesChatLayoutWithGrayStrike(t *testing.T) {
+func TestFormatCmdLogEntryLines_DiscardedUsesDiscardedKindWithGrayStrike(t *testing.T) {
 	entry := CmdLogEntry{
 		TS:        time.Unix(10, 0),
-		Kind:      CmdLogReply,
+		Kind:      CmdLogDiscarded,
 		SID:       3,
 		Text:      "User: queued user message",
 		Discarded: true,
@@ -777,13 +777,33 @@ func TestFormatCmdLogEntryLines_DiscardedReplyUsesChatLayoutWithGrayStrike(t *te
 		t.Fatal("expected rendered lines")
 	}
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "chat") {
+	if !strings.Contains(joined, "discarded") {
 		t.Fatalf("render=%q", joined)
 	}
-	if !strings.Contains(joined, "[gray]") {
+	if !strings.Contains(joined, "[gray::s]") {
 		t.Fatalf("render=%q", joined)
 	}
-	if !strings.Contains(joined, "User (discarded): queued user message") {
+	if !strings.Contains(joined, "User: queued user message") {
+		t.Fatalf("render=%q", joined)
+	}
+}
+
+func TestFormatCmdLogEntryLines_DeliveredUsesDeliveredKind(t *testing.T) {
+	entry := CmdLogEntry{
+		TS:   time.Unix(10, 0),
+		Kind: CmdLogDelivered,
+		SID:  3,
+		Text: "User: hello",
+	}
+	lines := FormatCmdLogEntryLines(entry, 120)
+	if len(lines) == 0 {
+		t.Fatal("expected rendered lines")
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "delivered") {
+		t.Fatalf("render=%q", joined)
+	}
+	if !strings.Contains(joined, "User: hello") {
 		t.Fatalf("render=%q", joined)
 	}
 }

@@ -1,0 +1,244 @@
+package tui
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v3"
+	"github.com/nox/internal/nox/session"
+)
+
+type slashCompletionControllerStub struct {
+	checkCh chan session.ID
+	sayCh   chan string
+	stopCh  chan string
+}
+
+func (c *slashCompletionControllerStub) SaySession(ctx context.Context, sid session.ID, message string) error {
+	if c != nil && c.sayCh != nil {
+		c.sayCh <- message
+	}
+	return nil
+}
+
+func (c *slashCompletionControllerStub) ContinueSession(ctx context.Context, sid session.ID) error {
+	return nil
+}
+
+func (c *slashCompletionControllerStub) CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error) {
+	return 0, nil
+}
+
+func (c *slashCompletionControllerStub) SyncProviders() error {
+	return nil
+}
+
+func (c *slashCompletionControllerStub) PatchSession(ctx context.Context, sid session.ID, patch session.Patch) error {
+	return nil
+}
+
+func (c *slashCompletionControllerStub) StopSession(ctx context.Context, sid session.ID, reason string) error {
+	if c != nil && c.stopCh != nil {
+		c.stopCh <- reason
+	}
+	return nil
+}
+
+func (c *slashCompletionControllerStub) InterruptSession(ctx context.Context, sid session.ID, reason string) error {
+	return nil
+}
+
+func (c *slashCompletionControllerStub) CheckSession(ctx context.Context, sid session.ID) error {
+	if c != nil && c.checkCh != nil {
+		c.checkCh <- sid
+	}
+	return nil
+}
+
+func (c *slashCompletionControllerStub) CompressSession(ctx context.Context, sid session.ID, targetTokens int) error {
+	return nil
+}
+
+func (c *slashCompletionControllerStub) DeleteSession(ctx context.Context, sid session.ID, allowChildren ...bool) error {
+	return nil
+}
+
+func (c *slashCompletionControllerStub) ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return nil
+}
+
+func (c *slashCompletionControllerStub) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return nil
+}
+
+func TestBuildSlashCompletion_ShowsCommandsForSlash(t *testing.T) {
+	state := buildSlashCompletion("/", 1)
+	if !state.visible {
+		t.Fatal("expected slash completion to be visible")
+	}
+	if len(state.items) == 0 {
+		t.Fatal("expected slash completion items")
+	}
+	if got := state.items[0].display; got != "/approve [reason]" {
+		t.Fatalf("first completion=%q want /approve [reason]", got)
+	}
+	if got, want := len(state.items), len(slashCompletionCatalog()); got != want {
+		t.Fatalf("items=%d want %d", got, want)
+	}
+}
+
+func TestSlashCompletionCatalog_SortedByName(t *testing.T) {
+	items := slashCompletionCatalog()
+	if len(items) < 2 {
+		t.Fatalf("catalog too small: %d", len(items))
+	}
+	for i := 1; i < len(items); i++ {
+		if items[i-1].name > items[i].name {
+			t.Fatalf("catalog not sorted at %d: %q > %q", i, items[i-1].name, items[i].name)
+		}
+	}
+}
+
+func TestBuildSlashCompletion_FullMatchDoesNotExpandToAllCommands(t *testing.T) {
+	state := buildSlashCompletion("/help", len([]rune("/help")))
+	if !state.visible {
+		t.Fatal("expected slash completion to stay visible")
+	}
+	if len(state.items) != 1 {
+		t.Fatalf("items=%d want 1", len(state.items))
+	}
+	if got := state.items[0].display; got != "/help" {
+		t.Fatalf("full match=%q want /help", got)
+	}
+}
+
+func TestBuildSlashCompletion_HidesWhenArgumentsExist(t *testing.T) {
+	state := buildSlashCompletion("/stop later", len([]rune("/stop later")))
+	if state.visible {
+		t.Fatalf("expected completion to hide when editing arguments, got %+v", state)
+	}
+}
+
+func TestBuildSlashCompletion_HidesAfterTrailingSpace(t *testing.T) {
+	state := buildSlashCompletion("/stop ", len([]rune("/stop ")))
+	if state.visible {
+		t.Fatalf("expected completion to hide after trailing space, got %+v", state)
+	}
+}
+
+func TestInputTabCyclesSlashCompletions(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("/")
+	app.inputBuf.SetCursor(len([]rune("/")))
+	app.refreshSlashCompletion()
+
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
+	if got := app.inputBuf.VisibleText(); got != "/approve " {
+		t.Fatalf("after first tab input=%q want /approve ", got)
+	}
+	if app.focus != focusInput {
+		t.Fatalf("focus=%v want focusInput", app.focus)
+	}
+
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
+	if got := app.inputBuf.VisibleText(); got != "/check" {
+		t.Fatalf("after second tab input=%q want /check", got)
+	}
+	if got := len(app.slashCompletion.items); got != len(slashCompletionCatalog()) {
+		t.Fatalf("candidate count after tab=%d want %d", got, len(slashCompletionCatalog()))
+	}
+}
+
+func TestInputEnterAcceptsSlashCompletionBeforeSubmitting(t *testing.T) {
+	ctrl := &slashCompletionControllerStub{stopCh: make(chan string, 1)}
+	app := NewApp(ctrl, NewProjection(32, 32))
+	app.focus = focusInput
+	app.selectedSession = 7
+	app.inputBuf.SetPlainText("/sto")
+	app.inputBuf.SetCursor(len([]rune("/sto")))
+	app.refreshSlashCompletion()
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if got := app.inputBuf.VisibleText(); got != "/stop " {
+		t.Fatalf("after first enter input=%q want /stop ", got)
+	}
+
+	select {
+	case reason := <-ctrl.stopCh:
+		t.Fatalf("unexpected stop submission during completion accept: %q", reason)
+	default:
+	}
+}
+
+func TestInputEnterSubmitsExactSlashCommand(t *testing.T) {
+	ctrl := &slashCompletionControllerStub{checkCh: make(chan session.ID, 1)}
+	app := NewApp(ctrl, NewProjection(32, 32))
+	app.focus = focusInput
+	app.selectedSession = 42
+	app.inputBuf.SetPlainText("/check")
+	app.inputBuf.SetCursor(len([]rune("/check")))
+	app.refreshSlashCompletion()
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+
+	select {
+	case sid := <-ctrl.checkCh:
+		if sid != 42 {
+			t.Fatalf("session=%d want 42", sid)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for exact slash command submission")
+	}
+}
+
+func TestInputCtrlEnterInsertsNewlineWithoutSubmitting(t *testing.T) {
+	ctrl := &slashCompletionControllerStub{sayCh: make(chan string, 1)}
+	app := NewApp(ctrl, NewProjection(32, 32))
+	app.focus = focusInput
+	app.selectedSession = 5
+	app.inputBuf.SetPlainText("hello")
+	app.inputBuf.SetCursor(len([]rune("hello")))
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModCtrl))
+	if got := app.inputBuf.VisibleText(); got != "hello\n" {
+		t.Fatalf("after ctrl+enter input=%q want %q", got, "hello\n")
+	}
+
+	select {
+	case msg := <-ctrl.sayCh:
+		t.Fatalf("unexpected say submission during ctrl+enter: %q", msg)
+	default:
+	}
+}
+
+func TestInputAltCtrlRuneBracketInsertsNewlineWithoutSubmitting(t *testing.T) {
+	ctrl := &slashCompletionControllerStub{sayCh: make(chan string, 1)}
+	app := NewApp(ctrl, NewProjection(32, 32))
+	app.focus = focusInput
+	app.selectedSession = 5
+	app.inputBuf.SetPlainText("hello")
+	app.inputBuf.SetCursor(len([]rune("hello")))
+
+	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyRune, "]", tcell.ModAlt|tcell.ModCtrl))
+	if got := app.inputBuf.VisibleText(); got != "hello\n" {
+		t.Fatalf("after alt+ctrl+rune ] input=%q want %q", got, "hello\n")
+	}
+
+	select {
+	case msg := <-ctrl.sayCh:
+		t.Fatalf("unexpected say submission during alt+ctrl+rune ]: %q", msg)
+	default:
+	}
+}
+
+func TestWrappedCursorPosition_HandlesWrapAndNewline(t *testing.T) {
+	x, y, ok := wrappedCursorPosition("abcd\nef", len([]rune("abcd\ne")), 4)
+	if !ok {
+		t.Fatal("expected cursor position")
+	}
+	if x != 1 || y != 2 {
+		t.Fatalf("cursor=(%d,%d) want (1,2)", x, y)
+	}
+}

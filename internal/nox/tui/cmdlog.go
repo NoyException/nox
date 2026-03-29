@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/session"
-	"github.com/rivo/tview"
 )
 
 // cmdlog.go contains a tiny, UI-friendly log model.
@@ -15,15 +14,17 @@ import (
 type CmdLogKind string
 
 const (
-	CmdLogHint    CmdLogKind = "hint"
-	CmdLogInput   CmdLogKind = "input"
-	CmdLogPending CmdLogKind = "pending"
-	CmdLogAction  CmdLogKind = "action"
-	CmdLogOK      CmdLogKind = "ok"
-	CmdLogError   CmdLogKind = "error"
-	CmdLogReply   CmdLogKind = "reply"
-	CmdLogLLM     CmdLogKind = "llm"
-	CmdLogRuntime CmdLogKind = "runtime" // non-event, application/runtime logs
+	CmdLogHint      CmdLogKind = "hint"
+	CmdLogInput     CmdLogKind = "input"
+	CmdLogPending   CmdLogKind = "pending"
+	CmdLogDelivered CmdLogKind = "delivered"
+	CmdLogDiscarded CmdLogKind = "discarded"
+	CmdLogAction    CmdLogKind = "action"
+	CmdLogOK        CmdLogKind = "ok"
+	CmdLogError     CmdLogKind = "error"
+	CmdLogReply     CmdLogKind = "reply"
+	CmdLogLLM       CmdLogKind = "llm"
+	CmdLogRuntime   CmdLogKind = "runtime" // non-event, application/runtime logs
 )
 
 type LogLevel int
@@ -154,6 +155,10 @@ func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 		prefix = "[yellow]>"
 	case CmdLogPending:
 		prefix = "[gray]>"
+	case CmdLogDelivered:
+		prefix = "[cyan]>"
+	case CmdLogDiscarded:
+		prefix = "[gray]>"
 	case CmdLogAction:
 		prefix = "[yellow]A"
 	case CmdLogOK:
@@ -190,14 +195,14 @@ func FormatCmdLogEntryLines(e CmdLogEntry, width int) []string {
 		kind = "log/" + e.Level.String()
 	case CmdLogReply:
 		kind = "chat"
-	case CmdLogPending:
-		kind = "pending"
+	case CmdLogPending, CmdLogDelivered, CmdLogDiscarded:
+		kind = string(e.Kind)
 	}
 
 	header := fmt.Sprintf("%s%s[-] %s [gray]s=%s[-] ", "[gray]"+ts.Format("15:04:05")+"[-] ", prefix, kind, sid)
 	body := formatCmdLogBody(e)
 	if body == "" {
-		body = tview.Escape("(empty)")
+		body = tuiEscape("(empty)")
 	}
 	return wrapTaggedBody(header, body, width)
 }
@@ -208,10 +213,18 @@ func formatCmdLogBody(e CmdLogEntry) string {
 		return ""
 	}
 	if e.Kind != CmdLogReply {
-		if e.Discarded {
-			return "[gray]" + tview.Escape(msg) + "[-]"
+		switch e.Kind {
+		case CmdLogDiscarded:
+			return "[gray::s]" + tuiEscape(msg) + "[-:-:-]"
+		case CmdLogPending:
+			return tuiEscape(msg)
+		case CmdLogDelivered:
+			return tuiEscape(msg)
 		}
-		return tview.Escape(msg)
+		if e.Discarded {
+			return "[gray::s]" + tuiEscape(msg) + "[-:-:-]"
+		}
+		return tuiEscape(msg)
 	}
 	switch {
 	case strings.HasPrefix(msg, "Agent:"):
@@ -220,21 +233,21 @@ func formatCmdLogBody(e CmdLogEntry) string {
 			if e.Discarded {
 				return "[gray]Agent:[-]"
 			}
-			return tview.Escape("Agent:")
+			return tuiEscape("Agent:")
 		}
 		if e.Discarded {
-			return "[gray]" + tview.Escape("Agent (discarded): "+body) + "[-]"
+			return "[gray]" + tuiEscape("Agent (discarded): "+body) + "[-]"
 		}
 		return "[cyan::b]Agent:[-:-:-] " + renderMarkdownForTUIView(body)
 	case strings.HasPrefix(msg, "User:"):
 		if e.Discarded {
 			body := strings.TrimSpace(strings.TrimPrefix(msg, "User:"))
-			return "[gray]" + tview.Escape("User (discarded): "+body) + "[-]"
+			return "[gray]" + tuiEscape("User (discarded): "+body) + "[-]"
 		}
-		return tview.Escape(msg)
+		return tuiEscape(msg)
 	default:
 		if e.Discarded {
-			return "[gray]" + tview.Escape(msg) + "[-]"
+			return "[gray]" + tuiEscape(msg) + "[-]"
 		}
 		return renderMarkdownForTUIView(msg)
 	}
@@ -242,14 +255,14 @@ func formatCmdLogBody(e CmdLogEntry) string {
 
 func wrapTaggedBody(header, body string, width int) []string {
 	if strings.TrimSpace(body) == "" {
-		return []string{header + tview.Escape("(empty)")}
+		return []string{header + tuiEscape("(empty)")}
 	}
 	if width <= 0 {
 		return []string{header + body}
 	}
-	headerWidth := tview.TaggedStringWidth(header)
+	headerWidth := taggedStringWidth(header)
 	if headerWidth >= width-4 {
-		return compactWrappedTaggedLines(tview.WordWrap(header+body, width))
+		return compactWrappedTaggedLines(wordWrapTagged(header+body, width))
 	}
 
 	indent := strings.Repeat(" ", headerWidth)
@@ -272,7 +285,7 @@ func wrapTaggedBody(header, body string, width int) []string {
 			}
 			continue
 		}
-		if strings.TrimSpace(tview.Unescape(stripTUIViewTags(line))) == "" {
+		if strings.TrimSpace(tuiUnescape(stripTUIViewTags(line))) == "" {
 			out = append(out, indent)
 			continue
 		}
@@ -291,7 +304,7 @@ func wrapTaggedLine(line string, width int) []string {
 	if width <= 0 {
 		return []string{line}
 	}
-	return compactWrappedTaggedLines(carryTaggedStyleAcrossWrappedLines(tview.WordWrap(line, width)))
+	return compactWrappedTaggedLines(carryTaggedStyleAcrossWrappedLines(wordWrapTagged(line, width)))
 }
 
 func compactWrappedTaggedLines(lines []string) []string {
@@ -309,7 +322,7 @@ func compactWrappedTaggedLines(lines []string) []string {
 }
 
 func visuallyEmptyTaggedLine(line string) bool {
-	plain := tview.Unescape(stripTUIViewTags(line))
+	plain := tuiUnescape(stripTUIViewTags(line))
 	return strings.TrimSpace(plain) == ""
 }
 

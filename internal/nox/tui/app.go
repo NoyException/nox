@@ -4,19 +4,17 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"reflect"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
-	"github.com/atotto/clipboard"
-	"github.com/gdamore/tcell/v2"
+	"github.com/gdamore/tcell/v3"
+
 	log "github.com/nox/internal/nox/action/log"
 	noxconfig "github.com/nox/internal/nox/config"
-	"github.com/rivo/tview"
-
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
@@ -43,6 +41,11 @@ type controlEventSource interface {
 
 type exitController interface {
 	PrepareForExit(ctx context.Context, reason string) error
+}
+
+type defaultProviderSource interface {
+	DefaultLLMProvider() string
+	DefaultLLMModel() string
 }
 
 type runtimeLogBuffer struct {
@@ -82,15 +85,6 @@ func (b *runtimeLogBuffer) Drain() []CmdLogEntry {
 	return out
 }
 
-type uiUpdateBatch struct {
-	cmdEntries        []CmdLogEntry
-	clearPendingTexts []string
-	projectionEvents  []projectionEventUpdate
-	commandResults    []commandResultUpdate
-	refreshLeft       bool
-	refreshRight      bool
-}
-
 type projectionEventUpdate struct {
 	sessionID    session.ID
 	syncOverview bool
@@ -103,97 +97,175 @@ type commandResultUpdate struct {
 	errText      string
 }
 
-type uiUpdateBuffer struct {
-	mu    sync.Mutex
-	batch uiUpdateBatch
+type sessionCreateResultUpdate struct {
+	sid     session.ID
+	summary string
+	errText string
 }
 
-func (b *uiUpdateBuffer) Enqueue(cmdEntries []CmdLogEntry, clearPendingText string, refreshLeft, refreshRight bool) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(cmdEntries) > 0 {
-		b.batch.cmdEntries = append(b.batch.cmdEntries, cmdEntries...)
-	}
-	if text := strings.TrimSpace(clearPendingText); text != "" {
-		b.batch.clearPendingTexts = append(b.batch.clearPendingTexts, text)
-	}
-	b.batch.refreshLeft = b.batch.refreshLeft || refreshLeft
-	b.batch.refreshRight = b.batch.refreshRight || refreshRight
+type appUpdate struct {
+	projection *projectionEventUpdate
+	command    *commandResultUpdate
+	create     *sessionCreateResultUpdate
 }
 
-func (b *uiUpdateBuffer) EnqueueProjectionEvent(update projectionEventUpdate) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.batch.projectionEvents = append(b.batch.projectionEvents, update)
+type focusPane int
+
+const (
+	focusSessions focusPane = iota
+	focusLog
+	focusInput
+)
+
+type sessionListItem struct {
+	ID     session.ID
+	Text   string
+	Create bool
 }
 
-func (b *uiUpdateBuffer) EnqueueCommandResult(update commandResultUpdate) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.batch.commandResults = append(b.batch.commandResults, update)
+type logRenderLine struct {
+	Text       string
+	EntryIndex int
+	Style      tcell.Style
 }
 
-func (b *uiUpdateBuffer) Drain() uiUpdateBatch {
-	if b == nil {
-		return uiUpdateBatch{}
+type styledGlyph struct {
+	text  string
+	width int
+	style tcell.Style
+}
+
+type createSessionField int
+
+const (
+	createFieldRole createSessionField = iota
+	createFieldProvider
+	createFieldModel
+	createFieldCreate
+)
+
+type providerChoice struct {
+	Label        string
+	ProviderName string
+	Model        string
+}
+
+type createSessionDialogState struct {
+	open          bool
+	field         createSessionField
+	summary       string
+	model         *inputBuffer
+	roles         []session.Role
+	roleIndex     int
+	providers     []providerChoice
+	providerIndex int
+	dropdownOpen  bool
+	dropdownField createSessionField
+	dropdownIndex int
+}
+
+type providerEditorField int
+
+const (
+	providerEditorSelect providerEditorField = iota
+	providerEditorName
+	providerEditorType
+	providerEditorModel
+	providerEditorBaseURL
+	providerEditorAPIKey
+	providerEditorSave
+	providerEditorReset
+	providerEditorTop
+)
+
+type providerEditorDialogState struct {
+	open          bool
+	field         providerEditorField
+	providers     []noxconfig.ProviderConfig
+	baseProviders []noxconfig.ProviderConfig
+	selected      int
+	name          *inputBuffer
+	model         *inputBuffer
+	baseURL       *inputBuffer
+	apiKey        *inputBuffer
+	types         []string
+	typeIndex     int
+	errorText     string
+	invalidFields map[providerEditorField]bool
+	dropdownOpen  bool
+	dropdownField providerEditorField
+	dropdownIndex int
+}
+
+type providerEditorValidationError struct {
+	index   int
+	name    string
+	fields  []providerEditorField
+	message string
+}
+
+type pasteTarget int
+
+const (
+	pasteTargetNone pasteTarget = iota
+	pasteTargetInput
+	pasteTargetCreateModel
+	pasteTargetProviderName
+	pasteTargetProviderModel
+	pasteTargetProviderBaseURL
+	pasteTargetProviderAPIKey
+)
+
+func (e *providerEditorValidationError) Error() string {
+	if e == nil {
+		return ""
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := b.batch
-	b.batch = uiUpdateBatch{}
-	return out
+	return e.message
 }
 
 type App struct {
-	ctrl Controller
-	proj *Projection
+	ctrl   Controller
+	proj   *Projection
+	cmdlog *CmdLog
 
-	actionsBuf *ActionBuffer
 	runtimeLog *runtimeLogBuffer
-	uiUpdates  *uiUpdateBuffer
 	crash      *crashLogger
 	closing    atomic.Bool
 
-	pages           *tview.Pages
-	ui              *tview.Application
-	rightColumn     *tview.Flex
-	approvalsHeight int
+	screenMu sync.RWMutex
+	screen   tcell.Screen
 
-	sessions    *tview.Table
-	input       *inputTextArea
-	inputHints  *tview.List
-	approvals   *tview.TextView
-	sessionRows []session.ID
-	inputBuf    *inputBuffer
-	inputSync   bool
-	inputCursor int
+	updateCh chan appUpdate
 
-	cmdlogView        *tview.Table
-	logInputArea      *tview.Flex
-	cmdlog            *CmdLog
+	minRuntimeLevel LogLevel
+	selectedSession session.ID
+	sessionRows     []sessionListItem
+	sessionCursor   int
+	sessionScroll   int
+	logCursor       int
+	logViewStart    int
+	focus           focusPane
+
+	inputBuf *inputBuffer
+
+	slashCompletion slashCompletionState
+
 	pendingInputs     []CmdLogEntry
-	cmdlogItems       []CmdLogEntry
-	cmdlogRowToItem   []int
-	cmdlogRenderWidth int
-	cmdlogFollowTail  bool
+	sessionEventUnsub func()
+	controlEventUnsub func()
 
-	minRuntimeLevel         LogLevel
-	selectedSession         session.ID
-	pendingSelectedSession  session.ID
-	refreshingLeftSelection bool
-	inputHintActive         []slashCommandHint
-	inputHintPreviewed      bool
-	sessionEventUnsub       func()
-	controlEventUnsub       func()
+	previewOpen     bool
+	previewTitle    string
+	previewTabs     []cmdLogPreviewTab
+	previewTabIndex int
+	previewScroll   int
+
+	createDialog createSessionDialogState
+	providerEdit providerEditorDialogState
+
+	pasteActive bool
+	pasteTarget pasteTarget
+	pasteBuf    strings.Builder
 }
 
 type cmdLogPreviewTab struct {
@@ -202,363 +274,43 @@ type cmdLogPreviewTab struct {
 	copy    string
 }
 
+var clipboardWriteText = writeClipboardText
+
+type appLayout struct {
+	showSessions bool
+	leftW        int
+	rightX       int
+	rightW       int
+	contentY     int
+	contentH     int
+	logBoxY      int
+	logBoxH      int
+	inputBoxY    int
+	inputBoxH    int
+}
+
 func NewApp(ctrl Controller, proj *Projection) *App {
 	if proj == nil {
 		proj = NewProjection(300, 0)
 	}
-
 	a := &App{
 		ctrl:       ctrl,
 		proj:       proj,
-		actionsBuf: NewActionBuffer(300),
+		cmdlog:     NewCmdLog(800),
 		runtimeLog: newRuntimeLogBuffer(800),
-		uiUpdates:  &uiUpdateBuffer{},
+		updateCh:   make(chan appUpdate, 512),
 		inputBuf:   newInputBuffer(),
+		focus:      focusInput,
+		logCursor:  0,
 	}
 	if proj != nil {
 		a.selectedSession = proj.SelectedSession()
 	}
-	a.ui = tview.NewApplication()
-	a.ui.EnablePaste(true)
-	a.pages = tview.NewPages()
-
-	a.cmdlog = NewCmdLog(800)
-	a.cmdlogFollowTail = true
-
-	a.sessions = tview.NewTable()
-	a.sessions.SetBorder(true).SetTitle("Sessions")
-	a.sessions.SetSelectable(true, false)
-	a.sessions.SetSelectedStyle(tcell.StyleDefault.Background(tcell.ColorDefault).Foreground(tcell.ColorDefault))
-	a.sessions.SetSelectionChangedFunc(func(row, _ int) {
-		if a.refreshingLeftSelection {
-			return
-		}
-		a.setSelectedSession(a.sessionIDForRow(row))
-		a.bindSelectedSessionLiveStream()
-		a.refreshCmdLogView()
-		a.refreshRight()
-	})
-	a.sessions.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev.Key() == tcell.KeyEnter {
-			row, _ := a.sessions.GetSelection()
-			if row == 0 {
-				a.openCreateSessionDialog()
-				return nil
-			}
-			a.setSelectedSession(a.sessionIDForRow(row))
-			a.bindSelectedSessionLiveStream()
-			a.refreshCmdLogView()
-			a.refreshRight()
-			a.focusInputFromLog()
-			return nil
-		}
-		return ev
-	})
-
-	a.input = newInputTextArea(a)
-	a.input.SetLabel("> ")
-	a.input.SetPlaceholder("Type a message")
-	a.input.SetPlaceholderStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
-	a.input.SetSize(1, 0)
-	a.input.SetBorder(false)
-	a.input.SetChangedFunc(func() {
-		a.syncInputBufferFromVisibleText()
-		a.refreshInputHeight()
-		a.refreshInputHints()
-	})
-	a.input.SetMovedFunc(func() {
-		a.normalizeInputCursor()
-		a.refreshInputHeight()
-		a.refreshInputHints()
-	})
-	a.input.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		if a.shouldInsertInputNewline(ev) {
-			if ev.Key() == tcell.KeyEnter && ev.Modifiers()&tcell.ModAlt != 0 {
-				a.appendCmdLog(CmdLogEntry{
-					Kind:  CmdLogRuntime,
-					Level: LogInfo,
-					Text:  "input: captured Alt+Enter",
-				})
-			}
-			a.insertInputNewline()
-			return nil
-		}
-		switch ev.Key() {
-		case tcell.KeyEnter:
-			if a.applyInputHintOnEnter() {
-				return nil
-			}
-			a.submitInput()
-			return nil
-		case tcell.KeyTAB:
-			if a.applyInputHintOnTab() {
-				return nil
-			}
-			a.focusNextPane()
-			return nil
-		case tcell.KeyUp, tcell.KeyPgUp:
-			if a.moveInputHintSelection(-1) {
-				a.inputHintPreviewed = false
-				return nil
-			}
-			if a.inputCursorPastTopLine() {
-				return ev
-			}
-			a.focusLogFromInput()
-			return nil
-		case tcell.KeyDown, tcell.KeyPgDn:
-			if a.moveInputHintSelection(1) {
-				a.inputHintPreviewed = false
-				return nil
-			}
-			return ev
-		default:
-			return ev
-		}
-	})
-	a.input.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
-		if ev == nil {
-			return action, ev
-		}
-		switch action {
-		case tview.MouseScrollUp:
-			a.focusLogFromInput()
-			return action, nil
-		default:
-			return action, ev
-		}
-	})
-	a.inputHints = tview.NewList()
-	a.inputHints.ShowSecondaryText(false)
-	a.inputHints.SetBorder(true).SetTitle("Commands")
-	a.inputHints.SetMainTextStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
-	a.inputHints.SetSelectedTextColor(tcell.ColorWhite)
-	a.inputHints.SetSelectedBackgroundColor(tcell.Color237)
-	a.inputHints.SetSelectedFunc(func(index int, _, _ string, _ rune) {
-		a.applyInputHint(index)
-	})
-	a.cmdlogView = tview.NewTable()
-	a.cmdlogView.SetBorder(true).SetTitle("Log")
-	a.cmdlogView.SetSelectable(true, false)
-	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
-	a.cmdlogView.SetSelectedFunc(func(row, _ int) {
-		index := a.cmdlogEntryIndexForRow(row)
-		if !a.cmdLogEntryPreviewable(index) {
-			return
-		}
-		a.openCmdLogPreview(index)
-	})
-	a.cmdlogView.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		switch ev.Key() {
-		case tcell.KeyEnter:
-			row, _ := a.cmdlogView.GetSelection()
-			index := a.cmdlogEntryIndexForRow(row)
-			if !a.cmdLogEntryPreviewable(index) {
-				return nil
-			}
-			a.openCmdLogPreview(index)
-			return nil
-		case tcell.KeyTAB:
-			a.focusNextPane()
-			return nil
-		case tcell.KeyPgUp, tcell.KeyUp:
-			a.cmdlogFollowTail = false
-		case tcell.KeyPgDn, tcell.KeyDown:
-			if a.cmdlogAtBottom() {
-				a.focusInputFromLog()
-				return nil
-			}
-			a.cmdlogFollowTail = false
-		case tcell.KeyHome:
-			a.cmdlogFollowTail = false
-			if len(a.cmdlogRowToItem) > 0 {
-				a.cmdlogView.Select(0, 0)
-			}
-			return nil
-		case tcell.KeyEnd:
-			a.focusInputFromLog()
-			return nil
-		default:
-			return ev
-		}
-		return ev
-	})
-	a.cmdlogView.SetMouseCapture(func(action tview.MouseAction, ev *tcell.EventMouse) (tview.MouseAction, *tcell.EventMouse) {
-		if ev == nil {
-			return action, ev
-		}
-		switch action {
-		case tview.MouseScrollUp:
-			a.cmdlogFollowTail = false
-			a.ui.SetFocus(a.cmdlogView)
-			a.moveCmdlogSelection(-1)
-			return action, nil
-		case tview.MouseScrollDown:
-			a.ui.SetFocus(a.cmdlogView)
-			if a.cmdlogAtBottom() {
-				a.focusInputFromLog()
-				return action, nil
-			}
-			a.cmdlogFollowTail = false
-			a.moveCmdlogSelection(1)
-			return action, nil
-		default:
-			return action, ev
-		}
-	})
-
-	a.approvals = tview.NewTextView().SetDynamicColors(true)
-	a.approvals.SetBorder(true).SetTitle("Pending approvals")
-	a.approvals.SetScrollable(true)
-	a.approvals.SetWordWrap(true)
-	a.approvals.SetWrap(true)
-	a.approvals.SetText("")
-
-	// Seed with help so it isn't empty.
-	for _, line := range tuiHelpLines() {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, Text: line})
-	}
-
-	a.logInputArea = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.cmdlogView, 0, 1, false).
-		AddItem(a.inputHints, 0, 0, false).
-		AddItem(a.input, 1, 0, true)
-
-	a.rightColumn = tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(a.logInputArea, 0, 1, false).
-		AddItem(a.approvals, 0, 0, false).
-		AddItem(nil, 0, 0, false)
-
-	root := tview.NewFlex().
-		AddItem(a.sessions, 0, 1, false).
-		AddItem(a.rightColumn, 0, 2, false)
-
-	a.pages.AddPage("main", root, true, true)
-	a.ui.SetRoot(a.pages, true)
-	a.ui.SetAfterDrawFunc(func(screen tcell.Screen) {
-		if a.cmdlogView == nil {
-			return
-		}
-		_, _, width, _ := a.cmdlogView.GetInnerRect()
-		if width <= 0 || width == a.cmdlogRenderWidth {
-			return
-		}
-		a.refreshCmdLogView()
-	})
-
-	// Default focus on sessions so the current selection is visible immediately.
-	a.ui.SetFocus(a.sessions)
-
-	// Global key bindings.
-	a.ui.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		// Overlay pages own their local key handling. Do not let global focus
-		// switching swallow their Tab/Ctrl bindings.
-		if a.frontPageIsOverlay() {
-			switch ev.Key() {
-			case tcell.KeyTAB, tcell.KeyCtrlL:
-				return ev
-			}
-		}
-
-		if ev.Key() == tcell.KeyCtrlC {
-			if a.ui.GetFocus() == a.input && a.inputVisibleText() != "" {
-				a.setInputPlainText("", true)
-				a.refreshInputHeight()
-			} else {
-				a.requestExit("user interrupted tui")
-			}
-			return nil
-		}
-
-		// Tab first returns from non-input panes to the merged log/input area.
-		if ev.Key() == tcell.KeyTAB {
-			if a.ui.GetFocus() == a.input && a.inputHintsVisible() {
-				return ev
-			}
-			a.focusNextPane()
-			return nil
-		}
-
-		// Ctrl+L focuses the command log.
-		if ev.Key() == tcell.KeyCtrlL {
-			a.ui.SetFocus(a.cmdlogView)
-			a.cmdlogFollowTail = false
-			return nil
-		}
-
-		return ev
-	})
-	a.ui.SetMouseCapture(func(ev *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
-		if ev == nil || a.frontPageIsOverlay() {
-			return ev, action
-		}
-		// Wheel events can be swallowed before primitive-local handlers fully
-		// express the desired focus handoff. Mirror the right-pane navigation
-		// here so the behavior is consistent in the live application.
-		switch action {
-		case tview.MouseScrollUp:
-			if a.ui.GetFocus() == a.input {
-				a.focusLogFromInput()
-				return nil, action
-			}
-		case tview.MouseScrollDown:
-			if a.ui.GetFocus() == a.cmdlogView && a.cmdlogAtBottom() {
-				a.focusInputFromLog()
-				return nil, action
-			}
-		}
-		return ev, action
-	})
-
-	a.minRuntimeLevel = LogInfo
-	a.refreshLeft()
-	a.refreshRight()
-	a.refreshInputHeight()
-
+	a.rebuildSessionRows()
 	return a
 }
 
-func (a *App) appendCmdLog(e CmdLogEntry) {
-	if a.cmdlog == nil {
-		a.cmdlog = NewCmdLog(800)
-	}
-	e = a.sanitizeCmdLogEntryForDisplay(e)
-	a.cmdlog.AppendTracked(e)
-	a.refreshCmdLogView()
-}
-
-func (a *App) appendCmdLogNoRefresh(e CmdLogEntry) bool {
-	if a.cmdlog == nil {
-		a.cmdlog = NewCmdLog(800)
-	}
-	e = a.sanitizeCmdLogEntryForDisplay(e)
-	result := a.cmdlog.AppendTracked(e)
-	return a.tryAppendCmdLogViewEntry(e, result)
-}
-
-func (a *App) appendCmdLogs(entries []CmdLogEntry) {
-	if len(entries) == 0 {
-		return
-	}
-	incremental := true
-	for _, entry := range entries {
-		if !a.appendCmdLogNoRefresh(entry) {
-			incremental = false
-		}
-	}
-	if !incremental {
-		a.refreshCmdLogView()
-	}
-}
-
 func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
-	debugPrintf("app.run start log=%s", eventLogPath)
 	a.closing.Store(false)
 	a.crash = newCrashLogger(eventLogPath)
 	defer a.closing.Store(true)
@@ -569,123 +321,1010 @@ func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
 					"event_log_path": strings.TrimSpace(eventLogPath),
 				})
 			}
-			if a.ui != nil {
-				a.ui.Stop()
-			}
 			runErr = fmt.Errorf("tui panic: %v", recovered)
 		}
+	}()
+
+	screen, err := tcell.NewScreen()
+	if err != nil {
+		return err
+	}
+	if err := screen.Init(); err != nil {
+		return err
+	}
+	defer screen.Fini()
+	screen.EnablePaste()
+	screen.SetStyle(tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite))
+
+	a.screenMu.Lock()
+	a.screen = screen
+	a.screenMu.Unlock()
+	defer func() {
+		a.screenMu.Lock()
+		a.screen = nil
+		a.screenMu.Unlock()
 	}()
 
 	if a.ctrl != nil {
 		if src, ok := a.ctrl.(overviewSource); ok {
 			if overview := src.Overview(); overview != nil {
-				a.seedProjectionFromOverview(overview)
-				a.refreshLeft()
-				a.refreshRight()
+				a.proj.SeedOverview(overview)
+				a.rebuildSessionRows()
 			}
 		}
 	}
+	a.ensureSelectedSession()
+	a.sessionCursor = a.selectedSessionIndex()
+	a.loadSelectedSessionHistory(a.selectedSession)
 	a.bindSelectedSessionLiveStream()
 	a.bindControlLiveStream()
 
-	a.goSafe("ui-update-loop", func() {
-		ticker := time.NewTicker(50 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				runtimeEntries := a.runtimeLog.Drain()
-				uiBatch := a.uiUpdates.Drain()
-				if len(runtimeEntries) == 0 &&
-					len(uiBatch.cmdEntries) == 0 &&
-					len(uiBatch.projectionEvents) == 0 &&
-					len(uiBatch.commandResults) == 0 &&
-					!uiBatch.refreshLeft &&
-					!uiBatch.refreshRight &&
-					len(uiBatch.clearPendingTexts) == 0 {
-					continue
-				}
-				if !a.queueUIUpdateDraw("ui-update-loop", func() {
-					logDirty := false
-					for _, update := range uiBatch.projectionEvents {
-						if a.applyProjectionEventUpdate(update) {
-							logDirty = true
-						}
-					}
-					for _, update := range uiBatch.commandResults {
-						if a.applyCommandResult(update) {
-							logDirty = true
-						}
-					}
-					for _, msg := range uiBatch.clearPendingTexts {
-						if a.clearPendingInputByText(msg) {
-							logDirty = true
-						}
-					}
-					if len(runtimeEntries) > 0 {
-						for _, entry := range runtimeEntries {
-							a.appendCmdLogNoRefresh(entry)
-						}
-						logDirty = true
-					}
-					if len(uiBatch.cmdEntries) > 0 {
-						for _, entry := range uiBatch.cmdEntries {
-							a.appendCmdLogNoRefresh(entry)
-						}
-						logDirty = true
-					}
-					if logDirty {
-						a.refreshCmdLogView()
-					}
-					if uiBatch.refreshLeft {
-						a.refreshLeft()
-					}
-					if uiBatch.refreshRight {
-						a.refreshRight()
-					}
-				}) {
-					return
-				}
+	tickerStop := make(chan struct{})
+	defer close(tickerStop)
+	go a.wakeLoop(tickerStop)
+
+	a.redraw()
+	for {
+		select {
+		case <-ctx.Done():
+			a.prepareExit("context canceled")
+			return ctx.Err()
+		case ev, ok := <-screen.EventQ():
+			if !ok {
+				return nil
+			}
+			if a.handleEvent(ctx, ev) {
+				return nil
 			}
 		}
-	})
+	}
+}
 
-	if src, ok := a.ctrl.(actionSource); ok {
-		actionCh, unsubscribe := src.SubscribeActions(256)
-		defer unsubscribe()
-		a.goSafe("action-live-stream", func() {
-			for entry := range actionCh {
-				e := entry
-				a.actionsBuf.Append(e)
-				a.uiUpdates.Enqueue(nil, "", false, true)
+func (a *App) wakeLoop(stop <-chan struct{}) {
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			a.interrupt()
+		}
+	}
+}
+
+func (a *App) handleEvent(ctx context.Context, ev tcell.Event) bool {
+	switch e := ev.(type) {
+	case *tcell.EventResize:
+		a.redraw()
+	case *tcell.EventInterrupt:
+		a.drainUpdates()
+		if a.closing.Load() {
+			return true
+		}
+		a.redraw()
+	case *tcell.EventPaste:
+		a.handlePasteEvent(e)
+		if a.closing.Load() {
+			return true
+		}
+		a.redraw()
+	case *tcell.EventKey:
+		if a.handleKey(ctx, e) {
+			return true
+		}
+		if a.closing.Load() {
+			return true
+		}
+		if a.pasteActive {
+			return false
+		}
+		a.redraw()
+	}
+	return false
+}
+
+func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
+	if ev == nil {
+		return false
+	}
+	if a.pasteActive {
+		a.handlePasteKey(ev)
+		return false
+	}
+	if a.providerEdit.open {
+		return a.handleProviderEditorKey(ev)
+	}
+	if a.createDialog.open {
+		return a.handleCreateDialogKey(ctx, ev)
+	}
+	if a.previewOpen {
+		return a.handlePreviewKey(ev)
+	}
+	if ev.Key() == tcell.KeyCtrlC {
+		if a.inputBuf != nil && a.inputBuf.Len() > 0 {
+			a.inputBuf.Clear()
+			a.refreshSlashCompletion()
+			a.focus = focusInput
+			return false
+		}
+		a.prepareExit("user interrupted")
+		return true
+	}
+	if ev.Key() == tcell.KeyCtrlL {
+		a.drainUpdates()
+		return false
+	}
+	switch ev.Key() {
+	case tcell.KeyTAB:
+		if a.focus == focusInput && a.cycleSlashCompletion(1) {
+			return false
+		}
+		if a.focus == focusSessions {
+			a.focus = focusInput
+			a.moveLogCursorToEnd()
+		} else {
+			a.focus = focusSessions
+		}
+		return false
+	case tcell.KeyEscape:
+		a.focus = focusInput
+		return false
+	}
+
+	switch a.focus {
+	case focusSessions:
+		return a.handleSessionsKey(ctx, ev)
+	case focusLog:
+		return a.handleLogKey(ev)
+	default:
+		return a.handleInputKey(ctx, ev)
+	}
+}
+
+func (a *App) handleSessionsKey(ctx context.Context, ev *tcell.EventKey) bool {
+	switch ev.Key() {
+	case tcell.KeyUp:
+		a.moveSelectedSession(-1)
+	case tcell.KeyDown:
+		a.moveSelectedSession(1)
+	case tcell.KeyEnter:
+		if a.currentSessionRow().Create {
+			a.openCreateSessionDialog()
+			return false
+		}
+		a.focus = focusInput
+	case tcell.KeyRune:
+		if ev.Str() == "+" {
+			a.openCreateSessionDialog()
+		}
+	}
+	return false
+}
+
+func (a *App) handlePreviewKey(ev *tcell.EventKey) bool {
+	switch ev.Key() {
+	case tcell.KeyEscape, tcell.KeyEnter:
+		a.closePreview()
+	case tcell.KeyLeft:
+		if a.previewTabIndex > 0 {
+			a.previewTabIndex--
+			a.resetPreviewScrollForCurrentTab()
+		}
+	case tcell.KeyRight:
+		if a.previewTabIndex < len(a.previewTabs)-1 {
+			a.previewTabIndex++
+			a.resetPreviewScrollForCurrentTab()
+		}
+	case tcell.KeyUp:
+		if a.previewScroll > 0 {
+			a.previewScroll--
+		}
+	case tcell.KeyDown:
+		a.previewScroll++
+	case tcell.KeyPgUp:
+		a.previewScroll -= 10
+		if a.previewScroll < 0 {
+			a.previewScroll = 0
+		}
+	case tcell.KeyPgDn:
+		a.previewScroll += 10
+	case tcell.KeyHome:
+		a.previewScroll = 0
+	case tcell.KeyEnd:
+		a.previewScroll = 1 << 20
+	case tcell.KeyRune:
+		if strings.EqualFold(ev.Str(), "c") {
+			a.copyPreviewCurrentTab()
+		}
+	}
+	return false
+}
+
+func (a *App) handleCreateDialogKey(ctx context.Context, ev *tcell.EventKey) bool {
+	if a.createDialog.dropdownOpen {
+		a.handleCreateDialogDropdownKey(ev)
+		return false
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.closeCreateSessionDialog()
+	case tcell.KeyTAB, tcell.KeyDown:
+		a.moveCreateDialogField(1)
+	case tcell.KeyUp:
+		a.moveCreateDialogField(-1)
+	case tcell.KeyLeft:
+		a.handleCreateDialogLeft()
+	case tcell.KeyRight:
+		a.handleCreateDialogRight()
+	case tcell.KeyEnter:
+		a.handleCreateDialogEnter(ctx)
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		a.handleCreateDialogDeleteBackward()
+	case tcell.KeyDelete, tcell.KeyCtrlD:
+		a.handleCreateDialogDeleteForward()
+	case tcell.KeyRune:
+		if ev.Modifiers() == tcell.ModNone || ev.Modifiers() == tcell.ModShift {
+			a.handleCreateDialogRune(ev.Str())
+		}
+	}
+	return false
+}
+
+func (a *App) handleCreateDialogDropdownKey(ev *tcell.EventKey) {
+	options := a.currentCreateDialogDropdownOptions()
+	if len(options) == 0 {
+		a.createDialog.dropdownOpen = false
+		return
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.createDialog.dropdownOpen = false
+	case tcell.KeyUp:
+		if a.createDialog.dropdownIndex > 0 {
+			a.createDialog.dropdownIndex--
+		}
+	case tcell.KeyDown:
+		if a.createDialog.dropdownIndex < len(options)-1 {
+			a.createDialog.dropdownIndex++
+		}
+	case tcell.KeyEnter:
+		a.applyCreateDialogDropdownSelection()
+	}
+}
+
+func (a *App) handleProviderEditorKey(ev *tcell.EventKey) bool {
+	if a.providerEdit.dropdownOpen {
+		a.handleProviderEditorDropdownKey(ev)
+		return false
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.closeProviderEditorDialog()
+	case tcell.KeyTAB, tcell.KeyDown:
+		a.moveProviderEditorField(1)
+	case tcell.KeyUp:
+		a.moveProviderEditorField(-1)
+	case tcell.KeyLeft:
+		a.handleProviderEditorLeft()
+	case tcell.KeyRight:
+		a.handleProviderEditorRight()
+	case tcell.KeyEnter:
+		a.handleProviderEditorEnter()
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		a.handleProviderEditorDeleteBackward()
+	case tcell.KeyDelete, tcell.KeyCtrlD:
+		a.handleProviderEditorDeleteForward()
+	case tcell.KeyRune:
+		if ev.Modifiers() == tcell.ModNone || ev.Modifiers() == tcell.ModShift {
+			a.handleProviderEditorRune(ev.Str())
+		}
+	}
+	return false
+}
+
+func (a *App) handleProviderEditorDropdownKey(ev *tcell.EventKey) {
+	options := a.currentProviderEditorDropdownOptions()
+	if len(options) == 0 {
+		a.providerEdit.dropdownOpen = false
+		return
+	}
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		a.providerEdit.dropdownOpen = false
+	case tcell.KeyUp:
+		if a.providerEdit.dropdownIndex > 0 {
+			a.providerEdit.dropdownIndex--
+		}
+	case tcell.KeyDown:
+		if a.providerEdit.dropdownIndex < len(options)-1 {
+			a.providerEdit.dropdownIndex++
+		}
+	case tcell.KeyEnter:
+		a.applyProviderEditorDropdownSelection()
+	}
+}
+
+func (a *App) handleLogKey(ev *tcell.EventKey) bool {
+	lines, height := a.currentLogLinesAndHeight()
+	a.clampLogViewport(len(lines), height)
+	switch ev.Key() {
+	case tcell.KeyUp:
+		if len(lines) > 0 && a.logCursor > 0 {
+			a.logCursor--
+			a.clampLogViewport(len(lines), height)
+		}
+	case tcell.KeyDown:
+		if len(lines) == 0 || a.logCursor >= len(lines)-1 {
+			a.focus = focusInput
+			return false
+		}
+		a.logCursor++
+		a.clampLogViewport(len(lines), height)
+	case tcell.KeyPgUp:
+		if len(lines) > 0 {
+			a.logCursor -= 10
+			if a.logCursor < 0 {
+				a.logCursor = 0
 			}
+			a.clampLogViewport(len(lines), height)
+		}
+	case tcell.KeyPgDn:
+		if len(lines) == 0 || a.logCursor >= len(lines)-1 {
+			a.focus = focusInput
+			return false
+		}
+		a.logCursor += 10
+		if a.logCursor > len(lines)-1 {
+			a.logCursor = len(lines) - 1
+		}
+		a.clampLogViewport(len(lines), height)
+	case tcell.KeyEnd:
+		a.moveLogCursorToEnd()
+	case tcell.KeyHome:
+		if len(lines) > 0 {
+			a.logCursor = 0
+			a.clampLogViewport(len(lines), height)
+		}
+	case tcell.KeyEnter:
+		a.openPreviewForCurrentLogLine()
+	}
+	return false
+}
+
+func (a *App) handleInputKey(ctx context.Context, ev *tcell.EventKey) bool {
+	if isInputNewlineKey(ev) {
+		a.handleInputInsertNewline()
+		return false
+	}
+	switch ev.Key() {
+	case tcell.KeyEnter:
+		a.refreshSlashCompletion()
+		if a.slashCompletion.visible && !a.hasExactSlashCompletionSelection() {
+			a.applySelectedSlashCompletion()
+			return false
+		}
+		a.submitInput(ctx)
+	case tcell.KeyBackspace, tcell.KeyBackspace2:
+		a.handleInputDeleteBackward()
+	case tcell.KeyDelete, tcell.KeyCtrlD:
+		a.handleInputDeleteForward()
+	case tcell.KeyLeft:
+		a.handleInputMoveLeft()
+	case tcell.KeyRight:
+		a.handleInputMoveRight()
+	case tcell.KeyUp:
+		if a.moveSlashCompletion(-1) {
+			return false
+		}
+		if a.handleInputMoveUpLine() {
+			return false
+		}
+		a.focusLogTail()
+	case tcell.KeyDown:
+		if a.moveSlashCompletion(1) {
+			return false
+		}
+		if a.handleInputMoveDownLine() {
+			return false
+		}
+	case tcell.KeyPgUp:
+		if a.moveSlashCompletion(-1) {
+			return false
+		}
+		a.focusLogTail()
+	case tcell.KeyRune:
+		if ev.Modifiers() == tcell.ModNone || ev.Modifiers() == tcell.ModShift {
+			a.handleInputPaste(ev.Str())
+		}
+	}
+	return false
+}
+
+func (a *App) redraw() {
+	a.screenMu.RLock()
+	screen := a.screen
+	a.screenMu.RUnlock()
+	if screen == nil {
+		return
+	}
+
+	screen.Clear()
+	screen.HideCursor()
+	w, h := screen.Size()
+	if w <= 0 || h <= 0 {
+		screen.Show()
+		return
+	}
+
+	a.ensureSelectedSession()
+	a.rebuildSessionRows()
+	a.clampSessionCursor()
+
+	header := fmt.Sprintf("nox  focus=%s  selected=%d  sessions=%d  approvals=%d", a.focusLabel(), a.selectedSession, len(a.sessionRows), len(a.proj.SnapshotPendingApprovals()))
+	drawText(screen, 0, 0, w, sanitizePreviewText(header), styleForFocus(a.focus == focusInput))
+
+	layout := a.layoutForSize(w, h)
+
+	if layout.showSessions {
+		drawBox(screen, 0, layout.contentY, layout.leftW, layout.contentH, "Sessions", a.focus == focusSessions)
+		a.drawSessions(screen, 1, layout.contentY+1, layout.leftW-2, layout.contentH-2)
+	}
+	drawBox(screen, layout.rightX, layout.logBoxY, layout.rightW, layout.logBoxH, "Log", a.focus == focusLog)
+	drawBox(screen, layout.rightX, layout.inputBoxY, layout.rightW, layout.inputBoxH, "Input", a.focus == focusInput)
+
+	a.drawLog(screen, layout.rightX+1, layout.logBoxY+1, layout.rightW-2, layout.logBoxH-2)
+	a.drawInput(screen, layout.rightX+1, layout.inputBoxY+1, layout.rightW-2, layout.inputBoxH-2)
+	if a.createDialog.open {
+		a.drawCreateSessionDialog(screen, w, h)
+	}
+	if a.providerEdit.open {
+		a.drawProviderEditorDialog(screen, w, h)
+	}
+	if a.previewOpen {
+		a.drawPreview(screen, w, h)
+	}
+	screen.Show()
+}
+
+func (a *App) drawSessions(screen tcell.Screen, x, y, width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if len(a.sessionRows) == 0 {
+		drawText(screen, x, y, width, "(no sessions)", tcell.StyleDefault.Foreground(tcell.ColorGray))
+		return
+	}
+	if a.sessionCursor < a.sessionScroll {
+		a.sessionScroll = a.sessionCursor
+	}
+	if a.sessionCursor >= a.sessionScroll+height {
+		a.sessionScroll = a.sessionCursor - height + 1
+	}
+	if a.sessionScroll < 0 {
+		a.sessionScroll = 0
+	}
+	for row := 0; row < height; row++ {
+		idx := a.sessionScroll + row
+		if idx >= len(a.sessionRows) {
+			return
+		}
+		item := a.sessionRows[idx]
+		prefix := "  "
+		style := tcell.StyleDefault
+		if idx == a.sessionCursor {
+			prefix = "> "
+			style = style.Background(tcell.ColorDarkCyan).Foreground(tcell.ColorWhite)
+		} else if !item.Create && item.ID == a.selectedSession {
+			prefix = "* "
+		}
+		drawText(screen, x, y+row, width, prefix+sanitizePreviewText(item.Text), style)
+	}
+}
+
+func (a *App) drawLog(screen tcell.Screen, x, y, width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	view := a.renderLogView(width)
+	if len(view) == 0 {
+		drawText(screen, x, y, width, "(no log entries)", tcell.StyleDefault.Foreground(tcell.ColorGray))
+		return
+	}
+	a.clampLogViewport(len(view), height)
+	start := a.logViewStart
+	end := start + height
+	if end > len(view) {
+		end = len(view)
+	}
+	row := 0
+	for idx, line := range view[start:end] {
+		style := normalizeTUIStyle(line.Style)
+		if a.focus == focusLog && start+idx == a.logCursor {
+			style = style.Background(tcell.ColorDarkCyan).Foreground(tcell.ColorWhite)
+		}
+		drawTaggedText(screen, x, y+row, width, sanitizePreviewText(line.Text), style)
+		row++
+	}
+}
+
+func (a *App) drawInput(screen tcell.Screen, x, y, width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	visible := a.inputBuf.VisibleText()
+	if visible == "" {
+		visible = "Type a message or /help"
+		drawText(screen, x, y, width, visible, tcell.StyleDefault.Foreground(tcell.ColorGray))
+		if a.shouldShowInputCursor() {
+			screen.ShowCursor(x, y)
+		}
+		return
+	}
+	lines := renderInputLines(a.inputBuf.RenderSegments(), width)
+	for row := 0; row < height && row < len(lines); row++ {
+		drawStyledInputLine(screen, x, y+row, width, lines[row])
+	}
+	a.drawSlashCompletion(screen, x, y, width)
+	if a.shouldShowInputCursor() {
+		cursorX, cursorY, ok := wrappedCursorPosition(visible, a.inputBuf.Cursor(), width)
+		if ok && cursorY < height {
+			screen.ShowCursor(x+cursorX, y+cursorY)
+		}
+	}
+}
+
+func (a *App) renderLogLines(width int) []string {
+	view := a.renderLogView(width)
+	lines := make([]string, 0, len(view))
+	for _, line := range view {
+		lines = append(lines, plainTUIViewText(line.Text))
+	}
+	return lines
+}
+
+func drawStyledInputLine(screen tcell.Screen, x, y, width int, line []styledGlyph) {
+	if screen == nil || width <= 0 {
+		return
+	}
+	for i := 0; i < width; i++ {
+		screen.SetContent(x+i, y, ' ', nil, tcell.StyleDefault)
+	}
+	col := 0
+	for _, glyph := range line {
+		if col >= width {
+			break
+		}
+		_, drawnWidth := screen.Put(x+col, y, glyph.text, glyph.style)
+		if drawnWidth <= 0 {
+			drawnWidth = glyph.width
+		}
+		if drawnWidth <= 0 {
+			drawnWidth = 1
+		}
+		col += drawnWidth
+	}
+}
+
+func renderInputLines(segments []inputRenderSegment, width int) [][]styledGlyph {
+	if width <= 0 {
+		return nil
+	}
+	lines := [][]styledGlyph{nil}
+	col := 0
+	for _, seg := range segments {
+		style := styleForInputSegment(seg)
+		forEachDisplayCluster(seg.text, func(cluster displayCluster) bool {
+			if cluster.text == "\n" {
+				lines = append(lines, nil)
+				col = 0
+				return true
+			}
+			if cluster.width > 0 && col+cluster.width > width && col > 0 {
+				lines = append(lines, nil)
+				col = 0
+			}
+			lines[len(lines)-1] = append(lines[len(lines)-1], styledGlyph{text: cluster.text, width: cluster.width, style: style})
+			col += cluster.width
+			if col >= width {
+				lines = append(lines, nil)
+				col = 0
+			}
+			return true
 		})
 	}
-
-	// stop UI on ctx cancel
-	a.goSafe("ctx-cancel-stop", func() {
-		<-ctx.Done()
-		if a.sessionEventUnsub != nil {
-			a.sessionEventUnsub()
-			a.sessionEventUnsub = nil
-		}
-		if a.controlEventUnsub != nil {
-			a.controlEventUnsub()
-			a.controlEventUnsub = nil
-		}
-		a.ui.Stop()
-	})
-
-	runErr = a.ui.Run()
-	debugPrintf("app.run exit err=%v", runErr)
-	if runErr != nil && runErr != context.Canceled && a.crash != nil {
-		a.crash.RecordError("app.run", runErr, map[string]any{
-			"event_log_path": strings.TrimSpace(eventLogPath),
-		}, true)
+	if len(lines) > 1 && len(lines[len(lines)-1]) == 0 {
+		lines = lines[:len(lines)-1]
 	}
-	return runErr
+	return lines
+}
+
+func styleForInputSegment(seg inputRenderSegment) tcell.Style {
+	if seg.placeholder {
+		return tcell.StyleDefault.Foreground(tcell.ColorDarkCyan)
+	}
+	return tcell.StyleDefault
+}
+
+func (a *App) renderLogView(width int) []logRenderLine {
+	entries := a.logEntriesForSelection()
+	view := make([]logRenderLine, 0, len(entries)*2)
+	for idx, entry := range entries {
+		lineStyle := styleForCmdLogEntry(entry)
+		for _, line := range FormatCmdLogEntryLines(entry, width) {
+			view = append(view, logRenderLine{
+				Text:       line,
+				EntryIndex: idx,
+				Style:      lineStyle,
+			})
+		}
+	}
+	return view
+}
+
+func styleForCmdLogEntry(entry CmdLogEntry) tcell.Style {
+	style := tcell.StyleDefault
+	switch entry.Kind {
+	case CmdLogDiscarded:
+		style = style.Foreground(tcell.ColorGray).StrikeThrough(true)
+	}
+	return style
+}
+
+func normalizeTUIStyle(style tcell.Style) tcell.Style {
+	base := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	if style.GetForeground() == tcell.ColorDefault {
+		style = style.Foreground(base.GetForeground())
+	}
+	if style.GetBackground() == tcell.ColorDefault {
+		style = style.Background(base.GetBackground())
+	}
+	return style
+}
+
+func (a *App) logEntriesForSelection() []CmdLogEntry {
+	entries := make([]CmdLogEntry, 0, 64)
+	for _, approval := range a.proj.SnapshotPendingApprovals() {
+		if approval.SessionID != 0 && a.selectedSession != 0 && approval.SessionID != a.selectedSession {
+			continue
+		}
+		text := fmt.Sprintf("approval %d: %s", approval.ActionID, approval.Reason)
+		detail := strings.TrimSpace(fmt.Sprintf("target: %s\ntool: %s\naction: %s\nreason: %s", approval.Target, approval.Tool, approval.Action, approval.Reason))
+		entries = append(entries, CmdLogEntry{
+			Kind:   CmdLogAction,
+			SID:    approval.SessionID,
+			Text:   text,
+			Body:   text,
+			Detail: detail,
+		})
+	}
+	for _, entry := range filterCmdLogEntriesForSession(a.cmdlog.Snapshot(), a.selectedSession) {
+		entries = append(entries, entry)
+	}
+	for _, pending := range a.pendingInputs {
+		if cmdLogEntryMatchesSession(pending, a.selectedSession) {
+			entries = append(entries, pending)
+		}
+	}
+	return entries
+}
+
+func (a *App) focusLabel() string {
+	switch a.focus {
+	case focusSessions:
+		return "sessions"
+	case focusLog:
+		return "log"
+	default:
+		return "input"
+	}
+}
+
+func (a *App) prepareExit(reason string) {
+	if a == nil {
+		return
+	}
+	a.closing.Store(true)
+	if ctrl, ok := a.ctrl.(exitController); ok && ctrl != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = ctrl.PrepareForExit(ctx, reason)
+	}
+}
+
+func (a *App) bindSelectedSessionLiveStream() {
+	if a == nil {
+		return
+	}
+	if a.sessionEventUnsub != nil {
+		a.sessionEventUnsub()
+		a.sessionEventUnsub = nil
+	}
+	sid := a.selectedSession
+	if sid == 0 {
+		return
+	}
+	src, ok := a.ctrl.(sessionEventSource)
+	if !ok {
+		return
+	}
+	ch, unsub := src.SubscribeSessionEvents(sid, 128)
+	a.sessionEventUnsub = unsub
+	go func(bound session.ID, eventCh <-chan event.Event) {
+		for evt := range eventCh {
+			a.postUpdate(appUpdate{projection: &projectionEventUpdate{sessionID: bound, evt: evt}})
+		}
+	}(sid, ch)
+}
+
+func (a *App) bindControlLiveStream() {
+	if a == nil {
+		return
+	}
+	if a.controlEventUnsub != nil {
+		a.controlEventUnsub()
+		a.controlEventUnsub = nil
+	}
+	src, ok := a.ctrl.(controlEventSource)
+	if !ok {
+		return
+	}
+	ch, unsub := src.SubscribeControlEvents(128)
+	a.controlEventUnsub = unsub
+	go func(eventCh <-chan event.Event) {
+		for evt := range eventCh {
+			a.postUpdate(appUpdate{projection: &projectionEventUpdate{syncOverview: a.shouldSyncProjectionFromOverviewForEvent(evt), evt: evt}})
+		}
+	}(ch)
+}
+
+func (a *App) postUpdate(update appUpdate) {
+	select {
+	case a.updateCh <- update:
+	default:
+	}
+	a.interrupt()
+}
+
+func (a *App) interrupt() {
+	a.screenMu.RLock()
+	screen := a.screen
+	a.screenMu.RUnlock()
+	if screen == nil || a.closing.Load() {
+		return
+	}
+	select {
+	case screen.EventQ() <- tcell.NewEventInterrupt(nil):
+	default:
+	}
+}
+
+func (a *App) drainUpdates() {
+	for _, entry := range a.runtimeLog.Drain() {
+		a.appendCmdLogNoRefresh(entry)
+	}
+	for {
+		select {
+		case update := <-a.updateCh:
+			if update.projection != nil {
+				a.applyProjectionEventUpdate(*update.projection)
+			}
+			if update.command != nil {
+				a.applyCommandResult(*update.command)
+			}
+			if update.create != nil {
+				a.applySessionCreateResult(*update.create)
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (a *App) applyProjectionEventUpdate(update projectionEventUpdate) {
+	if a == nil || a.proj == nil {
+		return
+	}
+	if update.syncOverview {
+		a.syncProjectionFromControllerOverview()
+	}
+	if !a.proj.ApplyIfNew(update.evt) {
+		return
+	}
+	if text := a.proj.PendingUserMessage(update.evt); text != "" {
+		a.clearPendingInputByText(text)
+	}
+	if update.sessionID != 0 {
+		a.syncPendingInputsFromProjection(update.sessionID)
+	}
+	a.appendCmdLogs(a.proj.EventToCmdLogEntries(update.evt))
+	a.rebuildSessionRows()
+}
+
+func (a *App) syncProjectionFromControllerOverview() {
+	if a == nil || a.proj == nil {
+		return
+	}
+	if src, ok := a.ctrl.(overviewSource); ok {
+		if overview := src.Overview(); overview != nil {
+			a.proj.SeedOverview(overview)
+		}
+	}
+}
+
+func (a *App) loadSelectedSessionHistory(sid session.ID) {
+	if a == nil || a.proj == nil || sid == 0 {
+		return
+	}
+	src, ok := a.ctrl.(sessionHistoricalEventSource)
+	if !ok {
+		return
+	}
+	events, err := src.SessionHistoricalEvents(sid)
+	if err != nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: sid, Text: err.Error()})
+		return
+	}
+	for _, evt := range events {
+		if a.proj.ApplyIfNew(evt) {
+			a.appendCmdLogs(a.proj.EventToCmdLogEntries(evt))
+		}
+	}
+	a.syncPendingInputsFromProjection(sid)
+}
+
+func (a *App) shouldSyncProjectionFromOverviewForEvent(evt event.Event) bool {
+	switch evt.Type {
+	case event.TypeSessionCreated,
+		event.TypeSessionDeleted,
+		event.TypePatchApplied,
+		event.TypeSessionStatusChanged:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) ensureSelectedSession() {
+	if a == nil || a.proj == nil {
+		return
+	}
+	if a.selectedSession != 0 && a.proj.HasSession(a.selectedSession) {
+		return
+	}
+	items := a.snapshotSessionsSorted()
+	if len(items) == 0 {
+		a.selectedSession = 0
+		a.proj.SelectSession(0)
+		return
+	}
+	a.selectedSession = items[0].ID
+	a.proj.SelectSession(a.selectedSession)
+}
+
+func (a *App) selectedSessionIndex() int {
+	for i, item := range a.sessionRows {
+		if !item.Create && item.ID == a.selectedSession {
+			return i
+		}
+	}
+	return 0
+}
+
+func (a *App) clampSessionCursor() {
+	if len(a.sessionRows) == 0 {
+		a.sessionCursor = 0
+		return
+	}
+	if a.sessionCursor < 0 {
+		a.sessionCursor = 0
+	}
+	if a.sessionCursor >= len(a.sessionRows) {
+		a.sessionCursor = len(a.sessionRows) - 1
+	}
+}
+
+func (a *App) currentSessionRow() sessionListItem {
+	if len(a.sessionRows) == 0 {
+		return sessionListItem{}
+	}
+	a.clampSessionCursor()
+	return a.sessionRows[a.sessionCursor]
+}
+
+func (a *App) moveSelectedSession(delta int) {
+	if len(a.sessionRows) == 0 {
+		return
+	}
+	nextCursor := a.sessionCursor + delta
+	if nextCursor < 0 {
+		nextCursor = 0
+	}
+	if nextCursor >= len(a.sessionRows) {
+		nextCursor = len(a.sessionRows) - 1
+	}
+	a.sessionCursor = nextCursor
+	row := a.sessionRows[nextCursor]
+	if row.Create {
+		return
+	}
+	next := row.ID
+	if next == a.selectedSession {
+		return
+	}
+	a.selectedSession = next
+	a.proj.SelectSession(next)
+	a.resetLogViewport()
+	a.loadSelectedSessionHistory(next)
+	a.bindSelectedSessionLiveStream()
+}
+
+func (a *App) rebuildSessionRows() {
+	keepCreateCursor := false
+	if len(a.sessionRows) > 0 && a.sessionCursor >= 0 && a.sessionCursor < len(a.sessionRows) && a.sessionRows[a.sessionCursor].Create {
+		keepCreateCursor = true
+	}
+	items := a.snapshotSessionsSorted()
+	rows := make([]sessionListItem, 0, len(items)+1)
+	rows = append(rows, sessionListItem{Text: "+ session", Create: true})
+	for _, sess := range items {
+		status := a.proj.SnapshotAgentStatus(sess.ID)
+		state := string(sess.Status)
+		if status.State != "" {
+			state = string(status.State)
+		}
+		text := fmt.Sprintf("%d [%s] %s", sess.ID, state, strings.TrimSpace(sess.Summary))
+		rows = append(rows, sessionListItem{ID: sess.ID, Text: text})
+	}
+	a.sessionRows = rows
+	if a.selectedSession != 0 {
+		found := false
+		for _, row := range rows {
+			if !row.Create && row.ID == a.selectedSession {
+				found = true
+				break
+			}
+		}
+		if !found {
+			a.selectedSession = 0
+			if a.proj != nil {
+				a.proj.SelectSession(0)
+			}
+		}
+	}
+	a.ensureSelectedSession()
+	if keepCreateCursor {
+		a.sessionCursor = 0
+	} else {
+		a.sessionCursor = a.selectedSessionIndex()
+	}
+}
+
+func (a *App) snapshotSessionsSorted() []*session.Session {
+	if a == nil || a.proj == nil {
+		return nil
+	}
+	return a.proj.SnapshotSessions()
+}
+
+func (a *App) appendCmdLog(e CmdLogEntry) {
+	atTail := a.isLogAtTail()
+	e = a.sanitizeCmdLogEntryForDisplay(e)
+	a.cmdlog.AppendTracked(e)
+	if a.focus != focusLog || atTail {
+		a.moveLogCursorToEnd()
+	}
+}
+
+func (a *App) appendCmdLogNoRefresh(e CmdLogEntry) bool {
+	a.appendCmdLog(e)
+	return true
+}
+
+func (a *App) appendCmdLogs(entries []CmdLogEntry) {
+	for _, entry := range entries {
+		a.appendCmdLog(entry)
+	}
 }
 
 func (a *App) sanitizeCmdLogEntryForDisplay(entry CmdLogEntry) CmdLogEntry {
@@ -711,1826 +1350,6 @@ func (a *App) sanitizeCmdLogEntryForDisplay(entry CmdLogEntry) CmdLogEntry {
 	return entry
 }
 
-func (a *App) requestExit(reason string) {
-	if a == nil {
-		return
-	}
-	a.closing.Store(true)
-	if ctrl, ok := a.ctrl.(exitController); ok && ctrl != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := ctrl.PrepareForExit(ctx, reason); err != nil {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "prepare exit failed: " + err.Error()})
-		}
-	}
-	if a.ui != nil {
-		a.ui.Stop()
-	}
-}
-
-func (a *App) goSafe(area string, fn func()) {
-	if a == nil || fn == nil {
-		return
-	}
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				if a.crash != nil {
-					a.crash.RecordPanic(area, recovered, nil)
-				}
-				a.closing.Store(true)
-				if a.ui != nil {
-					a.ui.Stop()
-				}
-			}
-		}()
-		fn()
-	}()
-}
-
-func (a *App) queueUIUpdateDraw(area string, fn func()) bool {
-	if a == nil || a.ui == nil || fn == nil {
-		return false
-	}
-	if a.closing.Load() {
-		return false
-	}
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if a.crash != nil {
-				a.crash.RecordPanic(area, recovered, map[string]any{
-					"stage": "queue_update_draw",
-				})
-			}
-			a.closing.Store(true)
-			a.ui.Stop()
-		}
-	}()
-	a.ui.QueueUpdateDraw(func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				if a.crash != nil {
-					a.crash.RecordPanic(area, recovered, map[string]any{
-						"stage": "update_draw_callback",
-					})
-				}
-				a.closing.Store(true)
-				a.ui.Stop()
-			}
-		}()
-		fn()
-	})
-	return true
-}
-
-func (a *App) setSelectedSession(sid session.ID) {
-	if a == nil {
-		return
-	}
-	a.selectedSession = sid
-	if a.proj != nil {
-		a.proj.SelectSession(sid)
-	}
-}
-
-func (a *App) currentSelectedSession() session.ID {
-	if a == nil {
-		return 0
-	}
-	if a.selectedSession == 0 && a.proj != nil {
-		if sid := a.proj.SelectedSession(); sid != 0 {
-			a.selectedSession = sid
-		}
-	}
-	return a.selectedSession
-}
-
-func (a *App) sessionIDForRow(row int) session.ID {
-	if a == nil {
-		return 0
-	}
-	switch {
-	case row <= 0:
-		return 0
-	case row-1 < len(a.sessionRows):
-		return a.sessionRows[row-1]
-	default:
-		return 0
-	}
-}
-
-func (a *App) reconcileSelectedSession() {
-	if a == nil || a.proj == nil {
-		return
-	}
-	selected := a.currentSelectedSession()
-	if selected == 0 {
-		return
-	}
-	if !a.proj.HasSession(selected) {
-		a.setSelectedSession(0)
-	}
-}
-
-func (a *App) refreshLeft() {
-	lines := a.proj.SnapshotSessionsTreeLines()
-	selected := a.currentSelectedSession()
-	if a.pendingSelectedSession != 0 && selected == 0 {
-		selected = a.pendingSelectedSession
-	}
-	prevRow, _ := a.sessions.GetSelection()
-	a.refreshingLeftSelection = true
-	defer func() {
-		a.refreshingLeftSelection = false
-	}()
-	a.sessionRows = a.sessionRows[:0]
-	a.sessions.Clear()
-	a.sessions.SetCell(0, 0, tview.NewTableCell("+ new session").
-		SetExpansion(1).
-		SetTextColor(tcell.ColorWhite))
-	a.sessions.SetCell(0, 1, tview.NewTableCell("worker / reviewer / supervisor").
-		SetExpansion(2).
-		SetTextColor(tcell.ColorGray))
-	for idx, line := range lines {
-		row := idx + 1
-		sid := parseSessionIDFromMain(line)
-		a.sessionRows = append(a.sessionRows, sid)
-		cell := tview.NewTableCell(stripTUIViewTags(line)).
-			SetExpansion(1).
-			SetTextColor(tcell.ColorWhite)
-		a.sessions.SetCell(row, 0, cell)
-		target := ""
-		if sid != 0 {
-			if issue := strings.TrimSpace(a.proj.SessionDataIssue(sid)); issue != "" {
-				target = issue
-			}
-		}
-		if sid != 0 && target == "" {
-			target = strings.TrimSpace(a.proj.SnapshotAgentStatus(sid).Target)
-		}
-		a.sessions.SetCell(row, 1, tview.NewTableCell(target).
-			SetExpansion(2).
-			SetTextColor(tcell.ColorGray))
-	}
-	switch {
-	case selected != 0:
-		for row, sid := range a.sessionRows {
-			if sid == selected {
-				a.setSelectedSession(sid)
-				if a.pendingSelectedSession == sid {
-					a.pendingSelectedSession = 0
-				}
-				a.sessions.Select(row+1, 0)
-				a.refreshCmdLogView()
-				a.refreshRight()
-				return
-			}
-		}
-	case prevRow >= 0 && prevRow <= len(a.sessionRows):
-		a.setSelectedSession(a.sessionIDForRow(prevRow))
-		a.sessions.Select(prevRow, 0)
-		a.refreshCmdLogView()
-		a.refreshRight()
-		return
-	}
-	a.setSelectedSession(0)
-	a.sessions.Select(0, 0)
-}
-
-func (a *App) refreshRight() {
-	selected := a.currentSelectedSession()
-
-	a.renderPendingApprovals(selected)
-
-	// Command log is append-only; don't Clear()/rewrite it here.
-	// We keep selection info as a hint entry when the selected session changes.
-}
-
-func (a *App) focusNextPane() {
-	switch a.ui.GetFocus() {
-	case a.input:
-		a.ui.SetFocus(a.sessions)
-	case a.sessions:
-		a.focusInputFromLog()
-	case a.cmdlogView:
-		a.focusInputFromLog()
-	default:
-		a.focusInputFromLog()
-	}
-}
-
-func (a *App) focusLogFromInput() {
-	if a == nil || a.ui == nil {
-		return
-	}
-	a.ui.SetFocus(a.cmdlogView)
-	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Background(tcell.Color237).Foreground(tcell.ColorWhite))
-	a.cmdlogFollowTail = false
-	if len(a.cmdlogRowToItem) == 0 {
-		return
-	}
-	row, _ := a.cmdlogView.GetSelection()
-	if row < 0 || row >= len(a.cmdlogRowToItem) {
-		row = len(a.cmdlogRowToItem) - 1
-	}
-	a.cmdlogView.Select(row, 0)
-}
-
-func (a *App) inputCursorPastTopLine() bool {
-	if a == nil || a.input == nil {
-		return false
-	}
-	fromRow, _, toRow, _ := a.input.GetCursor()
-	cursorRow := fromRow
-	if toRow < cursorRow {
-		cursorRow = toRow
-	}
-	rowOffset, _ := a.input.GetOffset()
-	return cursorRow > rowOffset
-}
-
-func (a *App) focusInputFromLog() {
-	if a == nil || a.ui == nil {
-		return
-	}
-	a.ui.SetFocus(a.input)
-	a.cmdlogView.SetSelectedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
-	a.cmdlogFollowTail = true
-	if len(a.cmdlogRowToItem) > 0 {
-		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
-	}
-	a.refreshInputHints()
-}
-
-func (a *App) refreshInputHeight() {
-	if a == nil || a.logInputArea == nil || a.input == nil {
-		return
-	}
-	lineCount := a.inputVisualLineCount()
-	height := lineCount
-	if height < 1 {
-		height = 1
-	}
-	if height > 8 {
-		height = 8
-	}
-	a.input.SetSize(height, 0)
-	rowOffset, colOffset := a.input.GetOffset()
-	maxRowOffset := lineCount - height
-	if maxRowOffset < 0 {
-		maxRowOffset = 0
-	}
-	if rowOffset > maxRowOffset {
-		rowOffset = maxRowOffset
-	}
-	fromRow, _, toRow, _ := a.input.GetCursor()
-	cursorRow := fromRow
-	if toRow > cursorRow {
-		cursorRow = toRow
-	}
-	if cursorRow < rowOffset {
-		rowOffset = cursorRow
-	}
-	if cursorRow >= rowOffset+height {
-		rowOffset = cursorRow - height + 1
-	}
-	a.input.SetOffset(rowOffset, colOffset)
-	a.resizeInputArea(height)
-}
-
-func (a *App) inputVisualLineCount() int {
-	if a == nil || a.input == nil {
-		return 1
-	}
-	probe, ok := a.newInputMeasurementProbe()
-	if !ok {
-		return 1
-	}
-	lineCount := textAreaRenderedLineCount(probe)
-	if lineCount < 1 {
-		return 1
-	}
-	return lineCount
-}
-
-func (a *App) newInputMeasurementProbe() (*tview.TextArea, bool) {
-	if a == nil || a.input == nil {
-		return nil, false
-	}
-	_, _, width, height := a.input.GetRect()
-	if width <= 0 {
-		return nil, false
-	}
-	if height <= 0 {
-		height = 1
-	}
-	labelWidth := a.input.GetLabelWidth()
-	if labelWidth == 0 {
-		labelWidth = tview.TaggedStringWidth(a.input.GetLabel())
-	}
-	textWidth := width - labelWidth
-	if textWidth <= 0 {
-		textWidth = 1
-	}
-	probe := tview.NewTextArea().SetLabel(a.input.GetLabel())
-	probe.SetLabelWidth(a.input.GetLabelWidth())
-	probe.SetRect(0, 0, textWidth+labelWidth, height)
-	probe.SetText(a.inputVisibleText(), true)
-	screen := tcell.NewSimulationScreen("UTF-8")
-	if screen == nil {
-		return nil, false
-	}
-	if err := screen.Init(); err != nil {
-		return nil, false
-	}
-	defer screen.Fini()
-	screen.SetSize(width, height)
-	probe.Draw(screen)
-	return probe, true
-}
-
-func textAreaRenderedLineCount(input *tview.TextArea) int {
-	if input == nil {
-		return 1
-	}
-	if input.GetText() == "" {
-		return 1
-	}
-	value := reflect.ValueOf(input)
-	if !value.IsValid() || value.IsNil() {
-		return 1
-	}
-	field := value.Elem().FieldByName("lineStarts")
-	if !field.IsValid() || field.Kind() != reflect.Slice {
-		return 1
-	}
-	if field.Len() < 1 {
-		return 1
-	}
-	lineCount := field.Len()
-	fromRow, _, toRow, _ := input.GetCursor()
-	cursorRow := toRow
-	if fromRow > cursorRow {
-		cursorRow = fromRow
-	}
-	if cursorRow+1 > lineCount {
-		lineCount = cursorRow + 1
-	}
-	return lineCount
-}
-
-func (a *App) shouldInsertInputNewline(ev *tcell.EventKey) bool {
-	if a == nil || ev == nil {
-		return false
-	}
-	if ev.Key() == tcell.KeyEnter && ev.Modifiers()&(tcell.ModAlt|tcell.ModShift) != 0 {
-		return true
-	}
-	if ev.Key() != tcell.KeyRune {
-		return false
-	}
-	if ev.Modifiers()&(tcell.ModAlt|tcell.ModCtrl) != (tcell.ModAlt | tcell.ModCtrl) {
-		return false
-	}
-	switch ev.Rune() {
-	case 'm', 'M', 'j', 'J':
-		return true
-	default:
-		return false
-	}
-}
-
-func (a *App) insertInputNewline() {
-	if a == nil || a.input == nil {
-		return
-	}
-	_, start, end := a.input.GetSelection()
-	if start < 0 {
-		start = 0
-	}
-	if end < start {
-		end = start
-	}
-	if a.inputBuf != nil && a.inputBuf.HasPlaceholder() {
-		a.inputBuf.ReplaceRange(start, end, "\n")
-		a.setInputFromBuffer()
-		a.refreshInputHeight()
-		a.refreshInputHints()
-		return
-	}
-	a.input.Replace(start, end, "\n")
-	a.syncInputBufferFromVisibleText()
-	a.refreshInputHeight()
-	a.refreshInputHints()
-}
-
-func (a *App) cmdlogAtBottom() bool {
-	if a == nil || len(a.cmdlogRowToItem) == 0 {
-		return true
-	}
-	row, _ := a.cmdlogView.GetSelection()
-	return row >= len(a.cmdlogRowToItem)-1
-}
-
-func (a *App) moveCmdlogSelection(delta int) {
-	if a == nil || a.cmdlogView == nil || len(a.cmdlogRowToItem) == 0 || delta == 0 {
-		return
-	}
-	row, _ := a.cmdlogView.GetSelection()
-	if row < 0 {
-		row = len(a.cmdlogRowToItem) - 1
-	}
-	row += delta
-	if row < 0 {
-		row = 0
-	}
-	last := len(a.cmdlogRowToItem) - 1
-	if row > last {
-		row = last
-	}
-	a.cmdlogView.Select(row, 0)
-}
-
-func (a *App) openCreateSessionDialog() {
-	if a == nil || a.ctrl == nil {
-		return
-	}
-	providerOptions, providerModels := a.providerChoices()
-	providerState := newProviderDropDownState(providerOptions, "")
-	closeDialog := func() {
-		a.pages.RemovePage("create-session")
-		if a.currentSelectedSession() != 0 {
-			a.focusInputFromLog()
-			return
-		}
-		a.ui.SetFocus(a.sessions)
-	}
-	roleDrop := tview.NewDropDown().
-		SetLabel("Role: ").
-		SetOptions([]string{session.RoleWorker.String(), session.RoleReviewer.String(), session.RoleSupervisor.String()}, nil)
-	roleDrop.SetCurrentOption(0)
-	var providerDrop *tview.DropDown
-	openProviderEditor := func() {}
-	syncingProviderDrop := false
-	providerOptionSelected := func(option string, _ int) {
-		if syncingProviderDrop {
-			return
-		}
-		if option != providerEditOption {
-			if providerState.hasValidSelection(option) {
-				providerState.selected = option
-				syncingProviderDrop = true
-				providerDrop.SetCurrentOption(providerState.selectedIndex())
-				syncingProviderDrop = false
-			}
-			return
-		}
-		openProviderEditor()
-	}
-	providerDrop = tview.NewDropDown().
-		SetLabel("Provider: ").
-		SetOptions(providerState.display, providerOptionSelected)
-	providerDrop.SetFieldTextColor(tcell.ColorWhite)
-	providerDrop.SetListStyles(
-		tcell.StyleDefault.Foreground(tcell.ColorWhite),
-		tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.Color237),
-	)
-	providerDrop.SetUseStyleTags(false)
-	providerDrop.SetTextOptions("", "", "", "", "(empty)")
-	applyProviderState := func() {
-		syncingProviderDrop = true
-		providerDrop.SetOptions(providerState.display, providerOptionSelected)
-		providerDrop.SetCurrentOption(providerState.selectedIndex())
-		syncingProviderDrop = false
-	}
-	applyProviderState()
-	openProviderEditor = func() {
-		previousProvider := providerState.selectedOrDefault()
-		providerState.selected = previousProvider
-		applyProviderState()
-		refreshCreateSessionProviders := func(selected string) {
-			options, models := a.providerChoices()
-			providerOptions = options
-			providerModels = models
-			preferred := selected
-			if selected == "default" {
-				preferred = previousProvider
-			}
-			providerState = newProviderDropDownState(providerOptions, preferred)
-			providerState.selected = providerState.fallbackSelection(preferred)
-			applyProviderState()
-			a.ui.SetFocus(providerDrop)
-		}
-		a.openProviderManagerDialog(func(selected string, selectedModel string) {
-			_ = selectedModel
-			refreshCreateSessionProviders(selected)
-		})
-	}
-	providerDrop.SetDoneFunc(func(key tcell.Key) {
-		if key != tcell.KeyEnter {
-			return
-		}
-		index, _ := providerDrop.GetCurrentOption()
-		if providerState.optionAt(index) != providerEditOption {
-			return
-		}
-		providerState.selected = providerState.selectedOrDefault()
-		applyProviderState()
-		openProviderEditor()
-	})
-	form := tview.NewForm().
-		AddFormItem(roleDrop).
-		AddFormItem(providerDrop)
-	form.AddButton("Create", func() {
-		roleIndex, _ := roleDrop.GetCurrentOption()
-		role := []session.Role{session.RoleWorker, session.RoleReviewer, session.RoleSupervisor}[roleIndex]
-		index, _ := providerDrop.GetCurrentOption()
-		if providerState.optionAt(index) == providerEditOption {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: select a valid provider"})
-			providerState.selected = providerState.selectedOrDefault()
-			applyProviderState()
-			a.ui.SetFocus(providerDrop)
-			return
-		}
-		providerName := providerState.selectedOrDefault()
-		if !providerState.hasValidSelection(providerName) {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: select a valid provider"})
-			providerState.selected = providerState.fallbackSelection(providerName)
-			applyProviderState()
-			a.ui.SetFocus(providerDrop)
-			return
-		}
-		providerModel := providerModels[providerName]
-		if a.createSessionAndSelect(context.Background(), role, providerName, providerModel) != nil {
-			return
-		}
-		closeDialog()
-	})
-	form.AddButton("Cancel", func() {
-		closeDialog()
-	})
-	form.SetBorder(true).SetTitle("Create session").SetTitleAlign(tview.AlignLeft)
-	form.SetCancelFunc(closeDialog)
-	form.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		if providerDrop.IsOpen() || roleDrop.IsOpen() {
-			switch ev.Key() {
-			case tcell.KeyLeft, tcell.KeyRight:
-				return nil
-			default:
-				return ev
-			}
-		}
-		return mapDialogArrowKeyToFocusCycle(ev)
-	})
-	form.SetFocus(0)
-	modal := centeredPrimitive(form, 60, 10)
-	a.pages.AddPage("create-session", modal, true, true)
-	a.ui.SetFocus(form)
-}
-
-const providerEditOption = "[edit]"
-const providerFieldErrorColor = tcell.ColorDarkRed
-
-var providerTypeOptions = []string{"OpenAI", "DeepSeek", "Human"}
-
-type providerDropDownState struct {
-	realOptions []string
-	display     []string
-	selected    string
-}
-
-func newProviderDropDownState(options []string, preferred string) providerDropDownState {
-	state := providerDropDownState{
-		realOptions: make([]string, 0, len(options)),
-		selected:    strings.TrimSpace(preferred),
-	}
-	for _, option := range options {
-		option = strings.TrimSpace(option)
-		if option == "" || option == providerEditOption {
-			continue
-		}
-		state.realOptions = append(state.realOptions, option)
-	}
-	if len(state.realOptions) == 0 {
-		state.display = []string{providerEditOption}
-		state.selected = ""
-		return state
-	}
-	state.display = append(state.display, state.realOptions...)
-	state.display = append(state.display, providerEditOption)
-	valid := false
-	for _, option := range state.realOptions {
-		if option == state.selected {
-			valid = true
-			break
-		}
-	}
-	if !valid {
-		state.selected = state.realOptions[0]
-	}
-	return state
-}
-
-func (s providerDropDownState) hasRealOptions() bool {
-	return len(s.realOptions) > 0
-}
-
-func (s providerDropDownState) hasValidSelection(name string) bool {
-	name = strings.TrimSpace(name)
-	if name == "" || name == providerEditOption {
-		return false
-	}
-	for _, option := range s.realOptions {
-		if option == name {
-			return true
-		}
-	}
-	return false
-}
-
-func (s providerDropDownState) selectedIndex() int {
-	for i, option := range s.display {
-		if option == s.selected {
-			return i
-		}
-	}
-	return -1
-}
-
-func (s providerDropDownState) fallbackSelection(previous string) string {
-	previous = strings.TrimSpace(previous)
-	if s.hasValidSelection(previous) {
-		return previous
-	}
-	if len(s.realOptions) == 0 {
-		return ""
-	}
-	return s.realOptions[0]
-}
-
-func (s providerDropDownState) selectedOrDefault() string {
-	if s.hasValidSelection(s.selected) {
-		return s.selected
-	}
-	return s.fallbackSelection("")
-}
-
-func (s providerDropDownState) optionAt(index int) string {
-	if index < 0 || index >= len(s.display) {
-		return ""
-	}
-	return s.display[index]
-}
-
-func (a *App) providerChoices() ([]string, map[string]string) {
-	options := []string{}
-	models := map[string]string{}
-	providers, err := noxconfig.LoadUserProviders()
-	if err != nil {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "load providers failed: " + err.Error()})
-		options = append(options, providerEditOption)
-		return options, models
-	}
-	for _, provider := range providers {
-		if strings.TrimSpace(provider.Name) == "" {
-			continue
-		}
-		options = append(options, provider.Name)
-		models[provider.Name] = provider.Model
-	}
-	options = append(options, providerEditOption)
-	return options, models
-}
-
-func (a *App) openProviderManagerDialog(onSaved func(selected string, selectedModel string)) {
-	if a == nil || a.pages == nil {
-		return
-	}
-	providers, err := noxconfig.LoadUserProviders()
-	if err != nil {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "load providers failed: " + err.Error()})
-		return
-	}
-	selected := 0
-	list := tview.NewList()
-	list.SetBorder(true).SetTitle("Providers")
-	list.ShowSecondaryText(true)
-	nameField := tview.NewInputField().SetLabel("Name: ")
-	modelField := tview.NewInputField().SetLabel("Model: ")
-	baseURLField := tview.NewInputField().SetLabel("Base URL: ")
-	apiKeyField := tview.NewInputField().SetLabel("API Key: ")
-	typeField := tview.NewDropDown().SetLabel("Type: ").SetOptions(providerTypeOptions, nil)
-	typeField.SetFieldTextColor(tcell.ColorWhite)
-	typeField.SetListStyles(
-		tcell.StyleDefault.Foreground(tcell.ColorWhite),
-		tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.Color237),
-	)
-	apiKeyField.SetMaskCharacter('*')
-	var form *tview.Form
-	fieldErrors := map[string]string{}
-	var (
-		applyFieldErrorState     func()
-		applyFieldErrorText      func()
-		refreshList              func()
-		persistProviders         func() error
-		collectForm              func() noxconfig.ProviderConfig
-		saveCurrentProvider      func()
-		resetCurrentProvider     func()
-		moveCurrentProviderToTop func()
-		deleteCurrentProvider    func()
-		setFieldError            func(key string, message string)
-		loadIntoForm             func(idx int)
-	)
-	const (
-		providerManagerNameIndex = iota
-		providerManagerTypeIndex
-		providerManagerModelIndex
-		providerManagerBaseURLIndex
-		providerManagerAPIKeyIndex
-		providerManagerSaveButtonIndex
-		providerManagerResetButtonIndex
-		providerManagerDeleteButtonIndex
-	)
-	focusProviderManagerIndex := func(index int) {
-		if form == nil {
-			return
-		}
-		form.SetFocus(index)
-		a.ui.SetFocus(form)
-	}
-	moveProviderManagerFocus := func(current int, delta int) {
-		target := current
-		if delta > 0 {
-			target = providerManagerNextFormIndex(current)
-		} else if delta < 0 {
-			target = providerManagerPrevFormIndex(current)
-		}
-		focusProviderManagerIndex(target)
-	}
-	saveCurrentProvider = func() {
-		item := collectForm()
-		fieldErrors = validateProviderForm(item)
-		if len(fieldErrors) > 0 {
-			applyFieldErrorState()
-			applyFieldErrorText()
-			return
-		}
-		for idx, provider := range providers {
-			if idx != selected && provider.Name == item.Name {
-				fieldErrors = map[string]string{}
-				setFieldError("name", "duplicate provider name")
-				focusProviderManagerIndex(providerManagerNameIndex)
-				return
-			}
-		}
-		fieldErrors = map[string]string{}
-		applyFieldErrorState()
-		applyFieldErrorText()
-		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
-			providers = append(providers, item)
-			selected = len(providers) - 1
-		} else {
-			providers[selected] = item
-		}
-		refreshList()
-		list.SetCurrentItem(selected + 1)
-		if err := persistProviders(); err != nil {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "save providers failed: " + err.Error()})
-			return
-		}
-		if loadIntoForm != nil {
-			loadIntoForm(selected)
-		}
-		focusProviderManagerIndex(providerManagerSaveButtonIndex)
-	}
-	resetCurrentProvider = func() {
-		fieldErrors = map[string]string{}
-		applyFieldErrorState()
-		applyFieldErrorText()
-		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
-			nameField.SetText("")
-			typeField.SetCurrentOption(-1)
-			modelField.SetText("")
-			baseURLField.SetText("")
-			apiKeyField.SetText("")
-			focusProviderManagerIndex(providerManagerNameIndex)
-			return
-		}
-		if loadIntoForm != nil {
-			loadIntoForm(selected)
-		}
-		focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
-	}
-	deleteCurrentProvider = func() {
-		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "delete provider failed: no provider selected"})
-			focusProviderManagerIndex(providerManagerDeleteButtonIndex)
-			return
-		}
-		providers = append(providers[:selected], providers[selected+1:]...)
-		fieldErrors = map[string]string{}
-		applyFieldErrorState()
-		if selected >= len(providers) && len(providers) > 0 {
-			selected = len(providers) - 1
-		}
-		refreshList()
-		if len(providers) > 0 {
-			list.SetCurrentItem(selected + 1)
-		} else {
-			list.SetCurrentItem(0)
-			selected = 0
-		}
-		if err := persistProviders(); err != nil {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "save providers failed: " + err.Error()})
-			return
-		}
-		if len(providers) > 0 && loadIntoForm != nil {
-			loadIntoForm(selected)
-			focusProviderManagerIndex(providerManagerNameIndex)
-		}
-	}
-	moveCurrentProviderToTop = func() {
-		if len(providers) == 0 || selected < 0 || selected >= len(providers) {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "move provider failed: no provider selected"})
-			focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
-			return
-		}
-		if selected == 0 {
-			focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
-			return
-		}
-		current := providers[selected]
-		copy(providers[1:selected+1], providers[0:selected])
-		providers[0] = current
-		selected = 0
-		fieldErrors = map[string]string{}
-		applyFieldErrorState()
-		applyFieldErrorText()
-		refreshList()
-		list.SetCurrentItem(1)
-		if loadIntoForm != nil {
-			loadIntoForm(selected)
-		}
-		if err := persistProviders(); err != nil {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "save providers failed: " + err.Error()})
-			return
-		}
-		focusProviderManagerIndex(providerManagerSaveButtonIndex + 1)
-	}
-
-	setInputFieldErrorState := func(field *tview.InputField, hasError bool) {
-		color := tcell.ColorBlack
-		if hasError {
-			color = providerFieldErrorColor
-		}
-		field.SetFieldBackgroundColor(color)
-	}
-	setDropDownErrorState := func(field *tview.DropDown, hasError bool) {
-		color := tcell.ColorBlack
-		if hasError {
-			color = providerFieldErrorColor
-		}
-		field.SetFieldBackgroundColor(color)
-	}
-	applyFieldErrorState = func() {
-		setInputFieldErrorState(nameField, fieldErrors["name"] != "")
-		setDropDownErrorState(typeField, fieldErrors["type"] != "")
-		setInputFieldErrorState(modelField, fieldErrors["model"] != "")
-		setInputFieldErrorState(baseURLField, fieldErrors["base_url"] != "")
-		setInputFieldErrorState(apiKeyField, fieldErrors["api_key"] != "")
-	}
-	providerFieldPlaceholder := func(key string) string {
-		if msg := strings.TrimSpace(fieldErrors[key]); msg != "" {
-			return msg
-		}
-		return ""
-	}
-	providerFieldPlaceholderStyle := func(key string) tcell.Style {
-		if strings.TrimSpace(fieldErrors[key]) != "" {
-			return tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(providerFieldErrorColor)
-		}
-		return tcell.StyleDefault.Foreground(tcell.ColorGray)
-	}
-	applyFieldErrorText = func() {
-		typeLabel := "Type:"
-		if msg := strings.TrimSpace(fieldErrors["type"]); msg != "" {
-			typeLabel = "Type: [red]" + msg + "[-]"
-		}
-		typeField.SetLabel(typeLabel)
-		nameField.SetPlaceholder(providerFieldPlaceholder("name"))
-		nameField.SetPlaceholderStyle(providerFieldPlaceholderStyle("name"))
-		modelField.SetPlaceholder(providerFieldPlaceholder("model"))
-		modelField.SetPlaceholderStyle(providerFieldPlaceholderStyle("model"))
-		baseURLField.SetPlaceholder(providerFieldPlaceholder("base_url"))
-		baseURLField.SetPlaceholderStyle(providerFieldPlaceholderStyle("base_url"))
-		apiKeyField.SetPlaceholder(providerFieldPlaceholder("api_key"))
-		apiKeyField.SetPlaceholderStyle(providerFieldPlaceholderStyle("api_key"))
-	}
-	setFieldError = func(key string, message string) {
-		fieldErrors[key] = strings.TrimSpace(message)
-		applyFieldErrorState()
-		applyFieldErrorText()
-	}
-	clearFieldError := func(key string) {
-		delete(fieldErrors, key)
-		applyFieldErrorState()
-		applyFieldErrorText()
-	}
-	nameField.SetDoneFunc(func(key tcell.Key) {
-		switch key {
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerDeleteButtonIndex)
-		}
-	})
-	nameField.SetChangedFunc(func(_ string) {
-		clearFieldError("name")
-	})
-	nameField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		switch ev.Key() {
-		case tcell.KeyEnter, tcell.KeyTAB:
-			focusProviderManagerIndex(providerManagerTypeIndex)
-			return nil
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerDeleteButtonIndex)
-			return nil
-		case tcell.KeyDown:
-			moveProviderManagerFocus(providerManagerNameIndex, 1)
-			return nil
-		case tcell.KeyUp:
-			moveProviderManagerFocus(providerManagerNameIndex, -1)
-			return nil
-		default:
-			return ev
-		}
-	})
-	typeField.SetSelectedFunc(func(_ string, _ int) {
-		clearFieldError("type")
-	})
-	typeField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		if typeField.IsOpen() {
-			return ev
-		}
-		switch ev.Key() {
-		case tcell.KeyDown:
-			moveProviderManagerFocus(providerManagerTypeIndex, 1)
-			return nil
-		case tcell.KeyUp:
-			moveProviderManagerFocus(providerManagerTypeIndex, -1)
-			return nil
-		default:
-			return ev
-		}
-	})
-	typeField.SetDoneFunc(func(key tcell.Key) {
-		if typeField.IsOpen() {
-			return
-		}
-		switch key {
-		case tcell.KeyEnter, tcell.KeyTAB:
-			focusProviderManagerIndex(providerManagerModelIndex)
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerNameIndex)
-		case tcell.KeyDown:
-			moveProviderManagerFocus(providerManagerTypeIndex, 1)
-		case tcell.KeyUp:
-			moveProviderManagerFocus(providerManagerTypeIndex, -1)
-		}
-	})
-	modelField.SetDoneFunc(func(key tcell.Key) {
-		switch key {
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerTypeIndex)
-		}
-	})
-	modelField.SetChangedFunc(func(_ string) {
-		clearFieldError("model")
-	})
-	modelField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		switch ev.Key() {
-		case tcell.KeyEnter, tcell.KeyTAB:
-			focusProviderManagerIndex(providerManagerBaseURLIndex)
-			return nil
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerTypeIndex)
-			return nil
-		case tcell.KeyDown:
-			moveProviderManagerFocus(providerManagerModelIndex, 1)
-			return nil
-		case tcell.KeyUp:
-			moveProviderManagerFocus(providerManagerModelIndex, -1)
-			return nil
-		default:
-			return ev
-		}
-	})
-	baseURLField.SetDoneFunc(func(key tcell.Key) {
-		switch key {
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerModelIndex)
-		}
-	})
-	baseURLField.SetChangedFunc(func(_ string) {
-		clearFieldError("base_url")
-	})
-	baseURLField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		switch ev.Key() {
-		case tcell.KeyEnter, tcell.KeyTAB:
-			focusProviderManagerIndex(providerManagerAPIKeyIndex)
-			return nil
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerModelIndex)
-			return nil
-		case tcell.KeyDown:
-			moveProviderManagerFocus(providerManagerBaseURLIndex, 1)
-			return nil
-		case tcell.KeyUp:
-			moveProviderManagerFocus(providerManagerBaseURLIndex, -1)
-			return nil
-		default:
-			return ev
-		}
-	})
-	apiKeyField.SetDoneFunc(func(key tcell.Key) {
-		switch key {
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerBaseURLIndex)
-		}
-	})
-	apiKeyField.SetChangedFunc(func(_ string) {
-		clearFieldError("api_key")
-	})
-	apiKeyField.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		switch ev.Key() {
-		case tcell.KeyEnter, tcell.KeyTAB:
-			focusProviderManagerIndex(providerManagerSaveButtonIndex)
-			return nil
-		case tcell.KeyBacktab:
-			focusProviderManagerIndex(providerManagerBaseURLIndex)
-			return nil
-		case tcell.KeyDown:
-			moveProviderManagerFocus(providerManagerAPIKeyIndex, 1)
-			return nil
-		case tcell.KeyUp:
-			moveProviderManagerFocus(providerManagerAPIKeyIndex, -1)
-			return nil
-		default:
-			return ev
-		}
-	})
-
-	loadIntoForm = func(idx int) {
-		fieldErrors = map[string]string{}
-		applyFieldErrorState()
-		applyFieldErrorText()
-		if len(providers) == 0 || idx < 0 || idx >= len(providers) {
-			nameField.SetText("")
-			typeField.SetCurrentOption(-1)
-			modelField.SetText("")
-			baseURLField.SetText("")
-			apiKeyField.SetText("")
-			return
-		}
-		selected = idx
-		item := providers[idx]
-		nameField.SetText(item.Name)
-		typeIndex := providerTypeOptionIndex(item.Type)
-		typeField.SetCurrentOption(typeIndex)
-		modelField.SetText(item.Model)
-		baseURLField.SetText(item.BaseURL)
-		apiKeyField.SetText(item.APIKey)
-	}
-	refreshList = func() {
-		list.Clear()
-		list.AddItem("+ add", "", 0, func() {
-			providers = append(providers, noxconfig.ProviderConfig{})
-			selected = len(providers) - 1
-			refreshList()
-			list.SetCurrentItem(selected + 1)
-			a.ui.SetFocus(nameField)
-		})
-		for idx, provider := range providers {
-			title := provider.Name
-			if strings.TrimSpace(title) == "" {
-				title = "(unnamed)"
-			}
-			secondary := provider.Type
-			if strings.TrimSpace(provider.Model) != "" {
-				secondary = secondary + " / " + provider.Model
-			}
-			current := idx
-			list.AddItem(title, secondary, 0, func() {
-				loadIntoForm(current)
-			})
-		}
-		if selected >= len(providers) && len(providers) > 0 {
-			selected = len(providers) - 1
-		}
-		loadIntoForm(selected)
-	}
-	notifyProviderManagerClosed := func() {
-		if onSaved == nil {
-			return
-		}
-		chosen := "default"
-		chosenModel := ""
-		if len(providers) > 0 && selected >= 0 && selected < len(providers) {
-			item := providers[selected].Normalize()
-			chosen = item.Name
-			chosenModel = item.Model
-		}
-		onSaved(chosen, chosenModel)
-	}
-	closeDialog := func() {
-		notifyProviderManagerClosed()
-		a.pages.RemovePage("provider-manager")
-		a.pages.ShowPage("create-session")
-		if a.pages.HasPage("create-session") {
-			page, primitive := a.pages.GetFrontPage()
-			_ = page
-			if primitive != nil {
-				a.ui.SetFocus(primitive)
-			}
-		}
-	}
-	persistProviders = func() error {
-		normalized := make([]noxconfig.ProviderConfig, 0, len(providers))
-		for _, provider := range providers {
-			normalized = append(normalized, provider.Normalize())
-		}
-		if err := noxconfig.SaveUserProviders(normalized); err != nil {
-			return err
-		}
-		if a.ctrl != nil {
-			if err := a.ctrl.SyncProviders(); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	collectForm = func() noxconfig.ProviderConfig {
-		_, providerType := typeField.GetCurrentOption()
-		return noxconfig.ProviderConfig{
-			Name:    nameField.GetText(),
-			Type:    providerType,
-			Model:   modelField.GetText(),
-			BaseURL: baseURLField.GetText(),
-			APIKey:  apiKeyField.GetText(),
-		}.Normalize()
-	}
-
-	list.SetChangedFunc(func(index int, _, _ string, _ rune) {
-		if index == 0 {
-			fieldErrors = map[string]string{}
-			applyFieldErrorState()
-			applyFieldErrorText()
-			nameField.SetText("")
-			typeField.SetCurrentOption(-1)
-			modelField.SetText("")
-			baseURLField.SetText("")
-			apiKeyField.SetText("")
-			return
-		}
-		idx := index - 1
-		if idx >= 0 && idx < len(providers) {
-			loadIntoForm(idx)
-		}
-	})
-	focusProviderFormStart := func() {
-		focusProviderManagerIndex(providerManagerNameIndex)
-	}
-	list.SetSelectedFunc(func(index int, _, _ string, _ rune) {
-		if index == 0 {
-			providers = append(providers, noxconfig.ProviderConfig{})
-			selected = len(providers) - 1
-			refreshList()
-			list.SetCurrentItem(selected + 1)
-			focusProviderFormStart()
-			return
-		}
-		idx := index - 1
-		if idx >= 0 && idx < len(providers) {
-			loadIntoForm(idx)
-			focusProviderFormStart()
-		}
-	})
-	list.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		switch ev.Key() {
-		case tcell.KeyEsc:
-			closeDialog()
-			return nil
-		case tcell.KeyTAB:
-			index := list.GetCurrentItem()
-			if index == 0 {
-				providers = append(providers, noxconfig.ProviderConfig{})
-				selected = len(providers) - 1
-				refreshList()
-				list.SetCurrentItem(selected + 1)
-			} else {
-				idx := index - 1
-				if idx >= 0 && idx < len(providers) {
-					loadIntoForm(idx)
-				}
-			}
-			a.ui.SetFocus(form)
-			focusProviderFormStart()
-			return nil
-		case tcell.KeyEnter:
-			index := list.GetCurrentItem()
-			if index == 0 {
-				providers = append(providers, noxconfig.ProviderConfig{})
-				selected = len(providers) - 1
-				refreshList()
-				list.SetCurrentItem(selected + 1)
-			} else {
-				idx := index - 1
-				if idx >= 0 && idx < len(providers) {
-					loadIntoForm(idx)
-				}
-			}
-			focusProviderFormStart()
-			return nil
-		default:
-			return ev
-		}
-	})
-
-	form = tview.NewForm().
-		AddFormItem(nameField).
-		AddFormItem(typeField).
-		AddFormItem(modelField).
-		AddFormItem(baseURLField).
-		AddFormItem(apiKeyField)
-	form.AddButton("Save", func() {
-		saveCurrentProvider()
-	})
-	form.AddButton("Reset", func() {
-		resetCurrentProvider()
-	})
-	form.AddButton("Top", func() {
-		moveCurrentProviderToTop()
-	})
-	form.AddButton("Delete", func() {
-		deleteCurrentProvider()
-	})
-	form.SetButtonActivatedStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite).Background(tcell.Color237))
-	form.SetButtonStyle(tcell.StyleDefault.Foreground(tcell.ColorWhite))
-	buttonCount := form.GetButtonCount()
-	for i := 0; i < buttonCount; i++ {
-		button := form.GetButton(i)
-		if button == nil {
-			continue
-		}
-		current := i
-		button.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-			if ev == nil {
-				return nil
-			}
-			currentFormIndex := form.GetFormItemCount() + current
-			switch ev.Key() {
-			case tcell.KeyTAB, tcell.KeyRight:
-				moveProviderManagerFocus(currentFormIndex, 1)
-				return nil
-			case tcell.KeyBacktab, tcell.KeyLeft:
-				moveProviderManagerFocus(currentFormIndex, -1)
-				return nil
-			case tcell.KeyDown:
-				moveProviderManagerFocus(currentFormIndex, 1)
-				return nil
-			case tcell.KeyUp:
-				moveProviderManagerFocus(currentFormIndex, -1)
-				return nil
-			case tcell.KeyEnter:
-				switch current {
-				case 0:
-					saveCurrentProvider()
-				case 1:
-					resetCurrentProvider()
-				case 2:
-					moveCurrentProviderToTop()
-				case 3:
-					deleteCurrentProvider()
-				}
-				return nil
-			case tcell.KeyEsc:
-				closeDialog()
-				return nil
-			default:
-				return ev
-			}
-		})
-	}
-	form.SetBorder(true).SetTitle("Edit providers").SetTitleAlign(tview.AlignLeft)
-	form.SetCancelFunc(closeDialog)
-	form.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev == nil {
-			return nil
-		}
-		if typeField.IsOpen() {
-			return ev
-		}
-		switch ev.Key() {
-		case tcell.KeyEsc:
-			closeDialog()
-			return nil
-		case tcell.KeyTAB:
-			a.ui.SetFocus(list)
-			return nil
-		case tcell.KeyDown:
-			index, _ := form.GetFocusedItemIndex()
-			if index >= 0 {
-				moveProviderManagerFocus(index, 1)
-				return nil
-			}
-		case tcell.KeyUp:
-			index, _ := form.GetFocusedItemIndex()
-			if index >= 0 {
-				moveProviderManagerFocus(index, -1)
-				return nil
-			}
-		}
-		return ev
-	})
-	form.SetFocus(0)
-	refreshList()
-	if len(providers) > 0 {
-		list.SetCurrentItem(selected + 1)
-	} else {
-		list.SetCurrentItem(0)
-	}
-	layout := tview.NewFlex().
-		AddItem(list, 0, 2, true).
-		AddItem(form, 0, 3, false)
-	layout.SetBorder(true).SetTitle("Provider manager")
-	modal := centeredPrimitive(layout, 100, 18)
-	a.pages.HidePage("create-session")
-	a.pages.AddPage("provider-manager", modal, true, true)
-	a.ui.SetFocus(list)
-}
-
-func providerTypeOptionIndex(value string) int {
-	normalized := normalizeProviderType(value)
-	for i, option := range providerTypeOptions {
-		if normalizeProviderType(option) == normalized {
-			return i
-		}
-	}
-	return -1
-}
-
-func normalizeProviderType(value string) string {
-	return strings.ToLower(strings.TrimSpace(value))
-}
-
-func validateProviderForm(item noxconfig.ProviderConfig) map[string]string {
-	item = item.Normalize()
-	fieldErrors := map[string]string{}
-	if item.Name == "" {
-		fieldErrors["name"] = "required"
-	}
-	if item.Type == "" {
-		fieldErrors["type"] = "required"
-	}
-	switch normalizeProviderType(item.Type) {
-	case "":
-		return fieldErrors
-	case "human":
-		if item.Model == "" {
-			item.Model = "human"
-		}
-	default:
-		if item.Model == "" {
-			fieldErrors["model"] = "required"
-		}
-		if item.BaseURL == "" {
-			fieldErrors["base_url"] = "required"
-		}
-		if item.APIKey == "" {
-			fieldErrors["api_key"] = "required"
-		}
-	case "mock":
-		if item.Model == "" {
-			fieldErrors["model"] = "required"
-		}
-		if item.BaseURL == "" {
-			fieldErrors["base_url"] = "required"
-		}
-		if item.APIKey == "" {
-			fieldErrors["api_key"] = "required"
-		}
-	}
-	return fieldErrors
-}
-
-func normalizeProviderForm(item noxconfig.ProviderConfig) noxconfig.ProviderConfig {
-	item = item.Normalize()
-	if normalizeProviderType(item.Type) == "human" && item.Model == "" {
-		item.Model = "human"
-	}
-	return item
-}
-
-func firstProviderFormError(fieldErrors map[string]string) string {
-	for _, key := range []string{"name", "type", "model", "api_key", "base_url"} {
-		if msg := strings.TrimSpace(fieldErrors[key]); msg != "" {
-			return msg
-		}
-	}
-	return "provider form is invalid"
-}
-
-func providerManagerNextFormIndex(current int) int {
-	switch current {
-	case 0:
-		return 1
-	case 1:
-		return 2
-	case 2:
-		return 3
-	case 3:
-		return 4
-	case 4:
-		return 5
-	case 5:
-		return 6
-	case 6:
-		return 7
-	case 7:
-		return 8
-	default:
-		return 0
-	}
-}
-
-func providerManagerPrevFormIndex(current int) int {
-	switch current {
-	case 0:
-		return 8
-	case 1:
-		return 0
-	case 2:
-		return 1
-	case 3:
-		return 2
-	case 4:
-		return 3
-	case 5:
-		return 4
-	case 6:
-		return 5
-	case 7:
-		return 6
-	case 8:
-		return 7
-	default:
-		return 0
-	}
-}
-
-func (a *App) createSessionAndSelect(ctx context.Context, role session.Role, providerName string, model string) error {
-	if strings.TrimSpace(providerName) == "" || strings.TrimSpace(providerName) == providerEditOption {
-		providerName = ""
-		model = ""
-	}
-	sid, err := a.ctrl.CreateSession(ctx, "", role, providerName, model)
-	if err != nil {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "create session failed: " + err.Error()})
-		return err
-	}
-	if !a.syncProjectionFromControllerOverview() && a.proj != nil {
-		a.proj.ApplyLocalSessionCreate(session.Session{
-			ID:      sid,
-			Role:    role.Normalize(),
-			Status:  session.StatusPending,
-			Summary: "",
-		})
-	}
-	a.pendingSelectedSession = sid
-	a.setSelectedSession(sid)
-	a.bindSelectedSessionLiveStream()
-	a.refreshLeft()
-	a.refreshCmdLogView()
-	a.refreshRight()
-	a.focusInputFromLog()
-	return nil
-}
-
-func (a *App) seedProjectionFromOverview(overview *session.Overview) {
-	if a == nil || a.proj == nil {
-		return
-	}
-	a.proj.SeedOverview(overview)
-	if a.selectedSession == 0 {
-		a.selectedSession = a.proj.SelectedSession()
-	}
-}
-
-func (a *App) syncProjectionFromControllerOverview() bool {
-	if a == nil || a.ctrl == nil {
-		return false
-	}
-	src, ok := a.ctrl.(overviewSource)
-	if !ok {
-		return false
-	}
-	overview := src.Overview()
-	if overview == nil {
-		return false
-	}
-	a.seedProjectionFromOverview(overview)
-	return true
-}
-
-func (a *App) shouldSyncProjectionFromOverviewForEvent(evt event.Event) bool {
-	if a == nil {
-		return false
-	}
-	switch evt.Type {
-	case event.TypeSessionCreated, event.TypeSessionDeleted, event.TypePatchApplied:
-		return true
-	default:
-		return false
-	}
-}
-
-func (a *App) loadSelectedSessionHistory(sid session.ID) {
-	if a == nil || sid == 0 {
-		return
-	}
-	a.proj.SetSessionDataIssue(sid, "")
-	src, ok := a.ctrl.(sessionHistoricalEventSource)
-	if !ok {
-		return
-	}
-	evts, err := src.SessionHistoricalEvents(sid)
-	if err != nil {
-		issue := "session data is invalid: " + err.Error()
-		a.proj.SetSessionDataIssue(sid, issue)
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: sid, Text: issue})
-		a.refreshLeft()
-		return
-	}
-	for _, evt := range evts {
-		if !a.proj.ApplyIfNew(evt) {
-			continue
-		}
-		a.appendCmdLogs(a.proj.EventToCmdLogEntries(evt))
-	}
-	a.syncPendingInputsFromProjection(sid)
-}
-
-func (a *App) bindSelectedSessionLiveStream() {
-	if a == nil {
-		return
-	}
-	if a.sessionEventUnsub != nil {
-		a.sessionEventUnsub()
-		a.sessionEventUnsub = nil
-	}
-	sid := a.currentSelectedSession()
-	if sid == 0 {
-		return
-	}
-	src, ok := a.ctrl.(sessionEventSource)
-	if !ok {
-		a.loadSelectedSessionHistory(sid)
-		return
-	}
-	ch, unsub := src.SubscribeSessionEvents(sid, 128)
-	a.sessionEventUnsub = unsub
-	a.loadSelectedSessionHistory(sid)
-	boundSID := sid
-	eventCh := ch
-	a.goSafe("session-live-stream", func() {
-		for evt := range eventCh {
-			a.uiUpdates.EnqueueProjectionEvent(projectionEventUpdate{
-				sessionID: boundSID,
-				evt:       evt,
-			})
-		}
-	})
-}
-
-func (a *App) bindControlLiveStream() {
-	if a == nil {
-		return
-	}
-	if a.controlEventUnsub != nil {
-		a.controlEventUnsub()
-		a.controlEventUnsub = nil
-	}
-	src, ok := a.ctrl.(controlEventSource)
-	if !ok {
-		return
-	}
-	ch, unsub := src.SubscribeControlEvents(128)
-	a.controlEventUnsub = unsub
-	eventCh := ch
-	a.goSafe("control-live-stream", func() {
-		for evt := range eventCh {
-			a.uiUpdates.EnqueueProjectionEvent(projectionEventUpdate{
-				syncOverview: a.shouldSyncProjectionFromOverviewForEvent(evt),
-				evt:          evt,
-			})
-		}
-	})
-}
-
-func (a *App) applyProjectionEventUpdate(update projectionEventUpdate) bool {
-	if a == nil || a.proj == nil {
-		return false
-	}
-	if update.sessionID != 0 && a.currentSelectedSession() != update.sessionID {
-		return false
-	}
-	if update.syncOverview {
-		_ = a.syncProjectionFromControllerOverview()
-	}
-	if !a.proj.ApplyIfNew(update.evt) {
-		return false
-	}
-	a.reconcileSelectedSession()
-	if update.sessionID != 0 {
-		a.syncPendingInputsFromProjection(update.sessionID)
-	}
-	logDirty := false
-	if text := a.proj.PendingUserMessage(update.evt); text != "" {
-		if a.clearPendingInputByText(text) {
-			logDirty = true
-		}
-	}
-	if entries := a.proj.EventToCmdLogEntries(update.evt); len(entries) > 0 {
-		a.appendCmdLogs(entries)
-		logDirty = true
-	}
-	a.refreshLeft()
-	a.refreshRight()
-	return logDirty
-}
-
-func (a *App) refreshCmdLogView() {
-	if a == nil || a.cmdlog == nil || a.cmdlogView == nil {
-		return
-	}
-	prevRow, _ := a.cmdlogView.GetSelection()
-	prevItem := a.cmdlogEntryIndexForRow(prevRow)
-	prevItemOffset := 0
-	if prevRow >= 0 && prevItem >= 0 && prevRow < len(a.cmdlogRowToItem) {
-		prevItemOffset = prevRow - a.cmdlogStartRowForItem(prevItem)
-		if prevItemOffset < 0 {
-			prevItemOffset = 0
-		}
-	}
-	selected := a.currentSelectedSession()
-	a.cmdlogItems = filterCmdLogEntriesForSession(a.cmdlog.Snapshot(), selected)
-	a.cmdlogRowToItem = a.cmdlogRowToItem[:0]
-	a.cmdlogView.Clear()
-	_, _, width, _ := a.cmdlogView.GetInnerRect()
-	if width <= 0 {
-		width = a.cmdlogRenderWidth
-	}
-	if width <= 0 {
-		width = 120
-	}
-	a.cmdlogRenderWidth = width
-	row := 0
-	startRows := make([]int, len(a.cmdlogItems))
-	for i, entry := range a.cmdlogItems {
-		startRows[i] = row
-		lines := FormatCmdLogEntryLines(entry, width)
-		style := tcell.StyleDefault.Foreground(tcell.ColorWhite)
-		if entry.Discarded {
-			style = style.Foreground(tcell.ColorGray).Attributes(tcell.AttrStrikeThrough)
-		}
-		for _, line := range lines {
-			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
-				SetExpansion(1).
-				SetStyle(style))
-			a.cmdlogRowToItem = append(a.cmdlogRowToItem, i)
-			row++
-		}
-	}
-	for _, pending := range a.pendingInputs {
-		if !cmdLogEntryMatchesSession(pending, selected) {
-			continue
-		}
-		lines := FormatCmdLogEntryLines(pending, width)
-		style := tcell.StyleDefault.Foreground(tcell.ColorWhite)
-		if pending.Discarded {
-			style = style.Foreground(tcell.ColorGray).Attributes(tcell.AttrStrikeThrough)
-		}
-		for _, line := range lines {
-			a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
-				SetExpansion(1).
-				SetStyle(style))
-			a.cmdlogRowToItem = append(a.cmdlogRowToItem, -1)
-			row++
-		}
-	}
-	if len(a.cmdlogRowToItem) == 0 {
-		return
-	}
-	switch {
-	case a.cmdlogFollowTail:
-		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
-	case prevItem >= 0 && prevItem < len(startRows):
-		row := startRows[prevItem] + prevItemOffset
-		nextStart := len(a.cmdlogRowToItem)
-		if prevItem+1 < len(startRows) {
-			nextStart = startRows[prevItem+1]
-		}
-		if row >= nextStart {
-			row = nextStart - 1
-		}
-		if row < startRows[prevItem] {
-			row = startRows[prevItem]
-		}
-		a.cmdlogView.Select(row, 0)
-	case prevRow >= 0 && prevRow < len(a.cmdlogRowToItem):
-		a.cmdlogView.Select(prevRow, 0)
-	default:
-		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
-	}
-}
-
-func (a *App) cmdlogStartRowForItem(item int) int {
-	if a == nil || item < 0 || item >= len(a.cmdlogItems) {
-		return -1
-	}
-	for row, rowItem := range a.cmdlogRowToItem {
-		if rowItem == item {
-			return row
-		}
-	}
-	return -1
-}
-
-func (a *App) tryAppendCmdLogViewEntry(entry CmdLogEntry, result CmdLogAppendResult) bool {
-	if a == nil || a.cmdlogView == nil {
-		return false
-	}
-	selected := a.currentSelectedSession()
-	if !cmdLogEntryMatchesSession(entry, selected) {
-		return false
-	}
-	if result.Replaced || result.Evicted {
-		return false
-	}
-	for _, pending := range a.pendingInputs {
-		if cmdLogEntryMatchesSession(pending, selected) {
-			return false
-		}
-	}
-	if result.Index != len(a.cmdlogItems) {
-		return false
-	}
-	_, _, width, _ := a.cmdlogView.GetInnerRect()
-	if width <= 0 {
-		width = a.cmdlogRenderWidth
-	}
-	if width <= 0 {
-		return false
-	}
-	lines := FormatCmdLogEntryLines(entry, width)
-	row := len(a.cmdlogRowToItem)
-	style := tcell.StyleDefault.Foreground(tcell.ColorWhite)
-	if entry.Discarded {
-		style = style.Foreground(tcell.ColorGray).Attributes(tcell.AttrStrikeThrough)
-	}
-	for _, line := range lines {
-		a.cmdlogView.SetCell(row, 0, tview.NewTableCell(line).
-			SetExpansion(1).
-			SetStyle(style))
-		a.cmdlogRowToItem = append(a.cmdlogRowToItem, result.Index)
-		row++
-	}
-	a.cmdlogItems = append(a.cmdlogItems, entry)
-	if a.cmdlogFollowTail && len(a.cmdlogRowToItem) > 0 {
-		a.cmdlogView.Select(len(a.cmdlogRowToItem)-1, 0)
-	}
-	return true
-}
-
 func (a *App) shouldQueuePendingInput(cmd Command) bool {
 	if a == nil || a.proj == nil || cmd.Kind != CmdSAY || cmd.SID == 0 {
 		return false
@@ -2540,20 +1359,30 @@ func (a *App) shouldQueuePendingInput(cmd Command) bool {
 }
 
 func (a *App) setPendingInput(cmd Command) {
-	if a == nil {
-		return
-	}
 	text := strings.TrimSpace(cmd.Text)
 	if text == "" {
-		a.refreshCmdLogView()
 		return
 	}
 	a.pendingInputs = append(a.pendingInputs, a.sanitizeCmdLogEntryForDisplay(CmdLogEntry{
 		Kind: CmdLogPending,
 		SID:  cmd.SID,
-		Text: text,
+		Text: "User: " + text,
+		Body: text,
 	}))
-	a.refreshCmdLogView()
+}
+
+func (a *App) clearPendingInputByText(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	for i, entry := range a.pendingInputs {
+		if strings.TrimSpace(entry.Text) == text {
+			a.pendingInputs = append(a.pendingInputs[:i], a.pendingInputs[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) syncPendingInputsFromProjection(sid session.ID) {
@@ -2581,19 +1410,1031 @@ func (a *App) syncPendingInputsFromProjection(sid session.ID) {
 	}
 }
 
-func (a *App) clearPendingInputByText(text string) bool {
-	text = strings.TrimSpace(text)
-	if text == "" || len(a.pendingInputs) == 0 {
-		return false
+func (a *App) submitInput(ctx context.Context) {
+	text := strings.TrimSpace(a.inputBuf.SubmitText())
+	if text == "" {
+		return
 	}
-	for i, entry := range a.pendingInputs {
-		if strings.TrimSpace(entry.Text) != text {
+	cmd, err := ParseCommandInContext(text, a.selectedSession)
+	if err != nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: fmt.Sprintf("parse error: %v", err)})
+		return
+	}
+	if cmd.Kind == CmdHELP {
+		for _, line := range helpLines() {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, SID: a.selectedSession, Text: line})
+		}
+		a.inputBuf.Clear()
+		a.refreshSlashCompletion()
+		return
+	}
+	if cmd.Kind == CmdEXIT {
+		a.prepareExit("user requested exit")
+		a.inputBuf.Clear()
+		a.refreshSlashCompletion()
+		return
+	}
+
+	queuePending := a.shouldQueuePendingInput(cmd)
+	if cmd.Kind == CmdSAY {
+		if queuePending {
+			a.setPendingInput(cmd)
+		}
+	}
+	if a.proj != nil && cmd.SID != 0 {
+		a.proj.TouchSessionOrder(cmd.SID)
+		a.rebuildSessionRows()
+	}
+
+	a.inputBuf.Clear()
+	a.refreshSlashCompletion()
+	go func(callCtx context.Context, submitted Command, queued bool) {
+		errText := a.invokeCommand(callCtx, submitted)
+		a.postUpdate(appUpdate{command: &commandResultUpdate{
+			cmd:          submitted,
+			queuePending: queued,
+			errText:      errText,
+		}})
+	}(ctx, cmd, queuePending)
+}
+
+func (a *App) invokeCommand(ctx context.Context, cmd Command) string {
+	if a.ctrl == nil {
+		return "no controller connected"
+	}
+	switch cmd.Kind {
+	case CmdSAY:
+		if err := a.ctrl.SaySession(ctx, cmd.SID, cmd.Text); err != nil {
+			return err.Error()
+		}
+	case CmdCONTINUE:
+		if err := a.ctrl.ContinueSession(ctx, cmd.SID); err != nil {
+			return err.Error()
+		}
+	case CmdPATCH:
+		if err := a.ctrl.PatchSession(ctx, cmd.SID, *cmd.Patch); err != nil {
+			return err.Error()
+		}
+	case CmdSTOP:
+		if err := a.ctrl.StopSession(ctx, cmd.SID, cmd.Text); err != nil {
+			return err.Error()
+		}
+	case CmdINTERRUPT:
+		if err := a.ctrl.InterruptSession(ctx, cmd.SID, cmd.Text); err != nil {
+			return err.Error()
+		}
+	case CmdCHECK:
+		if err := a.ctrl.CheckSession(ctx, cmd.SID); err != nil {
+			return err.Error()
+		}
+	case CmdCOMPRESS:
+		if err := a.ctrl.CompressSession(ctx, cmd.SID, cmd.TargetTokens); err != nil {
+			return err.Error()
+		}
+	case CmdDELETE:
+		if err := a.ctrl.DeleteSession(ctx, cmd.SID, cmd.Recursive); err != nil {
+			return err.Error()
+		}
+	case CmdAPPROVE:
+		if err := a.ctrl.ApproveUserTool(ctx, cmd.SID, cmd.ActionID, cmd.Text); err != nil {
+			return err.Error()
+		}
+	case CmdREJECT:
+		if err := a.ctrl.RejectUserTool(ctx, cmd.SID, cmd.ActionID, cmd.Text); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+func (a *App) applyCommandResult(update commandResultUpdate) {
+	if update.errText == "" {
+		return
+	}
+	if update.cmd.SID != 0 {
+		a.syncProjectionFromControllerOverview()
+		a.rebuildSessionRows()
+	}
+	if update.queuePending {
+		a.clearPendingInputByText(update.cmd.Text)
+	}
+	a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: update.cmd.SID, Text: update.errText})
+}
+
+func (a *App) openCreateSessionDialog() {
+	summary := newSessionSummaryFromInput(a.inputBuf.SubmitText())
+	providers := a.availableProviderChoices()
+	defaultRole := session.RoleWorker
+	defaultProviderName, defaultModel := a.defaultProviderSelection()
+	providerIndex := 0
+	if len(providers) > 0 {
+		for i, item := range providers {
+			if strings.EqualFold(strings.TrimSpace(item.ProviderName), strings.TrimSpace(defaultProviderName)) {
+				providerIndex = i
+				break
+			}
+		}
+	}
+	model := defaultModel
+	if len(providers) > 0 && providerIndex >= 0 && providerIndex < len(providers) && strings.TrimSpace(providers[providerIndex].Model) != "" {
+		model = providers[providerIndex].Model
+	}
+	if strings.TrimSpace(model) == "" {
+		model = defaultModel
+	}
+	a.createDialog = createSessionDialogState{
+		open:          true,
+		field:         createFieldRole,
+		summary:       summary,
+		model:         newInputBuffer(),
+		roles:         []session.Role{session.RoleWorker, session.RoleReviewer, session.RoleSupervisor},
+		roleIndex:     0,
+		providers:     providers,
+		providerIndex: providerIndex,
+	}
+	for i, role := range a.createDialog.roles {
+		if role == defaultRole {
+			a.createDialog.roleIndex = i
+			break
+		}
+	}
+	a.createDialog.model.SetPlainText(model)
+}
+
+func (a *App) closeCreateSessionDialog() {
+	a.createDialog = createSessionDialogState{}
+}
+
+func providerEditorFieldLabel(field providerEditorField) string {
+	switch field {
+	case providerEditorName:
+		return "Name"
+	case providerEditorType:
+		return "Type"
+	case providerEditorModel:
+		return "Model"
+	case providerEditorBaseURL:
+		return "BaseURL"
+	case providerEditorAPIKey:
+		return "API Key"
+	default:
+		return ""
+	}
+}
+
+func (a *App) clearProviderEditorValidationState() {
+	if a == nil {
+		return
+	}
+	a.providerEdit.invalidFields = nil
+}
+
+func (a *App) markProviderEditorValidation(fields []providerEditorField) {
+	if a == nil {
+		return
+	}
+	if len(fields) == 0 {
+		a.providerEdit.invalidFields = nil
+		return
+	}
+	a.providerEdit.invalidFields = make(map[providerEditorField]bool, len(fields))
+	for _, field := range fields {
+		a.providerEdit.invalidFields[field] = true
+	}
+}
+
+func (a *App) applyProviderEditorValidationError(err *providerEditorValidationError) {
+	if a == nil || err == nil {
+		return
+	}
+	if err.index >= 0 && err.index < len(a.providerEdit.providers) {
+		a.providerEdit.selected = err.index
+		a.loadProviderEditorSelection()
+	}
+	a.markProviderEditorValidation(err.fields)
+	a.providerEdit.errorText = err.Error()
+}
+
+func (a *App) openProviderEditorDialog() {
+	providers, err := noxconfig.LoadUserProviders()
+	state := providerEditorDialogState{
+		open:    true,
+		field:   providerEditorSelect,
+		name:    newInputBuffer(),
+		model:   newInputBuffer(),
+		baseURL: newInputBuffer(),
+		apiKey:  newInputBuffer(),
+		types:   []string{"openai", "deepseek", "human", "mock"},
+	}
+	if err != nil {
+		state.errorText = err.Error()
+	}
+	if len(providers) == 0 {
+		providers = []noxconfig.ProviderConfig{{}}
+	}
+	state.providers = providers
+	state.baseProviders = append([]noxconfig.ProviderConfig(nil), providers...)
+	state.selected = 0
+	state.invalidFields = nil
+	a.providerEdit = state
+	a.loadProviderEditorSelection()
+}
+
+func (a *App) closeProviderEditorDialog() {
+	a.providerEdit = providerEditorDialogState{}
+}
+
+func (a *App) createSession(ctx context.Context, summary string, role session.Role, providerName string, model string) {
+	if a == nil {
+		return
+	}
+	if a.ctrl == nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: "no controller connected"})
+		return
+	}
+	go func(callCtx context.Context, createSummary string, createRole session.Role, createProviderName string, createModel string) {
+		sid, err := a.ctrl.CreateSession(callCtx, createSummary, createRole, createProviderName, createModel)
+		update := sessionCreateResultUpdate{
+			sid:     sid,
+			summary: createSummary,
+		}
+		if err != nil {
+			update.errText = err.Error()
+		}
+		a.postUpdate(appUpdate{create: &update})
+	}(ctx, summary, role, providerName, model)
+}
+
+func (a *App) applySessionCreateResult(update sessionCreateResultUpdate) {
+	if update.errText != "" {
+		if a.createDialog.open {
+			a.createDialog.summary = update.summary
+		} else {
+			a.inputBuf.SetPlainText(update.summary)
+		}
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, Text: update.errText})
+		return
+	}
+	if update.sid == 0 {
+		return
+	}
+	a.closeCreateSessionDialog()
+	a.inputBuf.Clear()
+	a.syncProjectionFromControllerOverview()
+	a.selectedSession = update.sid
+	a.proj.SelectSession(update.sid)
+	a.rebuildSessionRows()
+	a.sessionCursor = a.selectedSessionIndex()
+	a.resetLogViewport()
+	a.loadSelectedSessionHistory(update.sid)
+	a.bindSelectedSessionLiveStream()
+	a.focus = focusInput
+}
+
+func (a *App) moveCreateDialogField(delta int) {
+	fields := int(createFieldCreate) + 1
+	next := int(a.createDialog.field) + delta
+	for next < 0 {
+		next += fields
+	}
+	a.createDialog.field = createSessionField(next % fields)
+}
+
+func (a *App) handleCreateDialogLeft() {
+	switch a.createDialog.field {
+	case createFieldRole:
+		a.openCreateDialogDropdown(createFieldRole)
+	case createFieldProvider:
+		a.openCreateDialogDropdown(createFieldProvider)
+	case createFieldCreate:
+		a.createDialog.field = createFieldCreate
+	case createFieldModel:
+		if a.createDialog.model != nil {
+			before := a.createDialog.model.Cursor()
+			a.createDialog.model.SetCursor(a.createDialog.model.MoveCursorLeft(before))
+		}
+	}
+}
+
+func (a *App) handleCreateDialogRight() {
+	switch a.createDialog.field {
+	case createFieldRole:
+		a.openCreateDialogDropdown(createFieldRole)
+	case createFieldProvider:
+		a.openCreateDialogDropdown(createFieldProvider)
+	case createFieldCreate:
+		a.createDialog.field = createFieldCreate
+	case createFieldModel:
+		if a.createDialog.model != nil {
+			before := a.createDialog.model.Cursor()
+			a.createDialog.model.SetCursor(a.createDialog.model.MoveCursorRight(before))
+		}
+	}
+}
+
+func (a *App) handleCreateDialogEnter(ctx context.Context) {
+	switch a.createDialog.field {
+	case createFieldRole, createFieldProvider:
+		a.openCreateDialogDropdown(a.createDialog.field)
+	case createFieldCreate:
+		a.submitCreateSessionDialog(ctx)
+	default:
+		a.moveCreateDialogField(1)
+	}
+}
+
+func (a *App) handleCreateDialogDeleteBackward() {
+	switch a.createDialog.field {
+	case createFieldModel:
+		if a.createDialog.model != nil {
+			a.createDialog.model.DeleteBackward()
+		}
+	}
+}
+
+func (a *App) handleCreateDialogDeleteForward() {
+	switch a.createDialog.field {
+	case createFieldModel:
+		if a.createDialog.model != nil {
+			a.createDialog.model.DeleteForward()
+		}
+	}
+}
+
+func (a *App) handleCreateDialogRune(text string) {
+	switch a.createDialog.field {
+	case createFieldModel:
+		if a.createDialog.model != nil {
+			a.createDialog.model.InsertPaste(text)
+		}
+	}
+}
+
+func (a *App) openCreateDialogDropdown(field createSessionField) {
+	a.createDialog.dropdownOpen = true
+	a.createDialog.dropdownField = field
+	switch field {
+	case createFieldRole:
+		a.createDialog.dropdownIndex = a.createDialog.roleIndex
+	case createFieldProvider:
+		a.createDialog.dropdownIndex = a.createDialog.providerIndex + 1
+	default:
+		a.createDialog.dropdownIndex = 0
+	}
+}
+
+func (a *App) currentCreateDialogDropdownOptions() []string {
+	switch a.createDialog.dropdownField {
+	case createFieldRole:
+		out := make([]string, 0, len(a.createDialog.roles))
+		for _, role := range a.createDialog.roles {
+			out = append(out, string(role))
+		}
+		return out
+	case createFieldProvider:
+		out := []string{"[edit]"}
+		for _, provider := range a.createDialog.providers {
+			out = append(out, provider.Label)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func (a *App) applyCreateDialogDropdownSelection() {
+	switch a.createDialog.dropdownField {
+	case createFieldRole:
+		if a.createDialog.dropdownIndex >= 0 && a.createDialog.dropdownIndex < len(a.createDialog.roles) {
+			a.createDialog.roleIndex = a.createDialog.dropdownIndex
+		}
+		a.createDialog.dropdownOpen = false
+	case createFieldProvider:
+		if a.createDialog.dropdownIndex == 0 {
+			a.createDialog.dropdownOpen = false
+			a.openProviderEditorDialog()
+			return
+		}
+		index := a.createDialog.dropdownIndex - 1
+		if index >= 0 && index < len(a.createDialog.providers) {
+			a.createDialog.providerIndex = index
+			a.syncCreateDialogModelToProvider()
+		}
+		a.createDialog.dropdownOpen = false
+	default:
+		a.createDialog.dropdownOpen = false
+	}
+}
+
+func (a *App) submitCreateSessionDialog(ctx context.Context) {
+	if a == nil {
+		return
+	}
+	summary := newSessionSummaryFromInput(a.createDialog.summary)
+	role := session.RoleWorker
+	if a.createDialog.roleIndex >= 0 && a.createDialog.roleIndex < len(a.createDialog.roles) {
+		role = a.createDialog.roles[a.createDialog.roleIndex]
+	}
+	providerName := ""
+	if a.createDialog.providerIndex >= 0 && a.createDialog.providerIndex < len(a.createDialog.providers) {
+		providerName = strings.TrimSpace(a.createDialog.providers[a.createDialog.providerIndex].ProviderName)
+	}
+	model := ""
+	if a.createDialog.model != nil {
+		model = strings.TrimSpace(a.createDialog.model.SubmitText())
+	}
+	a.createSession(ctx, summary, role, providerName, model)
+}
+
+func (a *App) syncCreateDialogModelToProvider() {
+	if a == nil || a.createDialog.model == nil {
+		return
+	}
+	if a.createDialog.providerIndex < 0 || a.createDialog.providerIndex >= len(a.createDialog.providers) {
+		return
+	}
+	model := strings.TrimSpace(a.createDialog.providers[a.createDialog.providerIndex].Model)
+	a.createDialog.model.SetPlainText(model)
+}
+
+func (a *App) moveProviderEditorField(delta int) {
+	fields := int(providerEditorTop) + 1
+	next := int(a.providerEdit.field) + delta
+	for next < 0 {
+		next += fields
+	}
+	a.providerEdit.field = providerEditorField(next % fields)
+}
+
+func (a *App) openProviderEditorDropdown(field providerEditorField) {
+	a.providerEdit.dropdownOpen = true
+	a.providerEdit.dropdownField = field
+	switch field {
+	case providerEditorSelect:
+		a.providerEdit.dropdownIndex = a.providerEdit.selected + 1
+	case providerEditorType:
+		a.providerEdit.dropdownIndex = a.providerEdit.typeIndex
+	default:
+		a.providerEdit.dropdownIndex = 0
+	}
+}
+
+func (a *App) currentProviderEditorDropdownOptions() []string {
+	switch a.providerEdit.dropdownField {
+	case providerEditorSelect:
+		out := []string{"[new]"}
+		for _, provider := range a.providerEdit.providers {
+			item := provider.Normalize()
+			name := item.Name
+			if name == "" {
+				name = "(unnamed provider)"
+			}
+			out = append(out, name)
+		}
+		return out
+	case providerEditorType:
+		return append([]string(nil), a.providerEdit.types...)
+	default:
+		return nil
+	}
+}
+
+func (a *App) applyProviderEditorDropdownSelection() {
+	switch a.providerEdit.dropdownField {
+	case providerEditorSelect:
+		a.stashProviderEditorSelection()
+		if a.providerEdit.dropdownIndex == 0 {
+			a.providerEdit.providers = append(a.providerEdit.providers, noxconfig.ProviderConfig{})
+			a.providerEdit.selected = len(a.providerEdit.providers) - 1
+		} else {
+			index := a.providerEdit.dropdownIndex - 1
+			if index >= 0 && index < len(a.providerEdit.providers) {
+				a.providerEdit.selected = index
+			}
+		}
+		a.loadProviderEditorSelection()
+	case providerEditorType:
+		if a.providerEdit.dropdownIndex >= 0 && a.providerEdit.dropdownIndex < len(a.providerEdit.types) {
+			a.providerEdit.typeIndex = a.providerEdit.dropdownIndex
+			a.providerEdit.errorText = ""
+			a.clearProviderEditorValidationState()
+		}
+	}
+	a.providerEdit.dropdownOpen = false
+}
+
+func (a *App) loadProviderEditorSelection() {
+	if !a.providerEdit.open || len(a.providerEdit.providers) == 0 {
+		return
+	}
+	if a.providerEdit.selected < 0 {
+		a.providerEdit.selected = 0
+	}
+	if a.providerEdit.selected >= len(a.providerEdit.providers) {
+		a.providerEdit.selected = len(a.providerEdit.providers) - 1
+	}
+	item := a.providerEdit.providers[a.providerEdit.selected].Normalize()
+	a.providerEdit.name.SetPlainText(item.Name)
+	a.providerEdit.model.SetPlainText(item.Model)
+	a.providerEdit.baseURL.SetPlainText(item.BaseURL)
+	a.providerEdit.apiKey.SetPlainText(item.APIKey)
+	a.providerEdit.typeIndex = 0
+	for i, typ := range a.providerEdit.types {
+		if strings.EqualFold(typ, item.Type) {
+			a.providerEdit.typeIndex = i
+			break
+		}
+	}
+	a.clearProviderEditorValidationState()
+}
+
+func (a *App) stashProviderEditorSelection() {
+	if !a.providerEdit.open || len(a.providerEdit.providers) == 0 || a.providerEdit.selected < 0 || a.providerEdit.selected >= len(a.providerEdit.providers) {
+		return
+	}
+	item := noxconfig.ProviderConfig{}
+	if a.providerEdit.name != nil {
+		item.Name = a.providerEdit.name.SubmitText()
+	}
+	if a.providerEdit.model != nil {
+		item.Model = a.providerEdit.model.SubmitText()
+	}
+	if a.providerEdit.baseURL != nil {
+		item.BaseURL = a.providerEdit.baseURL.SubmitText()
+	}
+	if a.providerEdit.apiKey != nil {
+		item.APIKey = a.providerEdit.apiKey.SubmitText()
+	}
+	if a.providerEdit.typeIndex >= 0 && a.providerEdit.typeIndex < len(a.providerEdit.types) {
+		item.Type = a.providerEdit.types[a.providerEdit.typeIndex]
+	}
+	a.providerEdit.providers[a.providerEdit.selected] = item.Normalize()
+}
+
+func (a *App) handleProviderEditorLeft() {
+	switch a.providerEdit.field {
+	case providerEditorSelect:
+		a.openProviderEditorDropdown(providerEditorSelect)
+	case providerEditorType:
+		a.openProviderEditorDropdown(providerEditorType)
+	case providerEditorName:
+		before := a.providerEdit.name.Cursor()
+		a.providerEdit.name.SetCursor(a.providerEdit.name.MoveCursorLeft(before))
+	case providerEditorModel:
+		before := a.providerEdit.model.Cursor()
+		a.providerEdit.model.SetCursor(a.providerEdit.model.MoveCursorLeft(before))
+	case providerEditorBaseURL:
+		before := a.providerEdit.baseURL.Cursor()
+		a.providerEdit.baseURL.SetCursor(a.providerEdit.baseURL.MoveCursorLeft(before))
+	case providerEditorAPIKey:
+		before := a.providerEdit.apiKey.Cursor()
+		a.providerEdit.apiKey.SetCursor(a.providerEdit.apiKey.MoveCursorLeft(before))
+	case providerEditorSave:
+		a.providerEdit.field = providerEditorTop
+	case providerEditorReset:
+		a.providerEdit.field = providerEditorSave
+	case providerEditorTop:
+		a.providerEdit.field = providerEditorReset
+	}
+}
+
+func (a *App) handleProviderEditorRight() {
+	switch a.providerEdit.field {
+	case providerEditorSelect:
+		a.openProviderEditorDropdown(providerEditorSelect)
+	case providerEditorType:
+		a.openProviderEditorDropdown(providerEditorType)
+	case providerEditorName:
+		before := a.providerEdit.name.Cursor()
+		a.providerEdit.name.SetCursor(a.providerEdit.name.MoveCursorRight(before))
+	case providerEditorModel:
+		before := a.providerEdit.model.Cursor()
+		a.providerEdit.model.SetCursor(a.providerEdit.model.MoveCursorRight(before))
+	case providerEditorBaseURL:
+		before := a.providerEdit.baseURL.Cursor()
+		a.providerEdit.baseURL.SetCursor(a.providerEdit.baseURL.MoveCursorRight(before))
+	case providerEditorAPIKey:
+		before := a.providerEdit.apiKey.Cursor()
+		a.providerEdit.apiKey.SetCursor(a.providerEdit.apiKey.MoveCursorRight(before))
+	case providerEditorSave:
+		a.providerEdit.field = providerEditorReset
+	case providerEditorReset:
+		a.providerEdit.field = providerEditorTop
+	case providerEditorTop:
+		a.providerEdit.field = providerEditorSave
+	}
+}
+
+func (a *App) handleProviderEditorEnter() {
+	switch a.providerEdit.field {
+	case providerEditorSelect, providerEditorType:
+		a.openProviderEditorDropdown(a.providerEdit.field)
+	case providerEditorSave:
+		a.saveProviderEditorDialog()
+	case providerEditorReset:
+		a.resetProviderEditorDialog()
+	case providerEditorTop:
+		a.topProviderEditorDialog()
+	default:
+		a.moveProviderEditorField(1)
+	}
+}
+
+func (a *App) handleProviderEditorDeleteBackward() {
+	switch a.providerEdit.field {
+	case providerEditorName:
+		a.providerEdit.name.DeleteBackward()
+	case providerEditorModel:
+		a.providerEdit.model.DeleteBackward()
+	case providerEditorBaseURL:
+		a.providerEdit.baseURL.DeleteBackward()
+	case providerEditorAPIKey:
+		a.providerEdit.apiKey.DeleteBackward()
+	}
+	a.providerEdit.errorText = ""
+	a.clearProviderEditorValidationState()
+}
+
+func (a *App) handleProviderEditorDeleteForward() {
+	switch a.providerEdit.field {
+	case providerEditorName:
+		a.providerEdit.name.DeleteForward()
+	case providerEditorModel:
+		a.providerEdit.model.DeleteForward()
+	case providerEditorBaseURL:
+		a.providerEdit.baseURL.DeleteForward()
+	case providerEditorAPIKey:
+		a.providerEdit.apiKey.DeleteForward()
+	}
+	a.providerEdit.errorText = ""
+	a.clearProviderEditorValidationState()
+}
+
+func (a *App) handleProviderEditorRune(text string) {
+	switch a.providerEdit.field {
+	case providerEditorName:
+		a.providerEdit.name.InsertPaste(text)
+	case providerEditorModel:
+		a.providerEdit.model.InsertPaste(text)
+	case providerEditorBaseURL:
+		a.providerEdit.baseURL.InsertPaste(text)
+	case providerEditorAPIKey:
+		a.providerEdit.apiKey.InsertPaste(text)
+	}
+	a.providerEdit.errorText = ""
+	a.clearProviderEditorValidationState()
+}
+
+func (a *App) saveProviderEditorDialog() {
+	if err := a.persistProviderEditorDialog(); err != nil {
+		if vErr, ok := err.(*providerEditorValidationError); ok {
+			a.applyProviderEditorValidationError(vErr)
+		} else {
+			a.providerEdit.errorText = err.Error()
+			a.clearProviderEditorValidationState()
+		}
+		return
+	}
+	a.closeProviderEditorDialog()
+}
+
+func (a *App) persistProviderEditorDialog() error {
+	a.stashProviderEditorSelection()
+	a.providerEdit.errorText = ""
+	a.clearProviderEditorValidationState()
+	items := make([]noxconfig.ProviderConfig, 0, len(a.providerEdit.providers))
+	for index, item := range a.providerEdit.providers {
+		item = item.Normalize()
+		if item == (noxconfig.ProviderConfig{}) {
 			continue
 		}
-		a.pendingInputs = append(a.pendingInputs[:i], a.pendingInputs[i+1:]...)
-		return true
+		if err := validateProviderEditorConfig(index, item); err != nil {
+			return err
+		}
+		items = append(items, item)
 	}
-	return false
+	if err := noxconfig.SaveUserProviders(items); err != nil {
+		return err
+	}
+	if a.ctrl != nil {
+		_ = a.ctrl.SyncProviders()
+	}
+	selectedProviderName := ""
+	if a.createDialog.providerIndex >= 0 && a.createDialog.providerIndex < len(a.createDialog.providers) {
+		selectedProviderName = a.createDialog.providers[a.createDialog.providerIndex].ProviderName
+	}
+	a.createDialog.providers = a.availableProviderChoices()
+	a.createDialog.providerIndex = 0
+	for i, provider := range a.createDialog.providers {
+		if strings.EqualFold(strings.TrimSpace(provider.ProviderName), strings.TrimSpace(selectedProviderName)) {
+			a.createDialog.providerIndex = i
+			break
+		}
+	}
+	a.syncCreateDialogModelToProvider()
+	a.providerEdit.baseProviders = append([]noxconfig.ProviderConfig(nil), items...)
+	a.providerEdit.providers = append([]noxconfig.ProviderConfig(nil), items...)
+	if len(a.providerEdit.providers) == 0 {
+		a.providerEdit.providers = []noxconfig.ProviderConfig{{}}
+		a.providerEdit.baseProviders = []noxconfig.ProviderConfig{{}}
+		a.providerEdit.selected = 0
+	} else if a.providerEdit.selected >= len(a.providerEdit.providers) {
+		a.providerEdit.selected = len(a.providerEdit.providers) - 1
+	}
+	a.providerEdit.errorText = ""
+	a.loadProviderEditorSelection()
+	return nil
+}
+
+func (a *App) resetProviderEditorDialog() {
+	if !a.providerEdit.open {
+		return
+	}
+	if a.providerEdit.selected >= 0 && a.providerEdit.selected < len(a.providerEdit.baseProviders) {
+		a.providerEdit.providers[a.providerEdit.selected] = a.providerEdit.baseProviders[a.providerEdit.selected]
+	} else if a.providerEdit.selected >= 0 && a.providerEdit.selected < len(a.providerEdit.providers) {
+		a.providerEdit.providers[a.providerEdit.selected] = noxconfig.ProviderConfig{}
+	}
+	a.providerEdit.errorText = ""
+	a.loadProviderEditorSelection()
+}
+
+func (a *App) topProviderEditorDialog() {
+	if !a.providerEdit.open || a.providerEdit.selected < 0 || a.providerEdit.selected >= len(a.providerEdit.providers) {
+		return
+	}
+	a.stashProviderEditorSelection()
+	if a.providerEdit.selected > 0 {
+		item := a.providerEdit.providers[a.providerEdit.selected]
+		a.providerEdit.providers = append([]noxconfig.ProviderConfig{item}, append(a.providerEdit.providers[:a.providerEdit.selected], a.providerEdit.providers[a.providerEdit.selected+1:]...)...)
+		a.providerEdit.selected = 0
+	}
+	if err := a.persistProviderEditorDialog(); err != nil {
+		if vErr, ok := err.(*providerEditorValidationError); ok {
+			a.applyProviderEditorValidationError(vErr)
+		} else {
+			a.providerEdit.errorText = err.Error()
+			a.clearProviderEditorValidationState()
+		}
+		return
+	}
+}
+
+func validateProviderEditorConfig(index int, item noxconfig.ProviderConfig) error {
+	item = item.Normalize()
+	if item == (noxconfig.ProviderConfig{}) {
+		return nil
+	}
+	missing := missingProviderEditorFields(item)
+	if len(missing) == 0 {
+		return nil
+	}
+	name := item.Name
+	if strings.TrimSpace(name) == "" {
+		name = "(unnamed provider)"
+	}
+	labels := make([]string, 0, len(missing))
+	for _, field := range missing {
+		labels = append(labels, providerEditorFieldLabel(field))
+	}
+	return &providerEditorValidationError{
+		index:   index,
+		name:    name,
+		fields:  missing,
+		message: fmt.Sprintf("provider #%d %q missing required fields: %s", index+1, name, strings.Join(labels, ", ")),
+	}
+}
+
+func missingProviderEditorFields(item noxconfig.ProviderConfig) []providerEditorField {
+	item = item.Normalize()
+	if item == (noxconfig.ProviderConfig{}) {
+		return nil
+	}
+	fields := make([]providerEditorField, 0, 4)
+	if item.Name == "" {
+		fields = append(fields, providerEditorName)
+	}
+	if item.Type == "" {
+		fields = append(fields, providerEditorType)
+		return fields
+	}
+	typ := strings.ToLower(item.Type)
+	if item.Model == "" && typ != "human" {
+		fields = append(fields, providerEditorModel)
+	}
+	switch typ {
+	case "mock", "human":
+	default:
+		if item.BaseURL == "" {
+			fields = append(fields, providerEditorBaseURL)
+		}
+		if item.APIKey == "" {
+			fields = append(fields, providerEditorAPIKey)
+		}
+	}
+	return fields
+}
+
+func (a *App) handleInputPaste(text string) {
+	a.inputBuf.InsertPaste(text)
+	a.refreshSlashCompletion()
+}
+
+func (a *App) handlePasteEvent(ev *tcell.EventPaste) {
+	if ev == nil {
+		return
+	}
+	if ev.Start() {
+		a.startPasteCapture()
+		return
+	}
+	a.finishPasteCapture()
+}
+
+func (a *App) startPasteCapture() {
+	a.pasteActive = true
+	a.pasteTarget = a.currentPasteTarget()
+	a.pasteBuf = strings.Builder{}
+}
+
+func (a *App) finishPasteCapture() {
+	if !a.pasteActive {
+		return
+	}
+	text := a.pasteBuf.String()
+	target := a.pasteTarget
+	a.pasteActive = false
+	a.pasteTarget = pasteTargetNone
+	a.pasteBuf = strings.Builder{}
+	if text == "" {
+		return
+	}
+	a.applyPasteText(target, text)
+}
+
+func (a *App) handlePasteKey(ev *tcell.EventKey) {
+	if ev == nil {
+		return
+	}
+	if text, ok := pasteTextForKey(ev); ok {
+		a.pasteBuf.WriteString(text)
+	}
+}
+
+func (a *App) currentPasteTarget() pasteTarget {
+	if a == nil {
+		return pasteTargetNone
+	}
+	if a.providerEdit.open {
+		switch a.providerEdit.field {
+		case providerEditorName:
+			return pasteTargetProviderName
+		case providerEditorModel:
+			return pasteTargetProviderModel
+		case providerEditorBaseURL:
+			return pasteTargetProviderBaseURL
+		case providerEditorAPIKey:
+			return pasteTargetProviderAPIKey
+		default:
+			return pasteTargetNone
+		}
+	}
+	if a.createDialog.open {
+		if a.createDialog.field == createFieldModel {
+			return pasteTargetCreateModel
+		}
+		return pasteTargetNone
+	}
+	if a.previewOpen {
+		return pasteTargetNone
+	}
+	if a.focus == focusInput {
+		return pasteTargetInput
+	}
+	return pasteTargetNone
+}
+
+func (a *App) applyPasteText(target pasteTarget, text string) {
+	switch target {
+	case pasteTargetInput:
+		a.handleInputPaste(text)
+	case pasteTargetCreateModel:
+		if a.createDialog.model != nil {
+			a.createDialog.model.InsertPaste(text)
+		}
+	case pasteTargetProviderName:
+		if a.providerEdit.name != nil {
+			a.providerEdit.name.InsertPaste(text)
+		}
+		a.providerEdit.errorText = ""
+		a.clearProviderEditorValidationState()
+	case pasteTargetProviderModel:
+		if a.providerEdit.model != nil {
+			a.providerEdit.model.InsertPaste(text)
+		}
+		a.providerEdit.errorText = ""
+		a.clearProviderEditorValidationState()
+	case pasteTargetProviderBaseURL:
+		if a.providerEdit.baseURL != nil {
+			a.providerEdit.baseURL.InsertPaste(text)
+		}
+		a.providerEdit.errorText = ""
+		a.clearProviderEditorValidationState()
+	case pasteTargetProviderAPIKey:
+		if a.providerEdit.apiKey != nil {
+			a.providerEdit.apiKey.InsertPaste(text)
+		}
+		a.providerEdit.errorText = ""
+		a.clearProviderEditorValidationState()
+	}
+}
+
+func (a *App) handleInputInsertNewline() {
+	a.inputBuf.InsertText("\n")
+	a.refreshSlashCompletion()
+}
+
+func (a *App) handleInputDeleteBackward() bool {
+	changed := a.inputBuf.DeleteBackward()
+	a.refreshSlashCompletion()
+	return changed
+}
+
+func (a *App) handleInputDeleteForward() bool {
+	changed := a.inputBuf.DeleteForward()
+	a.refreshSlashCompletion()
+	return changed
+}
+
+func (a *App) handleInputMoveLeft() bool {
+	before := a.inputBuf.Cursor()
+	a.inputBuf.SetCursor(a.inputBuf.MoveCursorLeft(before))
+	a.refreshSlashCompletion()
+	return a.inputBuf.Cursor() != before
+}
+
+func (a *App) handleInputMoveRight() bool {
+	before := a.inputBuf.Cursor()
+	a.inputBuf.SetCursor(a.inputBuf.MoveCursorRight(before))
+	a.refreshSlashCompletion()
+	return a.inputBuf.Cursor() != before
+}
+
+func (a *App) handleInputMoveUpLine() bool {
+	if a == nil || a.inputBuf == nil {
+		return false
+	}
+	next, ok := wrappedCursorMoveVertical(a.inputBuf.VisibleText(), a.inputBuf.Cursor(), a.inputContentWidth(), -1)
+	if !ok || next == a.inputBuf.Cursor() {
+		return false
+	}
+	next = a.inputBuf.NormalizeCursorNearest(next, false)
+	a.inputBuf.SetCursor(next)
+	a.refreshSlashCompletion()
+	return true
+}
+
+func (a *App) handleInputMoveDownLine() bool {
+	if a == nil || a.inputBuf == nil {
+		return false
+	}
+	next, ok := wrappedCursorMoveVertical(a.inputBuf.VisibleText(), a.inputBuf.Cursor(), a.inputContentWidth(), 1)
+	if !ok || next == a.inputBuf.Cursor() {
+		return false
+	}
+	next = a.inputBuf.NormalizeCursorNearest(next, true)
+	a.inputBuf.SetCursor(next)
+	a.refreshSlashCompletion()
+	return true
+}
+
+func (a *App) SetRuntimeLogLevel(min LogLevel) {
+	a.minRuntimeLevel = min
+}
+
+func (a *App) RuntimeLogWriter(level LogLevel) io.Writer {
+	return &appLogWriter{a: a, level: level}
+}
+
+type appLogWriter struct {
+	a     *App
+	level LogLevel
+}
+
+func (w *appLogWriter) Write(p []byte) (int, error) {
+	if w == nil || w.a == nil {
+		return len(p), nil
+	}
+	if w.level < w.a.minRuntimeLevel {
+		return len(p), nil
+	}
+	msg := strings.TrimRight(string(p), "\r\n")
+	if strings.TrimSpace(msg) == "" {
+		return len(p), nil
+	}
+	w.a.runtimeLog.Append(CmdLogEntry{Kind: CmdLogRuntime, Level: w.level, Text: msg})
+	w.a.interrupt()
+	return len(p), nil
 }
 
 func filterCmdLogEntriesForSession(entries []CmdLogEntry, selected session.ID) []CmdLogEntry {
@@ -2613,1026 +2454,999 @@ func cmdLogEntryMatchesSession(entry CmdLogEntry, selected session.ID) bool {
 	if selected == 0 {
 		return entry.SID == 0
 	}
-	return entry.SID == selected && entry.SID != 0
+	return entry.SID == 0 || entry.SID == selected
 }
 
-func (a *App) openCmdLogPreview(index int) {
-	if a == nil || a.pages == nil || a.ui == nil || index < 0 || index >= len(a.cmdlogItems) {
+func styleForFocus(focused bool) tcell.Style {
+	style := tcell.StyleDefault.Foreground(tcell.ColorWhite)
+	if focused {
+		style = style.Foreground(tcell.ColorYellow)
+	}
+	return style
+}
+
+func drawBox(screen tcell.Screen, x, y, width, height int, title string, focused bool) {
+	if screen == nil || width < 2 || height < 2 {
 		return
 	}
-	entry := a.cmdlogItems[index]
-	if !a.cmdLogEntryPreviewable(index) {
+	style := styleForFocus(focused)
+	for col := 0; col < width; col++ {
+		screen.SetContent(x+col, y, '─', nil, style)
+		screen.SetContent(x+col, y+height-1, '─', nil, style)
+	}
+	for row := 0; row < height; row++ {
+		screen.SetContent(x, y+row, '│', nil, style)
+		screen.SetContent(x+width-1, y+row, '│', nil, style)
+	}
+	screen.SetContent(x, y, '┌', nil, style)
+	screen.SetContent(x+width-1, y, '┐', nil, style)
+	screen.SetContent(x, y+height-1, '└', nil, style)
+	screen.SetContent(x+width-1, y+height-1, '┘', nil, style)
+	if title != "" && width > 4 {
+		drawText(screen, x+2, y, width-4, title, style)
+	}
+}
+
+func drawText(screen tcell.Screen, x, y, width int, text string, style tcell.Style) {
+	if screen == nil || width <= 0 {
 		return
 	}
-	view := tview.NewTextView().SetDynamicColors(true)
-	view.SetBorder(true).SetTitle("Detail")
-	view.SetScrollable(true)
-	view.SetWrap(true)
-	view.SetWordWrap(true)
-	tabs := buildCmdLogPreviewTabs(entry)
-	tabIndex := 0
-	currentDisplay := func() string {
-		content := strings.TrimSpace(tabs[tabIndex].display)
-		if content == "" {
-			return "(empty)"
-		}
-		return content
+	for i := 0; i < width; i++ {
+		screen.SetContent(x+i, y, ' ', nil, style)
 	}
-	currentCopy := func() string {
-		content := strings.TrimSpace(tabs[tabIndex].copy)
-		if content == "" {
-			return "(empty)"
-		}
-		return content
+	screen.PutStrStyled(x, y, truncateDisplayText(text, width), style)
+}
+
+func wrappedCursorPosition(text string, cursor, width int) (int, int, bool) {
+	positions, ok := wrappedCursorOffsets(text, width)
+	if !ok || len(positions) == 0 {
+		return 0, 0, false
 	}
-	render := func(note string) {
-		text := sanitizePreviewText(currentDisplay())
-		if note != "" {
-			text += "\n\n[gray]" + note + "[-]"
-		}
-		text += fmt.Sprintf("\n\n[gray]C copy current page, Tab switch page, Enter/Esc close[-]\n[gray]Current page: %s[-]", tabs[tabIndex].name)
-		view.SetText(text)
-		view.SetTitle("Detail - " + tabs[tabIndex].name)
+	if cursor < 0 {
+		cursor = 0
 	}
-	render("")
-	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		switch ev.Key() {
-		case tcell.KeyEnter, tcell.KeyEsc:
-			a.pages.RemovePage("cmdlog-preview")
-			a.ui.SetFocus(a.cmdlogView)
-			return nil
-		case tcell.KeyTAB:
-			tabIndex = (tabIndex + 1) % len(tabs)
-			render("")
-			return nil
-		}
-		switch ev.Rune() {
-		case 'c', 'C':
-			if err := clipboard.WriteAll(currentCopy()); err != nil {
-				render("copy failed: " + err.Error())
-			} else {
-				render(strings.ToLower(tabs[tabIndex].name) + " copied")
+	if cursor >= len(positions) {
+		cursor = len(positions) - 1
+	}
+	return positions[cursor].col, positions[cursor].row, true
+}
+
+type wrappedCursorOffset struct {
+	col int
+	row int
+}
+
+func wrappedCursorOffsets(text string, width int) ([]wrappedCursorOffset, bool) {
+	if width <= 0 {
+		return nil, false
+	}
+	runes := []rune(text)
+	positions := make([]wrappedCursorOffset, len(runes)+1)
+	col := 0
+	row := 0
+	positions[0] = wrappedCursorOffset{col: 0, row: 0}
+	idx := 0
+	forEachDisplayCluster(text, func(cluster displayCluster) bool {
+		if cluster.text == "\n" {
+			row++
+			col = 0
+			idx += cluster.runes
+			for j := idx - cluster.runes + 1; j <= idx; j++ {
+				positions[j] = wrappedCursorOffset{col: col, row: row}
 			}
-			return nil
-		default:
-			return ev
+			return true
 		}
+		if cluster.width > 0 && col+cluster.width > width && col > 0 {
+			row++
+			col = 0
+		}
+		nextCol := col + cluster.width
+		nextRow := row
+		if nextCol >= width {
+			nextRow++
+			nextCol = 0
+		}
+		idx += cluster.runes
+		for j := idx - cluster.runes + 1; j <= idx; j++ {
+			positions[j] = wrappedCursorOffset{col: nextCol, row: nextRow}
+		}
+		col = nextCol
+		row = nextRow
+		return true
 	})
-	modal := centeredPrimitive(view, 110, 28)
-	a.pages.AddPage("cmdlog-preview", modal, true, true)
-	a.ui.SetFocus(view)
+	return positions, true
 }
 
-func (a *App) cmdLogEntryPreviewable(index int) bool {
-	if a == nil || index < 0 || index >= len(a.cmdlogItems) {
-		return false
+func wrappedCursorMoveVertical(text string, cursor, width, delta int) (int, bool) {
+	positions, ok := wrappedCursorOffsets(text, width)
+	if !ok || len(positions) == 0 || delta == 0 {
+		return cursor, false
 	}
-	return len(buildCmdLogPreviewTabs(a.cmdlogItems[index])) > 0
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(positions) {
+		cursor = len(positions) - 1
+	}
+	current := positions[cursor]
+	targetRow := current.row + delta
+	if targetRow < 0 {
+		return cursor, false
+	}
+	best := -1
+	bestCol := -1
+	for i, pos := range positions {
+		if pos.row != targetRow {
+			continue
+		}
+		if pos.col <= current.col && pos.col > bestCol {
+			best = i
+			bestCol = pos.col
+		}
+	}
+	if best >= 0 {
+		return best, true
+	}
+	for i, pos := range positions {
+		if pos.row == targetRow {
+			return i, true
+		}
+	}
+	return cursor, false
 }
 
-func buildCmdLogPreviewTabs(entry CmdLogEntry) []cmdLogPreviewTab {
-	tabs := make([]cmdLogPreviewTab, 0, 3)
-	if body := strings.TrimSpace(cmdLogPreviewBody(entry)); body != "" {
-		tabs = append(tabs, cmdLogPreviewTab{
-			name:    "Text",
-			display: tview.Escape(body),
-			copy:    body,
-		})
-	}
-	if detail := strings.TrimSpace(entry.Detail); detail != "" {
-		name := "Detail"
-		if entry.Kind == CmdLogLLM {
-			name = "Meta"
-		}
-		tabs = append(tabs, cmdLogPreviewTab{
-			name:    name,
-			display: tview.Escape(detail),
-			copy:    detail,
-		})
-	}
-	if prompt := strings.TrimSpace(entry.Prompt); prompt != "" {
-		tabs = append(tabs, cmdLogPreviewTab{
-			name:    "Prompt",
-			display: tview.Escape(prompt),
-			copy:    prompt,
-		})
-	}
-	if reply := strings.TrimSpace(entry.Reply); reply != "" {
-		display := renderMarkdownForTUIView(reply)
-		if entry.Kind == CmdLogLLM {
-			display = tview.Escape(reply)
-		}
-		tabs = append(tabs, cmdLogPreviewTab{
-			name:    "Reply",
-			display: display,
-			copy:    reply,
-		})
-	}
-	return tabs
+func wrapPlainText(text string, width int) []string {
+	return wrapDisplayText(text, width)
 }
 
-func cmdLogPreviewBody(entry CmdLogEntry) string {
-	if body := strings.TrimSpace(entry.Body); body != "" {
-		return body
-	}
-	body := strings.TrimSpace(entry.Text)
-	switch entry.Kind {
-	case CmdLogInput, CmdLogPending:
-		if strings.HasPrefix(body, "User:") {
-			return strings.TrimSpace(strings.TrimPrefix(body, "User:"))
-		}
-	case CmdLogReply:
-		if strings.HasPrefix(body, "Agent:") {
-			return strings.TrimSpace(strings.TrimPrefix(body, "Agent:"))
-		}
-	}
-	return body
-}
-
-func (a *App) renderPendingApprovals(selected session.ID) {
-	if a.approvals == nil {
-		return
-	}
-	items := a.proj.SnapshotPendingApprovals()
-	a.approvals.Clear()
-	var current *PendingApproval
-	if selected != 0 {
-		for i := range items {
-			if items[i].SessionID == selected {
-				current = &items[i]
-				break
-			}
-		}
-	}
-	if current == nil && len(items) > 0 {
-		current = &items[0]
-	}
-	if current != nil {
-		contentLines := 1
-		label := fmt.Sprintf("session %d", current.SessionID)
-		if current.SessionID == 0 {
-			label = "session ?"
-		}
-		target := strings.TrimSpace(current.Target)
-		if target == "" {
-			target = "user"
-		}
-		requestType := "approval"
-		if !strings.EqualFold(target, "user") {
-			requestType = "permission"
-		}
-		line := fmt.Sprintf("[yellow]%s[-]  [white]%s %s[-]  [gray](%s)[-]", label, requestType, current.Tool, target)
-		if actionText := strings.TrimSpace(current.Action); actionText != "" {
-			for _, part := range strings.Split(actionText, "\n") {
-				part = sanitizeApprovalText(strings.TrimSpace(part))
-				if part == "" {
-					continue
-				}
-				line += fmt.Sprintf("\n  [white]%s[-]", part)
-				contentLines++
-			}
-		}
-		if strings.TrimSpace(current.Reason) != "" {
-			line += fmt.Sprintf("\n  [white]reason:[-] %s", sanitizeApprovalText(strings.TrimSpace(current.Reason)))
-			contentLines++
-		}
-		if workspacePath := approvalWorkspacePath(*current); workspacePath != "" {
-			line += fmt.Sprintf("\n  [white]workspace:[-] %s", sanitizeApprovalText(workspacePath))
-			contentLines++
-		}
-		line += "\n  [green]" + tview.Escape("/approve [reason]") + "[-]  |  [red]" + tview.Escape("/reject [reason]") + "[-]\n"
-		contentLines++
-		_, _ = fmt.Fprint(a.approvals, line)
-		// Height tracks rendered content lines plus border/padding so the footer is not clipped.
-		a.setApprovalsHeight(contentLines + 2)
-	}
-	if current == nil {
-		a.approvals.SetTitle("Pending approval")
-		a.setApprovalsHeight(0)
-		return
-	}
-	remaining := len(items)
-	title := "Pending approval"
-	if current.SessionID != 0 {
-		title = fmt.Sprintf("Pending approval for session %d", current.SessionID)
-	}
-	if remaining > 1 {
-		title = fmt.Sprintf("%s (%d queued)", title, remaining)
-	}
-	a.approvals.SetTitle(title)
-}
-
-func approvalWorkspacePath(item PendingApproval) string {
-	if len(item.Input) > 0 {
-		if raw, ok := item.Input["__workspace_root"].(string); ok {
-			raw = strings.TrimSpace(raw)
-			if raw != "" {
-				return raw
-			}
-		}
-	}
-	for _, path := range item.Scope.Paths {
-		path = strings.TrimSpace(path)
-		if path != "" {
-			return path
-		}
-	}
-	return ""
-}
-
-func (a *App) setApprovalsHeight(height int) {
-	if a == nil || a.rightColumn == nil || a.approvals == nil {
-		return
-	}
-	if height < 0 {
-		height = 0
-	}
-	a.approvalsHeight = height
-	a.rightColumn.ResizeItem(a.approvals, height, 0)
-}
-
-func (a *App) handleCommand(line string) {
-	a.handleCommandWithMode(line, false)
-}
-
-func (a *App) handleCommandWithMode(line string, async bool) {
-	debugPrintf("parseCommand begin line=%q", line)
-	selected := a.currentCommandSession()
-	cmd, err := ParseCommandInContext(line, selected)
-	if err != nil {
-		debugPrintf("parseCommand end line=%q err=%v", line, err)
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: selected, Text: fmt.Sprintf("parse error: %v (type '?' or 'help')", err)})
-		return
-	}
-	debugPrintf("parseCommand end line=%q err=nil kind=%s sid=%d", line, cmd.Kind, cmd.SID)
-
-	// Local TUI commands (do not require a controller).
-	switch cmd.Kind {
-	case CmdHELP:
-		for _, line := range tuiHelpLines() {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, SID: selected, Text: line})
-		}
-		return
-	case CmdEXIT:
-		a.requestExit("user exited tui")
-		return
-	}
-
-	if a.ctrl == nil {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: selected, Text: "no controller connected"})
-		return
-	}
-	if cmd.SID == 0 {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: selected, Text: "no session selected"})
-		return
-	}
-	if issue := strings.TrimSpace(a.proj.SessionDataIssue(cmd.SID)); issue != "" {
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: cmd.SID, Text: issue})
-		return
-	}
-
-	queuePending := a.shouldQueuePendingInput(cmd)
-	if queuePending {
-		a.setPendingInput(cmd)
-	}
-
-	if async {
-		a.executeCommandAsync(cmd, queuePending)
-		return
-	}
-	a.finishCommand(cmd, queuePending, a.executeControllerCommand(cmd))
-}
-
-func (a *App) executeControllerCommand(cmd Command) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	var callErr error
-	switch cmd.Kind {
-	case CmdSAY:
-		callErr = a.ctrl.SaySession(ctx, cmd.SID, cmd.Text)
-	case CmdCONTINUE:
-		callErr = a.ctrl.ContinueSession(ctx, cmd.SID)
-	case CmdPATCH:
-		callErr = a.ctrl.PatchSession(ctx, cmd.SID, *cmd.Patch)
-	case CmdSTOP:
-		callErr = a.ctrl.StopSession(ctx, cmd.SID, cmd.Text)
-	case CmdINTERRUPT:
-		callErr = a.ctrl.InterruptSession(ctx, cmd.SID, cmd.Text)
-	case CmdAPPROVE:
-		callErr = a.ctrl.ApproveUserTool(ctx, cmd.SID, 0, cmd.Text)
-	case CmdREJECT:
-		callErr = a.ctrl.RejectUserTool(ctx, cmd.SID, 0, cmd.Text)
-	case CmdCHECK:
-		callErr = a.ctrl.CheckSession(ctx, cmd.SID)
-	case CmdCOMPRESS:
-		callErr = a.ctrl.CompressSession(ctx, cmd.SID, cmd.TargetTokens)
-	case CmdDELETE:
-		callErr = a.ctrl.DeleteSession(ctx, cmd.SID, cmd.Recursive)
-	default:
-		callErr = fmt.Errorf("unsupported command: %s", cmd.Kind)
-	}
-	return callErr
-}
-
-func (a *App) executeCommandAsync(cmd Command, queuePending bool) {
-	if a == nil {
-		return
-	}
-	done := make(chan struct{})
-	a.goSafe("command-"+strings.ToLower(string(cmd.Kind)), func() {
-		if a.crash != nil {
-			timer := time.NewTimer(2 * time.Second)
-			defer timer.Stop()
-			go func() {
-				select {
-				case <-done:
-					return
-				case <-timer.C:
-					a.crash.RecordWatchdog("controller-command-stall", map[string]any{
-						"command": string(cmd.Kind),
-						"session": uint64(cmd.SID),
-						"text":    strings.TrimSpace(cmd.Text),
-					})
-				}
-			}()
-		}
-		err := a.executeControllerCommand(cmd)
-		close(done)
-		result := commandResultUpdate{
-			cmd:          cmd,
-			queuePending: queuePending,
-		}
-		if err != nil {
-			result.errText = err.Error()
-		}
-		a.uiUpdates.EnqueueCommandResult(result)
-	})
-}
-
-func (a *App) applyCommandResult(update commandResultUpdate) bool {
+func (a *App) shouldShowInputCursor() bool {
 	if a == nil {
 		return false
 	}
-	a.finishCommand(update.cmd, update.queuePending, errorFromString(update.errText))
-	return true
-}
-
-func (a *App) finishCommand(cmd Command, queuePending bool, callErr error) {
-	if callErr != nil {
-		if queuePending {
-			if text := strings.TrimSpace(cmd.Text); text != "" {
-				_ = a.clearPendingInputByText(text)
-			}
-			a.refreshCmdLogView()
-		}
-		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: cmd.SID, Text: callErr.Error()})
-		return
-	}
-	if cmd.Kind == CmdDELETE && a.proj != nil {
-		synced := a.syncProjectionFromControllerOverview()
-		if !synced {
-			synced = a.proj.ApplyLocalSessionDelete(cmd.SID, cmd.Recursive)
-		}
-		if synced {
-			if !a.proj.HasSession(a.currentSelectedSession()) {
-				a.setSelectedSession(0)
-			}
-			a.bindSelectedSessionLiveStream()
-			a.refreshCmdLogView()
-			a.refreshLeft()
-			a.refreshRight()
-			if a.ui != nil && a.sessions != nil {
-				a.ui.SetFocus(a.sessions)
-			}
-		}
-	}
-}
-
-func errorFromString(text string) error {
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	return fmt.Errorf("%s", text)
-}
-
-func (a *App) currentCommandSession() session.ID {
-	if a == nil {
-		return 0
-	}
-	if selected := a.currentSelectedSession(); selected != 0 {
-		return selected
-	}
-	if a.sessions == nil {
-		return 0
-	}
-	row, _ := a.sessions.GetSelection()
-	selected := a.sessionIDForRow(row)
-	if selected != 0 {
-		a.setSelectedSession(selected)
-	}
-	return selected
-}
-
-func (a *App) submitInput() {
-	debugPrintf("input.submit text=%q", a.inputSubmitText())
-
-	// Watchdog: if the UI thread gets stuck after Enter, dump goroutines.
-	if debugEnabled() {
-		go func() {
-			t := time.NewTimer(800 * time.Millisecond)
-			defer t.Stop()
-			<-t.C
-			debugDumpGoroutines("enter watchdog")
-		}()
-	}
-
-	// Always clear to avoid repeated Enter triggers on whitespace-only input.
-	lineRaw := a.inputSubmitText()
-	a.setInputPlainText("", true)
-	a.hideInputHints()
-	a.refreshInputHeight()
-	debugPrintf("input.enter raw=%q", lineRaw)
-
-	line := strings.TrimSpace(lineRaw)
-	debugPrintf("input.enter trimmed=%q", line)
-	if line == "" {
-		return
-	}
-	debugPrintf("handleCommand begin line=%q", line)
-	a.handleCommandWithMode(line, true)
-	debugPrintf("handleCommand returned line=%q", line)
-}
-
-func (a *App) SetRuntimeLogLevel(min LogLevel) {
-	a.minRuntimeLevel = min
-}
-
-func tuiHelpLines() []string {
-	return []string{
-		"Input:",
-		"  <message>                 send a message to the selected session",
-		"  /continue                 continue the selected session without a new message",
-		"  /help                     show this help",
-		"  /exit                     quit the TUI",
-		"  /patch <json>             patch the selected session",
-		"  /stop [reason]            pause after the current LLM request finishes",
-		"  /interrupt [reason]       interrupt current work and cancel the in-flight LLM request",
-		"  /check                    run a readiness/status check for the selected session",
-		"  /compress [target_tokens] compact the selected session context",
-		"  /delete [recursive]       delete the selected session; recursive deletes its subtree",
-		"  /to <sid> run <cmd>       run a command against another session without changing selection",
-		"  /approve [reason]         approve the current pending session approval",
-		"  /reject [reason]          reject the current pending session approval",
-		"Keys: Enter sends; Alt+Enter inserts newline; Tab returns to input, then switches to Sessions; Ctrl+L=log",
-		"Keys: Up/Down/PgUp/PgDn browse log, End or scroll-bottom=back to input",
-	}
-}
-
-type slashCommandHint struct {
-	command string
-	usage   string
-	detail  string
-}
-
-func availableSlashCommandHints() []slashCommandHint {
-	return []slashCommandHint{
-		{command: "/continue", usage: "/continue", detail: "continue the selected session"},
-		{command: "/help", usage: "/help", detail: "show this help"},
-		{command: "/exit", usage: "/exit", detail: "quit the TUI"},
-		{command: "/patch", usage: "/patch", detail: "patch the selected session with JSON"},
-		{command: "/stop", usage: "/stop", detail: "pause after the current LLM request finishes"},
-		{command: "/interrupt", usage: "/interrupt", detail: "interrupt current work immediately"},
-		{command: "/check", usage: "/check", detail: "run a readiness/status check"},
-		{command: "/compress", usage: "/compress", detail: "compact the selected session context"},
-		{command: "/delete", usage: "/delete", detail: "delete the selected session"},
-		{command: "/to", usage: "/to <sid> run <cmd>", detail: "run a command against another session"},
-		{command: "/approve", usage: "/approve", detail: "approve the current pending request"},
-		{command: "/reject", usage: "/reject", detail: "reject the current pending request"},
-	}
-}
-
-func (a *App) inputHintsVisible() bool {
-	return a != nil && len(a.inputHintActive) > 0
-}
-
-func (a *App) refreshInputHints() {
-	if a == nil || a.input == nil || a.inputHints == nil {
-		return
-	}
-	text := a.inputVisibleText()
-	hints := matchSlashCommandHints(text)
-	a.inputHintActive = hints
-	if len(hints) == 0 {
-		a.inputHintPreviewed = false
-	}
-	a.inputHints.Clear()
-	for _, hint := range hints {
-		a.inputHints.AddItem(fmt.Sprintf("%-12s %s", hint.command, hint.detail), "", 0, nil)
-	}
-	if len(hints) == 0 {
-		a.resizeInputArea(currentInputHeight(a.input))
-		return
-	}
-	current := a.inputHints.GetCurrentItem()
-	if current < 0 || current >= len(hints) {
-		current = 0
-	}
-	a.inputHints.SetCurrentItem(current)
-	a.resizeInputArea(currentInputHeight(a.input))
-}
-
-func (a *App) hideInputHints() {
-	if a == nil {
-		return
-	}
-	a.inputHintActive = nil
-	a.inputHintPreviewed = false
-	if a.inputHints != nil {
-		a.inputHints.Clear()
-	}
-	a.resizeInputArea(currentInputHeight(a.input))
-}
-
-func (a *App) moveInputHintSelection(delta int) bool {
-	if a == nil || len(a.inputHintActive) == 0 || a.inputHints == nil || delta == 0 {
+	if a.previewOpen || a.createDialog.open || a.providerEdit.open {
 		return false
 	}
-	index := a.inputHints.GetCurrentItem()
-	if index < 0 {
-		index = 0
+	return a.focus == focusInput
+}
+
+func (a *App) inputContentWidth() int {
+	layout := a.currentLayout()
+	width := layout.rightW - 2
+	if width < 1 {
+		width = 1
 	}
-	index += delta
-	last := len(a.inputHintActive) - 1
-	if last < 0 {
+	return width
+}
+
+func isInputNewlineKey(ev *tcell.EventKey) bool {
+	if ev == nil {
 		return false
 	}
-	if index < 0 {
-		index = last
+	if ev.Key() == tcell.KeyCtrlJ {
+		return true
 	}
-	if index > last {
-		index = 0
+	if ev.Key() == tcell.KeyEnter && ev.Modifiers()&tcell.ModCtrl != 0 {
+		return true
 	}
-	a.inputHints.SetCurrentItem(index)
-	return true
-}
-
-func (a *App) applyInputHint(index int) {
-	if a == nil || a.input == nil || index < 0 || index >= len(a.inputHintActive) {
-		return
-	}
-	a.setInputPlainText(a.inputHintActive[index].usage, true)
-	a.inputHintPreviewed = false
-	a.hideInputHints()
-	a.refreshInputHeight()
-}
-
-func (a *App) applyInputHintOnEnter() bool {
-	if a == nil || !a.inputHintsVisible() || a.inputHints == nil {
-		return false
-	}
-	index := a.inputHints.GetCurrentItem()
-	if index < 0 || index >= len(a.inputHintActive) {
-		index = 0
-	}
-	if strings.EqualFold(strings.TrimSpace(a.inputVisibleText()), strings.TrimSpace(a.inputHintActive[index].usage)) {
-		a.hideInputHints()
-		return false
-	}
-	a.applyInputHint(index)
-	return true
-}
-
-func (a *App) applyInputHintOnTab() bool {
-	if a == nil || !a.inputHintsVisible() || a.input == nil || a.inputHints == nil {
-		return false
-	}
-	index := a.inputHints.GetCurrentItem()
-	if index < 0 || index >= len(a.inputHintActive) {
-		index = 0
-	}
-	currentText := strings.TrimSpace(a.inputVisibleText())
-	currentUsage := strings.TrimSpace(a.inputHintActive[index].usage)
-	if strings.EqualFold(currentText, currentUsage) && len(a.inputHintActive) > 1 {
-		index++
-		if index >= len(a.inputHintActive) {
-			index = 0
-		}
-	}
-	usage := a.inputHintActive[index].usage
-	hints := append([]slashCommandHint(nil), a.inputHintActive...)
-	a.setInputPlainText(usage, true)
-	a.inputHintPreviewed = true
-	a.refreshInputHeight()
-	a.inputHintActive = hints
-	a.inputHints.Clear()
-	for _, hint := range hints {
-		a.inputHints.AddItem(fmt.Sprintf("%-12s %s", hint.command, hint.detail), "", 0, nil)
-	}
-	a.resizeInputArea(currentInputHeight(a.input))
-	a.inputHints.SetCurrentItem(index)
-	return true
-}
-
-func (a *App) resizeInputArea(inputHeight int) {
-	if a == nil || a.logInputArea == nil {
-		return
-	}
-	hintHeight := 0
-	if len(a.inputHintActive) > 0 {
-		hintHeight = len(a.inputHintActive)
-		if hintHeight > 6 {
-			hintHeight = 6
-		}
-		hintHeight += 2
-	}
-	if a.inputHints != nil {
-		a.logInputArea.ResizeItem(a.inputHints, hintHeight, 0)
-	}
-	if a.input != nil {
-		a.logInputArea.ResizeItem(a.input, inputHeight, 0)
-	}
-}
-
-func currentInputHeight(input *inputTextArea) int {
-	if input == nil {
-		return 1
-	}
-	app := &App{input: input}
-	height := app.inputVisualLineCount()
-	if height < 1 {
-		return 1
-	}
-	if height > 8 {
-		return 8
-	}
-	return height
-}
-
-func (a *App) inputVisibleText() string {
-	if a == nil {
-		return ""
-	}
-	if a.inputBuf != nil {
-		return a.inputBuf.VisibleText()
-	}
-	if a.input == nil {
-		return ""
-	}
-	return a.input.GetText()
-}
-
-func (a *App) inputPlaceholderSpans() []inputPlaceholderSpan {
-	if a == nil || a.inputBuf == nil {
-		return nil
-	}
-	return a.inputBuf.PlaceholderSpans()
-}
-
-func (a *App) inputRenderSegments() []inputRenderSegment {
-	if a == nil || a.inputBuf == nil {
-		return nil
-	}
-	return a.inputBuf.RenderSegments()
-}
-
-func (a *App) inputRuneInPlaceholder(index int) bool {
-	if a == nil || a.inputBuf == nil {
-		return false
-	}
-	for _, span := range a.inputBuf.PlaceholderSpans() {
-		if index >= span.start && index < span.end {
+	if ev.Key() == tcell.KeyRune && ev.Modifiers()&(tcell.ModAlt|tcell.ModCtrl) == (tcell.ModAlt|tcell.ModCtrl) {
+		switch ev.Str() {
+		case "\n", "\r", "j", "J", "m", "M", "]":
 			return true
 		}
 	}
 	return false
 }
 
-func (a *App) inputSubmitText() string {
-	if a == nil {
-		return ""
+func pasteTextForKey(ev *tcell.EventKey) (string, bool) {
+	if ev == nil {
+		return "", false
 	}
-	if a.inputBuf != nil {
-		return a.inputBuf.SubmitText()
+	switch ev.Key() {
+	case tcell.KeyRune:
+		if ev.Str() == "" {
+			return "", false
+		}
+		return ev.Str(), true
+	case tcell.KeyEnter, tcell.KeyCtrlJ, tcell.KeyCtrlM:
+		return "\n", true
+	case tcell.KeyTab:
+		return "\t", true
 	}
-	if a.input == nil {
-		return ""
+	if ev.Str() != "" {
+		return ev.Str(), true
 	}
-	return a.input.GetText()
+	return "", false
 }
 
-func (a *App) handleInputPaste(text string) {
-	if a == nil || a.input == nil {
-		return
-	}
-	if a.inputBuf == nil {
-		a.inputBuf = newInputBuffer()
-	}
-	_, start, end := a.input.GetSelection()
-	a.inputBuf.ReplaceRangeWithPaste(start, end, text)
-	a.setInputFromBuffer()
-	a.refreshInputHeight()
-	a.refreshInputHints()
-}
-
-func (a *App) handleInputDeleteBackward() bool {
-	if a == nil || a.input == nil || a.inputBuf == nil {
-		return false
-	}
-	if !a.inputBuf.HasPlaceholder() {
-		return false
-	}
-	_, start, end := a.input.GetSelection()
-	if end != start {
-		return false
-	}
-	if !a.inputBuf.DeleteBackwardAt(start) {
-		return false
-	}
-	a.setInputFromBuffer()
-	a.refreshInputHeight()
-	a.refreshInputHints()
-	return true
-}
-
-func (a *App) handleInputDeleteForward() bool {
-	if a == nil || a.input == nil || a.inputBuf == nil {
-		return false
-	}
-	if !a.inputBuf.HasPlaceholder() {
-		return false
-	}
-	_, start, end := a.input.GetSelection()
-	if end != start {
-		return false
-	}
-	if !a.inputBuf.DeleteForwardAt(start) {
-		return false
-	}
-	a.setInputFromBuffer()
-	a.refreshInputHeight()
-	a.refreshInputHints()
-	return true
-}
-
-func (a *App) handleInputRune(r rune) bool {
-	if a == nil || a.input == nil || a.inputBuf == nil {
-		return false
-	}
-	if !a.inputBuf.HasPlaceholder() {
-		return false
-	}
-	_, start, end := a.input.GetSelection()
-	a.inputBuf.ReplaceRange(start, end, string(r))
-	a.setInputFromBuffer()
-	a.refreshInputHeight()
-	a.refreshInputHints()
-	return true
-}
-
-func (a *App) handleInputMoveLeft() bool {
-	if a == nil || a.input == nil || a.inputBuf == nil || !a.inputBuf.HasPlaceholder() {
-		return false
-	}
-	_, start, end := a.input.GetSelection()
-	if end != start {
-		a.input.Select(start, start)
-		a.inputCursor = start
-		return true
-	}
-	next := a.inputBuf.MoveCursorLeft(start)
-	if next == start {
-		return false
-	}
-	a.input.Select(next, next)
-	a.inputCursor = next
-	return true
-}
-
-func (a *App) handleInputMoveRight() bool {
-	if a == nil || a.input == nil || a.inputBuf == nil || !a.inputBuf.HasPlaceholder() {
-		return false
-	}
-	_, start, end := a.input.GetSelection()
-	if end != start {
-		a.input.Select(end, end)
-		a.inputCursor = end
-		return true
-	}
-	next := a.inputBuf.MoveCursorRight(start)
-	if next == start {
-		return false
-	}
-	a.input.Select(next, next)
-	a.inputCursor = next
-	return true
-}
-
-func (a *App) normalizeInputCursor() {
-	if a == nil || a.input == nil || a.inputBuf == nil || !a.inputBuf.HasPlaceholder() {
-		return
-	}
-	_, start, end := a.input.GetSelection()
-	if start != end {
-		a.inputCursor = start
-		return
-	}
-	preferRight := start >= a.inputCursor
-	next := a.inputBuf.NormalizeCursor(start, preferRight)
-	if next != start {
-		a.input.Select(next, next)
-		start = next
-	}
-	a.inputCursor = start
-}
-
-func (a *App) setInputPlainText(text string, cursorAtEnd bool) {
-	if a == nil || a.input == nil {
-		return
-	}
-	if a.inputBuf != nil {
-		a.inputBuf.SetPlainText(text)
-		a.inputCursor = a.inputBuf.Cursor()
-	}
-	a.setInputVisibleText(text, cursorAtEnd)
-}
-
-func (a *App) setInputFromBuffer() {
-	if a == nil || a.input == nil || a.inputBuf == nil {
-		return
-	}
-	cursor := a.inputBuf.Cursor()
-	// Reset the underlying TextArea cursor state first, then place our
-	// logical cursor. This avoids visible cursor drift after large placeholder
-	// edits where TextArea keeps stale row/column state.
-	a.setInputVisibleText(a.inputBuf.VisibleText(), true)
-	a.input.Select(cursor, cursor)
-	a.inputCursor = cursor
-}
-
-func (a *App) setInputVisibleText(text string, cursorAtEnd bool) {
-	if a == nil || a.input == nil {
-		return
-	}
-	a.inputSync = true
-	a.input.SetText(text, cursorAtEnd)
-	a.inputSync = false
-	if cursorAtEnd {
-		a.inputCursor = utf8.RuneCountInString(text)
+func helpLines() []string {
+	return []string{
+		"select + session and press Enter to create a new top-level session",
+		"/help",
+		"/exit",
+		"/continue",
+		"/check",
+		"/stop <reason>",
+		"/interrupt <reason>",
+		"/compress [target_tokens]",
+		"/delete [recursive]",
+		"/approve [reason]",
+		"/reject [reason]",
+		"/to <sid> run <cmd>",
 	}
 }
 
-func (a *App) syncInputBufferFromVisibleText() {
-	if a == nil || a.input == nil || a.inputBuf == nil || a.inputSync {
-		return
+func newSessionSummaryFromInput(raw string) string {
+	summary := strings.TrimSpace(raw)
+	if summary != "" {
+		return summary
 	}
-	a.inputBuf.SetPlainText(a.input.GetText())
-	a.inputCursor = a.inputBuf.Cursor()
+	return "new session"
 }
 
-func matchSlashCommandHints(text string) []slashCommandHint {
-	trimmedLeft := strings.TrimLeft(text, " \t")
-	if !strings.HasPrefix(trimmedLeft, "/") {
-		return nil
+func computeAppLayout(w, h int) appLayout {
+	layout := appLayout{
+		contentY: 1,
+		contentH: h - 1,
 	}
-	trimmed := strings.TrimSpace(trimmedLeft)
-	if trimmed == "" || trimmed == "/" {
-		return availableSlashCommandHints()
+	if layout.contentH < 3 {
+		layout.contentH = 3
 	}
-	if strings.Contains(trimmed[1:], " ") {
-		return nil
+	layout.leftW = w / 4
+	if layout.leftW < 24 {
+		layout.leftW = 24
 	}
-	for _, hint := range availableSlashCommandHints() {
-		if strings.EqualFold(hint.command, trimmed) {
-			return nil
+	if layout.leftW > 40 {
+		layout.leftW = 40
+	}
+	if w-layout.leftW-1 < 20 {
+		layout.leftW = w - 21
+	}
+	if layout.leftW < 12 {
+		layout.leftW = 12
+	}
+	layout.rightX = layout.leftW + 1
+	layout.rightW = w - layout.rightX
+	if layout.rightW < 10 {
+		layout.rightW = 10
+	}
+	return layout
+}
+
+func (a *App) currentLayout() appLayout {
+	a.screenMu.RLock()
+	screen := a.screen
+	a.screenMu.RUnlock()
+	w, h := 120, 32
+	if screen == nil {
+		return a.layoutForSize(w, h)
+	}
+	w, h = screen.Size()
+	if w <= 0 {
+		w = 120
+	}
+	if h <= 0 {
+		h = 32
+	}
+	return a.layoutForSize(w, h)
+}
+
+func (a *App) layoutForSize(w, h int) appLayout {
+	layout := computeAppLayout(w, h)
+	layout.showSessions = a == nil || a.focus == focusSessions
+	if !layout.showSessions {
+		layout.leftW = 0
+		layout.rightX = 0
+		layout.rightW = w
+		if layout.rightW < 10 {
+			layout.rightW = 10
 		}
 	}
-	query := strings.ToLower(trimmed)
-	var hints []slashCommandHint
-	for _, hint := range availableSlashCommandHints() {
-		if strings.HasPrefix(strings.ToLower(hint.command), query) {
-			hints = append(hints, hint)
+
+	const (
+		minInputBoxH = 3
+		minLogBoxH   = 3
+	)
+
+	inputWidth := layout.rightW - 2
+	if inputWidth < 1 {
+		inputWidth = 1
+	}
+	inputLines := a.inputRenderLineCount(inputWidth)
+	inputBoxH := inputLines + 2
+	if inputBoxH < minInputBoxH {
+		inputBoxH = minInputBoxH
+	}
+
+	maxInputBoxH := layout.contentH - minLogBoxH - 1
+	if maxInputBoxH < minInputBoxH {
+		maxInputBoxH = minInputBoxH
+	}
+	if inputBoxH > maxInputBoxH {
+		inputBoxH = maxInputBoxH
+	}
+
+	layout.inputBoxH = inputBoxH
+	layout.logBoxH = layout.contentH - layout.inputBoxH - 1
+	if layout.logBoxH < minLogBoxH {
+		layout.logBoxH = minLogBoxH
+		layout.inputBoxH = layout.contentH - layout.logBoxH - 1
+		if layout.inputBoxH < minInputBoxH {
+			layout.inputBoxH = minInputBoxH
 		}
 	}
-	return hints
+	layout.logBoxY = layout.contentY
+	layout.inputBoxY = layout.logBoxY + layout.logBoxH + 1
+	return layout
 }
 
-// RuntimeLogWriter returns an io.Writer suitable for stdlib log.SetOutput.
-// Level is the level assigned to each write (stdlib log doesn't carry levels).
-func (a *App) RuntimeLogWriter(level LogLevel) io.Writer {
-	return &appLogWriter{a: a, level: level}
-}
-
-func (a *App) cmdlogEntryIndexForRow(row int) int {
-	if a == nil || row < 0 || row >= len(a.cmdlogRowToItem) {
-		return -1
+func (a *App) inputRenderLineCount(width int) int {
+	if width < 1 {
+		width = 1
 	}
-	return a.cmdlogRowToItem[row]
+	text := "Type a message or /help"
+	if a != nil && a.inputBuf != nil {
+		if visible := a.inputBuf.VisibleText(); visible != "" {
+			text = visible
+		}
+	}
+	lines := wrapPlainText(text, width)
+	if len(lines) == 0 {
+		return 1
+	}
+	return len(lines)
 }
 
-type appLogWriter struct {
-	a     *App
-	level LogLevel
+func (a *App) currentLogLinesAndHeight() ([]string, int) {
+	layout := a.currentLayout()
+	width := layout.rightW - 2
+	if width < 1 {
+		width = 1
+	}
+	height := layout.logBoxH - 2
+	if height < 1 {
+		height = 1
+	}
+	return a.renderLogLines(width), height
 }
 
-func (w *appLogWriter) Write(p []byte) (int, error) {
-	if w == nil || w.a == nil {
-		return len(p), nil
+func (a *App) drawPreview(screen tcell.Screen, w, h int) {
+	if screen == nil || !a.previewOpen || len(a.previewTabs) == 0 || w < 10 || h < 8 {
+		return
 	}
-	// Filter by configured minimum level.
-	if w.level < w.a.minRuntimeLevel {
-		return len(p), nil
+	pw := w * 4 / 5
+	ph := h * 4 / 5
+	if pw < 40 {
+		pw = w - 4
 	}
-
-	msg := strings.TrimRight(string(p), "\r\n")
-	if strings.TrimSpace(msg) == "" {
-		return len(p), nil
+	if ph < 10 {
+		ph = h - 2
 	}
+	if pw > w-2 {
+		pw = w - 2
+	}
+	if ph > h-2 {
+		ph = h - 2
+	}
+	px := (w - pw) / 2
+	py := (h - ph) / 2
 
-	entry := CmdLogEntry{Kind: CmdLogRuntime, Level: w.level, Text: msg}
-	w.a.runtimeLog.Append(entry)
-	return len(p), nil
-}
+	boxStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	for row := 0; row < ph; row++ {
+		drawText(screen, px, py+row, pw, "", boxStyle)
+	}
+	drawBox(screen, px, py, pw, ph, a.previewTitle, true)
 
-func parseSessionIDFromMain(main string) session.ID {
-	main = stripTUIViewTags(main)
-	start := -1
-	for i, r := range main {
-		if r >= '0' && r <= '9' {
-			start = i
+	tabsY := py + 1
+	bodyY := py + 2
+	bodyH := ph - 4
+	if bodyH < 1 {
+		bodyH = 1
+	}
+	x := px + 1
+	for idx, tab := range a.previewTabs {
+		label := " " + tab.name + " "
+		labelWidth := displayWidth(label)
+		style := tcell.StyleDefault.Foreground(tcell.ColorGray)
+		if idx == a.previewTabIndex {
+			style = tcell.StyleDefault.Background(tcell.ColorDarkCyan).Foreground(tcell.ColorWhite)
+		}
+		drawText(screen, x, tabsY, labelWidth, label, style)
+		x += labelWidth + 1
+		if x >= px+pw-2 {
 			break
 		}
 	}
-	if start < 0 {
+
+	current := a.previewTabs[a.previewTabIndex]
+	bodyWidth := pw - 2
+	lines := previewRenderLines(current, bodyWidth)
+	maxStart := len(lines) - bodyH
+	if maxStart < 0 {
+		maxStart = 0
+	}
+	if a.previewScroll > maxStart {
+		a.previewScroll = maxStart
+	}
+	if a.previewScroll < 0 {
+		a.previewScroll = 0
+	}
+	end := a.previewScroll + bodyH
+	if end > len(lines) {
+		end = len(lines)
+	}
+	row := 0
+	for _, line := range lines[a.previewScroll:end] {
+		drawText(screen, px+1, bodyY+row, bodyWidth, sanitizePreviewText(line), boxStyle)
+		row++
+	}
+	status := previewStatusLine(current.name, a.previewScroll, bodyH, len(lines))
+	drawText(screen, px+1, py+ph-2, bodyWidth, sanitizePreviewText(status), tcell.StyleDefault.Foreground(tcell.ColorGray))
+}
+
+func (a *App) clampLogViewport(totalLines, height int) {
+	if totalLines <= 0 {
+		a.logCursor = 0
+		a.logViewStart = 0
+		return
+	}
+	if height < 1 {
+		height = 1
+	}
+	if a.logCursor < 0 {
+		a.logCursor = 0
+	}
+	if a.logCursor >= totalLines {
+		a.logCursor = totalLines - 1
+	}
+	maxStart := totalLines - height
+	if maxStart < 0 {
+		maxStart = 0
+	}
+	if a.focus != focusLog {
+		a.logViewStart = maxStart
+		return
+	}
+	if a.logViewStart < 0 {
+		a.logViewStart = 0
+	}
+	if a.logViewStart > maxStart {
+		a.logViewStart = maxStart
+	}
+	if a.logCursor < a.logViewStart {
+		a.logViewStart = a.logCursor
+	}
+	if a.logCursor >= a.logViewStart+height {
+		a.logViewStart = a.logCursor - height + 1
+	}
+}
+
+func (a *App) moveLogCursorToEnd() {
+	lines, height := a.currentLogLinesAndHeight()
+	if len(lines) == 0 {
+		a.logCursor = 0
+		a.logViewStart = 0
+		return
+	}
+	a.logCursor = len(lines) - 1
+	a.logViewStart = len(lines) - height
+	if a.logViewStart < 0 {
+		a.logViewStart = 0
+	}
+}
+
+func (a *App) focusLogTail() {
+	a.focus = focusLog
+	a.moveLogCursorToEnd()
+}
+
+func (a *App) resetLogViewport() {
+	a.moveLogCursorToEnd()
+	if a.focus != focusLog {
+		lines, height := a.currentLogLinesAndHeight()
+		a.clampLogViewport(len(lines), height)
+	}
+}
+
+func (a *App) isLogAtTail() bool {
+	lines, _ := a.currentLogLinesAndHeight()
+	if len(lines) == 0 {
+		return true
+	}
+	return a.logCursor >= len(lines)-1
+}
+
+func (a *App) currentLogEntry() (CmdLogEntry, bool) {
+	view, _ := a.currentLogViewAndHeight()
+	if len(view) == 0 {
+		return CmdLogEntry{}, false
+	}
+	if a.logCursor < 0 {
+		a.logCursor = 0
+	}
+	if a.logCursor >= len(view) {
+		a.logCursor = len(view) - 1
+	}
+	entryIndex := view[a.logCursor].EntryIndex
+	entries := a.logEntriesForSelection()
+	if entryIndex < 0 || entryIndex >= len(entries) {
+		return CmdLogEntry{}, false
+	}
+	return entries[entryIndex], true
+}
+
+func (a *App) openPreviewForCurrentLogLine() {
+	entry, ok := a.currentLogEntry()
+	if !ok {
+		return
+	}
+	tabs := buildCmdLogPreviewTabs(entry)
+	if len(tabs) == 0 {
+		return
+	}
+	a.previewOpen = true
+	a.previewTitle = previewTitleForEntry(entry)
+	a.previewTabs = tabs
+	a.previewTabIndex = 0
+	a.resetPreviewScrollForCurrentTab()
+}
+
+func (a *App) closePreview() {
+	a.previewOpen = false
+	a.previewTitle = ""
+	a.previewTabs = nil
+	a.previewTabIndex = 0
+	a.previewScroll = 0
+}
+
+func (a *App) resetPreviewScrollForCurrentTab() {
+	if a == nil || len(a.previewTabs) == 0 {
+		a.previewScroll = 0
+		return
+	}
+	if a.previewTabIndex < 0 {
+		a.previewTabIndex = 0
+	}
+	if a.previewTabIndex >= len(a.previewTabs) {
+		a.previewTabIndex = len(a.previewTabs) - 1
+	}
+	tab := a.previewTabs[a.previewTabIndex]
+	a.previewScroll = a.defaultPreviewScroll(tab)
+}
+
+func (a *App) copyPreviewCurrentTab() {
+	if a == nil || !a.previewOpen || len(a.previewTabs) == 0 {
+		return
+	}
+	if a.previewTabIndex < 0 {
+		a.previewTabIndex = 0
+	}
+	if a.previewTabIndex >= len(a.previewTabs) {
+		a.previewTabIndex = len(a.previewTabs) - 1
+	}
+	tab := a.previewTabs[a.previewTabIndex]
+	if err := clipboardWriteText(tab.copy); err != nil {
+		a.appendCmdLog(CmdLogEntry{
+			Kind:   CmdLogError,
+			SID:    a.selectedSession,
+			Text:   "clipboard copy failed",
+			Detail: err.Error(),
+		})
+		return
+	}
+	a.appendCmdLog(CmdLogEntry{
+		Kind:  CmdLogRuntime,
+		Level: LogInfo,
+		SID:   a.selectedSession,
+		Text:  fmt.Sprintf("copied %s to clipboard", strings.ToLower(strings.TrimSpace(tab.name))),
+	})
+}
+
+func (a *App) currentLogViewAndHeight() ([]logRenderLine, int) {
+	layout := a.currentLayout()
+	width := layout.rightW - 2
+	if width < 1 {
+		width = 1
+	}
+	height := layout.logBoxH - 2
+	if height < 1 {
+		height = 1
+	}
+	return a.renderLogView(width), height
+}
+
+func previewTitleForEntry(entry CmdLogEntry) string {
+	title := strings.TrimSpace(string(entry.Kind))
+	if entry.SID != 0 {
+		title = fmt.Sprintf("%s s=%d", title, entry.SID)
+	}
+	if title == "" {
+		title = "log detail"
+	}
+	return title
+}
+
+func (a *App) defaultPreviewScroll(tab cmdLogPreviewTab) int {
+	layout := a.currentLayout()
+	bodyHeight := layout.logBoxH*4/5 - 4
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
+	lines := previewRenderLines(tab, max(layout.rightW*4/5-2, 1))
+	if len(lines) <= bodyHeight {
 		return 0
 	}
-	end := start
-	for end < len(main) && main[end] >= '0' && main[end] <= '9' {
-		end++
+	switch strings.ToLower(strings.TrimSpace(tab.name)) {
+	case "prompt", "reply":
+		return len(lines) - bodyHeight
+	default:
+		return 0
 	}
-	idPart := main[start:end]
-	var id uint64
-	_, _ = fmt.Sscanf(idPart, "%d", &id)
-	return session.ID(id)
 }
 
-func stripTUIViewTags(s string) string {
-	if s == "" {
-		return s
+func previewStatusLine(tabName string, start, pageSize, total int) string {
+	if pageSize < 1 {
+		pageSize = 1
 	}
-	var b strings.Builder
-	inTag := false
-	for _, r := range s {
-		switch {
-		case r == '[':
-			inTag = true
-		case r == ']':
-			if inTag {
-				inTag = false
-				continue
+	if total < 0 {
+		total = 0
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	if total == 0 {
+		return "[Esc] close  [c] copy  empty"
+	}
+	position := fmt.Sprintf("lines %d-%d/%d", start+1, end, total)
+	if end == total && total > pageSize {
+		position += "  tail"
+	}
+	return fmt.Sprintf("[Left/Right] tabs  [Up/Down] scroll  [c] copy  [Esc] close  %s:%s", strings.ToLower(strings.TrimSpace(tabName)), position)
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func previewRenderText(tab cmdLogPreviewTab) string {
+	text := tab.copy
+	if text == "" {
+		text = plainTUIViewText(tab.display)
+	}
+	return text
+}
+
+func previewRenderLines(tab cmdLogPreviewTab, width int) []string {
+	return wrapPlainText(previewRenderText(tab), width)
+}
+
+func (a *App) defaultProviderSelection() (string, string) {
+	if src, ok := a.ctrl.(defaultProviderSource); ok && src != nil {
+		return strings.TrimSpace(src.DefaultLLMProvider()), strings.TrimSpace(src.DefaultLLMModel())
+	}
+	def := noxconfig.DefaultGlobal()
+	return strings.TrimSpace(def.LLM.Provider), strings.TrimSpace(def.LLM.Model)
+}
+
+func (a *App) availableProviderChoices() []providerChoice {
+	if a != nil && a.ctrl != nil {
+		_ = a.ctrl.SyncProviders()
+	}
+	_, defaultModel := a.defaultProviderSelection()
+	choices := make([]providerChoice, 0, 8)
+	if providers, err := noxconfig.LoadUserProviders(); err == nil {
+		for _, provider := range providers {
+			item := provider.Normalize()
+			label := item.Name
+			if strings.TrimSpace(item.Type) != "" {
+				label = fmt.Sprintf("%s (%s)", item.Name, item.Type)
 			}
-			b.WriteRune(r)
-		case !inTag:
-			b.WriteRune(r)
+			model := item.Model
+			if model == "" {
+				model = defaultModel
+			}
+			choices = append(choices, providerChoice{
+				Label:        strings.TrimSpace(label),
+				ProviderName: strings.TrimSpace(item.Name),
+				Model:        strings.TrimSpace(model),
+			})
 		}
 	}
-	return b.String()
+	return choices
 }
 
-func centeredPrimitive(p tview.Primitive, width, height int) tview.Primitive {
-	if width <= 0 {
-		width = 100
+func (a *App) drawCreateSessionDialog(screen tcell.Screen, w, h int) {
+	if screen == nil || !a.createDialog.open || w < 40 || h < 12 {
+		return
 	}
-	return tview.NewFlex().
-		AddItem(nil, 0, 1, false).
-		AddItem(
-			tview.NewFlex().SetDirection(tview.FlexRow).
-				AddItem(nil, 0, 1, false).
-				AddItem(p, height, 1, true).
-				AddItem(nil, 0, 1, false),
-			width, 1, true,
-		).
-		AddItem(nil, 0, 1, false)
+	pw := 72
+	if pw > w-4 {
+		pw = w - 4
+	}
+	ph := 12
+	if ph > h-4 {
+		ph = h - 4
+	}
+	px := (w - pw) / 2
+	py := (h - ph) / 2
+	dialogStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	for i := 0; i < ph; i++ {
+		drawText(screen, px, py+i, pw, "", dialogStyle)
+	}
+	drawBox(screen, px, py, pw, ph, "Create Session", true)
+
+	contentX := px + 2
+	contentW := pw - 4
+	row := py + 2
+
+	a.drawCreateSessionDialogField(screen, contentX, row, contentW, "Role", a.createDialogRoleText(), a.createDialog.field == createFieldRole)
+	row += 2
+	a.drawCreateSessionDialogField(screen, contentX, row, contentW, "Provider", a.createDialogProviderText(), a.createDialog.field == createFieldProvider)
+	row += 2
+	a.drawCreateSessionDialogField(screen, contentX, row, contentW, "Model", a.createDialogModelText(), a.createDialog.field == createFieldModel)
+	row = py + ph - 3
+
+	createStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	if a.createDialog.field == createFieldCreate {
+		createStyle = createStyle.Background(tcell.ColorDarkCyan)
+	}
+	drawText(screen, contentX, row, 12, "[ Create ]", createStyle)
+	drawText(screen, contentX, py+ph-2, contentW, "Up/Down or Tab move  Enter open/select  Esc cancel", tcell.StyleDefault.Foreground(tcell.ColorGray))
+	if a.createDialog.dropdownOpen {
+		a.drawCreateDialogDropdown(screen, px, py, pw)
+	}
 }
 
-func mapDialogArrowKeyToFocusCycle(ev *tcell.EventKey) *tcell.EventKey {
-	if ev == nil {
-		return nil
+func (a *App) drawCreateSessionDialogField(screen tcell.Screen, x, y, width int, label, value string, focused bool) {
+	style := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	if focused {
+		style = style.Background(tcell.ColorDarkCyan).Foreground(tcell.ColorWhite)
 	}
-	switch ev.Key() {
-	case tcell.KeyRight, tcell.KeyDown:
-		return tcell.NewEventKey(tcell.KeyTab, 0, ev.Modifiers())
-	case tcell.KeyLeft, tcell.KeyUp:
-		return tcell.NewEventKey(tcell.KeyBacktab, 0, ev.Modifiers())
+	drawText(screen, x, y, 12, label+":", tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorGray))
+	drawText(screen, x+12, y, max(width-12, 1), sanitizePreviewText(value), style)
+}
+
+func (a *App) drawProviderEditorDialogField(screen tcell.Screen, x, y, width int, field providerEditorField, label, value string, focused bool) {
+	style := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	if focused {
+		style = style.Background(tcell.ColorDarkCyan).Foreground(tcell.ColorWhite)
+	}
+	labelStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorGray)
+	labelText := label
+	if a != nil && a.providerEdit.invalidFields != nil && a.providerEdit.invalidFields[field] {
+		labelStyle = labelStyle.Foreground(tcell.ColorRed)
+		labelText += "(*)"
+	}
+	drawText(screen, x, y, 12, labelText+":", labelStyle)
+	drawText(screen, x+12, y, max(width-12, 1), sanitizePreviewText(value), style)
+}
+
+func (a *App) createDialogRoleText() string {
+	if a.createDialog.roleIndex < 0 || a.createDialog.roleIndex >= len(a.createDialog.roles) {
+		return ""
+	}
+	return string(a.createDialog.roles[a.createDialog.roleIndex]) + " ▼"
+}
+
+func (a *App) createDialogProviderText() string {
+	if a.createDialog.providerIndex < 0 || a.createDialog.providerIndex >= len(a.createDialog.providers) {
+		return ""
+	}
+	return a.createDialog.providers[a.createDialog.providerIndex].Label + " ▼"
+}
+
+func (a *App) createDialogModelText() string {
+	if a.createDialog.model == nil {
+		return ""
+	}
+	return a.createDialog.model.VisibleText()
+}
+
+func (a *App) drawCreateDialogDropdown(screen tcell.Screen, px, py, pw int) {
+	options := a.currentCreateDialogDropdownOptions()
+	if len(options) == 0 {
+		return
+	}
+	x := px + 14
+	y := py + 4
+	if a.createDialog.dropdownField == createFieldProvider {
+		y = py + 6
+	}
+	boxH := len(options) + 2
+	if boxH > 8 {
+		boxH = 8
+	}
+	boxW := pw - 18
+	if boxW < 20 {
+		boxW = 20
+	}
+	bg := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	for i := 0; i < boxH; i++ {
+		drawText(screen, x, y+i, boxW, "", bg)
+	}
+	drawBox(screen, x, y, boxW, boxH, "", true)
+	start := 0
+	if a.createDialog.dropdownIndex >= boxH-2 {
+		start = a.createDialog.dropdownIndex - (boxH - 3)
+	}
+	for row := 0; row < boxH-2; row++ {
+		idx := start + row
+		if idx >= len(options) {
+			break
+		}
+		style := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+		if idx == a.createDialog.dropdownIndex {
+			style = style.Background(tcell.ColorDarkCyan)
+		}
+		drawText(screen, x+1, y+1+row, boxW-2, sanitizePreviewText(options[idx]), style)
+	}
+}
+
+func (a *App) drawProviderEditorDialog(screen tcell.Screen, w, h int) {
+	if screen == nil || !a.providerEdit.open || w < 50 || h < 16 {
+		return
+	}
+	pw := 88
+	if pw > w-4 {
+		pw = w - 4
+	}
+	ph := 18
+	if ph > h-4 {
+		ph = h - 4
+	}
+	px := (w - pw) / 2
+	py := (h - ph) / 2
+	dialogStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	for i := 0; i < ph; i++ {
+		drawText(screen, px, py+i, pw, "", dialogStyle)
+	}
+	drawBox(screen, px, py, pw, ph, "Edit Providers", true)
+	contentX := px + 2
+	contentW := pw - 4
+	row := py + 2
+
+	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorSelect, "Provider", a.providerEditorSelectText(), a.providerEdit.field == providerEditorSelect)
+	row += 2
+	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorName, "Name", a.providerEditorText(a.providerEdit.name), a.providerEdit.field == providerEditorName)
+	row += 2
+	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorType, "Type", a.providerEditorTypeText(), a.providerEdit.field == providerEditorType)
+	row += 2
+	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorModel, "Model", a.providerEditorText(a.providerEdit.model), a.providerEdit.field == providerEditorModel)
+	row += 2
+	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorBaseURL, "BaseURL", a.providerEditorText(a.providerEdit.baseURL), a.providerEdit.field == providerEditorBaseURL)
+	row += 2
+	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorAPIKey, "API Key", a.providerEditorText(a.providerEdit.apiKey), a.providerEdit.field == providerEditorAPIKey)
+	row = py + ph - 3
+
+	saveStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	resetStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	topStyle := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	if a.providerEdit.field == providerEditorSave {
+		saveStyle = saveStyle.Background(tcell.ColorDarkCyan)
+	}
+	if a.providerEdit.field == providerEditorReset {
+		resetStyle = resetStyle.Background(tcell.ColorDarkCyan)
+	}
+	if a.providerEdit.field == providerEditorTop {
+		topStyle = topStyle.Background(tcell.ColorDarkCyan)
+	}
+	drawText(screen, contentX, row, 10, "[ Save ]", saveStyle)
+	drawText(screen, contentX+12, row, 11, "[ Reset ]", resetStyle)
+	drawText(screen, contentX+25, row, 9, "[ Top ]", topStyle)
+	help := "Select/Type with Left/Right, edit fields directly, Save writes ~/.nox/providers.toml"
+	if strings.TrimSpace(a.providerEdit.errorText) != "" {
+		help = "Error: " + strings.TrimSpace(a.providerEdit.errorText)
+	}
+	drawText(screen, contentX, py+ph-2, contentW, sanitizePreviewText(help), tcell.StyleDefault.Foreground(tcell.ColorGray))
+	if a.providerEdit.dropdownOpen {
+		a.drawProviderEditorDropdown(screen, px, py, pw)
+	}
+}
+
+func (a *App) providerEditorSelectText() string {
+	if len(a.providerEdit.providers) == 0 || a.providerEdit.selected < 0 || a.providerEdit.selected >= len(a.providerEdit.providers) {
+		return "(none)"
+	}
+	item := a.providerEdit.providers[a.providerEdit.selected].Normalize()
+	name := item.Name
+	if name == "" {
+		name = "(new provider)"
+	}
+	return fmt.Sprintf("%s (%d/%d) ▼", name, a.providerEdit.selected+1, len(a.providerEdit.providers))
+}
+
+func (a *App) providerEditorTypeText() string {
+	if a.providerEdit.typeIndex < 0 || a.providerEdit.typeIndex >= len(a.providerEdit.types) {
+		return ""
+	}
+	return a.providerEdit.types[a.providerEdit.typeIndex] + " ▼"
+}
+
+func (a *App) providerEditorText(buf *inputBuffer) string {
+	if buf == nil {
+		return ""
+	}
+	return buf.VisibleText()
+}
+
+func (a *App) drawProviderEditorDropdown(screen tcell.Screen, px, py, pw int) {
+	options := a.currentProviderEditorDropdownOptions()
+	if len(options) == 0 {
+		return
+	}
+	x := px + 14
+	y := py + 2
+	if a.providerEdit.dropdownField == providerEditorType {
+		y = py + 6
+	}
+	boxH := len(options) + 2
+	if boxH > 8 {
+		boxH = 8
+	}
+	boxW := pw - 18
+	if boxW < 24 {
+		boxW = 24
+	}
+	bg := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+	for i := 0; i < boxH; i++ {
+		drawText(screen, x, y+i, boxW, "", bg)
+	}
+	drawBox(screen, x, y, boxW, boxH, "", true)
+	start := 0
+	if a.providerEdit.dropdownIndex >= boxH-2 {
+		start = a.providerEdit.dropdownIndex - (boxH - 3)
+	}
+	for row := 0; row < boxH-2; row++ {
+		idx := start + row
+		if idx >= len(options) {
+			break
+		}
+		style := tcell.StyleDefault.Background(tcell.ColorBlack).Foreground(tcell.ColorWhite)
+		if idx == a.providerEdit.dropdownIndex {
+			style = style.Background(tcell.ColorDarkCyan)
+		}
+		drawText(screen, x+1, y+1+row, boxW-2, sanitizePreviewText(options[idx]), style)
+	}
+}
+
+func writeClipboardText(text string) error {
+	switch runtime.GOOS {
+	case "windows":
+		return runClipboardCommand("cmd", "/c", "clip", text)
+	case "darwin":
+		return runClipboardCommand("pbcopy", text)
 	default:
-		return ev
+		if err := runClipboardCommand("wl-copy", text); err == nil {
+			return nil
+		}
+		if err := runClipboardCommand("xclip", "-selection", "clipboard", text); err == nil {
+			return nil
+		}
+		return runClipboardCommand("xsel", "--clipboard", "--input", text)
 	}
 }
 
-func (a *App) frontPageIsOverlay() bool {
-	if a == nil || a.pages == nil {
-		return false
+func runClipboardCommand(name string, argsAndText ...string) error {
+	if len(argsAndText) == 0 {
+		return fmt.Errorf("clipboard command missing text input")
 	}
-	name, _ := a.pages.GetFrontPage()
-	return name != "" && name != "main"
+	text := argsAndText[len(argsAndText)-1]
+	args := argsAndText[:len(argsAndText)-1]
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(text)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("%s: %w: %s", name, err, msg)
+		}
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
 }

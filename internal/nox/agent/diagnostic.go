@@ -9,7 +9,6 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
-	"go.uber.org/zap"
 )
 
 type diagnosticSessionProvider interface {
@@ -35,6 +34,11 @@ func diagnosticProviderModel(a *Agent) (string, string) {
 }
 
 func (a *Agent) buildDiagnosticSnapshot(requestID string) event.AgentDiagnosticSnapshotPayload {
+	if a == nil {
+		return event.AgentDiagnosticSnapshotPayload{RequestID: requestID}
+	}
+	a.localMu.RLock()
+	defer a.localMu.RUnlock()
 	pendingActionIDs := make([]uint64, 0, len(a.pendingActionIDs))
 	for actionID := range a.pendingActionIDs {
 		if actionID == 0 {
@@ -156,25 +160,6 @@ func (a *Agent) logDiagnosticSnapshot(requestID string) {
 	snap := a.buildDiagnosticSnapshot(requestID)
 	provider, model := diagnosticProviderModel(a)
 	message := formatDiagnosticSnapshot(a.sessionID, a.id, provider, model, snap)
-	zFields := []zap.Field{
-		zap.String("request_id", snap.RequestID),
-		zap.Uint64("session_id", uint64(a.sessionID)),
-		zap.Uint64("agent_id", uint64(a.id)),
-		zap.String("provider", provider),
-		zap.String("model", model),
-		zap.Bool("blocked", snap.Blocked),
-		zap.Bool("status_blocked", snap.StatusBlocked),
-		zap.Bool("approval_blocked", snap.ApprovalBlocked),
-		zap.Bool("action_blocked", snap.ActionBlocked),
-		zap.Bool("llm_in_flight", snap.LLMInFlight),
-	}
-	if len(snap.PendingActionIDs) > 0 {
-		zFields = append(zFields, zap.Uint64s("pending_action_ids", snap.PendingActionIDs))
-	}
-	if len(strings.TrimSpace(message)) != 0 {
-		zFields = append(zFields, zap.String("diagnostic", message))
-	}
-	zap.L().Info("agent diagnostic\n"+message, zFields...)
 	if publisher, ok := a.overviewProvider.(infoPublisher); ok {
 		_ = publisher.EmitSessionInfo(a.sessionID, message)
 	}

@@ -6,8 +6,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/rivo/tview"
 )
 
 var orderedListItemPattern = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
@@ -33,7 +31,7 @@ func renderMarkdownForTUIView(text string) string {
 			continue
 		}
 		if inCodeBlock {
-			out = append(out, "[green]"+tview.Escape(line)+"[-]")
+			out = append(out, "[green]"+tuiEscape(line)+"[-]")
 			continue
 		}
 		if trimmed == "" {
@@ -151,7 +149,7 @@ func renderMarkdownInline(text string) string {
 		if r == utf8.RuneError || size <= 0 {
 			size = 1
 		}
-		b.WriteString(tview.Escape(text[i : i+size]))
+		b.WriteString(tuiEscape(text[i : i+size]))
 		i += size
 	}
 	return b.String()
@@ -167,7 +165,7 @@ func renderCodeInlineAt(text string, start int) (string, int, bool) {
 		return "", start, false
 	}
 	content := rest[:idx]
-	return "[green::b]" + tview.Escape(content) + "[-:-:-]", start + idx + 2, true
+	return "[green::b]" + tuiEscape(content) + "[-:-:-]", start + idx + 2, true
 }
 
 func renderEmphasisInlineAt(text string, start int, delim, startTag, endTag string) (string, int, bool) {
@@ -276,7 +274,7 @@ func renderMarkdownLink(text string) (string, string, bool) {
 	url := rest[:urlEnd]
 	rendered := "[blue::u]" + renderMarkdownInline(label) + "[-:-:-]"
 	if strings.TrimSpace(url) != "" {
-		rendered += " [gray](" + tview.Escape(strings.TrimSpace(url)) + ")[-]"
+		rendered += " [gray](" + tuiEscape(strings.TrimSpace(url)) + ")[-]"
 	}
 	return rendered, rest[urlEnd+1:], true
 }

@@ -526,6 +526,31 @@ func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *te
 	}
 }
 
+func TestAgent_Stop_ImmediatelyBlocksWhenNoLLMIsInFlight(t *testing.T) {
+	requester := newRecordingLLMRequester(4)
+	a := NewAgentWithTools(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		t.Fatalf("expected stop without in-flight work to pause immediately, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
+	}
+	if len(requester.Calls()) != 0 {
+		t.Fatalf("expected stop without user input not to request llm, calls=%d", len(requester.Calls()))
+	}
+}
+
 func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)

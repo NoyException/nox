@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/logging"
+	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/tui"
 )
@@ -57,6 +59,13 @@ func runTUI(args []string) int {
 		*logPath = defaultPersistentLogPath()
 		_, _ = fmt.Fprintf(os.Stderr, "nox tui: metadata dir: %s\n", filepath.Dir(*logPath))
 		_, _ = fmt.Fprintf(os.Stderr, "nox tui: events log: %s\n", *logPath)
+	}
+	if crashPath, err := configureCrashOutput(*logPath); err == nil && crashPath != "" {
+		defer func(path string) {
+			_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
+			cleanupEmptyCrashOutput(path)
+		}(crashPath)
+		_, _ = fmt.Fprintf(os.Stderr, "nox tui: crash log: %s\n", crashPath)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -157,4 +166,37 @@ func runTUI(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func configureCrashOutput(logPath string) (string, error) {
+	root := persist.SessionStateRoot(strings.TrimSpace(logPath))
+	if root == "" {
+		return "", nil
+	}
+	dir := filepath.Join(root, "diagnostics", "process")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("crash-%s.log", time.Now().Format("20060102T150405.000000000")))
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func cleanupEmptyCrashOutput(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() != 0 {
+		return
+	}
+	_ = os.Remove(path)
 }
