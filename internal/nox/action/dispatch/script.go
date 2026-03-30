@@ -23,12 +23,11 @@ const (
 	starlarkRegexMaxPatternLen = 512
 	starlarkMaxExecutionSteps  = 10_000_000
 
-	starlarkQuotaReadOnly = 16
-	starlarkQuotaEdit     = 8
-	starlarkQuotaSession  = 6
-	starlarkQuotaDurable  = 8
-	starlarkQuotaDanger   = 1
-	starlarkQuotaControl  = 4
+	starlarkQuotaEdit    = 8
+	starlarkQuotaSession = 6
+	starlarkQuotaDurable = 8
+	starlarkQuotaDanger  = 1
+	starlarkQuotaControl = 4
 
 	starlarkFSListMaxEntries               = 200
 	starlarkFSReadMaxLines                 = 2000
@@ -170,8 +169,6 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 
 func starlarkQuotaGroupForMethod(name string) string {
 	switch strings.TrimSpace(name) {
-	case "fs.read", "fs.match_context":
-		return "read_only"
 	case "code.apply_patch", "code.transcode":
 		return "edit"
 	case "session.add_child", "session.delete":
@@ -189,8 +186,6 @@ func starlarkQuotaGroupForMethod(name string) string {
 
 func starlarkQuotaLimitForGroup(name string) int {
 	switch strings.TrimSpace(name) {
-	case "read_only":
-		return starlarkQuotaReadOnly
 	case "edit":
 		return starlarkQuotaEdit
 	case "session_graph":

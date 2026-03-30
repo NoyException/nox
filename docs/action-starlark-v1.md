@@ -89,7 +89,7 @@ Only these official modules are allowed:
 
 Quotas are method-level, not library-level.
 
-Current shared groups are narrow by design. In particular, the `read_only` quota only applies to `fs.read` and `fs.match_context`; `fs.find`, `fs.stat`, `fs.grep`, and `fs.exists` are not quota-limited.
+Current shared groups are narrow by design. Filesystem inspection methods are not quota-limited: `fs.find`, `fs.stat`, `fs.grep`, `fs.read`, `fs.match_context`, and `fs.exists`.
 
 `code.move(from=..., to=...)` is available for moving or renaming files. It consumes the `edit` quota like other code-writing operations. If either the source or destination resolves outside the workspace root, the runtime requests approval before executing it.
 

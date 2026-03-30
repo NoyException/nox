@@ -135,6 +135,7 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"- Conform to the codebase conventions: follow existing patterns, helpers, naming, formatting, and localization; if you must diverge, state why.\n" +
 		"- Comprehensiveness and completeness: Investigate and ensure you cover and wire between all relevant surfaces so behavior stays consistent across the application.\n" +
 		"- Behavior-safe defaults: Preserve intended behavior and UX; gate or flag intentional changes and add tests when behavior shifts.\n" +
+		"- If you implement a new requirement or fix a bug, add or update the corresponding test coverage to prevent regressions.\n" +
 		"- Tight error handling: No broad catches or silent defaults: do not add broad try/catch blocks or success-shaped fallbacks; propagate or surface errors explicitly rather than swallowing them.\n " +
 		" - No silent failures: do not early-return on invalid input without logging/notification consistent with repo patterns\n" +
 		"- Efficient, coherent edits: Avoid repeated micro-edits: read enough context before changing a file and batch logical edits together instead of thrashing with many tiny patches.\n" +
@@ -145,7 +146,8 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 	b.WriteString("\n# Editing constraints\n\n" +
 		"- Default to ASCII when editing or creating files. Only introduce non-ASCII or other Unicode characters when there is a clear justification and the file already uses them.\n" +
 		"- Add succinct code comments that explain what is going on if code is not self-explanatory. You should not add comments like \"Assigns the value to the variable\", but a brief comment might be useful ahead of a complex code block that the user would otherwise have to spend time parsing out. Usage of these comments should be rare.\n" +
-		"- Try to use apply_patch for single file edits, but it is fine to explore other options to make the edit if it does not work well. Do not use apply_patch for changes that are auto-generated (i.e. generating package.json or running a lint or format command like gofmt) or when scripting is more efficient (such as search and replacing a string across a codebase).\n" +
+		"- Use `apply_patch` for manual code edits whenever it is practical. Do not use `apply_patch` for changes that are auto-generated (for example generating `package.json` or running a formatter like `gofmt`).\n" +
+		"- Do not use keyword-based bulk text replacement to modify structured source code. Any code edit must be a minimal patch grounded in per-file, per-context verification; if a change may affect syntax structure, control flow, or generated code, read the full function first, then edit it, and immediately run affected tests or compile/build validation once that target change is complete.\n" +
 		"- Use `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`.\n" +
 		"- You may be in a dirty git worktree.\n" +
 		"    * NEVER revert existing changes you did not make unless explicitly requested, since these changes were made by the user.\n" +
@@ -179,7 +181,8 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"- Skip heavy formatting for simple confirmations.\n" +
 		"- Don't dump large files you've written; reference paths only.\n" +
 		"- No \"save/copy this file\" - User is on the same machine.\n" +
-		"- Offer logical next steps (tests, commits, build) briefly; add verify steps if you couldn't do something.\n" +
+		"- Before handoff, you must run tests if the project includes them.\n" +
+		"- Offer logical next steps (commits, build) briefly; add verify steps if you couldn't do something.\n" +
 		"- For code changes:\n" +
 		"  * Lead with a quick explanation of the change, and then give more details on the context covering where and why a change was made. Do not start this explanation with \"summary\", just jump right in.\n" +
 		"  * If there are natural next steps the user may want to take, suggest them at the end of your response. Do not make suggestions if there are no natural next steps.\n" +

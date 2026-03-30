@@ -291,7 +291,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFileWithDefaultWorkspaceWriteSco
 	}
 }
 
-func TestHandleAction_ScriptReadQuotaFailureDropsQueuedNoneCommands(t *testing.T) {
+func TestHandleAction_ScriptReadDoesNotBlockLaterCommandsWithoutQuota(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 	filePath := filepath.Join(dir, "todo.txt")
@@ -314,7 +314,7 @@ func TestHandleAction_ScriptReadQuotaFailureDropsQueuedNoneCommands(t *testing.T
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "for i in range(16):\n    chunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\nresults, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\nchunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\nprint(\"patch\", len(results), results[0][2], err)\nprint(\"read-final\", len(chunks), err)"
+	script := "for i in range(32):\n    chunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\n    if err:\n        fail(err)\nresults, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: todo.txt\n@@\n-TODO\n+DONE\n*** End Patch\"\"\")\nchunks, err = fs.read(path=\"todo.txt\", ranges=[(1, 20)])\nprint(\"patch\", len(results), results[0][2], err)\nprint(\"read-final\", len(chunks), err)"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -348,10 +348,10 @@ func TestHandleAction_ScriptReadQuotaFailureDropsQueuedNoneCommands(t *testing.T
 		}
 	}
 	if scriptErrored {
-		t.Fatalf("expected fs.read quota exhaustion to surface through err return instead of failing the whole script, got %q", display)
+		t.Fatalf("expected repeated fs.read calls to remain unlimited and the script to succeed, got %q", display)
 	}
-	if !strings.Contains(display, "patch 1 ") || !strings.Contains(display, "read-final 0 fs.read: quota exceeded") {
-		t.Fatalf("expected fs.read quota failure in returned err plus successful immediate patch, got %q", display)
+	if !strings.Contains(display, "patch 1") || !strings.Contains(display, "read-final 1") || strings.Contains(display, "quota exceeded") {
+		t.Fatalf("expected repeated fs.read calls to stay unlimited and preserve later patch/read steps, got %q", display)
 	}
 }
 
@@ -404,8 +404,8 @@ func TestHandleAction_ScriptFSExistsDoesNotConsumeReadQuota(t *testing.T) {
 	if !strings.Contains(display, "exists-ok None 0 None") {
 		t.Fatalf("expected fs.exists to be unlimited and not tracked by quota, got %q", display)
 	}
-	if !strings.Contains(display, "read-before 16 0 16") || !strings.Contains(display, "read-call 1") || !strings.Contains(display, "read-after 16 1 15") {
-		t.Fatalf("expected fs.exists calls to leave fs.read quota untouched, got %q", display)
+	if !strings.Contains(display, "read-before None 0 None") || !strings.Contains(display, "read-call 1") || !strings.Contains(display, "read-after None 0 None") {
+		t.Fatalf("expected fs.read to be unlimited and unaffected by fs.exists calls, got %q", display)
 	}
 }
 

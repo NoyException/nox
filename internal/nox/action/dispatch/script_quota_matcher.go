@@ -21,7 +21,6 @@ func starlarkQuotaMethodNames() []string {
 
 func starlarkQuotaGroupNames() []string {
 	return []string{
-		"read_only",
 		"edit",
 		"session_graph",
 		"durable_memory",

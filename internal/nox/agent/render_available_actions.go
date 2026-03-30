@@ -146,16 +146,15 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("- `quota.used(name: str) -> int`: accepts either a method name or a group name, and returns the shared consumed count.\n")
 		b.WriteString("- `quota.remaining(name: str) -> int | None`: accepts either a method name or a group name, and returns the shared remaining budget.\n")
 		b.WriteString("- `quota.methods() -> list[str]`: returns supported method names such as `fs.grep`, `fs.match_context`, `code.apply_patch`, `term.exec`, and `control.say`.\n")
-		b.WriteString("- `quota.groups() -> list[str]`: returns shared quota groups such as `read_only`, `edit`, `session_graph`, `durable_memory`, `dangerous`, and `control`.\n")
+		b.WriteString("- `quota.groups() -> list[str]`: returns shared quota groups such as `edit`, `session_graph`, `durable_memory`, `dangerous`, and `control`.\n")
 		b.WriteString("Quota groups:\n")
 		b.WriteString("- When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.\n")
-		b.WriteString("- `read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.\n")
 		b.WriteString("- `edit`: limit `8`; shared by all `code.*` methods\n")
 		b.WriteString("- `session_graph`: limit `6`; shared by all `session.*` methods\n")
 		b.WriteString("- `durable_memory`: limit `8`; shared by all `durable.*` methods\n")
 		b.WriteString("- `dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`\n")
 		b.WriteString("- `control`: limit `4`; shared by all `control.*` methods\n")
-		b.WriteString("- Unlimited: `log.*`, `plan.*`, `matcher.*`, `quota.*`, plus `term.wait`, `term.tail`, `term.status`, and `term.cancel`\n")
+		b.WriteString("- Unlimited: `fs.find`, `fs.stat`, `fs.grep`, `fs.read`, `fs.match_context`, `fs.exists`, `log.*`, `plan.*`, `matcher.*`, `quota.*`, plus `term.wait`, `term.tail`, `term.status`, and `term.cancel`\n")
 	}
 
 	b.WriteString("\n## Example\n")

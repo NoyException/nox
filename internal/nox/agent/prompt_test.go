@@ -122,8 +122,20 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "### quota") || !strings.Contains(req.Messages[1].Content, "quota.remaining(name: str) -> int | None") {
 		t.Fatalf("policy message should document the quota inspection library, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") {
-		t.Fatalf("policy message should describe the current read_only-quota methods, got:\n%s", req.Messages[1].Content)
+	if strings.Contains(req.Messages[1].Content, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") {
+		t.Fatalf("policy message should no longer describe a read_only quota, got:\n%s", req.Messages[1].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "Do not use keyword-based bulk text replacement to modify structured source code.") || !strings.Contains(req.Messages[1].Content, "read the full function first, then edit it, and immediately run affected tests or compile/build validation once that target change is complete.") {
+		t.Fatalf("policy message should include the stronger editing constraints, got:\n%s", req.Messages[1].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "If you implement a new requirement or fix a bug, add or update the corresponding test coverage to prevent regressions.") {
+		t.Fatalf("policy message should require regression-test coverage for new requirements and bug fixes, got:\n%s", req.Messages[1].Content)
+	}
+	if !strings.Contains(req.Messages[1].Content, "Before handoff, you must run tests if the project includes them.") {
+		t.Fatalf("policy message should require tests before handoff when available, got:\n%s", req.Messages[1].Content)
+	}
+	if strings.Contains(req.Messages[1].Content, "search and replacing a string across a codebase") || strings.Contains(req.Messages[1].Content, "Offer logical next steps (tests, commits, build) briefly") || !strings.Contains(req.Messages[1].Content, "Offer logical next steps (commits, build) briefly") {
+		t.Fatalf("policy message should remove bulk replace guidance and keep tests out of next-step suggestions, got:\n%s", req.Messages[1].Content)
 	}
 }
 
@@ -951,8 +963,11 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `1`; shared by `term.exec`, `term.run`, and `term.write`") {
 		t.Fatalf("quota docs should describe the shared dangerous group, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") {
-		t.Fatalf("quota docs should describe the current read_only-quota methods, got:\n%s", actions)
+	if strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") || strings.Contains(actions, "`quota.groups() -> list[str]`: returns shared quota groups such as `read_only`") {
+		t.Fatalf("quota docs should no longer expose a read_only quota group, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "- Unlimited: `fs.find`, `fs.stat`, `fs.grep`, `fs.read`, `fs.match_context`, `fs.exists`, `log.*`, `plan.*`, `matcher.*`, `quota.*`, plus `term.wait`, `term.tail`, `term.status`, and `term.cancel`") {
+		t.Fatalf("quota docs should document unlimited filesystem inspection methods, got:\n%s", actions)
 	}
 	if strings.Contains(actions, "Direct user approval is required before `term.run(...)` or `term.write(...)` is allowed to execute.") || strings.Contains(actions, "waits for approval if needed") {
 		t.Fatalf("terminal docs should not mention approval requirement, got:\n%s", actions)
