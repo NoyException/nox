@@ -59,6 +59,7 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
@@ -95,7 +96,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[1].Content, "# General") || !strings.Contains(req.Messages[1].Content, "# Autonomy and Persistence") || !strings.Contains(req.Messages[1].Content, "# Starlark Runtime") {
 		t.Fatalf("first developer message should contain the current developer policy sections and starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "`dangerous`: limit `3`; shared by `term.exec`, `term.run`, and `term.write`") || !strings.Contains(req.Messages[1].Content, "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") || !strings.Contains(req.Messages[1].Content, "Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`") || !strings.Contains(req.Messages[1].Content, "Omit `key` entirely when unused; do not pass `None`.") {
+	if !strings.Contains(req.Messages[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(req.Messages[1].Content, "Use `quota.*` to inspect the current budget while scripting.") || !strings.Contains(req.Messages[1].Content, "`dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") || !strings.Contains(req.Messages[1].Content, "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") || !strings.Contains(req.Messages[1].Content, "Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`") || !strings.Contains(req.Messages[1].Content, "Omit `key` entirely when unused; do not pass `None`.") {
 		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if strings.Contains(req.Messages[1].Content, "## Session Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
@@ -107,7 +108,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(req.Messages[2].Content, "## Session Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
 		t.Fatalf("second developer message should contain only stable session context, got:\n%s", req.Messages[2].Content)
 	}
-	if !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
+	if !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "### web") || !strings.Contains(req.Messages[1].Content, "web.search(query: str, limit: int = 5, timeout: str = \"20s\") -> (results: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "fs.read(path: str, ranges: list[(int, int)]) -> (chunks: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "fs.match_context(path: str, content: str | pattern | list[str | pattern], before: int = 3, after: int = 3, max_matches: int = 20)") || !strings.Contains(req.Messages[1].Content, "fs.grep(path: str, content: str | pattern | list[str | pattern]") || !strings.Contains(req.Messages[1].Content, "max_matched_files: int = 100") || !strings.Contains(req.Messages[1].Content, "matches: dict[str, list[int]]") {
@@ -299,6 +300,7 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
@@ -357,6 +359,7 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
@@ -532,6 +535,7 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
@@ -566,6 +570,7 @@ func TestBuildPromptMessages_AfterInitialSessionsPutsStatusUpdatesIntoHistory(t 
 
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	groups := NewPermissionGroupsDefault(tReg)
 
 	a := &Agent{
@@ -908,6 +913,7 @@ func TestSummarizeTurnPatchUpdates_FallsBackToFailedForUnknownReason(t *testing.
 func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.T) {
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	_ = tReg.Register(tool.Terminal{Manager: nil})
 	groups := NewPermissionGroupsDefault(tReg)
 
@@ -954,13 +960,16 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "term.exec(terminal_type: str, cmd: str, args: list[str], cwd: str = \".\", env_allowlist: list[str] = [], timeout: str = \"30s\") -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)") || !strings.Contains(actions, "term.run(terminal_type: str, content: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
 		t.Fatalf("terminal docs should use typed script signature, got:\n%s", actions)
 	}
+	if !strings.Contains(actions, "### web") || !strings.Contains(actions, "web.search(query: str, limit: int = 5, timeout: str = \"20s\") -> (results: list[dict], err: str)") || !strings.Contains(actions, "web.fetch(url: str, timeout: str = \"20s\", max_chars: int = 12000) -> (page: dict, err: str)") {
+		t.Fatalf("web docs should use typed script signatures, got:\n%s", actions)
+	}
 	if !strings.Contains(actions, "splice leading tabs in with `\"\\t\"` string concatenation") {
 		t.Fatalf("apply_patch docs should explain how to preserve literal tabs in raw patch strings, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "Prefer `term.exec(...)` for one-shot non-interactive commands.") || !strings.Contains(actions, "Always choose and pass the terminal type explicitly.") {
 		t.Fatalf("terminal docs should require explicit terminal_type selection, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `3`; shared by `term.exec`, `term.run`, and `term.write`") {
+	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") {
 		t.Fatalf("quota docs should describe the shared dangerous group, got:\n%s", actions)
 	}
 	if strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") || strings.Contains(actions, "`quota.groups() -> list[str]`: returns shared quota groups such as `read_only`") {

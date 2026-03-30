@@ -38,6 +38,11 @@ func Summarize(ts time.Time, sid session.ID, aid uint64, act action.Action) Entr
 			entry.Text = summarizeFilesystemAction(*act.Filesystem)
 			break
 		}
+	case action.KindWeb:
+		if act.Web != nil {
+			entry.Text = summarizeWebAction(*act.Web)
+			break
+		}
 	case action.KindTerminal:
 		if act.Terminal != nil {
 			entry.Text = summarizeTerminalAction(*act.Terminal)
@@ -117,6 +122,21 @@ func summarizeDurableAction(req action.DurablePayload) string {
 		return "durable drop_thread " + strings.TrimSpace(req.ThreadID)
 	default:
 		return "durable"
+	}
+}
+
+func summarizeWebAction(req action.WebPayload) string {
+	method := strings.TrimSpace(req.Method)
+	switch method {
+	case "search":
+		return "web.search " + strconv.Quote(strings.TrimSpace(req.Query))
+	case "fetch":
+		return "web.fetch " + strconv.Quote(strings.TrimSpace(req.URL))
+	default:
+		if method != "" {
+			return "web." + method
+		}
+		return "web"
 	}
 }
 

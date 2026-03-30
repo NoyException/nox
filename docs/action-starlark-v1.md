@@ -91,6 +91,8 @@ Quotas are method-level, not library-level.
 
 Current shared groups are narrow by design. Filesystem inspection methods are not quota-limited: `fs.find`, `fs.stat`, `fs.grep`, `fs.read`, `fs.match_context`, and `fs.exists`.
 
+`web.search(...)` and `web.fetch(...)` are available for current web search and page fetch. Both consume the shared `dangerous` quota together with `term.exec(...)`, `term.run(...)`, and `term.write(...)`.
+
 `code.move(from=..., to=...)` is available for moving or renaming files. It consumes the `edit` quota like other code-writing operations. If either the source or destination resolves outside the workspace root, the runtime requests approval before executing it.
 
 Use:
@@ -99,9 +101,11 @@ Use:
 - `quota.used(name)`
 - `quota.remaining(name)`
 - `quota.methods()`
+- `quota.groups()`
 
 Examples:
 
 - `quota.remaining("fs.grep")`
+- `quota.remaining("web.search")`
 - `quota.remaining("code.apply_patch")`
-- `quota.remaining("term.run")`
+- `quota.remaining("dangerous")`

@@ -411,6 +411,20 @@ func TestAppRenderApprovalLines_ShowsSelectedSessionApproval(t *testing.T) {
 
 func TestAppRenderApprovalLines_PrefersInputCWDForScopeContext(t *testing.T) {
 	proj := NewProjection(32, 32)
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{
+		ID:      7,
+		Status:  session.StatusRunning,
+		Summary: "scope approval",
+		Scope: session.Scope{
+			Paths:   []string{"D:/Projects/Go/nox"},
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
+		},
+	}); err != nil {
+		t.Fatalf("graph.Add: %v", err)
+	}
+	proj.SeedOverview(&session.Overview{Graph: graph})
 	payload, err := json.Marshal(event.UserApprovalRequestedPayload{
 		ActionID: 41,
 		Tool:     "code_move",
@@ -436,11 +450,66 @@ func TestAppRenderApprovalLines_PrefersInputCWDForScopeContext(t *testing.T) {
 	proj.SelectSession(7)
 
 	text := strings.Join(app.renderApprovalLines(120), "\n")
+	if !strings.Contains(text, "approval: persistent scope expansion") {
+		t.Fatalf("approval view missing persistent scope label: %q", text)
+	}
 	if !strings.Contains(text, "pwd: D:/Projects/Go/nox") {
 		t.Fatalf("approval view missing pwd line: %q", text)
 	}
 	if strings.Contains(text, "../README (rw)") {
 		t.Fatalf("approval view should not dump requested scope paths: %q", text)
+	}
+}
+
+func TestAppRenderApprovalLines_DistinguishesSingleUseNetworkApprovalAndShowsURL(t *testing.T) {
+	proj := NewProjection(32, 32)
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{
+		ID:      7,
+		Status:  session.StatusRunning,
+		Summary: "network approval",
+		Scope: session.Scope{
+			Paths:   []string{"D:/Projects/Go/nox"},
+			Perms:   session.ScopeRW,
+			Network: session.NetworkDeny,
+		},
+	}); err != nil {
+		t.Fatalf("graph.Add: %v", err)
+	}
+	proj.SeedOverview(&session.Overview{Graph: graph})
+
+	payload, err := json.Marshal(event.UserApprovalRequestedPayload{
+		ActionID: 51,
+		Tool:     "web",
+		Reason:   "network denied by scope for web url https://example.com/docs",
+		Target:   "supervisor",
+		Input: map[string]any{
+			"url": "https://example.com/docs",
+		},
+		RequestedScope: session.Scope{
+			Paths:   []string{"D:/Projects/Go/nox"},
+			Perms:   session.ScopeRW,
+			Network: session.NetworkAllow,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Marshal approval payload: %v", err)
+	}
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeUserApprovalRequested, TS: time.Now(), SessionID: ptrSessionID(7), Payload: payload})
+
+	app := NewApp(nil, proj)
+	app.selectedSession = 7
+	proj.SelectSession(7)
+
+	text := strings.Join(app.renderApprovalLines(120), "\n")
+	if !strings.Contains(text, "url: https://example.com/docs") {
+		t.Fatalf("approval view missing url line: %q", text)
+	}
+	if !strings.Contains(text, "approval: single-use network access") {
+		t.Fatalf("approval view missing single-use network label: %q", text)
+	}
+	if strings.Contains(text, "approval: persistent scope expansion") {
+		t.Fatalf("approval view should not show persistent scope label for network approval: %q", text)
 	}
 }
 

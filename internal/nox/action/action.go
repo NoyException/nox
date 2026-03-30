@@ -44,6 +44,7 @@ const (
 	KindCodeWrite  ActionKind = "code_write"
 	KindCodeMove   ActionKind = "code_move"
 	KindFilesystem ActionKind = "filesystem"
+	KindWeb        ActionKind = "web"
 	KindTerminal   ActionKind = "terminal"
 )
 
@@ -148,6 +149,15 @@ type FilesystemPayload struct {
 	Recurse        *bool    `json:"recurse,omitempty"`
 }
 
+type WebPayload struct {
+	Method    string `json:"method,omitempty"`
+	Query     string `json:"query,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	MaxChars  int    `json:"max_chars,omitempty"`
+	TimeoutMS int64  `json:"timeout_ms,omitempty"`
+}
+
 type TerminalPayload struct {
 	Method       string   `json:"method,omitempty"`
 	Content      string   `json:"content"`
@@ -222,6 +232,7 @@ type Action struct {
 	CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
 	CodeMove   *CodeMovePayload   `json:"code_move,omitempty"`
 	Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
+	Web        *WebPayload        `json:"web,omitempty"`
 	Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 }
 
@@ -239,6 +250,7 @@ func (a Action) Audit() any {
 		CodeWrite  *CodeWritePayload  `json:"code_write,omitempty"`
 		CodeMove   *CodeMovePayload   `json:"code_move,omitempty"`
 		Filesystem *FilesystemPayload `json:"filesystem,omitempty"`
+		Web        *WebPayload        `json:"web,omitempty"`
 		Terminal   *TerminalPayload   `json:"terminal,omitempty"`
 	}{
 		Kind:       a.Kind,
@@ -253,6 +265,7 @@ func (a Action) Audit() any {
 		CodeWrite:  a.CodeWrite,
 		CodeMove:   a.CodeMove,
 		Filesystem: a.Filesystem,
+		Web:        a.Web,
 		Terminal:   a.Terminal,
 	}
 	return out
@@ -299,6 +312,10 @@ func NewSessionAction(payload SessionPayload) Action {
 
 func NewFilesystemAction(payload FilesystemPayload) Action {
 	return Action{Kind: KindFilesystem, Filesystem: &payload}
+}
+
+func NewWebAction(payload WebPayload) Action {
+	return Action{Kind: KindWeb, Web: &payload}
 }
 
 func NewTerminalAction(payload TerminalPayload) Action {

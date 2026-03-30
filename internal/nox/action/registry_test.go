@@ -8,6 +8,9 @@ func TestNewDefaultRegistry_ContainsOnlyAgentFacingKinds(t *testing.T) {
 	if _, ok := r.Get(KindFilesystem); !ok {
 		t.Fatalf("expected public filesystem action kind to be registered")
 	}
+	if _, ok := r.Get(KindWeb); !ok {
+		t.Fatalf("expected public web action kind to be registered")
+	}
 	if _, ok := r.Get(KindTerminal); !ok {
 		t.Fatalf("expected public terminal action kind to be registered")
 	}
@@ -38,6 +41,14 @@ func TestNewDefaultRegistry_UsesSplitActionTraits(t *testing.T) {
 	}
 	if patch.ExecutionMode != ExecutionInline || patch.Visibility != VisibilityEphemeral || patch.ClosePolicy != ClosePolicyManual {
 		t.Fatalf("apply_patch spec = %+v", patch)
+	}
+
+	web, ok := r.Get(KindWeb)
+	if !ok {
+		t.Fatal("expected web spec")
+	}
+	if web.ExecutionMode != ExecutionAsync || web.Visibility != VisibilityAttached || web.ClosePolicy != ClosePolicyManual {
+		t.Fatalf("web spec = %+v", web)
 	}
 
 	terminal, ok := r.Get(KindTerminal)

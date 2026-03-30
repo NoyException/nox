@@ -950,6 +950,17 @@ func (a *App) approvalPrimaryLine(current PendingApproval) string {
 		case to != "":
 			return "target: " + to
 		}
+	case "web":
+		rawURL, _ := current.Input["url"].(string)
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL != "" {
+			return "url: " + compactSnippet(rawURL, 160)
+		}
+		query, _ := current.Input["query"].(string)
+		query = strings.TrimSpace(query)
+		if query != "" {
+			return "query: " + strconv.Quote(compactSnippet(query, 160))
+		}
 	}
 	if line := approvalScopeTargetLine(current); line != "" {
 		return line
@@ -979,6 +990,9 @@ func (a *App) renderApprovalLines(width int) []string {
 	}
 
 	parts := []string{a.approvalPrimaryLine(current)}
+	if approvalLine := a.approvalModeLine(current); approvalLine != "" {
+		parts = append(parts, approvalLine)
+	}
 	if targetLine := approvalScopeTargetLine(current); targetLine != "" && targetLine != parts[0] {
 		parts = append(parts, targetLine)
 	}
@@ -1017,7 +1031,65 @@ func (a *App) selectedPendingApproval() (PendingApproval, bool) {
 	return PendingApproval{}, false
 }
 
+func (a *App) approvalModeLine(current PendingApproval) string {
+	switch {
+	case a.isSingleUseNetworkApproval(current):
+		return "approval: single-use network access"
+	case strings.EqualFold(strings.TrimSpace(current.Target), "supervisor"):
+		return "approval: persistent scope expansion"
+	case strings.EqualFold(strings.TrimSpace(current.Target), "user"):
+		return "approval: direct user approval"
+	default:
+		return ""
+	}
+}
+
+func (a *App) isSingleUseNetworkApproval(current PendingApproval) bool {
+	if strings.Contains(strings.ToLower(strings.TrimSpace(current.Reason)), "network denied by scope") {
+		if sess, ok := a.selectedApprovalSessionSnapshot(current.SessionID); ok {
+			return sess.Scope.Network != session.NetworkAllow && current.Scope.Network == session.NetworkAllow &&
+				sess.Scope.Perms == current.Scope.Perms && stringSlicesEqual(sess.Scope.Paths, current.Scope.Paths)
+		}
+		return current.Scope.Network == session.NetworkAllow
+	}
+	if sess, ok := a.selectedApprovalSessionSnapshot(current.SessionID); ok {
+		return sess.Scope.Network != session.NetworkAllow && current.Scope.Network == session.NetworkAllow &&
+			sess.Scope.Perms == current.Scope.Perms && stringSlicesEqual(sess.Scope.Paths, current.Scope.Paths)
+	}
+	return false
+}
+
+func (a *App) selectedApprovalSessionSnapshot(sid session.ID) (*session.Session, bool) {
+	if a == nil || a.proj == nil || sid == 0 {
+		return nil, false
+	}
+	for _, item := range a.proj.SnapshotSessions() {
+		if item != nil && item.ID == sid {
+			return item, true
+		}
+	}
+	return nil, false
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func approvalScopeTargetLine(current PendingApproval) string {
+	if rawURL, _ := current.Input["url"].(string); strings.TrimSpace(rawURL) != "" {
+		return ""
+	}
+	if query, _ := current.Input["query"].(string); strings.TrimSpace(query) != "" {
+		return ""
+	}
 	if cwd, _ := current.Input["cwd"].(string); strings.TrimSpace(cwd) != "" {
 		return "pwd: " + compactSnippet(strings.TrimSpace(cwd), 160)
 	}

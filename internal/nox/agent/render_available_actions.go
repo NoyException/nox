@@ -93,6 +93,14 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("- Need exact slices from one known file: `fs.stat(...)` if needed, then `fs.read(...)`.\n")
 	}
 
+	if allowPermission(permissionGroups, PermissionGroupWeb) {
+		b.WriteString("\n### web\n")
+		b.WriteString("Use `web` when you need network search or to fetch a specific page for current external context.\n")
+		b.WriteString("Prefer `web.search(...)` to discover candidate pages first, then `web.fetch(...)` only for the URLs worth reading.\n")
+		b.WriteString("- `web.search(query: str, limit: int = 5, timeout: str = \"20s\") -> (results: list[dict], err: str)`: searches the web and returns ordered result dicts with `title`, `url`, `snippet`, and `rank`.\n")
+		b.WriteString("- `web.fetch(url: str, timeout: str = \"20s\", max_chars: int = 12000) -> (page: dict, err: str)`: fetches one page and returns a dict with `url`, `final_url`, `title`, `status_code`, `content_type`, and extracted plain-text `content`.\n")
+	}
+
 	if allowPermission(permissionGroups, PermissionGroupCode) {
 		b.WriteString("\n### code\n")
 		b.WriteString("Use `code` when the change is local and straightforward enough that you can perform it directly instead of creating a subtask.\n")
@@ -148,14 +156,14 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("- `quota.limit(name: str) -> int | None`: accepts either a method name such as `term.exec` or a group name such as `dangerous`, and returns that shared cap in the current script.\n")
 		b.WriteString("- `quota.used(name: str) -> int`: accepts either a method name or a group name, and returns the shared consumed count.\n")
 		b.WriteString("- `quota.remaining(name: str) -> int | None`: accepts either a method name or a group name, and returns the shared remaining budget.\n")
-		b.WriteString("- `quota.methods() -> list[str]`: returns supported method names such as `fs.grep`, `fs.match_context`, `code.apply_patch`, `term.exec`, and `control.say`.\n")
+		b.WriteString("- `quota.methods() -> list[str]`: returns supported method names such as `fs.grep`, `web.search`, `code.apply_patch`, `term.exec`, and `control.say`.\n")
 		b.WriteString("- `quota.groups() -> list[str]`: returns shared quota groups such as `edit`, `session_graph`, `durable_memory`, `dangerous`, and `control`.\n")
 		b.WriteString("Quota groups:\n")
 		b.WriteString("- When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.\n")
 		b.WriteString("- `edit`: limit `8`; shared by all `code.*` methods\n")
 		b.WriteString("- `session_graph`: limit `6`; shared by all `session.*` methods\n")
 		b.WriteString("- `durable_memory`: limit `8`; shared by all `durable.*` methods\n")
-		b.WriteString("- `dangerous`: limit `3`; shared by `term.exec`, `term.run`, and `term.write`\n")
+		b.WriteString("- `dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`\n")
 		b.WriteString("- `control`: limit `4`; shared by all `control.*` methods\n")
 		b.WriteString("- Unlimited: `fs.find`, `fs.stat`, `fs.grep`, `fs.read`, `fs.match_context`, `fs.exists`, `log.*`, `plan.*`, `matcher.*`, `quota.*`, plus `term.wait`, `term.tail`, `term.status`, and `term.cancel`\n")
 	}

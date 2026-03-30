@@ -844,7 +844,7 @@ func formatActionTimeoutSummary(p event.ActionTimeoutPayload) string {
 
 func isLegacyTrackedActionKind(kind string) bool {
 	switch action.ActionKind(strings.TrimSpace(kind)) {
-	case action.KindFilesystem, action.KindTerminal:
+	case action.KindFilesystem, action.KindWeb, action.KindTerminal:
 		return true
 	default:
 		return false

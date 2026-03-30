@@ -15,6 +15,7 @@ import (
 func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	workerRendered := RenderAvailableActions(NewPermissionGroupsWorker(tReg))
 	if !strings.Contains(workerRendered, "Use `durable` for long-lived memory that must survive later prompt compression") {
 		t.Fatalf("expected durable section to explain long-term memory purpose, got:\n%s", workerRendered)
@@ -123,27 +124,28 @@ func TestRenderAvailableActions_HidesLibrariesWithoutPermission(t *testing.T) {
 func TestDefaultPermissionGroups_Roles(t *testing.T) {
 	tReg := tool.NewRegistry()
 	_ = tReg.Register(tool.Filesystem{})
+	_ = tReg.Register(tool.NewWebForRuntime())
 	_ = tReg.Register(tool.Terminal{Manager: nil})
 
 	worker := NewPermissionGroupsWorker(tReg)
-	if !worker.Allows(PermissionGroupFS) || !worker.Allows(PermissionGroupCode) || !worker.Allows(PermissionGroupTerm) {
-		t.Fatalf("worker should include fs/code/term permissions")
+	if !worker.Allows(PermissionGroupFS) || !worker.Allows(PermissionGroupCode) || !worker.Allows(PermissionGroupWeb) || !worker.Allows(PermissionGroupTerm) {
+		t.Fatalf("worker should include fs/code/web/term permissions")
 	}
 	if worker.Allows(PermissionGroupSession) || worker.Allows(PermissionGroupControl) {
 		t.Fatalf("worker should not include session/control permissions")
 	}
 
 	reviewer := NewPermissionGroupsReviewer(tReg)
-	if !reviewer.Allows(PermissionGroupFS) || !reviewer.Allows(PermissionGroupTerm) {
-		t.Fatalf("reviewer should include fs/term permissions")
+	if !reviewer.Allows(PermissionGroupFS) || !reviewer.Allows(PermissionGroupWeb) || !reviewer.Allows(PermissionGroupTerm) {
+		t.Fatalf("reviewer should include fs/web/term permissions")
 	}
 	if reviewer.Allows(PermissionGroupCode) || reviewer.Allows(PermissionGroupSession) || reviewer.Allows(PermissionGroupControl) {
 		t.Fatalf("reviewer should not include code/session/control permissions")
 	}
 
 	supervisor := NewPermissionGroupsSupervisor(tReg)
-	if !supervisor.Allows(PermissionGroupFS) || !supervisor.Allows(PermissionGroupTerm) || !supervisor.Allows(PermissionGroupSession) || !supervisor.Allows(PermissionGroupControl) {
-		t.Fatalf("supervisor should include fs/term/session/control permissions")
+	if !supervisor.Allows(PermissionGroupFS) || !supervisor.Allows(PermissionGroupWeb) || !supervisor.Allows(PermissionGroupTerm) || !supervisor.Allows(PermissionGroupSession) || !supervisor.Allows(PermissionGroupControl) {
+		t.Fatalf("supervisor should include fs/web/term/session/control permissions")
 	}
 	if supervisor.Allows(PermissionGroupCode) {
 		t.Fatalf("supervisor should not include code permission")

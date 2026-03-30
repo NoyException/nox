@@ -2012,6 +2012,17 @@ func summarizeApprovalInput(toolName string, input map[string]any) string {
 		case to != "":
 			return "to: " + to
 		}
+	case "web":
+		rawURL, _ := input["url"].(string)
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL != "" {
+			return "url: " + rawURL
+		}
+		query, _ := input["query"].(string)
+		query = strings.TrimSpace(query)
+		if query != "" {
+			return "query: " + strconv.Quote(query)
+		}
 	}
 	if len(input) == 0 {
 		return ""

@@ -50,6 +50,7 @@ func NewDefaultToolBundle(global noxconfig.Global) Bundle {
 	terminalManager := tool.NewTerminalManagerForRuntime()
 	_ = reg.Register(tool.Filesystem{})
 	_ = reg.Register(tool.NewCodeMoveForRuntime())
+	_ = reg.Register(tool.NewWebForRuntime())
 	_ = reg.Register(tool.NewTerminalForRuntimeWithSafeExecPrefixes(terminalManager, global.Terminal.CommandWhitelist))
 	return Bundle{
 		Registry: reg,
@@ -63,6 +64,7 @@ func NewDefaultDetachedHandlers(rt *runtime.Runtime, requiresNetwork func(string
 	h := actionHandler{rt: rt, requiresNetwork: requiresNetwork}
 	return map[action.ActionKind]protocol.DetachedHandler{
 		action.KindFilesystem: h,
+		action.KindWeb:        h,
 		action.KindTerminal:   h,
 	}
 }
@@ -593,7 +595,7 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 	}
 	if t, ok := h.rt.SessionByID(inv.SessionID); ok {
 		if !inv.SkipPermissionCheck() && toolRequiresNetworkExec(exec, req.Name, req.Input, h.requiresNetwork) && t.Scope.Network == session.NetworkDeny {
-			reason := "network denied by scope"
+			reason := networkPermissionReason(req.Name, req.Input)
 			requested := session.Scope{Paths: t.Scope.Paths, Perms: t.Scope.Perms, Network: session.NetworkAllow}
 			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
@@ -653,6 +655,34 @@ func (h actionHandler) Start(ctx context.Context, inv protocol.Invocation) error
 		Resume:          inv.Resume,
 	}, exec, req, timeout)
 	return nil
+}
+
+func networkPermissionReason(toolName string, input map[string]any) string {
+	toolName = strings.TrimSpace(strings.ToLower(toolName))
+	if rawURL := strings.TrimSpace(stringValue(input, "url")); rawURL != "" {
+		if toolName != "" {
+			return fmt.Sprintf("network denied by scope for %s url %s", toolName, rawURL)
+		}
+		return "network denied by scope for url " + rawURL
+	}
+	if query := strings.TrimSpace(stringValue(input, "query")); query != "" {
+		if toolName != "" {
+			return fmt.Sprintf("network denied by scope for %s query %q", toolName, query)
+		}
+		return fmt.Sprintf("network denied by scope for query %q", query)
+	}
+	if toolName != "" {
+		return "network denied by scope for " + toolName
+	}
+	return "network denied by scope"
+}
+
+func stringValue(input map[string]any, key string) string {
+	if len(input) == 0 {
+		return ""
+	}
+	value, _ := input[key].(string)
+	return value
 }
 
 func runDetachedToolStart(inv protocol.Invocation, exec tool.Detached, req detachedStartRequest, timeout time.Duration) {
@@ -850,6 +880,27 @@ func startRequestFromAction(rt *runtime.Runtime, inv protocol.Invocation) (detac
 			input["recurse"] = *p.Recurse
 		}
 		return detachedStartRequest{Name: "filesystem", Input: input}, nil
+	case action.KindWeb:
+		if inv.Action.Web == nil {
+			return detachedStartRequest{}, fmt.Errorf("web action is missing payload")
+		}
+		p := inv.Action.Web
+		input := map[string]any{
+			"operation": strings.TrimSpace(p.Method),
+		}
+		if query := strings.TrimSpace(p.Query); query != "" {
+			input["query"] = query
+		}
+		if rawURL := strings.TrimSpace(p.URL); rawURL != "" {
+			input["url"] = rawURL
+		}
+		if p.Limit > 0 {
+			input["limit"] = p.Limit
+		}
+		if p.MaxChars > 0 {
+			input["max_chars"] = p.MaxChars
+		}
+		return detachedStartRequest{Name: "web", Input: input, TimeoutMS: p.TimeoutMS}, nil
 	case action.KindTerminal:
 		if inv.Action.Terminal == nil {
 			return detachedStartRequest{}, fmt.Errorf("terminal action is missing payload")

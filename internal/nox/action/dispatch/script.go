@@ -178,6 +178,8 @@ func starlarkQuotaGroupForMethod(name string) string {
 		return "session_graph"
 	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return "durable_memory"
+	case "web.search", "web.fetch":
+		return "dangerous"
 	case "term.run", "term.write", "term.exec":
 		return "dangerous"
 	case "control.say", "control.stop", "control.interrupt":
@@ -222,6 +224,8 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 		return agent.PermissionGroupQuota
 	case "code.apply_patch", "code.move", "code.transcode":
 		return agent.PermissionGroupCode
+	case "web.search", "web.fetch":
+		return agent.PermissionGroupWeb
 	case "session.add_child", "session.delete":
 		return agent.PermissionGroupSession
 	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
@@ -249,6 +253,7 @@ func permissionGroupsForInvocation(inv protocol.Invocation) *agent.PermissionGro
 	groups.Allow(agent.PermissionGroupControl)
 	groups.Allow(agent.PermissionGroupFS)
 	groups.Allow(agent.PermissionGroupCode)
+	groups.Allow(agent.PermissionGroupWeb)
 	groups.Allow(agent.PermissionGroupTerm)
 	return groups
 }
@@ -594,6 +599,9 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupCode) {
 		out["code"] = &starlarkstruct.Module{Name: "code", Members: s.codeModule()}
 	}
+	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupWeb) {
+		out["web"] = &starlarkstruct.Module{Name: "web", Members: s.webModule()}
+	}
 	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupSession) {
 		out["session"] = &starlarkstruct.Module{Name: "session", Members: s.sessionModule()}
 	}
@@ -731,6 +739,13 @@ func (s *scriptExecutor) codeModule() starlark.StringDict {
 		"apply_patch": starlark.NewBuiltin("code.apply_patch", s.builtinCodeApplyPatch),
 		"move":        starlark.NewBuiltin("code.move", s.builtinCodeMove),
 		"transcode":   starlark.NewBuiltin("code.transcode", s.builtinCodeTranscode),
+	}
+}
+
+func (s *scriptExecutor) webModule() starlark.StringDict {
+	return starlark.StringDict{
+		"search": starlark.NewBuiltin("web.search", s.builtinWebSearch),
+		"fetch":  starlark.NewBuiltin("web.fetch", s.builtinWebFetch),
 	}
 }
 

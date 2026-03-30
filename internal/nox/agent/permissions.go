@@ -21,6 +21,7 @@ const (
 	PermissionGroupLog     PermissionGroup = "log"
 	PermissionGroupQuota   PermissionGroup = "quota"
 	PermissionGroupCode    PermissionGroup = "code"
+	PermissionGroupWeb     PermissionGroup = "web"
 	PermissionGroupSession PermissionGroup = "session"
 	PermissionGroupDurable PermissionGroup = "durable"
 	PermissionGroupTerm    PermissionGroup = "term"
@@ -69,6 +70,9 @@ func NewPermissionGroupsForRole(role DefaultPermissionGroup, tools *tool.Registr
 	if tools != nil {
 		if _, ok := tools.GetSpec("filesystem"); ok {
 			groups.Allow(PermissionGroupFS)
+		}
+		if _, ok := tools.GetSpec("web"); ok {
+			groups.Allow(PermissionGroupWeb)
 		}
 		if role == DefaultPermissionGroupWorker {
 			if _, ok := tools.GetSpec("apply_patch"); ok {
@@ -153,6 +157,8 @@ func permissionGroupForAction(act action.Action) (PermissionGroup, error) {
 		return "", nil
 	case action.KindFilesystem:
 		return PermissionGroupFS, nil
+	case action.KindWeb:
+		return PermissionGroupWeb, nil
 	case action.KindTerminal:
 		return PermissionGroupTerm, nil
 	case action.KindApplyPatch:
@@ -205,6 +211,27 @@ func (g *PermissionGroups) ValidateAction(act action.Action) error {
 			if len(act.Filesystem.Contents) == 0 {
 				return fmt.Errorf("filesystem.search.content is empty")
 			}
+		}
+		return nil
+	case action.KindWeb:
+		if act.Web == nil {
+			return fmt.Errorf("web payload is nil")
+		}
+		method := strings.TrimSpace(act.Web.Method)
+		if method == "" {
+			return fmt.Errorf("web.method is empty")
+		}
+		switch method {
+		case "search":
+			if strings.TrimSpace(act.Web.Query) == "" {
+				return fmt.Errorf("web.query is empty")
+			}
+		case "fetch":
+			if strings.TrimSpace(act.Web.URL) == "" {
+				return fmt.Errorf("web.url is empty")
+			}
+		default:
+			return fmt.Errorf("web.method is invalid")
 		}
 		return nil
 	case action.KindTerminal:

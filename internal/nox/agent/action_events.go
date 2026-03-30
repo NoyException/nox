@@ -271,7 +271,7 @@ func actionEventFromSnapshotState(snap ActionSnapshot) (ActionEventEntry, bool) 
 		return ActionEventEntry{}, false
 	}
 	if entry.Visibility == "" && strings.TrimSpace(entry.Kind) != "" {
-		if action.ActionKind(entry.Kind) == action.KindFilesystem || action.ActionKind(entry.Kind) == action.KindTerminal {
+		if action.ActionKind(entry.Kind) == action.KindFilesystem || action.ActionKind(entry.Kind) == action.KindWeb || action.ActionKind(entry.Kind) == action.KindTerminal {
 			entry.Visibility = string(action.VisibilityAttached)
 		}
 	}

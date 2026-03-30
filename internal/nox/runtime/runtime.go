@@ -1943,8 +1943,53 @@ func (r *Runtime) isDescendantSession(candidate, ancestor session.ID) bool {
 	return false
 }
 
-// GrantPermission is the minimal control-plane hook to resolve a blocked session.
-// MVP semantics: approve pending supervisor requests for (session,agent), update scope, and resume.
+func cloneScopePaths(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	return append([]string(nil), paths...)
+}
+
+func sessionScopeEqual(a, b session.Scope) bool {
+	if a.Perms != b.Perms || a.Network != b.Network || len(a.Paths) != len(b.Paths) {
+		return false
+	}
+	for i := range a.Paths {
+		if a.Paths[i] != b.Paths[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func persistentScopeFromSupervisorGrant(current, granted session.Scope) (session.Scope, bool) {
+	persistent := session.Scope{
+		Paths:   cloneScopePaths(granted.Paths),
+		Perms:   granted.Perms,
+		Network: granted.Network,
+	}
+	// Network approval is always one-shot. The resumed action skips the
+	// permission check once, but the session's long-lived scope stays unchanged.
+	if current.Network != session.NetworkAllow && granted.Network == session.NetworkAllow {
+		persistent.Network = current.Network
+	}
+	return persistent, !sessionScopeEqual(current, persistent)
+}
+
+func (r *Runtime) applyPersistentSupervisorGrant(ctx context.Context, sid session.ID, granted session.Scope) error {
+	current, ok := r.SessionByID(sid)
+	if !ok {
+		return fmt.Errorf("session %d not found", sid)
+	}
+	persistent, changed := persistentScopeFromSupervisorGrant(current.Scope, granted)
+	if !changed {
+		return nil
+	}
+	return r.PatchSessionWithoutUserInput(ctx, sid, session.Patch{Scope: &persistent})
+}
+
+// GrantPermission resolves pending supervisor requests for (session,agent).
+// Path/perms scope expansion is persisted; network approval is single-use only.
 func (r *Runtime) GrantPermission(ctx context.Context, sid session.ID, aid agent.AgentID, reason string, scope session.Scope) error {
 	before := r.approvalAncestorBlockState(sid)
 	type approvedRequest struct {
@@ -1983,7 +2028,7 @@ func (r *Runtime) GrantPermission(ctx context.Context, sid session.ID, aid agent
 	if scopeReason == "" {
 		scopeReason = "supervisor permission granted"
 	}
-	if err := r.PatchSessionWithoutUserInput(ctx, sid, session.Patch{Scope: &scope}); err != nil {
+	if err := r.applyPersistentSupervisorGrant(ctx, sid, scope); err != nil {
 		return err
 	}
 
@@ -2081,7 +2126,7 @@ func (r *Runtime) approveUserTool(ctx context.Context, sid session.ID, actionID 
 			if scopeReason == "" {
 				scopeReason = "supervisor permission granted"
 			}
-			if err := r.PatchSessionWithoutUserInput(ctx, sid, session.Patch{Scope: &item.req.Scope}); err != nil {
+			if err := r.applyPersistentSupervisorGrant(ctx, sid, item.req.Scope); err != nil {
 				return err
 			}
 			payload := event.PermissionGrantedPayload{Reason: scopeReason, GrantedScope: item.req.Scope, ActionID: resume.ActionID, Tool: toolName}
@@ -2867,6 +2912,8 @@ func actionRequestNameOf(ar *action.ActionRequest) string {
 	switch ar.Action.Kind {
 	case action.KindFilesystem:
 		return "filesystem"
+	case action.KindWeb:
+		return "web"
 	case action.KindTerminal:
 		return "terminal"
 	case action.KindCodeMove:

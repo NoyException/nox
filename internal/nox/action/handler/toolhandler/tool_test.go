@@ -258,6 +258,18 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 	}
 }
 
+func TestNetworkPermissionReasonIncludesURL(t *testing.T) {
+	got := networkPermissionReason("web", map[string]any{
+		"url": "https://example.com/docs",
+	})
+	if !strings.Contains(got, "https://example.com/docs") {
+		t.Fatalf("reason = %q, want request URL", got)
+	}
+	if !strings.Contains(got, "network denied by scope") {
+		t.Fatalf("reason = %q", got)
+	}
+}
+
 func TestEmitTerminalCommandPreview_EmitsEphemeralFullCommand(t *testing.T) {
 	var emitted []event.Event
 	inv := protocol.Invocation{
