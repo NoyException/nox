@@ -44,7 +44,7 @@ func (s *scriptExecutor) builtinTermRun(_ *starlark.Thread, _ *starlark.Builtin,
 	if createdTerminalType == "" {
 		createdTerminalType = terminalType
 	}
-	s.appendLog(fmt.Sprintf("term.run created terminal_type=%s pid=%d", createdTerminalType, pid), "normal")
+	s.appendLog(fmt.Sprintf("term.run created terminal_type=%s pid=%d", createdTerminalType, pid), "medium")
 	return starlarkValueAndErr(starlark.MakeInt(pid), nil)
 }
 

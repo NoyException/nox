@@ -945,10 +945,10 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "If a failed call is severe and should stop the script, call `fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("starlark runtime docs should describe command semantics, and execution guidance, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is equivalent to normal-importance output.") || !strings.Contains(actions, "- `log.high(text: str)`: appends high-importance script output.") {
-		t.Fatalf("log docs should explain script output importance controls, got:\n%s", actions)
+	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is redirected to `log.print(...)` with the same defaults as `log.medium(...)`.") || !strings.Contains(actions, "- `log.print(text: str, head: int = 160, tail: int = 160, delay_drop: bool = False)`: appends script output with explicit head/tail keep hints and an optional flag that delays whole-entry dropping until after non-delayed logs are dropped.") || !strings.Contains(actions, "- `log.long(text: str, head: int = 640, tail: int = 640)`: use for file excerpts, diffs, or larger context blocks that should keep a wider head and tail.") || !strings.Contains(actions, "Quick pick: use `log.short(...)` for brief status, `log.medium(...)` for ordinary progress, `log.long(...)` for file content or multi-line context, and `log.error(...)` for failures or blockers.") {
+		t.Fatalf("log docs should explain unified script log truncation controls, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "queries = [\"TODO\", \"FIXME\", \"HACK\"]") || !strings.Contains(actions, "matches, err = fs.grep(path=\"src\", content=needle, filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "paths = sorted(matches.keys())") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "read_remaining = quota.remaining(name=\"fs.read\")") || !strings.Contains(actions, "ranges.append((start_line, line + 5))") || !strings.Contains(actions, "chunks, err = fs.read(path=path, ranges=ranges)") || !strings.Contains(actions, "for chunk in chunks:") || !strings.Contains(actions, "for line_no, text in chunk[\"lines\"]:") || !strings.Contains(actions, "log.normal(block)") {
+	if !strings.Contains(actions, "queries = [\"TODO\", \"FIXME\", \"HACK\"]") || !strings.Contains(actions, "matches, err = fs.grep(path=\"src\", content=needle, filename=matcher.end_with(\".go\"), max_matched_files=20)") || !strings.Contains(actions, "paths = sorted(matches.keys())") || !strings.Contains(actions, "print(path)") || !strings.Contains(actions, "read_remaining = quota.remaining(name=\"fs.read\")") || !strings.Contains(actions, "ranges.append((start_line, line + 5))") || !strings.Contains(actions, "chunks, err = fs.read(path=path, ranges=ranges)") || !strings.Contains(actions, "for chunk in chunks:") || !strings.Contains(actions, "for line_no, text in chunk[\"lines\"]:") || !strings.Contains(actions, "log.long(block)") {
 		t.Fatalf("starlark example should use direct command calls, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "term.exec(terminal_type: str, cmd: str, args: list[str], cwd: str = \".\", env_allowlist: list[str] = [], timeout: str = \"30s\") -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)") || !strings.Contains(actions, "term.run(terminal_type: str, content: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
@@ -1130,7 +1130,7 @@ func TestRenderTurnActionUpdates_TruncatesOversizedScriptOutput(t *testing.T) {
 	if !strings.Contains(rendered, headMarker) {
 		t.Fatalf("expected truncated window to keep small head context, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "<") || !strings.Contains(rendered, "chars omitted") {
+	if !strings.Contains(rendered, "...(") || !strings.Contains(rendered, "chars omitted") {
 		t.Fatalf("expected oversized single entry to be compacted in-place, got:\n%s", rendered)
 	}
 }
@@ -1166,30 +1166,32 @@ func TestRenderTurnActionUpdates_DeletesNonCoreScriptEntriesBeforeCompactingCore
 	if !strings.Contains(rendered, "(script output too long; truncated)") {
 		t.Fatalf("expected truncation notice, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "... ") || !strings.Contains(rendered, "log entries omitted") {
-		t.Fatalf("expected non-core entries to be removed before compacting core entries, got:\n%s", rendered)
+	if !strings.Contains(rendered, "...(") || !strings.Contains(rendered, "chars omitted") {
+		t.Fatalf("expected oversized entries to be compacted or omitted with char markers, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "noise-00-") {
-		t.Fatalf("expected small head context to remain, got:\n%s", rendered)
+		t.Fatalf("expected earlier head context to remain while truncating from the end, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "tail-context-before-error") || !strings.Contains(rendered, "tail-context-after-error") {
-		t.Fatalf("expected tail context to remain, got:\n%s", rendered)
+	if strings.Contains(rendered, "fallback display should not drive truncation here") {
+		t.Fatalf("unexpected fallback display leakage, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "error: agent.star:42:1: boom") || !strings.Contains(rendered, "line 42: fail(\"boom\")") {
-		t.Fatalf("expected high-importance error summary to remain, got:\n%s", rendered)
+	if strings.Contains(rendered, "tail-context-before-error") && !strings.Contains(rendered, "tail-context-after-error") {
+		t.Fatalf("expected truncation to proceed from the latest entries, got:\n%s", rendered)
 	}
 }
 
-func TestRenderTurnActionUpdates_UsesStructuredScriptLogImportanceWhenTruncating(t *testing.T) {
+func TestRenderTurnActionUpdates_UsesStructuredScriptLogHintsWhenTruncating(t *testing.T) {
 	logs := make([]any, 0, 34)
 	for i := 0; i < 32; i++ {
 		logs = append(logs, map[string]any{
 			"text":       fmt.Sprintf("noise-%02d-%s", i, strings.Repeat("n", 1600)),
-			"importance": "low",
+			"profile":    "short",
+			"head_chars": 24,
+			"tail_chars": 24,
 		})
 	}
-	logs = append(logs, map[string]any{"text": "important-before", "importance": "high"})
-	logs = append(logs, map[string]any{"text": "important-after", "importance": "high"})
+	logs = append(logs, map[string]any{"text": "important-before", "profile": "long", "head_chars": 32, "tail_chars": 32})
+	logs = append(logs, map[string]any{"text": "important-after", "profile": "long", "head_chars": 32, "tail_chars": 32})
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{{
 			Turn: 1,
@@ -1216,13 +1218,62 @@ func TestRenderTurnActionUpdates_UsesStructuredScriptLogImportanceWhenTruncating
 		t.Fatalf("expected truncation notice, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "important-before") || !strings.Contains(rendered, "important-after") {
-		t.Fatalf("expected high-importance script logs to survive truncation, got:\n%s", rendered)
+		t.Fatalf("expected later structured logs to survive truncation, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "log entries omitted") {
-		t.Fatalf("expected low-importance logs to be omitted first, got:\n%s", rendered)
+	if !strings.Contains(rendered, "...(") || !strings.Contains(rendered, "chars omitted") {
+		t.Fatalf("expected structured log hints to drive char-based omission markers, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "fallback display should not drive truncation here") {
 		t.Fatalf("expected structured logs to take precedence over raw display when present, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_DelaysWholeDropForErrorLogs(t *testing.T) {
+	logs := make([]any, 0, 8)
+	for i := 0; i < 5; i++ {
+		logs = append(logs, map[string]any{
+			"text":       fmt.Sprintf("noise-%02d-%s", i, strings.Repeat("n", 9000)),
+			"profile":    "medium",
+			"head_chars": 0,
+			"tail_chars": 0,
+		})
+	}
+	logs = append(logs, map[string]any{
+		"text":       "important-error-line",
+		"profile":    "error",
+		"head_chars": 8,
+		"tail_chars": 8,
+		"delay_drop": true,
+	})
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
+				ActionID:   1,
+				Kind:       string(action.KindScript),
+				Name:       "starlark",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "starlark script completed with many log lines",
+				Output: map[string]any{
+					"logs": logs,
+				},
+				Turn: 1,
+				Seq:  1,
+			}},
+		}},
+	}
+
+	rendered := renderTurnActionUpdates(lc.TurnBundles[0], lc)
+	if !strings.Contains(rendered, "(script output too long; truncated)") {
+		t.Fatalf("expected truncation notice, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "important-error-line") {
+		t.Fatalf("expected delayed-drop error log to survive while normal logs are dropped first, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "noise-04-") {
+		t.Fatalf("expected newer non-error logs to be dropped before delayed-drop error logs, got:\n%s", rendered)
 	}
 }
 

@@ -72,7 +72,7 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	}
 }
 
-func TestHandleAction_ScriptLogImportanceEmitsStructuredLogs(t *testing.T) {
+func TestHandleAction_ScriptLogProfilesEmitStructuredLogs(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
 
@@ -90,7 +90,7 @@ func TestHandleAction_ScriptLogImportanceEmitsStructuredLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	script := "log.low(text=\"low-line\")\nprint(\"normal-line\")\nlog.high(text=\"high-line\")"
+	script := "log.short(text=\"short-line\")\nprint(\"medium-line\")\nlog.print(text=\"custom-line\", head=7, tail=9, delay_drop=True)\nlog.error(text=\"error-line\")\nlog.long(text=\"long-line\")"
 	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
 		t.Fatalf("HandleAction(script): %v", err)
 	}
@@ -111,28 +111,33 @@ func TestHandleAction_ScriptLogImportanceEmitsStructuredLogs(t *testing.T) {
 		if p.Kind != string(action.KindScript) {
 			continue
 		}
-		if !strings.Contains(p.Display, "low-line\nnormal-line\nhigh-line") {
+		if !strings.Contains(p.Display, "short-line\nmedium-line\ncustom-line\nerror-line\nlong-line") {
 			t.Fatalf("expected display to preserve output order, got %q", p.Display)
 		}
 		rawLogs, ok := p.Output["logs"].([]any)
-		if !ok || len(rawLogs) != 3 {
+		if !ok || len(rawLogs) != 5 {
 			t.Fatalf("expected structured logs in output, got %#v", p.Output["logs"])
 		}
 		want := []struct {
-			text       string
-			importance string
+			text      string
+			profile   string
+			headChars int
+			tailChars int
+			delayDrop bool
 		}{
-			{text: "low-line", importance: "low"},
-			{text: "normal-line", importance: "normal"},
-			{text: "high-line", importance: "high"},
+			{text: "short-line", profile: "short", headChars: 48, tailChars: 48, delayDrop: false},
+			{text: "medium-line", profile: "medium", headChars: 160, tailChars: 160, delayDrop: false},
+			{text: "custom-line", profile: "medium", headChars: 7, tailChars: 9, delayDrop: true},
+			{text: "error-line", profile: "error", headChars: 320, tailChars: 320, delayDrop: true},
+			{text: "long-line", profile: "long", headChars: 640, tailChars: 640, delayDrop: false},
 		}
 		for i, item := range rawLogs {
 			m, ok := item.(map[string]any)
 			if !ok {
 				t.Fatalf("log item %d = %#v, want map", i, item)
 			}
-			if m["text"] != want[i].text || m["importance"] != want[i].importance {
-				t.Fatalf("log item %d = %#v, want text=%q importance=%q", i, m, want[i].text, want[i].importance)
+			if m["text"] != want[i].text || m["profile"] != want[i].profile || int(m["head_chars"].(float64)) != want[i].headChars || int(m["tail_chars"].(float64)) != want[i].tailChars || m["delay_drop"] != want[i].delayDrop {
+				t.Fatalf("log item %d = %#v, want text=%q profile=%q head=%d tail=%d delay_drop=%v", i, m, want[i].text, want[i].profile, want[i].headChars, want[i].tailChars, want[i].delayDrop)
 			}
 		}
 		return

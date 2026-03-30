@@ -46,8 +46,11 @@ type scriptExecutor struct {
 }
 
 type scriptLogEntry struct {
-	Text       string `json:"text,omitempty"`
-	Importance string `json:"importance,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	HeadChars int    `json:"head_chars,omitempty"`
+	TailChars int    `json:"tail_chars,omitempty"`
+	DelayDrop bool   `json:"delay_drop,omitempty"`
 }
 
 var starlarkFSIgnoredDirNames = map[string]struct{}{
@@ -144,7 +147,7 @@ func (s *scriptExecutor) run(ctx context.Context, source string) error {
 	thread := &starlark.Thread{
 		Name: "nox-starlark",
 		Print: func(_ *starlark.Thread, msg string) {
-			s.appendLog(strings.TrimSpace(msg), "normal")
+			s.appendPrintedLog(msg)
 		},
 		Load: func(_ *starlark.Thread, module string) (starlark.StringDict, error) {
 			return allowedStarlarkLoadModule(module)
@@ -213,7 +216,7 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 		return agent.PermissionGroupMatcher
 	case "plan.create", "plan.update":
 		return agent.PermissionGroupPlan
-	case "log.low", "log.normal", "log.high":
+	case "log.print", "log.short", "log.medium", "log.long", "log.error":
 		return agent.PermissionGroupLog
 	case "quota.limit", "quota.used", "quota.remaining", "quota.methods", "quota.groups":
 		return agent.PermissionGroupQuota
@@ -606,20 +609,42 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 	return out
 }
 
-func (s *scriptExecutor) appendLog(text, importance string) {
+func (s *scriptExecutor) appendLog(text, profile string) {
+	defaultProfile, headChars, tailChars, delayDrop := scriptLogDefaults(profile)
+	if defaultProfile == "" {
+		defaultProfile = "medium"
+	}
+	s.appendLogWithHints(text, defaultProfile, headChars, tailChars, delayDrop)
+}
+
+func (s *scriptExecutor) appendPrintedLog(text string) {
+	profile, headChars, tailChars, delayDrop := scriptLogDefaults("print")
+	s.appendLogWithHints(text, profile, headChars, tailChars, delayDrop)
+}
+
+func (s *scriptExecutor) appendLogWithHints(text, profile string, headChars, tailChars int, delayDrop bool) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
-	importance = strings.ToLower(strings.TrimSpace(importance))
-	switch importance {
-	case "low", "high":
+	profile = strings.ToLower(strings.TrimSpace(profile))
+	switch profile {
+	case "short", "long", "error":
 	default:
-		importance = "normal"
+		profile = "medium"
+	}
+	if headChars < 0 {
+		headChars = 0
+	}
+	if tailChars < 0 {
+		tailChars = 0
 	}
 	s.logs = append(s.logs, scriptLogEntry{
-		Text:       text,
-		Importance: importance,
+		Text:      text,
+		Profile:   profile,
+		HeadChars: headChars,
+		TailChars: tailChars,
+		DelayDrop: delayDrop,
 	})
 }
 
@@ -649,7 +674,10 @@ func (s *scriptExecutor) logsOutput() []map[string]any {
 		}
 		out = append(out, map[string]any{
 			"text":       text,
-			"importance": strings.TrimSpace(item.Importance),
+			"profile":    strings.TrimSpace(item.Profile),
+			"head_chars": item.HeadChars,
+			"tail_chars": item.TailChars,
+			"delay_drop": item.DelayDrop,
 		})
 	}
 	if len(out) == 0 {

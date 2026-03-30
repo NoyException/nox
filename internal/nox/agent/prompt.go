@@ -16,31 +16,32 @@ import (
 const maxScriptHistoryWindowTokens = 10000
 
 const (
-	scriptHistoryHeadKeepEntries = 4
-	scriptHistoryTailKeepEntries = 12
-	scriptHistoryContextRadius   = 2
-
-	scriptHistoryMaxCharsLow    = 1200
-	scriptHistoryMaxCharsNormal = 2400
-	scriptHistoryMaxCharsHigh   = 4800
-
-	scriptHistoryMinCharsLow    = 160
-	scriptHistoryMinCharsNormal = 320
-	scriptHistoryMinCharsHigh   = 640
+	scriptHistoryDefaultHeadCharsShort  = 48
+	scriptHistoryDefaultTailCharsShort  = 48
+	scriptHistoryDefaultHeadCharsMedium = 160
+	scriptHistoryDefaultTailCharsMedium = 160
+	scriptHistoryDefaultHeadCharsLong   = 640
+	scriptHistoryDefaultTailCharsLong   = 640
+	scriptHistoryDefaultHeadCharsError  = 320
+	scriptHistoryDefaultTailCharsError  = 320
 )
 
-type scriptHistoryImportance string
+type scriptHistoryProfile string
 
 const (
-	scriptHistoryImportanceLow    scriptHistoryImportance = "low"
-	scriptHistoryImportanceNormal scriptHistoryImportance = "normal"
-	scriptHistoryImportanceHigh   scriptHistoryImportance = "high"
+	scriptHistoryProfileShort  scriptHistoryProfile = "short"
+	scriptHistoryProfileMedium scriptHistoryProfile = "medium"
+	scriptHistoryProfileLong   scriptHistoryProfile = "long"
+	scriptHistoryProfileError  scriptHistoryProfile = "error"
 )
 
 type scriptHistoryEntry struct {
-	Seq        int
-	Text       string
-	Importance scriptHistoryImportance
+	Seq       int
+	Text      string
+	Profile   scriptHistoryProfile
+	HeadChars int
+	TailChars int
+	DelayDrop bool
 }
 
 // BuildSystemPrompt constructs the system message.
@@ -134,6 +135,8 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"- Act as a discerning engineer: optimize for correctness, clarity, and reliability over speed; avoid risky shortcuts, speculative changes, and messy hacks just to get the code to work; cover the root cause or core ask, not just a symptom or a narrow slice.\n" +
 		"- Conform to the codebase conventions: follow existing patterns, helpers, naming, formatting, and localization; if you must diverge, state why.\n" +
 		"- Comprehensiveness and completeness: Investigate and ensure you cover and wire between all relevant surfaces so behavior stays consistent across the application.\n" +
+		"  * Before editing, fully map the affected surface area. Trace the relevant code paths, related helpers, call sites, tests, docs, and configuration so you understand what must change before you start patching.\n" +
+		"  * After editing, run a second search over the affected symbols, strings, and code paths to verify you did not leave the change half-finished in sibling files, tests, prompts, docs, or alternate execution paths.\n" +
 		"- Behavior-safe defaults: Preserve intended behavior and UX; gate or flag intentional changes and add tests when behavior shifts.\n" +
 		"- If you implement a new requirement or fix a bug, add or update the corresponding test coverage to prevent regressions.\n" +
 		"- Tight error handling: No broad catches or silent defaults: do not add broad try/catch blocks or success-shaped fallbacks; propagate or surface errors explicitly rather than swallowing them.\n " +
@@ -150,10 +153,10 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"- Do not use keyword-based bulk text replacement to modify structured source code. Any code edit must be a minimal patch grounded in per-file, per-context verification; if a change may affect syntax structure, control flow, or generated code, read the full function first, then edit it, and immediately run affected tests or compile/build validation once that target change is complete.\n" +
 		"- Use `r\"\"\"...\"\"\"`. Do NOT use plain `\"\"\"...\"\"\"`.\n" +
 		"- You may be in a dirty git worktree.\n" +
-		"    * NEVER revert existing changes you did not make unless explicitly requested, since these changes were made by the user.\n" +
-		"    * If asked to make a commit or code edits and there are unrelated changes to your work or changes that you didn't make in those files, don't revert those changes.\n" +
-		"    * If the changes are in files you've touched recently, you should read carefully and understand how you can work with the changes rather than reverting them.\n" +
-		"    * If the changes are in unrelated files, just ignore them and don't revert them.\n" +
+		"  * NEVER revert existing changes you did not make unless explicitly requested, since these changes were made by the user.\n" +
+		"  * If asked to make a commit or code edits and there are unrelated changes to your work or changes that you didn't make in those files, don't revert those changes.\n" +
+		"  * If the changes are in files you've touched recently, you should read carefully and understand how you can work with the changes rather than reverting them.\n" +
+		"  * If the changes are in unrelated files, just ignore them and don't revert them.\n" +
 		"- Do not amend a commit unless explicitly requested to do so.\n" +
 		"- While you are working, you might notice unexpected changes that you didn't make. If this happens, STOP IMMEDIATELY and ask the user how they would like to proceed.\n" +
 		"- **NEVER** use destructive commands like `git reset --hard` or `git checkout --` unless specifically requested or approved by the user.\n")
@@ -164,8 +167,8 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"- **Only make sequential calls if you truly cannot know the next file without seeing a result first.**\n" +
 		"- **Workflow:** (a) plan all needed reads → (b) issue one parallel batch → (c) analyze results → (d) repeat if new, unpredictable reads arise.\n" +
 		"- Additional notes:\n" +
-		"    - Always maximize parallelism. Never read files one-by-one unless logically unavoidable.\n" +
-		"    - This concerns every read/list/search operations\n")
+		"  * Always maximize parallelism. Never read files one-by-one unless logically unavoidable.\n" +
+		"  * This concerns every read/list/search operations\n")
 
 	b.WriteString("\n# Special user requests\n\n" +
 		"- If the user makes a simple request (such as asking for the time) which you can fulfill by running a terminal command (such as `date`), you should do so.\n" +
@@ -225,7 +228,7 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("<script lang=\"starlark\">\n")
 	b.WriteString("chunks, err = fs.read(path=\"app/handler/auth.go\", ranges=[(1, 80)])\n")
 	b.WriteString("if err:\n")
-	b.WriteString("    log.high(\"failed to read auth.go: \" + err)\n")
+	b.WriteString("    log.error(\"failed to read auth.go: \" + err)\n")
 	b.WriteString("else:\n")
 	b.WriteString("    already_patched = False\n")
 	b.WriteString("    saw_anchor = False\n")
@@ -239,7 +242,7 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("    if already_patched:\n")
 	b.WriteString("        print(\"nonce check already present; skipping patch\")\n")
 	b.WriteString("    elif not saw_anchor:\n")
-	b.WriteString("        log.high(\"expected anchor not found in auth.go; do not patch based on guesswork\")\n")
+	b.WriteString("        log.error(\"expected anchor not found in auth.go; do not patch based on guesswork\")\n")
 	b.WriteString("    else:\n")
 	b.WriteString("        results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n")
 	b.WriteString("*** Update File: app/handler/auth.go\n")
@@ -252,13 +255,13 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("+token, err := issueSessionToken(user)\n")
 	b.WriteString("*** End Patch\"\"\")\n")
 	b.WriteString("        if err:\n")
-	b.WriteString("            log.high(\"apply_patch returned error: \" + err)\n")
+	b.WriteString("            log.error(\"apply_patch returned error: \" + err)\n")
 	b.WriteString("        applied_any = False\n")
 	b.WriteString("        for path, path_exists, patch_err in results:\n")
 	b.WriteString("            if patch_err == \"\":\n")
 	b.WriteString("                applied_any = True\n")
 	b.WriteString("            elif patch_err:\n")
-	b.WriteString("                log.high(\"patch failed \" + path + \": \" + patch_err)\n")
+	b.WriteString("                log.error(\"patch failed \" + path + \": \" + patch_err)\n")
 	b.WriteString("        if err and not applied_any:\n")
 	b.WriteString("            fail(err)\n")
 	b.WriteString("</script>\n")
@@ -1354,7 +1357,7 @@ func renderScriptHistoryWindow(item ActionEventEntry) string {
 				continue
 			}
 			seq++
-			entries = append(entries, scriptHistoryEntry{Seq: seq, Text: line, Importance: scriptHistoryImportanceNormal})
+			entries = append(entries, scriptHistoryEntry{Seq: seq, Text: line, Profile: scriptHistoryProfileMedium})
 		}
 	}
 	switch status {
@@ -1362,18 +1365,19 @@ func renderScriptHistoryWindow(item ActionEventEntry) string {
 		if summary != "" && !strings.Contains(display, summary) {
 			seq++
 			entries = append(entries, scriptHistoryEntry{
-				Seq:        seq,
-				Text:       summary,
-				Importance: scriptHistoryImportanceHigh,
+				Seq:       seq,
+				Text:      summary,
+				Profile:   scriptHistoryProfileError,
+				DelayDrop: true,
 			})
 		}
 	default:
 		if display == "" && summary != "" && !isPureScriptCompletionSummary(summary) {
 			seq++
 			entries = append(entries, scriptHistoryEntry{
-				Seq:        seq,
-				Text:       summary,
-				Importance: scriptHistoryImportanceNormal,
+				Seq:     seq,
+				Text:    summary,
+				Profile: scriptHistoryProfileMedium,
 			})
 		}
 	}
@@ -1395,21 +1399,92 @@ func scriptHistoryEntriesFromAction(item ActionEventEntry) []scriptHistoryEntry 
 		if text == "" {
 			continue
 		}
-		importance := scriptHistoryImportanceNormal
-		importanceText, _ := m["importance"].(string)
-		switch strings.ToLower(strings.TrimSpace(importanceText)) {
-		case "low":
-			importance = scriptHistoryImportanceLow
-		case "high":
-			importance = scriptHistoryImportanceHigh
+		profile := scriptHistoryProfileMedium
+		profileText, _ := m["profile"].(string)
+		if strings.TrimSpace(profileText) == "" {
+			profileText, _ = m["importance"].(string)
 		}
+		switch strings.ToLower(strings.TrimSpace(profileText)) {
+		case "low", "short":
+			profile = scriptHistoryProfileShort
+		case "high", "long":
+			profile = scriptHistoryProfileLong
+		case "error":
+			profile = scriptHistoryProfileError
+		}
+		headChars, ok := scriptHistoryIntValue(m["head_chars"])
+		if !ok {
+			headChars = scriptHistoryDefaultHeadCharsForProfile(profile)
+		}
+		tailChars, ok := scriptHistoryIntValue(m["tail_chars"])
+		if !ok {
+			tailChars = scriptHistoryDefaultTailCharsForProfile(profile)
+		}
+		delayDrop, _ := scriptHistoryBoolValue(m["delay_drop"])
 		out = append(out, scriptHistoryEntry{
-			Seq:        i + 1,
-			Text:       text,
-			Importance: importance,
+			Seq:       i + 1,
+			Text:      text,
+			Profile:   profile,
+			HeadChars: headChars,
+			TailChars: tailChars,
+			DelayDrop: delayDrop,
 		})
 	}
 	return out
+}
+
+func scriptHistoryIntValue(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case uint32:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func scriptHistoryBoolValue(v any) (bool, bool) {
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	default:
+		return false, false
+	}
+}
+
+func scriptHistoryDefaultHeadCharsForProfile(profile scriptHistoryProfile) int {
+	switch profile {
+	case scriptHistoryProfileShort:
+		return scriptHistoryDefaultHeadCharsShort
+	case scriptHistoryProfileLong:
+		return scriptHistoryDefaultHeadCharsLong
+	case scriptHistoryProfileError:
+		return scriptHistoryDefaultHeadCharsError
+	default:
+		return scriptHistoryDefaultHeadCharsMedium
+	}
+}
+
+func scriptHistoryDefaultTailCharsForProfile(profile scriptHistoryProfile) int {
+	switch profile {
+	case scriptHistoryProfileShort:
+		return scriptHistoryDefaultTailCharsShort
+	case scriptHistoryProfileLong:
+		return scriptHistoryDefaultTailCharsLong
+	case scriptHistoryProfileError:
+		return scriptHistoryDefaultTailCharsError
+	default:
+		return scriptHistoryDefaultTailCharsMedium
+	}
 }
 
 func scriptHistoryRawLogEntries(raw any) ([]map[string]any, bool) {
@@ -1454,166 +1529,227 @@ func compressScriptHistoryEntries(entries []scriptHistoryEntry, budget int) stri
 	if len(entries) == 0 || budget <= 0 {
 		return ""
 	}
-	kept := make([]bool, len(entries))
-	for i := range kept {
-		kept[i] = true
+	states := make([]scriptHistoryEntryState, len(entries))
+	rendered := renderScriptHistoryEntries(entries, states)
+	if utf8.RuneCountInString(rendered) <= budget {
+		return rendered
 	}
-	mustKeep := markScriptHistoryMustKeep(entries)
-
-	if renderScriptHistoryLength(entries, kept) <= budget {
-		return renderScriptHistoryEntries(entries, kept)
-	}
-
-	for {
-		idx := nextScriptHistoryRemoval(entries, kept, mustKeep)
-		if idx < 0 {
-			break
+	for i := len(entries) - 1; i >= 0 && utf8.RuneCountInString(rendered) > budget; i-- {
+		compaction, ok := compactScriptHistoryEntry(entries[i].Text, entries[i].HeadChars, entries[i].TailChars)
+		if !ok {
+			continue
 		}
-		kept[idx] = false
-		if renderScriptHistoryLength(entries, kept) <= budget {
-			return renderScriptHistoryEntries(entries, kept)
-		}
+		states[i].Compaction = &compaction
+		rendered = renderScriptHistoryEntries(entries, states)
 	}
-
-	texts := make([]string, len(entries))
-	for i := range entries {
-		texts[i] = entries[i].Text
-	}
-
-	stages := []struct {
-		importance scriptHistoryImportance
-		limit      int
-	}{
-		{scriptHistoryImportanceLow, scriptHistoryMaxCharsLow},
-		{scriptHistoryImportanceNormal, scriptHistoryMaxCharsNormal},
-		{scriptHistoryImportanceHigh, scriptHistoryMaxCharsHigh},
-		{scriptHistoryImportanceLow, scriptHistoryMinCharsLow},
-		{scriptHistoryImportanceNormal, scriptHistoryMinCharsNormal},
-		{scriptHistoryImportanceHigh, scriptHistoryMinCharsHigh},
-	}
-	for _, stage := range stages {
-		for i := range entries {
-			if !kept[i] || entries[i].Importance != stage.importance {
+	for _, requireDelayDrop := range []bool{false, true} {
+		for i := len(entries) - 1; i >= 0 && utf8.RuneCountInString(rendered) > budget; i-- {
+			if states[i].Dropped || entries[i].DelayDrop != requireDelayDrop {
 				continue
 			}
-			texts[i] = compactScriptHistoryEntry(entries[i].Text, stage.limit)
-		}
-		if renderScriptHistoryLengthWithTexts(entries, kept, texts) <= budget {
-			return renderScriptHistoryEntriesWithTexts(entries, kept, texts)
+			states[i].Dropped = true
+			states[i].Compaction = nil
+			rendered = renderScriptHistoryEntries(entries, states)
 		}
 	}
-
-	fallback := renderScriptHistoryEntriesWithTexts(entries, kept, texts)
-	if utf8.RuneCountInString(fallback) <= budget {
-		return fallback
-	}
-	return compactScriptHistoryEntry(fallback, budget)
+	return rendered
 }
 
-func markScriptHistoryMustKeep(entries []scriptHistoryEntry) []bool {
-	mustKeep := make([]bool, len(entries))
-	for i := range entries {
-		if i < scriptHistoryHeadKeepEntries || i >= len(entries)-scriptHistoryTailKeepEntries {
-			mustKeep[i] = true
+type scriptHistoryEntryState struct {
+	Dropped    bool
+	Compaction *scriptHistoryCompaction
+}
+
+type scriptHistoryCompaction struct {
+	Start int
+	End   int
+}
+
+type scriptHistoryRuneRange struct {
+	Start int
+	End   int
+}
+
+type scriptHistoryEntrySpan struct {
+	Start int
+	End   int
+}
+
+func renderScriptHistoryEntries(entries []scriptHistoryEntry, states []scriptHistoryEntryState) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	original, spans := renderScriptHistoryOriginal(entries)
+	ranges := scriptHistoryOmittedRanges(entries, spans, states)
+	if len(ranges) == 0 {
+		return strings.TrimSpace(string(original))
+	}
+	ranges = mergeScriptHistoryRanges(ranges)
+	var b strings.Builder
+	last := 0
+	for _, r := range ranges {
+		if r.Start > last {
+			b.WriteString(string(original[last:r.Start]))
 		}
-		if entries[i].Importance != scriptHistoryImportanceHigh {
+		b.WriteString(scriptHistoryOmittedMarker(r.End - r.Start))
+		last = r.End
+	}
+	if last < len(original) {
+		b.WriteString(string(original[last:]))
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func renderScriptHistoryOriginal(entries []scriptHistoryEntry) ([]rune, []scriptHistoryEntrySpan) {
+	var original []rune
+	spans := make([]scriptHistoryEntrySpan, len(entries))
+	for i, entry := range entries {
+		text := []rune(strings.TrimSpace(entry.Text))
+		if i > 0 {
+			original = append(original, '\n')
+		}
+		spans[i].Start = len(original)
+		original = append(original, text...)
+		spans[i].End = len(original)
+	}
+	return original, spans
+}
+
+func scriptHistoryOmittedRanges(entries []scriptHistoryEntry, spans []scriptHistoryEntrySpan, states []scriptHistoryEntryState) []scriptHistoryRuneRange {
+	if len(entries) == 0 {
+		return nil
+	}
+	if len(states) < len(entries) {
+		padded := make([]scriptHistoryEntryState, len(entries))
+		copy(padded, states)
+		states = padded
+	}
+	ranges := make([]scriptHistoryRuneRange, 0, len(entries))
+	for i := range entries {
+		if states[i].Compaction == nil || states[i].Dropped {
 			continue
 		}
-		start := i - scriptHistoryContextRadius
-		if start < 0 {
-			start = 0
-		}
-		end := i + scriptHistoryContextRadius
-		if end >= len(entries) {
-			end = len(entries) - 1
-		}
-		for j := start; j <= end; j++ {
-			mustKeep[j] = true
+		start := spans[i].Start + states[i].Compaction.Start
+		end := spans[i].Start + states[i].Compaction.End
+		if start < end {
+			ranges = append(ranges, scriptHistoryRuneRange{Start: start, End: end})
 		}
 	}
-	return mustKeep
+	for i := 0; i < len(entries); {
+		if !states[i].Dropped {
+			i++
+			continue
+		}
+		j := i
+		for j+1 < len(entries) && states[j+1].Dropped {
+			j++
+		}
+		start := spans[i].Start
+		end := spans[j].End
+		if i > 0 {
+			start--
+		} else if j < len(entries)-1 {
+			end++
+		}
+		if start < end {
+			ranges = append(ranges, scriptHistoryRuneRange{Start: start, End: end})
+		}
+		i = j + 1
+	}
+	return ranges
 }
 
-func nextScriptHistoryRemoval(entries []scriptHistoryEntry, kept, mustKeep []bool) int {
-	for _, importance := range []scriptHistoryImportance{scriptHistoryImportanceLow, scriptHistoryImportanceNormal, scriptHistoryImportanceHigh} {
-		for i := range entries {
-			if !kept[i] || mustKeep[i] || entries[i].Importance != importance {
-				continue
+func mergeScriptHistoryRanges(ranges []scriptHistoryRuneRange) []scriptHistoryRuneRange {
+	if len(ranges) <= 1 {
+		return ranges
+	}
+	sort.Slice(ranges, func(i, j int) bool {
+		if ranges[i].Start == ranges[j].Start {
+			return ranges[i].End < ranges[j].End
+		}
+		return ranges[i].Start < ranges[j].Start
+	})
+	merged := make([]scriptHistoryRuneRange, 0, len(ranges))
+	current := ranges[0]
+	for _, r := range ranges[1:] {
+		if r.Start <= current.End {
+			if r.End > current.End {
+				current.End = r.End
 			}
-			return i
-		}
-	}
-	return -1
-}
-
-func renderScriptHistoryLength(entries []scriptHistoryEntry, kept []bool) int {
-	return utf8.RuneCountInString(renderScriptHistoryEntries(entries, kept))
-}
-
-func renderScriptHistoryEntries(entries []scriptHistoryEntry, kept []bool) string {
-	texts := make([]string, len(entries))
-	for i := range entries {
-		texts[i] = entries[i].Text
-	}
-	return renderScriptHistoryEntriesWithTexts(entries, kept, texts)
-}
-
-func renderScriptHistoryLengthWithTexts(entries []scriptHistoryEntry, kept []bool, texts []string) int {
-	return utf8.RuneCountInString(renderScriptHistoryEntriesWithTexts(entries, kept, texts))
-}
-
-func renderScriptHistoryEntriesWithTexts(entries []scriptHistoryEntry, kept []bool, texts []string) string {
-	lines := make([]string, 0, len(entries))
-	omitted := 0
-	flushOmitted := func() {
-		if omitted <= 0 {
-			return
-		}
-		lines = append(lines, fmt.Sprintf("... %d log entries omitted ...", omitted))
-		omitted = 0
-	}
-	for i := range entries {
-		include := kept == nil || kept[i]
-		if !include {
-			omitted++
 			continue
 		}
-		flushOmitted()
-		text := strings.TrimSpace(texts[i])
-		if text == "" {
-			continue
-		}
-		lines = append(lines, text)
+		merged = append(merged, current)
+		current = r
 	}
-	flushOmitted()
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	merged = append(merged, current)
+	return merged
 }
 
-func compactScriptHistoryEntry(text string, limit int) string {
+func compactScriptHistoryEntry(text string, headHint, tailHint int) (scriptHistoryCompaction, bool) {
 	text = strings.TrimSpace(text)
-	if limit <= 0 || utf8.RuneCountInString(text) <= limit {
-		return text
-	}
 	runes := []rune(text)
-	omitted := len(runes) - limit
+	if len(runes) == 0 {
+		return scriptHistoryCompaction{}, false
+	}
+	head := headHint
+	tail := tailHint
+	if head < 0 {
+		head = 0
+	}
+	if tail < 0 {
+		tail = 0
+	}
+	if head > len(runes) {
+		head = len(runes)
+	}
+	if tail > len(runes) {
+		tail = len(runes)
+	}
+	for head+tail >= len(runes) && (head > 0 || tail > 0) {
+		if tail > head {
+			tail--
+			continue
+		}
+		if head > 0 {
+			head--
+			continue
+		}
+		tail--
+	}
+	omitted := len(runes) - head - tail
 	if omitted <= 0 {
-		return text
+		return scriptHistoryCompaction{}, false
 	}
-	marker := fmt.Sprintf(" ... <%d chars omitted> ... ", omitted)
-	markerRunes := []rune(marker)
-	if len(markerRunes) >= limit {
-		return string(runes[len(runes)-limit:])
+	for {
+		markerLen := utf8.RuneCountInString(scriptHistoryOmittedMarker(omitted))
+		if head+markerLen+tail < len(runes) {
+			return scriptHistoryCompaction{Start: head, End: len(runes) - tail}, true
+		}
+		if head == 0 && tail == 0 {
+			if markerLen < len(runes) {
+				return scriptHistoryCompaction{Start: 0, End: len(runes)}, true
+			}
+			return scriptHistoryCompaction{}, false
+		}
+		if tail > head {
+			tail--
+		} else if head > 0 {
+			head--
+		} else if tail > 0 {
+			tail--
+		}
+		omitted = len(runes) - head - tail
+		if omitted <= 0 {
+			return scriptHistoryCompaction{}, false
+		}
 	}
-	available := limit - len(markerRunes)
-	prefixLen := available / 2
-	suffixLen := available - prefixLen
-	if prefixLen < 0 {
-		prefixLen = 0
+}
+
+func scriptHistoryOmittedMarker(chars int) string {
+	if chars < 0 {
+		chars = 0
 	}
-	if suffixLen < 0 {
-		suffixLen = 0
-	}
-	return strings.TrimSpace(string(runes[:prefixLen]) + marker + string(runes[len(runes)-suffixLen:]))
+	return fmt.Sprintf("...(%d chars omitted)...", chars)
 }
 
 func estimateApproxPromptTokens(text string) int {
