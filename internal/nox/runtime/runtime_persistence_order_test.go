@@ -6,7 +6,25 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/nox/internal/nox/persist"
 )
+
+func removeFileEventually(t *testing.T, path string) {
+	t.Helper()
+	var lastErr error
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if err := os.Remove(path); err == nil || os.IsNotExist(err) {
+			return
+		} else {
+			lastErr = err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("remove %s: %v", path, lastErr)
+}
 
 func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testing.T) {
 	ctx := context.Background()
@@ -46,12 +64,17 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 
 	for _, sid := range []uint64{uint64(sid1), uint64(sid2), uint64(sid3)} {
 		eventsPath := filepath.Join(filepath.Dir(logPath), "sessions", fmt.Sprintf("%d", sid), "events.jsonl")
-		if err := os.Remove(eventsPath); err != nil && !os.IsNotExist(err) {
-			t.Fatalf("Remove session events for %d: %v", sid, err)
-		}
+		removeFileEventually(t, eventsPath)
 	}
-	if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
-		t.Fatalf("Remove main log: %v", err)
+	removeFileEventually(t, logPath)
+
+	store := persist.NewSessionStoreFromLogPath(logPath)
+	records, err := store.ReadAllRecords()
+	if err != nil {
+		t.Fatalf("ReadAllRecords before reopen: %v", err)
+	}
+	if len(records) != 3 {
+		t.Fatalf("len(ReadAllRecords before reopen)=%d want 3", len(records))
 	}
 
 	rt2, err := newRuntimeForTest(logPath)
@@ -63,7 +86,9 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-
+	if got := len(rt2.Snapshot().Graph.Sessions); got != 3 {
+		t.Fatalf("len(replayed sessions)=%d want 3", got)
+	}
 	order := rt2.Overview().SessionOrder
 	if len(order) != 3 {
 		t.Fatalf("len(SessionOrder)=%d want 3", len(order))

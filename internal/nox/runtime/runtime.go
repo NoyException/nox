@@ -148,6 +148,60 @@ func (r *Runtime) Overview() *session.Overview {
 	}
 }
 
+func sessionOrderFromLastInputRecords(graph *session.Graph, records []persist.SessionRecord) []session.ID {
+	if graph == nil || len(records) == 0 {
+		return normalizedSessionOrder(graph, nil)
+	}
+
+	type rankedSession struct {
+		id         session.ID
+		lastInput  time.Time
+		hasInputAt bool
+	}
+
+	items := make([]rankedSession, 0, len(records))
+	seen := make(map[session.ID]struct{}, len(records))
+	for _, record := range records {
+		sid := session.ID(record.SessionID)
+		if sid == 0 {
+			continue
+		}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		if _, ok := graph.Get(sid); !ok {
+			continue
+		}
+		seen[sid] = struct{}{}
+		items = append(items, rankedSession{
+			id:         sid,
+			lastInput:  record.LastUserInputAt,
+			hasInputAt: !record.LastUserInputAt.IsZero(),
+		})
+	}
+	if len(items) == 0 {
+		return normalizedSessionOrder(graph, nil)
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		left := items[i]
+		right := items[j]
+		if left.hasInputAt != right.hasInputAt {
+			return left.hasInputAt
+		}
+		if left.hasInputAt && right.hasInputAt && !left.lastInput.Equal(right.lastInput) {
+			return left.lastInput.After(right.lastInput)
+		}
+		return left.id < right.id
+	})
+
+	order := make([]session.ID, 0, len(items))
+	for _, item := range items {
+		order = append(order, item.id)
+	}
+	return normalizedSessionOrder(graph, order)
+}
+
 type permissionRequest struct {
 	SessionID session.ID
 	AgentID   agent.AgentID
@@ -826,10 +880,9 @@ func (r *Runtime) sessionPersistenceCandidate(sid session.ID) (sessionPersistenc
 	llmCfg := r.persistedLLMConfigLocked(sid, sess)
 	item := sessionPersistenceCandidate{
 		record: persist.SessionRecord{
-			SessionID:        uint64(sid),
-			Session:          cloneRuntimeSession(sess),
-			SessionOrderRank: r.sessionOrderRankLocked(sid),
-			LastUserInputAt:  r.sessionLastInputAt[sid],
+			SessionID:       uint64(sid),
+			Session:         cloneRuntimeSession(sess),
+			LastUserInputAt: r.sessionLastInputAt[sid],
 			LLMConfig: persist.SessionLLMConfig{
 				ProviderName: llmCfg.ProviderName,
 			},
@@ -870,18 +923,6 @@ func finalizeSessionPersistenceRecord(item sessionPersistenceCandidate) persist.
 		}
 	}
 	return record
-}
-
-func (r *Runtime) sessionOrderRankLocked(sid session.ID) int {
-	if r == nil || sid == 0 {
-		return 0
-	}
-	for idx, ordered := range r.sessionOrder {
-		if ordered == sid {
-			return idx + 1
-		}
-	}
-	return 0
 }
 
 func (r *Runtime) EmitAgentSpeech(sid session.ID, speech string) error {
@@ -2426,9 +2467,9 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 	agentSafePoints := map[session.ID]bool{}
 	sessionProviders := map[session.ID]sessionLLMConfig{}
 	sessionLastInputAt := map[session.ID]time.Time{}
-	sessionOrderRanks := map[session.ID]int{}
-	sessionOrder := make([]session.ID, 0, len(records))
 	var lastSeq event.Seq
+	sessionsByID := make(map[session.ID]*session.Session, len(records))
+	parentToChildren := make(map[session.ID][]session.ID, len(records))
 	for _, record := range records {
 		sid := session.ID(record.SessionID)
 		if sid == 0 || record.Session == nil {
@@ -2447,14 +2488,9 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 		if providerName := strings.TrimSpace(record.LLMConfig.ProviderName); providerName != "" {
 			sess.Provider = providerName
 		}
-		if sess.Parent != nil {
-			if err := s.Graph.AddChild(*sess.Parent, sess); err != nil {
-				return nil, 0, nil, nil, nil, nil, nil, err
-			}
-		} else {
-			if err := s.Graph.Add(sess); err != nil {
-				return nil, 0, nil, nil, nil, nil, nil, err
-			}
+		sessionsByID[sid] = sess
+		if sess.Parent != nil && *sess.Parent != 0 {
+			parentToChildren[*sess.Parent] = append(parentToChildren[*sess.Parent], sid)
 		}
 		if record.AgentID != 0 {
 			s.Agents[agent.AgentID(record.AgentID)] = sid
@@ -2474,33 +2510,72 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 			lastSeq = record.LastEventSeq
 		}
 		sessionLastInputAt[sid] = record.LastUserInputAt
-		if record.SessionOrderRank > 0 {
-			sessionOrderRanks[sid] = record.SessionOrderRank
+	}
+
+	for parentID, childIDs := range parentToChildren {
+		parent, ok := sessionsByID[parentID]
+		if !ok || parent == nil {
+			return nil, 0, nil, nil, nil, nil, nil, fmt.Errorf("missing parent session %d during snapshot replay", parentID)
 		}
-		sessionOrder = append(sessionOrder, sid)
+		sort.Slice(childIDs, func(i, j int) bool { return childIDs[i] < childIDs[j] })
+		parent.Children = append([]session.ID(nil), childIDs...)
+	}
+
+	rootIDs := make([]session.ID, 0, len(sessionsByID))
+	for sid, sess := range sessionsByID {
+		if sess == nil || sess.Parent == nil || *sess.Parent == 0 {
+			rootIDs = append(rootIDs, sid)
+		}
+	}
+
+	orderedIDs := make([]session.ID, 0, len(sessionsByID))
+	seen := make(map[session.ID]struct{}, len(sessionsByID))
+	var addSubtree func(session.ID) error
+	addSubtree = func(sid session.ID) error {
+		if sid == 0 {
+			return nil
+		}
+		if _, ok := seen[sid]; ok {
+			return nil
+		}
+		sess, ok := sessionsByID[sid]
+		if !ok || sess == nil {
+			return fmt.Errorf("missing session %d during snapshot replay", sid)
+		}
+		if err := s.Graph.Add(sess); err != nil {
+			return err
+		}
+		seen[sid] = struct{}{}
+		orderedIDs = append(orderedIDs, sid)
+		for _, childID := range sess.Children {
+			if childID == 0 {
+				continue
+			}
+			if err := addSubtree(childID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	sort.Slice(rootIDs, func(i, j int) bool { return rootIDs[i] < rootIDs[j] })
+	for _, sid := range rootIDs {
+		if err := addSubtree(sid); err != nil {
+			return nil, 0, nil, nil, nil, nil, nil, err
+		}
+	}
+	for sid := range sessionsByID {
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		if err := addSubtree(sid); err != nil {
+			return nil, 0, nil, nil, nil, nil, nil, err
+		}
 	}
 	if len(s.Graph.Sessions) == 0 {
 		return nil, 0, nil, nil, nil, nil, nil, os.ErrNotExist
 	}
-	sort.SliceStable(sessionOrder, func(i, j int) bool {
-		ri := sessionOrderRanks[sessionOrder[i]]
-		rj := sessionOrderRanks[sessionOrder[j]]
-		switch {
-		case ri > 0 && rj > 0 && ri != rj:
-			return ri < rj
-		case ri > 0 && rj == 0:
-			return true
-		case ri == 0 && rj > 0:
-			return false
-		}
-		si := sessionLastInputAt[sessionOrder[i]]
-		sj := sessionLastInputAt[sessionOrder[j]]
-		if !si.Equal(sj) {
-			return si.After(sj)
-		}
-		return sessionOrder[i] < sessionOrder[j]
-	})
-	return s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, sessionOrder, sessionLastInputAt, nil
+	return s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, normalizedSessionOrder(s.Graph, sessionOrderFromLastInputRecords(s.Graph, records)), sessionLastInputAt, nil
 }
 
 func (r *Runtime) restoreSessionProvidersLocked(s *store.MemStore, restored map[session.ID]sessionLLMConfig) map[session.ID]sessionLLMConfig {

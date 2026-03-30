@@ -275,10 +275,9 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 	dir := t.TempDir()
 	store := NewSessionStoreFromLogPath(filepath.Join(dir, metadataDirName, sessionEventsRelPath))
 	want := SessionRecord{
-		SessionID:        7,
-		Status:           "running",
-		SessionOrderRank: 2,
-		LastUserInputAt:  time.Date(2026, 3, 29, 13, 45, 0, 0, time.UTC),
+		SessionID:       7,
+		Status:          "running",
+		LastUserInputAt: time.Date(2026, 3, 29, 13, 45, 0, 0, time.UTC),
 		LLMConfig: SessionLLMConfig{
 			ProviderName: "mock",
 		},
@@ -300,9 +299,6 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 	}
 	if got.SessionID != want.SessionID || got.Status != want.Status {
 		t.Fatalf("ReadSessionRecord() = %+v, want %+v", got, want)
-	}
-	if got.SessionOrderRank != want.SessionOrderRank {
-		t.Fatalf("ReadSessionRecord() session_order_rank = %d, want %d", got.SessionOrderRank, want.SessionOrderRank)
 	}
 	if !got.LastUserInputAt.Equal(want.LastUserInputAt) {
 		t.Fatalf("ReadSessionRecord() last_user_input_at = %s, want %s", got.LastUserInputAt, want.LastUserInputAt)

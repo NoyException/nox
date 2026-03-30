@@ -24,17 +24,16 @@ const (
 )
 
 type SessionRecord struct {
-	SessionID        uint64              `json:"session_id"`
-	AgentID          uint64              `json:"agent_id,omitempty"`
-	Status           string              `json:"status,omitempty"`
-	SessionOrderRank int                 `json:"session_order_rank,omitempty"`
-	LastUserInputAt  time.Time           `json:"last_user_input_at,omitempty"`
-	Session          *session.Session    `json:"session,omitempty"`
-	LLMConfig        SessionLLMConfig    `json:"llm_config,omitempty"`
-	LocalContext     agent.LocalContext  `json:"local_context,omitempty"`
-	AgentMeta        agent.PersistedMeta `json:"agent_meta,omitempty"`
-	AgentStatus      llmreply.Status     `json:"agent_status,omitempty"`
-	LastEventSeq     event.Seq           `json:"last_event_seq,omitempty"`
+	SessionID       uint64              `json:"session_id"`
+	AgentID         uint64              `json:"agent_id,omitempty"`
+	Status          string              `json:"status,omitempty"`
+	LastUserInputAt time.Time           `json:"last_user_input_at,omitempty"`
+	Session         *session.Session    `json:"session,omitempty"`
+	LLMConfig       SessionLLMConfig    `json:"llm_config,omitempty"`
+	LocalContext    agent.LocalContext  `json:"local_context,omitempty"`
+	AgentMeta       agent.PersistedMeta `json:"agent_meta,omitempty"`
+	AgentStatus     llmreply.Status     `json:"agent_status,omitempty"`
+	LastEventSeq    event.Seq           `json:"last_event_seq,omitempty"`
 }
 
 type SessionLLMConfig struct {
@@ -42,15 +41,14 @@ type SessionLLMConfig struct {
 }
 
 type sessionRecordJSON struct {
-	SessionID        uint64                  `json:"session_id,omitempty"`
-	Status           string                  `json:"status,omitempty"`
-	SessionOrderRank int                     `json:"session_order_rank,omitempty"`
-	LastUserInputAt  time.Time               `json:"last_user_input_at,omitempty"`
-	Session          *session.Session        `json:"session,omitempty"`
-	LLM              *sessionRecordLLMJSON   `json:"llm,omitempty"`
-	Agent            *sessionRecordAgentJSON `json:"agent,omitempty"`
-	LocalContext     agent.LocalContext      `json:"local_context,omitempty"`
-	LastEventSeq     event.Seq               `json:"last_event_seq,omitempty"`
+	SessionID       uint64                  `json:"session_id,omitempty"`
+	Status          string                  `json:"status,omitempty"`
+	LastUserInputAt time.Time               `json:"last_user_input_at,omitempty"`
+	Session         *session.Session        `json:"session,omitempty"`
+	LLM             *sessionRecordLLMJSON   `json:"llm,omitempty"`
+	Agent           *sessionRecordAgentJSON `json:"agent,omitempty"`
+	LocalContext    agent.LocalContext      `json:"local_context,omitempty"`
+	LastEventSeq    event.Seq               `json:"last_event_seq,omitempty"`
 }
 
 type sessionRecordLLMJSON struct {
@@ -65,13 +63,12 @@ type sessionRecordAgentJSON struct {
 
 func (r SessionRecord) MarshalJSON() ([]byte, error) {
 	wire := sessionRecordJSON{
-		SessionID:        r.SessionID,
-		Status:           strings.TrimSpace(r.Status),
-		SessionOrderRank: r.SessionOrderRank,
-		LastUserInputAt:  r.LastUserInputAt,
-		Session:          r.Session,
-		LocalContext:     r.LocalContext,
-		LastEventSeq:     r.LastEventSeq,
+		SessionID:       r.SessionID,
+		Status:          strings.TrimSpace(r.Status),
+		LastUserInputAt: r.LastUserInputAt,
+		Session:         r.Session,
+		LocalContext:    r.LocalContext,
+		LastEventSeq:    r.LastEventSeq,
 	}
 	if strings.TrimSpace(r.LLMConfig.ProviderName) != "" {
 		wire.LLM = &sessionRecordLLMJSON{
@@ -97,13 +94,12 @@ func (r *SessionRecord) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*r = SessionRecord{
-		SessionID:        wire.SessionID,
-		Status:           strings.TrimSpace(wire.Status),
-		SessionOrderRank: wire.SessionOrderRank,
-		LastUserInputAt:  wire.LastUserInputAt,
-		Session:          wire.Session,
-		LocalContext:     wire.LocalContext,
-		LastEventSeq:     wire.LastEventSeq,
+		SessionID:       wire.SessionID,
+		Status:          strings.TrimSpace(wire.Status),
+		LastUserInputAt: wire.LastUserInputAt,
+		Session:         wire.Session,
+		LocalContext:    wire.LocalContext,
+		LastEventSeq:    wire.LastEventSeq,
 	}
 	if wire.LLM != nil {
 		r.LLMConfig = SessionLLMConfig{
