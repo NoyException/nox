@@ -34,7 +34,7 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateSessionStateOrSummaryForNonFinis
 	beforeSummary := before.Summary
 	beforeStatus := before.Status
 
-	if err := rt.UpdateAgentStatus(tid, llmreply.Status{State: llmreply.StateRequestDecision, Target: "agent is waiting for parent"}, true); err != nil {
+	if err := rt.UpdateAgentStatus(tid, llmreply.Status{State: llmreply.StateRequestDecision, Target: "agent is waiting for parent"}, true, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +76,7 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsSessionAndReopensOnLaterWo
 		State:  llmreply.StateFinished,
 		Target: "session complete",
 		Speech: "Implemented the requested session. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
-	}, true); err != nil {
+	}, true, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,7 +95,7 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsSessionAndReopensOnLaterWo
 		State:  llmreply.StateWorking,
 		Target: "reworking after acceptance feedback",
 		Speech: "Reopening the session after feedback and continuing with the next change.",
-	}, false); err != nil {
+	}, false, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -186,7 +186,7 @@ func TestRuntime_UpdateAgentStatus_StripsSpeechFromStatusEvent(t *testing.T) {
 		State:  llmreply.StateWorking,
 		Target: "working",
 		Speech: "hello",
-	}, false); err != nil {
+	}, false, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -274,6 +274,9 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 		if !status.Blocked {
 			t.Fatalf("initial status should be blocked")
 		}
+		if !status.SafePoint {
+			t.Fatalf("initial status should report safe_point=true")
+		}
 		found = true
 		break
 	}
@@ -314,6 +317,9 @@ func TestRuntime_SubscribeControlEvents_ReceivesInitialIdleStatusForSpawnedSessi
 			}
 			if status.Status.State != llmreply.StateIdle {
 				t.Fatalf("initial control status state = %q, want %q", status.Status.State, llmreply.StateIdle)
+			}
+			if !status.SafePoint {
+				t.Fatalf("initial control status should report safe_point=true")
 			}
 			return
 		case <-deadline:

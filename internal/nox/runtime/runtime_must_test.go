@@ -408,6 +408,72 @@ func TestRuntime_ApproveCurrent_ApprovesQueuedUserRequestsSequentially(t *testin
 	}
 }
 
+func TestRuntime_PendingApprovals_AreExposedOnePerSession(t *testing.T) {
+	ctx := context.Background()
+	logPath := filepath.Join(t.TempDir(), "events.jsonl")
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	firstID, err := rt.CreateWorkerSession(ctx, "first approval session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := rt.CreateWorkerSession(ctx, "second approval session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstAID, err := rt.SpawnAgent(ctx, firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondAID, err := rt.SpawnAgent(ctx, secondID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rt.HandleAction(ctx, firstAID, firstID, action.NewTerminalAction(action.TerminalPayload{TerminalType: "powershell.exe", Content: "Write-Output first"})); err != nil {
+		t.Fatalf("first terminal action: %v", err)
+	}
+	if err := rt.HandleAction(ctx, secondAID, secondID, action.NewTerminalAction(action.TerminalPayload{TerminalType: "powershell.exe", Content: "Write-Output second"})); err != nil {
+		t.Fatalf("second terminal action: %v", err)
+	}
+
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessionIDs := map[session.ID]struct{}{}
+		for _, evt := range evts {
+			if evt.Type != event.TypeUserApprovalRequested || evt.SessionID == nil || *evt.SessionID == 0 {
+				continue
+			}
+			sessionIDs[session.ID(*evt.SessionID)] = struct{}{}
+		}
+		if len(sessionIDs) == 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var approvals []session.ID
+	for _, evt := range evts {
+		if evt.Type != event.TypeUserApprovalRequested || evt.SessionID == nil || *evt.SessionID == 0 {
+			continue
+		}
+		approvals = append(approvals, session.ID(*evt.SessionID))
+	}
+	t.Fatalf("expected one visible approval for each session, got approval events for sessions %v", approvals)
+}
+
 func TestRuntime_ApprovalBlocking_PropagatesToAncestors(t *testing.T) {
 	ctx := context.Background()
 	logPath := filepath.Join(t.TempDir(), "events.jsonl")
@@ -587,6 +653,7 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 		t.Fatal(err)
 	}
 	var hasReq, hasGrant, hasUnblock bool
+	var reqCWD string
 	for _, e := range evts {
 		switch e.Type {
 		case event.TypeUserApprovalRequested:
@@ -596,6 +663,9 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 			}
 			if p.Tool == "code_move" && p.Target == "supervisor" {
 				hasReq = true
+				if raw, ok := p.Input["cwd"].(string); ok {
+					reqCWD = raw
+				}
 			}
 		case event.TypePermissionGranted:
 			var p event.PermissionGrantedPayload
@@ -611,6 +681,9 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 	}
 	if !hasReq || !hasGrant || !hasUnblock {
 		t.Fatalf("expected code.move permission request+grant+unblock events, got req=%v grant=%v unblock=%v", hasReq, hasGrant, hasUnblock)
+	}
+	if reqCWD != root {
+		t.Fatalf("code.move approval input cwd = %q, want %q", reqCWD, root)
 	}
 }
 

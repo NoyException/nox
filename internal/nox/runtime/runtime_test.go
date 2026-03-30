@@ -292,7 +292,7 @@ func TestRuntime_PrepareForExit_ConvergesWorkingAgentsAndRunningSessions(t *test
 	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "processing"}, false); err != nil {
+	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "processing"}, false, false); err != nil {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
@@ -333,7 +333,7 @@ func TestRuntime_PrepareForExit_LeavesNonWorkingRunningSessionsUntouched(t *test
 	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}, true); err != nil {
+	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}, true, true); err != nil {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
@@ -347,5 +347,94 @@ func TestRuntime_PrepareForExit_LeavesNonWorkingRunningSessionsUntouched(t *test
 	}
 	if sess.Status != session.StatusRunning {
 		t.Fatalf("session status=%s want %s", sess.Status, session.StatusRunning)
+	}
+}
+
+func TestRuntime_PrepareForExitIfSafe_ReportsUnsafeSessions(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	sid, err := rt.CreateWorkerSession(context.Background(), "unsafe exit check", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "running expensive loop"}, false, false); err != nil {
+		t.Fatalf("UpdateAgentStatus: %v", err)
+	}
+
+	lines, err := rt.PrepareForExitIfSafe(context.Background(), "test shutdown")
+	if err != nil {
+		t.Fatalf("PrepareForExitIfSafe: %v", err)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("lines=%v want exactly one blocker", lines)
+	}
+	if !strings.Contains(lines[0], "session") || !strings.Contains(lines[0], "running expensive loop") {
+		t.Fatalf("unexpected blocker line: %q", lines[0])
+	}
+	sess, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatal("expected session after PrepareForExitIfSafe")
+	}
+	if sess.Status != session.StatusRunning {
+		t.Fatalf("session status=%s want %s", sess.Status, session.StatusRunning)
+	}
+}
+
+func TestRuntime_InterruptUnsafeAndPrepareForExit_InterruptsUntilSafe(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	sid, err := rt.CreateWorkerSession(context.Background(), "forced exit", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "still computing"}, false, false); err != nil {
+		t.Fatalf("UpdateAgentStatus: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lines, err := rt.InterruptUnsafeAndPrepareForExit(ctx, "forced shutdown")
+	if err != nil {
+		t.Fatalf("InterruptUnsafeAndPrepareForExit: %v (lines=%v)", err, lines)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("unexpected blocker lines after forced exit: %v", lines)
+	}
+
+	overview := rt.Overview()
+	gotStatus, ok := overview.AgentStatuses[sid]
+	if !ok {
+		t.Fatal("expected agent status after forced exit preparation")
+	}
+	if gotStatus.State != llmreply.StateIdle {
+		t.Fatalf("agent status=%s want %s", gotStatus.State, llmreply.StateIdle)
+	}
+	if !strings.Contains(gotStatus.Target, "forced shutdown") {
+		t.Fatalf("agent target=%q", gotStatus.Target)
+	}
+	sess, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatal("expected session after forced exit preparation")
+	}
+	if sess.Status != session.StatusAborted {
+		t.Fatalf("session status=%s want %s", sess.Status, session.StatusAborted)
 	}
 }

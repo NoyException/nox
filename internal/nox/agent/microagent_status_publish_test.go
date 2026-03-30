@@ -17,9 +17,9 @@ type countingOverviewProvider struct {
 	lastInfo    string
 }
 
-func (p *countingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, blocked bool) error {
+func (p *countingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, blocked bool, safePoint bool) error {
 	p.calls++
-	return p.staticOverviewProvider.UpdateAgentStatus(sid, status, blocked)
+	return p.staticOverviewProvider.UpdateAgentStatus(sid, status, blocked, safePoint)
 }
 
 func (p *countingOverviewProvider) EmitAgentSpeech(_ session.ID, speech string) error {

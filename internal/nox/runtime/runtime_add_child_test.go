@@ -309,7 +309,7 @@ func TestRuntime_DeleteSession_AllowsRunningSessionWhenAgentNotWorking(t *testin
 	if err := rt.UpdateAgentStatus(sid, llmreply.Status{
 		State:  llmreply.StateIdle,
 		Target: "waiting for input",
-	}, true); err != nil {
+	}, true, true); err != nil {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 

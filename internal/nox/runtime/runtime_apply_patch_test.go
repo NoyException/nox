@@ -453,6 +453,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	var requested bool
 	var denied bool
 	var target string
+	var cwd string
 	for _, e := range evts {
 		if e.Type == event.TypePermissionDenied {
 			denied = true
@@ -467,6 +468,9 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 		if p.Tool == "apply_patch" && p.ActionID != 0 {
 			requested = true
 			target = p.Target
+			if raw, ok := p.Input["cwd"].(string); ok {
+				cwd = raw
+			}
 			break
 		}
 	}
@@ -478,6 +482,9 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	}
 	if target != "supervisor" {
 		t.Fatalf("permission target = %q, want supervisor for apply_patch permission requests", target)
+	}
+	if cwd != root {
+		t.Fatalf("approval input cwd = %q, want %q", cwd, root)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
@@ -212,6 +213,114 @@ func TestRuntime_SayDelivered_IsDeferredUntilAgentConsumesMessage(t *testing.T) 
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("expected SayDelivered after agent consumption, got events=%v", evts)
+}
+
+func TestRuntime_InterruptSession_CancelsPendingApprovalRequests(t *testing.T) {
+	ctx := context.Background()
+
+	f, err := os.CreateTemp("", "nox-events-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := f.Name()
+	_ = f.Close()
+	defer func() { _ = os.Remove(logPath) }()
+
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	sid, err := rt.CreateWorkerSession(ctx, "interrupt approval", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid, err := rt.SpawnAgent(ctx, sid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	if err := rt.HandleAction(ctx, aid, sid, action.NewTerminalAction(action.TerminalPayload{
+		TerminalType: "powershell.exe",
+		Content:      "Write-Output pending-approval",
+	})); err != nil {
+		t.Fatalf("HandleAction(terminal): %v", err)
+	}
+
+	var approvalActionID uint64
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		evts, readErr := event.ReadFile(logPath)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		for _, e := range evts {
+			if e.Type != event.TypeUserApprovalRequested {
+				continue
+			}
+			var p event.UserApprovalRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal user_approval_requested: %v", err)
+			}
+			approvalActionID = p.ActionID
+			break
+		}
+		if approvalActionID != 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if approvalActionID == 0 {
+		t.Fatal("expected terminal action to request user approval")
+	}
+
+	if err := rt.InterruptSession(ctx, sid, "interrupt pending approval"); err != nil {
+		t.Fatalf("InterruptSession: %v", err)
+	}
+	if err := rt.ApproveUserTool(ctx, sid, 0, "should fail after interrupt"); err == nil {
+		t.Fatal("expected no pending approval after interrupt")
+	}
+
+	_ = rt.Close()
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawRejected bool
+	var sawUnblocked bool
+	var sawCancelled bool
+	for _, e := range evts {
+		switch e.Type {
+		case event.TypeUserApprovalRejected:
+			var p event.UserApprovalRejectedPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal user_approval_rejected: %v", err)
+			}
+			if p.ActionID == approvalActionID {
+				sawRejected = true
+			}
+		case event.TypeSessionApprovalUnblocked:
+			sawUnblocked = true
+		case event.TypeActionEnd:
+			var p event.ActionEndPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal action_end: %v", err)
+			}
+			if p.ActionID == approvalActionID && p.Status == "cancelled" {
+				sawCancelled = true
+			}
+		}
+	}
+	if !sawRejected {
+		t.Fatalf("expected %s for interrupted approval action %d", event.TypeUserApprovalRejected, approvalActionID)
+	}
+	if !sawUnblocked {
+		t.Fatalf("expected %s after interrupt clears approval queue", event.TypeSessionApprovalUnblocked)
+	}
+	if !sawCancelled {
+		t.Fatalf("expected cancelled action_end for interrupted approval action %d", approvalActionID)
+	}
 }
 
 func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing.T) {

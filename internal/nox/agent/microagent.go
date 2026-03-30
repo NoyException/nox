@@ -245,13 +245,14 @@ func (a *Agent) publishStatus(blocked bool) {
 	}
 	status := a.local.SelfStatus
 	status.Speech = ""
+	safePoint := a.statusBlocked
 	if a.hasPublishedStatus && a.lastPublishedBlocked == blocked && a.lastPublishedStatus == status {
 		return
 	}
 	a.lastPublishedStatus = status
 	a.lastPublishedBlocked = blocked
 	a.hasPublishedStatus = true
-	_ = a.overviewProvider.UpdateAgentStatus(a.sessionID, status, blocked)
+	_ = a.overviewProvider.UpdateAgentStatus(a.sessionID, status, blocked, safePoint)
 }
 
 func (a *Agent) publishSpeech(speech string) {
@@ -1168,6 +1169,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						delete(a.local.ActionStartedTurns, snap.ActionID)
 						removeActionSnapshotsByActionID(&a.local, snap.ActionID)
 					}
+					a.pendingApprovalActionIDs = map[uint64]struct{}{}
+					a.pendingDescendantBlockers = map[session.ID]struct{}{}
 					a.local.SelfStatus = llmreply.Status{
 						State:  llmreply.StateIdle,
 						Target: interruptReasonText(p.Reason),

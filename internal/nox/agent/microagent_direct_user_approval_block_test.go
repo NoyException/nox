@@ -166,3 +166,40 @@ func TestAgent_MultipleApprovalRequests_StayBlockedUntilAllResolved(t *testing.T
 	}
 	t.Fatal("expected agent to unblock only after all approval requests are resolved")
 }
+
+func TestAgent_InterruptRequested_ClearsApprovalBlockingImmediately(t *testing.T) {
+	reg := tool.NewRegistry()
+	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
+		t.Fatalf("register terminal: %v", err)
+	}
+
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
+	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, reg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 9, Tool: "terminal", Reason: "needs approval"})}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.blocked && a.approvalBlocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.blocked || !a.approvalBlocked {
+		t.Fatal("expected agent to enter approval-blocked state")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "force stop"})}
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.blocked && a.statusBlocked && !a.approvalBlocked {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected interrupt to clear approval blocking, got blocked=%v statusBlocked=%v approvalBlocked=%v", a.blocked, a.statusBlocked, a.approvalBlocked)
+}

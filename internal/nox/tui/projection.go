@@ -1139,11 +1139,20 @@ func (p *Projection) SnapshotPendingApprovals() []PendingApproval {
 	if len(p.pendingUserApprovals) == 0 {
 		return nil
 	}
-	out := make([]PendingApproval, 0, len(p.pendingUserApprovals))
+	bySession := make(map[session.ID]PendingApproval, len(p.pendingUserApprovals))
 	for _, item := range p.pendingUserApprovals {
 		cp := item
 		cp.Input = cloneMap(item.Input)
-		out = append(out, cp)
+		if existing, ok := bySession[cp.SessionID]; ok {
+			if existing.Seq < cp.Seq || (existing.Seq == cp.Seq && existing.ActionID < cp.ActionID) {
+				continue
+			}
+		}
+		bySession[cp.SessionID] = cp
+	}
+	out := make([]PendingApproval, 0, len(bySession))
+	for _, item := range bySession {
+		out = append(out, item)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Seq != out[j].Seq {

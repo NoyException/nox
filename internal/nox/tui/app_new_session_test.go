@@ -21,6 +21,16 @@ type createSessionCaptureController struct {
 	modelCh    chan string
 }
 
+type managedExitCaptureController struct {
+	safeLines      []string
+	safeErr        error
+	forceLines     []string
+	forceErr       error
+	prepareReasons []string
+	safeReasons    []string
+	forceReasons   []string
+}
+
 func ptrSessionID(id session.ID) *uint64 {
 	v := uint64(id)
 	return &v
@@ -60,6 +70,50 @@ func (c *createSessionCaptureController) ApproveUserTool(ctx context.Context, si
 }
 func (c *createSessionCaptureController) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
 	return nil
+}
+
+func (c *managedExitCaptureController) SaySession(ctx context.Context, sid session.ID, message string) error {
+	return nil
+}
+func (c *managedExitCaptureController) ContinueSession(ctx context.Context, sid session.ID) error {
+	return nil
+}
+func (c *managedExitCaptureController) CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error) {
+	return 0, nil
+}
+func (c *managedExitCaptureController) SyncProviders() error { return nil }
+func (c *managedExitCaptureController) StopSession(ctx context.Context, sid session.ID, reason string) error {
+	return nil
+}
+func (c *managedExitCaptureController) InterruptSession(ctx context.Context, sid session.ID, reason string) error {
+	return nil
+}
+func (c *managedExitCaptureController) CheckSession(ctx context.Context, sid session.ID) error {
+	return nil
+}
+func (c *managedExitCaptureController) CompressSession(ctx context.Context, sid session.ID, targetTokens int) error {
+	return nil
+}
+func (c *managedExitCaptureController) DeleteSession(ctx context.Context, sid session.ID, allowChildren ...bool) error {
+	return nil
+}
+func (c *managedExitCaptureController) ApproveUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return nil
+}
+func (c *managedExitCaptureController) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
+	return nil
+}
+func (c *managedExitCaptureController) PrepareForExit(ctx context.Context, reason string) error {
+	c.prepareReasons = append(c.prepareReasons, reason)
+	return nil
+}
+func (c *managedExitCaptureController) PrepareForExitIfSafe(ctx context.Context, reason string) ([]string, error) {
+	c.safeReasons = append(c.safeReasons, reason)
+	return append([]string(nil), c.safeLines...), c.safeErr
+}
+func (c *managedExitCaptureController) InterruptUnsafeAndPrepareForExit(ctx context.Context, reason string) ([]string, error) {
+	c.forceReasons = append(c.forceReasons, reason)
+	return append([]string(nil), c.forceLines...), c.forceErr
 }
 
 func TestAppRebuildSessionRows_IncludesCreateRow(t *testing.T) {
@@ -146,6 +200,137 @@ func TestProjectionApply_NonInputEventDoesNotChangeSessionOrder(t *testing.T) {
 	}
 	if items[0].ID != 13 || items[1].ID != 12 || items[2].ID != 14 {
 		t.Fatalf("order after non-input event = [%d, %d, %d], want [13, 12, 14]", items[0].ID, items[1].ID, items[2].ID)
+	}
+}
+
+func TestProjectionSnapshotPendingApprovals_ExposesOnlyOldestPerSession(t *testing.T) {
+	proj := NewProjection(32, 32)
+	ts := time.Date(2026, 3, 30, 8, 0, 0, 0, time.UTC)
+
+	firstPayload, err := json.Marshal(event.UserApprovalRequestedPayload{ActionID: 11, Tool: "terminal", Reason: "first"})
+	if err != nil {
+		t.Fatalf("Marshal first approval: %v", err)
+	}
+	secondPayload, err := json.Marshal(event.UserApprovalRequestedPayload{ActionID: 12, Tool: "terminal", Reason: "second"})
+	if err != nil {
+		t.Fatalf("Marshal second approval: %v", err)
+	}
+	otherPayload, err := json.Marshal(event.UserApprovalRequestedPayload{ActionID: 21, Tool: "terminal", Reason: "other"})
+	if err != nil {
+		t.Fatalf("Marshal other approval: %v", err)
+	}
+	grantedPayload, err := json.Marshal(event.UserApprovalGrantedPayload{ActionID: 11, Tool: "terminal", Reason: "approved"})
+	if err != nil {
+		t.Fatalf("Marshal granted approval: %v", err)
+	}
+
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeUserApprovalRequested, TS: ts, SessionID: ptrSessionID(7), Payload: firstPayload})
+	proj.Apply(event.Event{Seq: 2, Type: event.TypeUserApprovalRequested, TS: ts.Add(time.Second), SessionID: ptrSessionID(7), Payload: secondPayload})
+	proj.Apply(event.Event{Seq: 3, Type: event.TypeUserApprovalRequested, TS: ts.Add(2 * time.Second), SessionID: ptrSessionID(9), Payload: otherPayload})
+
+	approvals := proj.SnapshotPendingApprovals()
+	if len(approvals) != 2 {
+		t.Fatalf("len(approvals)=%d want 2", len(approvals))
+	}
+	if approvals[0].SessionID != 7 || approvals[0].ActionID != 11 {
+		t.Fatalf("approvals[0]=%+v want session 7 action 11", approvals[0])
+	}
+	if approvals[1].SessionID != 9 || approvals[1].ActionID != 21 {
+		t.Fatalf("approvals[1]=%+v want session 9 action 21", approvals[1])
+	}
+
+	proj.Apply(event.Event{Seq: 4, Type: event.TypeUserApprovalGranted, TS: ts.Add(3 * time.Second), SessionID: ptrSessionID(7), Payload: grantedPayload})
+	approvals = proj.SnapshotPendingApprovals()
+	if len(approvals) != 2 {
+		t.Fatalf("len(approvals after grant)=%d want 2", len(approvals))
+	}
+	if approvals[0].SessionID != 7 || approvals[0].ActionID != 12 {
+		t.Fatalf("approvals[0] after grant=%+v want session 7 action 12", approvals[0])
+	}
+}
+
+func TestAppRenderApprovalLines_ShowsSelectedSessionApproval(t *testing.T) {
+	proj := NewProjection(32, 32)
+	payload, err := json.Marshal(event.UserApprovalRequestedPayload{
+		ActionID: 31,
+		Tool:     "terminal",
+		Reason:   "needs review",
+		Target:   "user",
+		Input: map[string]any{
+			"content": "Write-Output risky",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Marshal approval payload: %v", err)
+	}
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeUserApprovalRequested, TS: time.Now(), SessionID: ptrSessionID(7), Payload: payload})
+
+	app := NewApp(nil, proj)
+	app.selectedSession = 7
+	proj.SelectSession(7)
+
+	lines := app.renderApprovalLines(80)
+	text := strings.Join(lines, "\n")
+	if !strings.Contains(text, "command: \"Write-Output risky\"") {
+		t.Fatalf("approval view missing command: %q", text)
+	}
+	if !strings.Contains(text, "reason: needs review") {
+		t.Fatalf("approval view missing reason: %q", text)
+	}
+	if strings.Contains(text, "session 7") || strings.Contains(text, "action 31") {
+		t.Fatalf("approval view should not show session/action metadata: %q", text)
+	}
+}
+
+func TestAppRenderApprovalLines_PrefersInputCWDForScopeContext(t *testing.T) {
+	proj := NewProjection(32, 32)
+	payload, err := json.Marshal(event.UserApprovalRequestedPayload{
+		ActionID: 41,
+		Tool:     "code_move",
+		Reason:   "target path outside current scope",
+		Target:   "supervisor",
+		Input: map[string]any{
+			"cwd":       "D:/Projects/Go/nox",
+			"from_path": "./README",
+			"to_path":   "../README",
+		},
+		RequestedScope: session.Scope{
+			Paths: []string{"D:/Projects/Go/nox", "../README"},
+			Perms: session.ScopeRW,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Marshal approval payload: %v", err)
+	}
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeUserApprovalRequested, TS: time.Now(), SessionID: ptrSessionID(7), Payload: payload})
+
+	app := NewApp(nil, proj)
+	app.selectedSession = 7
+	proj.SelectSession(7)
+
+	text := strings.Join(app.renderApprovalLines(120), "\n")
+	if !strings.Contains(text, "pwd: D:/Projects/Go/nox") {
+		t.Fatalf("approval view missing pwd line: %q", text)
+	}
+	if strings.Contains(text, "../README (rw)") {
+		t.Fatalf("approval view should not dump requested scope paths: %q", text)
+	}
+}
+
+func TestAppRenderApprovalLines_WhenSelectedSessionHasNone_IsHidden(t *testing.T) {
+	proj := NewProjection(32, 32)
+	payload, err := json.Marshal(event.UserApprovalRequestedPayload{ActionID: 44, Tool: "terminal", Reason: "other session"})
+	if err != nil {
+		t.Fatalf("Marshal approval payload: %v", err)
+	}
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeUserApprovalRequested, TS: time.Now(), SessionID: ptrSessionID(9), Payload: payload})
+
+	app := NewApp(nil, proj)
+	app.selectedSession = 7
+	proj.SelectSession(7)
+
+	if lines := app.renderApprovalLines(80); len(lines) != 0 {
+		t.Fatalf("approval view should be hidden when selected session has no approval, got %q", strings.Join(lines, "\n"))
 	}
 }
 
@@ -526,6 +711,9 @@ func TestCurrentLayoutInputHeightTracksRenderedLineCount(t *testing.T) {
 	if got := layout.inputBoxH; got != 5 {
 		t.Fatalf("inputBoxH=%d want 5", got)
 	}
+	if layout.approvalBoxH != 0 {
+		t.Fatalf("approvalBoxH=%d want hidden approval box", layout.approvalBoxH)
+	}
 	if got := layout.logBoxH; got != layout.contentH-layout.inputBoxH-1 {
 		t.Fatalf("logBoxH=%d inconsistent with content=%d input=%d", got, layout.contentH, layout.inputBoxH)
 	}
@@ -553,8 +741,44 @@ func TestCurrentLayoutInputHeightKeepsLogMinimum(t *testing.T) {
 	if layout.logBoxH < 3 {
 		t.Fatalf("logBoxH=%d want at least 3", layout.logBoxH)
 	}
+	if layout.approvalBoxH != 0 {
+		t.Fatalf("approvalBoxH=%d want hidden approval box", layout.approvalBoxH)
+	}
 	if got, max := layout.inputBoxH, layout.contentH-3-1; got != max {
 		t.Fatalf("inputBoxH=%d want capped value %d", got, max)
+	}
+}
+
+func TestCurrentLayout_WithSelectedApproval_ShowsApprovalBoxAndReservesHeight(t *testing.T) {
+	proj := NewProjection(32, 32)
+	payload, err := json.Marshal(event.UserApprovalRequestedPayload{
+		ActionID: 51,
+		Tool:     "terminal",
+		Reason:   "needs review",
+		Input: map[string]any{
+			"content": "Write-Output risky",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Marshal approval payload: %v", err)
+	}
+	proj.Apply(event.Event{Seq: 1, Type: event.TypeUserApprovalRequested, TS: time.Now(), SessionID: ptrSessionID(7), Payload: payload})
+
+	app := NewApp(nil, proj)
+	app.focus = focusInput
+	app.selectedSession = 7
+	proj.SelectSession(7)
+
+	layout := app.layoutForSize(120, 32)
+
+	if layout.approvalBoxH < 5 {
+		t.Fatalf("approvalBoxH=%d want at least 5", layout.approvalBoxH)
+	}
+	if layout.inputBoxY != layout.approvalBoxY+layout.approvalBoxH+1 {
+		t.Fatalf("inputBoxY=%d inconsistent with approval box", layout.inputBoxY)
+	}
+	if layout.logBoxH != layout.contentH-layout.inputBoxH-layout.approvalBoxH-2 {
+		t.Fatalf("logBoxH=%d inconsistent with content=%d input=%d approval=%d", layout.logBoxH, layout.contentH, layout.inputBoxH, layout.approvalBoxH)
 	}
 }
 
@@ -943,8 +1167,31 @@ func TestHandleKeyCtrlCClearsInputBeforeExit(t *testing.T) {
 	}
 }
 
-func TestExitCommandUsesSameExitPathAsCtrlC(t *testing.T) {
-	app := NewApp(nil, NewProjection(32, 32))
+func TestHandleKeyCtrlCUsesManagedForceExitPath(t *testing.T) {
+	ctrl := &managedExitCaptureController{}
+	app := NewApp(ctrl, NewProjection(32, 32))
+
+	quit := app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyCtrlC, "", tcell.ModNone))
+	if !quit {
+		t.Fatal("expected Ctrl+C to terminate the event loop when input is empty")
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to be marked closing after Ctrl+C")
+	}
+	if len(ctrl.forceReasons) != 1 || ctrl.forceReasons[0] != "user interrupted" {
+		t.Fatalf("forceReasons=%v", ctrl.forceReasons)
+	}
+	if len(ctrl.safeReasons) != 0 {
+		t.Fatalf("safeReasons=%v want none", ctrl.safeReasons)
+	}
+	if len(ctrl.prepareReasons) != 0 {
+		t.Fatalf("prepareReasons=%v want none", ctrl.prepareReasons)
+	}
+}
+
+func TestExitCommandUsesManagedSafeExitPath(t *testing.T) {
+	ctrl := &managedExitCaptureController{}
+	app := NewApp(ctrl, NewProjection(32, 32))
 	app.focus = focusInput
 	app.inputBuf.SetPlainText("/exit")
 
@@ -957,6 +1204,46 @@ func TestExitCommandUsesSameExitPathAsCtrlC(t *testing.T) {
 	}
 	if app.inputBuf.Len() != 0 {
 		t.Fatalf("input length=%d want 0", app.inputBuf.Len())
+	}
+	if len(ctrl.safeReasons) != 1 || ctrl.safeReasons[0] != "user requested exit" {
+		t.Fatalf("safeReasons=%v", ctrl.safeReasons)
+	}
+	if len(ctrl.forceReasons) != 0 {
+		t.Fatalf("forceReasons=%v want none", ctrl.forceReasons)
+	}
+	if len(ctrl.prepareReasons) != 0 {
+		t.Fatalf("prepareReasons=%v want none", ctrl.prepareReasons)
+	}
+}
+
+func TestExitCommandShowsSafePointBlockers(t *testing.T) {
+	ctrl := &managedExitCaptureController{
+		safeLines: []string{"session 7: agent is working"},
+	}
+	app := NewApp(ctrl, NewProjection(32, 32))
+	app.focus = focusInput
+	app.selectedSession = 7
+	app.inputBuf.SetPlainText("/exit")
+
+	quit := app.handleEvent(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if quit {
+		t.Fatal("expected /exit to keep the event loop running when sessions are not at safe point")
+	}
+	if app.closing.Load() {
+		t.Fatal("expected app to remain open when /exit is rejected")
+	}
+	if app.inputBuf.Len() != 0 {
+		t.Fatalf("input length=%d want 0", app.inputBuf.Len())
+	}
+	entries := app.logEntriesForSelection()
+	if len(entries) < 2 {
+		t.Fatalf("expected rejection logs, got %#v", entries)
+	}
+	if entries[len(entries)-2].Text != "cannot exit: sessions not at safe point" {
+		t.Fatalf("summary log=%q", entries[len(entries)-2].Text)
+	}
+	if entries[len(entries)-1].Text != "session 7: agent is working" {
+		t.Fatalf("detail log=%q", entries[len(entries)-1].Text)
 	}
 }
 

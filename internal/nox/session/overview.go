@@ -31,5 +31,5 @@ func (o Overview) DisplayStatus(sid ID) string {
 
 type OverviewProvider interface {
 	Overview() *Overview
-	UpdateAgentStatus(sid ID, status llmreply.Status, blocked bool) error
+	UpdateAgentStatus(sid ID, status llmreply.Status, blocked bool, safePoint bool) error
 }

@@ -16,7 +16,7 @@ func (p staticOverviewProvider) Overview() *session.Overview {
 	return p.overview
 }
 
-func (p staticOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, _ bool) error {
+func (p staticOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, _ bool, _ bool) error {
 	overview := p.Overview()
 	if overview.AgentStatuses == nil {
 		overview.AgentStatuses = map[session.ID]llmreply.Status{}

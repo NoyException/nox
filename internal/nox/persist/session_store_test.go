@@ -86,6 +86,43 @@ func TestSessionStore_AppendEventWritesPerSessionLog(t *testing.T) {
 	}
 }
 
+func TestSessionStore_AppendEventSkipsTransientApprovalEvents(t *testing.T) {
+	dir := t.TempDir()
+	store := NewSessionStoreFromLogPath(filepath.Join(dir, "events.jsonl"))
+	sid := uint64(7)
+	created := event.Event{
+		Seq:       1,
+		ID:        "1",
+		TS:        time.Now(),
+		Type:      event.TypeSessionCreated,
+		Actor:     "runtime",
+		SessionID: &sid,
+		Payload:   event.MustMarshalPayload(map[string]any{"session_id": sid}),
+	}
+	approval := event.Event{
+		Seq:       2,
+		ID:        "2",
+		TS:        time.Now(),
+		Type:      event.TypeUserApprovalRequested,
+		Actor:     "runtime",
+		SessionID: &sid,
+		Payload:   event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 9, Tool: "terminal", Reason: "needs approval"}),
+	}
+	if err := store.AppendEvent(created); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendEvent(approval); err != nil {
+		t.Fatal(err)
+	}
+	evts, err := event.ReadFile(store.SessionEventsPath(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evts) != 1 || evts[0].Type != event.TypeSessionCreated {
+		t.Fatalf("unexpected persisted events: %+v", evts)
+	}
+}
+
 func TestSessionStore_ReadAllEventsSortsAcrossSessions(t *testing.T) {
 	dir := t.TempDir()
 	store := NewSessionStoreFromLogPath(filepath.Join(dir, "events.jsonl"))
@@ -238,9 +275,10 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 	dir := t.TempDir()
 	store := NewSessionStoreFromLogPath(filepath.Join(dir, metadataDirName, sessionEventsRelPath))
 	want := SessionRecord{
-		SessionID:       7,
-		Status:          "running",
-		LastUserInputAt: time.Date(2026, 3, 29, 13, 45, 0, 0, time.UTC),
+		SessionID:        7,
+		Status:           "running",
+		SessionOrderRank: 2,
+		LastUserInputAt:  time.Date(2026, 3, 29, 13, 45, 0, 0, time.UTC),
 		LLMConfig: SessionLLMConfig{
 			ProviderName: "mock",
 		},
@@ -262,6 +300,9 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 	}
 	if got.SessionID != want.SessionID || got.Status != want.Status {
 		t.Fatalf("ReadSessionRecord() = %+v, want %+v", got, want)
+	}
+	if got.SessionOrderRank != want.SessionOrderRank {
+		t.Fatalf("ReadSessionRecord() session_order_rank = %d, want %d", got.SessionOrderRank, want.SessionOrderRank)
 	}
 	if !got.LastUserInputAt.Equal(want.LastUserInputAt) {
 		t.Fatalf("ReadSessionRecord() last_user_input_at = %s, want %s", got.LastUserInputAt, want.LastUserInputAt)

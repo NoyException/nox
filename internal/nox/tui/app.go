@@ -6,6 +6,7 @@ import (
 	"io"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,11 @@ type controlEventSource interface {
 
 type exitController interface {
 	PrepareForExit(ctx context.Context, reason string) error
+}
+
+type managedExitController interface {
+	PrepareForExitIfSafe(ctx context.Context, reason string) ([]string, error)
+	InterruptUnsafeAndPrepareForExit(ctx context.Context, reason string) ([]string, error)
 }
 
 type defaultProviderSource interface {
@@ -285,6 +291,8 @@ type appLayout struct {
 	contentH     int
 	logBoxY      int
 	logBoxH      int
+	approvalBoxY int
+	approvalBoxH int
 	inputBoxY    int
 	inputBoxH    int
 }
@@ -448,8 +456,7 @@ func (a *App) handleKey(ctx context.Context, ev *tcell.EventKey) bool {
 			a.focus = focusInput
 			return false
 		}
-		a.prepareExit("user interrupted")
-		return true
+		return a.forceExit("user interrupted")
 	}
 	if ev.Key() == tcell.KeyCtrlL {
 		a.drainUpdates()
@@ -771,9 +778,15 @@ func (a *App) redraw() {
 		a.drawSessions(screen, 1, layout.contentY+1, layout.leftW-2, layout.contentH-2)
 	}
 	drawBox(screen, layout.rightX, layout.logBoxY, layout.rightW, layout.logBoxH, "Log", a.focus == focusLog)
+	if layout.approvalBoxH > 0 {
+		drawBox(screen, layout.rightX, layout.approvalBoxY, layout.rightW, layout.approvalBoxH, "Approval", false)
+	}
 	drawBox(screen, layout.rightX, layout.inputBoxY, layout.rightW, layout.inputBoxH, "Input", a.focus == focusInput)
 
 	a.drawLog(screen, layout.rightX+1, layout.logBoxY+1, layout.rightW-2, layout.logBoxH-2)
+	if layout.approvalBoxH > 0 {
+		a.drawApproval(screen, layout.rightX+1, layout.approvalBoxY+1, layout.rightW-2, layout.approvalBoxH-2)
+	}
 	a.drawInput(screen, layout.rightX+1, layout.inputBoxY+1, layout.rightW-2, layout.inputBoxH-2)
 	if a.createDialog.open {
 		a.drawCreateSessionDialog(screen, w, h)
@@ -874,6 +887,81 @@ func (a *App) drawInput(screen tcell.Screen, x, y, width, height int) {
 	}
 }
 
+func (a *App) drawApproval(screen tcell.Screen, x, y, width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	lines := a.renderApprovalLines(width)
+	if len(lines) == 0 {
+		return
+	}
+	contentHeight := max(height-1, 0)
+	for row := 0; row < contentHeight; row++ {
+		if row >= len(lines) {
+			drawText(screen, x, y+row, width, "", tcell.StyleDefault)
+			continue
+		}
+		drawText(screen, x, y+row, width, sanitizePreviewText(lines[row]), tcell.StyleDefault)
+	}
+	drawTaggedText(screen, x, y+height-1, width, approvalFooterText(), tcell.StyleDefault)
+}
+
+func approvalFooterText() string {
+	return "[green:-:b]/approve [reason][-] | [red:-:b]/reject [reason][-]"
+}
+
+func (a *App) approvalPrimaryLine(current PendingApproval) string {
+	switch strings.ToLower(strings.TrimSpace(current.Tool)) {
+	case "terminal":
+		pid, _ := numberToIntLike(current.Input["pid"])
+		command, _ := current.Input["content"].(string)
+		command = compactSnippet(command, 160)
+		switch {
+		case pid > 0 && command != "":
+			return fmt.Sprintf("command (pid=%d): %s", pid, strconv.Quote(command))
+		case command != "":
+			return "command: " + strconv.Quote(command)
+		}
+	case "filesystem":
+		method, _ := current.Input["method"].(string)
+		path, _ := current.Input["path"].(string)
+		method = strings.TrimSpace(method)
+		path = strings.TrimSpace(path)
+		switch {
+		case method != "" && path != "":
+			return fmt.Sprintf("target: %s %s", method, path)
+		case path != "":
+			return "target: " + path
+		}
+	case "code_move":
+		from, _ := current.Input["from"].(string)
+		to, _ := current.Input["to"].(string)
+		if strings.TrimSpace(from) == "" {
+			from, _ = current.Input["from_path"].(string)
+		}
+		if strings.TrimSpace(to) == "" {
+			to, _ = current.Input["to_path"].(string)
+		}
+		from = strings.TrimSpace(from)
+		to = strings.TrimSpace(to)
+		switch {
+		case from != "" && to != "":
+			return fmt.Sprintf("target: %s -> %s", from, to)
+		case from != "":
+			return "target: " + from
+		case to != "":
+			return "target: " + to
+		}
+	}
+	if line := approvalScopeTargetLine(current); line != "" {
+		return line
+	}
+	if actionText := strings.TrimSpace(current.Action); actionText != "" {
+		return "action: " + compactSnippet(strings.ReplaceAll(actionText, "\n", " "), 160)
+	}
+	return "tool: " + fallbackApprovalField(current.Tool, "(unknown)")
+}
+
 func (a *App) renderLogLines(width int) []string {
 	view := a.renderLogView(width)
 	lines := make([]string, 0, len(view))
@@ -881,6 +969,68 @@ func (a *App) renderLogLines(width int) []string {
 		lines = append(lines, plainTUIViewText(line.Text))
 	}
 	return lines
+}
+
+func (a *App) renderApprovalLines(width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	current, ok := a.selectedPendingApproval()
+	if !ok {
+		return nil
+	}
+
+	parts := []string{a.approvalPrimaryLine(current)}
+	if targetLine := approvalScopeTargetLine(current); targetLine != "" && targetLine != parts[0] {
+		parts = append(parts, targetLine)
+	}
+	parts = append(parts, fmt.Sprintf("reason: %s", fallbackApprovalField(current.Reason, "(none)")))
+
+	lines := make([]string, 0, len(parts)*2)
+	for _, part := range parts {
+		lines = append(lines, wrapPlainText(part, width)...)
+	}
+	return lines
+}
+
+func fallbackApprovalField(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func (a *App) selectedPendingApproval() (PendingApproval, bool) {
+	if a == nil || a.proj == nil {
+		return PendingApproval{}, false
+	}
+	approvals := a.proj.SnapshotPendingApprovals()
+	if len(approvals) == 0 {
+		return PendingApproval{}, false
+	}
+	if a.selectedSession != 0 {
+		for _, approval := range approvals {
+			if approval.SessionID == a.selectedSession {
+				return approval, true
+			}
+		}
+	}
+	return PendingApproval{}, false
+}
+
+func approvalScopeTargetLine(current PendingApproval) string {
+	if cwd, _ := current.Input["cwd"].(string); strings.TrimSpace(cwd) != "" {
+		return "pwd: " + compactSnippet(strings.TrimSpace(cwd), 160)
+	}
+	for _, path := range current.Scope.Paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		return "pwd: " + compactSnippet(path, 160)
+	}
+	return ""
 }
 
 func drawStyledInputLine(screen tcell.Screen, x, y, width int, line []styledGlyph) {
@@ -984,20 +1134,6 @@ func normalizeTUIStyle(style tcell.Style) tcell.Style {
 
 func (a *App) logEntriesForSelection() []CmdLogEntry {
 	entries := make([]CmdLogEntry, 0, 64)
-	for _, approval := range a.proj.SnapshotPendingApprovals() {
-		if approval.SessionID != 0 && a.selectedSession != 0 && approval.SessionID != a.selectedSession {
-			continue
-		}
-		text := fmt.Sprintf("approval %d: %s", approval.ActionID, approval.Reason)
-		detail := strings.TrimSpace(fmt.Sprintf("target: %s\ntool: %s\naction: %s\nreason: %s", approval.Target, approval.Tool, approval.Action, approval.Reason))
-		entries = append(entries, CmdLogEntry{
-			Kind:   CmdLogAction,
-			SID:    approval.SessionID,
-			Text:   text,
-			Body:   text,
-			Detail: detail,
-		})
-	}
 	for _, entry := range filterCmdLogEntriesForSession(a.cmdlog.Snapshot(), a.selectedSession) {
 		entries = append(entries, entry)
 	}
@@ -1030,6 +1166,54 @@ func (a *App) prepareExit(reason string) {
 		defer cancel()
 		_ = ctrl.PrepareForExit(ctx, reason)
 	}
+}
+
+func (a *App) requestSafeExit(reason string) bool {
+	if a == nil {
+		return true
+	}
+	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lines, err := ctrl.PrepareForExitIfSafe(ctx, reason)
+		if err != nil {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: err.Error()})
+			return false
+		}
+		if len(lines) > 0 {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: "cannot exit: sessions not at safe point"})
+			for _, line := range lines {
+				a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: line})
+			}
+			return false
+		}
+		a.closing.Store(true)
+		return true
+	}
+	a.prepareExit(reason)
+	return true
+}
+
+func (a *App) forceExit(reason string) bool {
+	if a == nil {
+		return true
+	}
+	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lines, err := ctrl.InterruptUnsafeAndPrepareForExit(ctx, reason)
+		if err != nil {
+			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: err.Error()})
+			for _, line := range lines {
+				a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: line})
+			}
+			return false
+		}
+		a.closing.Store(true)
+		return true
+	}
+	a.prepareExit(reason)
+	return true
 }
 
 func (a *App) bindSelectedSessionLiveStream() {
@@ -1429,7 +1613,7 @@ func (a *App) submitInput(ctx context.Context) {
 		return
 	}
 	if cmd.Kind == CmdEXIT {
-		a.prepareExit("user requested exit")
+		a.requestSafeExit("user requested exit")
 		a.inputBuf.Clear()
 		a.refreshSlashCompletion()
 		return
@@ -2739,8 +2923,9 @@ func (a *App) layoutForSize(w, h int) appLayout {
 	}
 
 	const (
-		minInputBoxH = 3
-		minLogBoxH   = 3
+		minInputBoxH    = 3
+		minLogBoxH      = 3
+		minApprovalBoxH = 5
 	)
 
 	inputWidth := layout.rightW - 2
@@ -2753,7 +2938,11 @@ func (a *App) layoutForSize(w, h int) appLayout {
 		inputBoxH = minInputBoxH
 	}
 
+	approvalLines := a.renderApprovalLines(inputWidth)
 	maxInputBoxH := layout.contentH - minLogBoxH - 1
+	if len(approvalLines) > 0 {
+		maxInputBoxH = layout.contentH - minLogBoxH - minApprovalBoxH - 2
+	}
 	if maxInputBoxH < minInputBoxH {
 		maxInputBoxH = minInputBoxH
 	}
@@ -2762,16 +2951,49 @@ func (a *App) layoutForSize(w, h int) appLayout {
 	}
 
 	layout.inputBoxH = inputBoxH
-	layout.logBoxH = layout.contentH - layout.inputBoxH - 1
+	layout.approvalBoxH = 0
+	if len(approvalLines) > 0 {
+		desiredApprovalBoxH := len(approvalLines) + 3
+		if desiredApprovalBoxH < minApprovalBoxH {
+			desiredApprovalBoxH = minApprovalBoxH
+		}
+		maxApprovalBoxH := layout.contentH - layout.inputBoxH - minLogBoxH - 2
+		if maxApprovalBoxH < 0 {
+			maxApprovalBoxH = 0
+		}
+		if desiredApprovalBoxH > maxApprovalBoxH {
+			desiredApprovalBoxH = maxApprovalBoxH
+		}
+		layout.approvalBoxH = desiredApprovalBoxH
+		layout.logBoxH = layout.contentH - layout.inputBoxH - layout.approvalBoxH - 2
+	} else {
+		layout.logBoxH = layout.contentH - layout.inputBoxH - 1
+	}
 	if layout.logBoxH < minLogBoxH {
 		layout.logBoxH = minLogBoxH
-		layout.inputBoxH = layout.contentH - layout.logBoxH - 1
-		if layout.inputBoxH < minInputBoxH {
-			layout.inputBoxH = minInputBoxH
+		if layout.approvalBoxH > 0 {
+			layout.approvalBoxH = layout.contentH - layout.logBoxH - layout.inputBoxH - 2
+			if layout.approvalBoxH < minApprovalBoxH {
+				layout.approvalBoxH = 0
+				layout.logBoxH = layout.contentH - layout.inputBoxH - 1
+			}
+		}
+		if layout.logBoxH < minLogBoxH {
+			layout.logBoxH = minLogBoxH
+			layout.inputBoxH = layout.contentH - layout.logBoxH - 1
+			if layout.inputBoxH < minInputBoxH {
+				layout.inputBoxH = minInputBoxH
+			}
 		}
 	}
 	layout.logBoxY = layout.contentY
-	layout.inputBoxY = layout.logBoxY + layout.logBoxH + 1
+	if layout.approvalBoxH > 0 {
+		layout.approvalBoxY = layout.logBoxY + layout.logBoxH + 1
+		layout.inputBoxY = layout.approvalBoxY + layout.approvalBoxH + 1
+	} else {
+		layout.approvalBoxY = 0
+		layout.inputBoxY = layout.logBoxY + layout.logBoxH + 1
+	}
 	return layout
 }
 

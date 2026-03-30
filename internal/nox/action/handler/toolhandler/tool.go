@@ -99,13 +99,17 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 	}
 	if !inv.SkipPermissionCheck() {
 		if requestedScope, reason, needs := patchPermissionRequest(h.rt.WorkspaceRoot(), sessionState.Scope, doc.TargetPaths()); needs {
+			input := map[string]any{
+				"targets": doc.TargetPaths(),
+				"cwd":     h.rt.WorkspaceRoot(),
+			}
 			requestPayload := event.PermissionRequestedPayload{
 				Reason:         reason,
 				RequestedScope: requestedScope,
 				Target:         string(protocol.PermissionTargetSupervisor),
 				ActionID:       inv.ActionID,
 				Tool:           "apply_patch",
-				Input:          map[string]any{"targets": doc.TargetPaths()},
+				Input:          input,
 			}
 			inv.Events.DeliverAgent(inv.AgentID, event.Event{Type: event.TypePermissionRequested, Payload: event.MustMarshalPayload(requestPayload)})
 			_, _ = h.rt.EmitEvent(ctx, event.TypeSessionApprovalBlocked, "runtime", &inv.SessionID, &inv.AgentID, event.SessionApprovalBlockedPayload{Reason: "waiting for supervisor permission", SourceSessionID: uint64(inv.SessionID)})
@@ -114,6 +118,7 @@ func (h applyPatchActionHandler) Handle(ctx context.Context, inv protocol.Invoca
 				AgentID:   inv.AgentID,
 				Reason:    reason,
 				Scope:     requestedScope,
+				Input:     input,
 				Target:    protocol.PermissionTargetSupervisor,
 				ActionRequest: &action.ActionRequest{
 					Kind:                action.KindApplyPatch,
@@ -227,6 +232,7 @@ func (h codeMoveActionHandler) Handle(ctx context.Context, inv protocol.Invocati
 	input := map[string]any{
 		"from_path": inv.Action.CodeMove.FromPath,
 		"to_path":   inv.Action.CodeMove.ToPath,
+		"cwd":       h.rt.WorkspaceRoot(),
 	}
 	input["__workspace_root"] = h.rt.WorkspaceRoot()
 	sessionState, ok := h.rt.SessionByID(inv.SessionID)

@@ -87,7 +87,13 @@ func runTUI(args []string) int {
 		prepareExitOnce.Do(func() {
 			ctxShutdown, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancelShutdown()
-			_ = rt.PrepareForExit(ctxShutdown, reason)
+			lines, err := rt.InterruptUnsafeAndPrepareForExit(ctxShutdown, reason)
+			if err != nil {
+				for _, line := range lines {
+					_, _ = fmt.Fprintln(os.Stderr, line)
+				}
+				_, _ = fmt.Fprintln(os.Stderr, err)
+			}
 		})
 	}
 	if *connect {

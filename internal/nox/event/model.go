@@ -156,8 +156,9 @@ type ActionTimeoutPayload struct {
 }
 
 type StatusUpdatedPayload struct {
-	Status  llmreply.Status `json:"status"`
-	Blocked bool            `json:"blocked,omitempty"`
+	Status    llmreply.Status `json:"status"`
+	Blocked   bool            `json:"blocked,omitempty"`
+	SafePoint bool            `json:"safe_point,omitempty"`
 }
 
 type AgentSpokePayload struct {
