@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v3"
+	tcellcolor "github.com/gdamore/tcell/v3/color"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
@@ -34,6 +35,132 @@ type managedExitCaptureController struct {
 func ptrSessionID(id session.ID) *uint64 {
 	v := uint64(id)
 	return &v
+}
+
+type interruptScreen struct {
+	eventCh chan tcell.Event
+}
+
+func newInterruptScreen(buffer int) *interruptScreen {
+	if buffer <= 0 {
+		buffer = 1
+	}
+	return &interruptScreen{eventCh: make(chan tcell.Event, buffer)}
+}
+
+func (s *interruptScreen) Init() error                                     { return nil }
+func (s *interruptScreen) Fini()                                           {}
+func (s *interruptScreen) Clear()                                          {}
+func (s *interruptScreen) Fill(rune, tcell.Style)                          {}
+func (s *interruptScreen) Put(int, int, string, tcell.Style) (string, int) { return "", 0 }
+func (s *interruptScreen) PutStr(int, int, string)                         {}
+func (s *interruptScreen) PutStrStyled(int, int, string, tcell.Style)      {}
+func (s *interruptScreen) GetContent(int, int) (rune, []rune, tcell.Style, int) {
+	return ' ', nil, tcell.StyleDefault, 1
+}
+func (s *interruptScreen) Get(int, int) (string, tcell.Style, int) {
+	return " ", tcell.StyleDefault, 1
+}
+func (s *interruptScreen) SetContent(int, int, rune, []rune, tcell.Style)        {}
+func (s *interruptScreen) SetStyle(tcell.Style)                                  {}
+func (s *interruptScreen) ShowCursor(int, int)                                   {}
+func (s *interruptScreen) HideCursor()                                           {}
+func (s *interruptScreen) SetCursorStyle(tcell.CursorStyle, ...tcellcolor.Color) {}
+func (s *interruptScreen) Size() (int, int)                                      { return 80, 24 }
+func (s *interruptScreen) PostEvent(ev tcell.Event) error {
+	select {
+	case s.eventCh <- ev:
+	default:
+	}
+	return nil
+}
+func (s *interruptScreen) PostEventWait(ev tcell.Event)                {}
+func (s *interruptScreen) EnableMouse(...tcell.MouseFlags)             {}
+func (s *interruptScreen) DisableMouse()                               {}
+func (s *interruptScreen) EnableFocus()                                {}
+func (s *interruptScreen) DisableFocus()                               {}
+func (s *interruptScreen) GetClipboard()                               {}
+func (s *interruptScreen) HasClipboard() bool                          { return false }
+func (s *interruptScreen) SetClipboard([]byte)                         {}
+func (s *interruptScreen) EnablePaste()                                {}
+func (s *interruptScreen) DisablePaste()                               {}
+func (s *interruptScreen) Colors() int                                 { return 0 }
+func (s *interruptScreen) Show()                                       {}
+func (s *interruptScreen) Sync()                                       {}
+func (s *interruptScreen) CharacterSet() string                        { return "UTF-8" }
+func (s *interruptScreen) RegisterRuneFallback(r rune, subst string)   {}
+func (s *interruptScreen) UnregisterRuneFallback(r rune)               {}
+func (s *interruptScreen) CanDisplay(r rune, checkFallbacks bool) bool { return true }
+func (s *interruptScreen) Resize(int, int, int, int)                   {}
+func (s *interruptScreen) Suspend() error                              { return nil }
+func (s *interruptScreen) Resume() error                               { return nil }
+func (s *interruptScreen) Beep() error                                 { return nil }
+func (s *interruptScreen) SetSize(int, int)                            {}
+func (s *interruptScreen) LockRegion(int, int, int, int, bool)         {}
+func (s *interruptScreen) Tty() (tcell.Tty, bool)                      { return nil, false }
+func (s *interruptScreen) SetTitle(string)                             {}
+func (s *interruptScreen) ShowNotification(string, string)             {}
+func (s *interruptScreen) Terminal() (string, string)                  { return "", "" }
+func (s *interruptScreen) EventQ() chan tcell.Event                    { return s.eventCh }
+
+func TestRuntimeLogWriter_InterruptsScreenWithoutWakeLoop(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	screen := newInterruptScreen(1)
+	app.screen = screen
+
+	writer := app.RuntimeLogWriter(LogInfo)
+	if _, err := writer.Write([]byte("runtime line\n")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	select {
+	case ev := <-screen.EventQ():
+		if _, ok := ev.(*tcell.EventInterrupt); !ok {
+			t.Fatalf("event type=%T want *tcell.EventInterrupt", ev)
+		}
+	default:
+		t.Fatal("expected runtime log write to enqueue interrupt")
+	}
+}
+
+func TestRuntimeLogWriter_BatchesInterruptsUntilDrain(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	screen := newInterruptScreen(4)
+	app.screen = screen
+
+	writer := app.RuntimeLogWriter(LogInfo)
+	if _, err := writer.Write([]byte("line one\n")); err != nil {
+		t.Fatalf("first Write: %v", err)
+	}
+	if _, err := writer.Write([]byte("line two\n")); err != nil {
+		t.Fatalf("second Write: %v", err)
+	}
+
+	count := 0
+drainFirstBatch:
+	for {
+		select {
+		case <-screen.EventQ():
+			count++
+		default:
+			break drainFirstBatch
+		}
+	}
+	if count != 1 {
+		t.Fatalf("interrupt count before drain=%d want 1", count)
+	}
+
+	app.drainUpdates()
+
+	if _, err := writer.Write([]byte("line three\n")); err != nil {
+		t.Fatalf("third Write: %v", err)
+	}
+
+	select {
+	case <-screen.EventQ():
+	default:
+		t.Fatal("expected interrupt after drain resets batching gate")
+	}
 }
 
 func (c *createSessionCaptureController) SaySession(ctx context.Context, sid session.ID, message string) error {

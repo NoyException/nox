@@ -55,9 +55,10 @@ type defaultProviderSource interface {
 }
 
 type runtimeLogBuffer struct {
-	mu    sync.Mutex
-	items []CmdLogEntry
-	max   int
+	mu     sync.Mutex
+	items  []CmdLogEntry
+	max    int
+	queued bool
 }
 
 func newRuntimeLogBuffer(max int) *runtimeLogBuffer {
@@ -76,12 +77,26 @@ func (b *runtimeLogBuffer) Append(entry CmdLogEntry) {
 	b.items = appendRing(b.items, entry, b.max)
 }
 
+func (b *runtimeLogBuffer) QueueInterrupt() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.queued {
+		return false
+	}
+	b.queued = true
+	return true
+}
+
 func (b *runtimeLogBuffer) Drain() []CmdLogEntry {
 	if b == nil {
 		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.queued = false
 	if len(b.items) == 0 {
 		return nil
 	}
@@ -367,10 +382,6 @@ func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
 	a.bindSelectedSessionLiveStream()
 	a.bindControlLiveStream()
 
-	tickerStop := make(chan struct{})
-	defer close(tickerStop)
-	go a.wakeLoop(tickerStop)
-
 	a.redraw()
 	for {
 		select {
@@ -384,19 +395,6 @@ func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
 			if a.handleEvent(ctx, ev) {
 				return nil
 			}
-		}
-	}
-}
-
-func (a *App) wakeLoop(stop <-chan struct{}) {
-	ticker := time.NewTicker(150 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-stop:
-			return
-		case <-ticker.C:
-			a.interrupt()
 		}
 	}
 }
@@ -2613,7 +2611,9 @@ func (w *appLogWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	w.a.runtimeLog.Append(CmdLogEntry{Kind: CmdLogRuntime, Level: w.level, Text: msg})
-	w.a.interrupt()
+	if w.a.runtimeLog.QueueInterrupt() {
+		w.a.interrupt()
+	}
 	return len(p), nil
 }
 
