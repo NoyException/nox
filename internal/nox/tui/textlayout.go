@@ -7,6 +7,8 @@ import (
 	"github.com/rivo/uniseg"
 )
 
+const displayTabWidth = 4
+
 type displayCluster struct {
 	text  string
 	width int
@@ -14,7 +16,12 @@ type displayCluster struct {
 }
 
 func displayWidth(text string) int {
-	return uniseg.StringWidth(text)
+	width := 0
+	forEachDisplayCluster(text, func(cluster displayCluster) bool {
+		width += cluster.width
+		return true
+	})
+	return width
 }
 
 func truncateDisplayText(text string, width int) string {
@@ -106,6 +113,8 @@ func firstDisplayCluster(text string) (cluster, rest string, width, state int) {
 	}
 	if cluster == "\n" {
 		width = 0
+	} else if cluster == "\t" {
+		width = displayTabWidth
 	}
 	return cluster, rest, width, state
 }

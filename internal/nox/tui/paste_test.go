@@ -72,3 +72,19 @@ func TestRenderInputLines_StylesPlaceholderDifferently(t *testing.T) {
 		t.Fatalf("placeholder style=%v want %v", got, wantPlaceholderStyle)
 	}
 }
+
+func TestRenderInputLines_TabUsesFourCellWidth(t *testing.T) {
+	lines := renderInputLines([]inputRenderSegment{{text: "ab\tc"}}, 4)
+	if got, want := len(lines), 3; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if got := joinStyledGlyphs(lines[0]); got != "ab" {
+		t.Fatalf("first=%q want=%q", got, "ab")
+	}
+	if got := joinStyledGlyphs(lines[1]); got != "\t" {
+		t.Fatalf("second=%q want=%q", got, "\t")
+	}
+	if got := joinStyledGlyphs(lines[2]); got != "c" {
+		t.Fatalf("third=%q want=%q", got, "c")
+	}
+}

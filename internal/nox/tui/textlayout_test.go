@@ -35,6 +35,22 @@ func TestWrappedCursorPosition_UsesDisplayWidthForWideChars(t *testing.T) {
 	}
 }
 
+func TestDisplayWidth_TabUsesSingleCellWidth(t *testing.T) {
+	if got, want := displayWidth("\t"), 4; got != want {
+		t.Fatalf("displayWidth(tab)=%d want=%d", got, want)
+	}
+}
+
+func TestWrappedCursorPosition_TabMatchesRenderWidth(t *testing.T) {
+	x, y, ok := wrappedCursorPosition("ab\tc", len([]rune("ab\t")), 4)
+	if !ok {
+		t.Fatal("expected cursor position")
+	}
+	if x != 0 || y != 2 {
+		t.Fatalf("cursor=(%d,%d) want (0,2)", x, y)
+	}
+}
+
 func TestWordWrapTagged_UsesDisplayWidthForWideChars(t *testing.T) {
 	lines := wordWrapTagged("[green]我先定位代码[-]", 8)
 	if got, want := len(lines), 2; got != want {
