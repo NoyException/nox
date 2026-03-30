@@ -230,6 +230,66 @@ func TestRequestLLMAsync_RetriesDeadlineExceeded(t *testing.T) {
 	}
 }
 
+func TestRequestLLMAsync_RetriesUnexpectedEndOfJSONInput(t *testing.T) {
+	client := &recordingLLMClient{
+		providerType: llm.ProviderType("streamtest"),
+		completeErrors: []error{
+			errors.New("unexpected end of JSON input"),
+			errors.New("unexpected end of JSON input"),
+		},
+	}
+	rt, logPath := newStreamRuntimeForTest(t, client, false)
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "json retry session", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid := agent.AgentID(43)
+	mailbox := make(chan event.Event, 8)
+	rt.RegisterAgentMailbox(aid, mailbox)
+
+	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+		RequestID: "req-json-retry-1",
+		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+	})
+
+	select {
+	case msg := <-mailbox:
+		if msg.Type != event.TypeLLMResultReady {
+			t.Fatalf("mailbox event = %s, want %s", msg.Type, event.TypeLLMResultReady)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm_result_ready")
+	}
+
+	if client.CompleteCalls() != 3 {
+		t.Fatalf("complete calls = %d, want 3", client.CompleteCalls())
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	infoCount := 0
+	for _, evt := range evts {
+		if evt.Type != event.TypeSessionInfo {
+			continue
+		}
+		var payload event.SessionInfoPayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal session_info: %v", err)
+		}
+		if payload.Text == "LLM error on attempt 1/3: unexpected end of JSON input; retrying..." ||
+			payload.Text == "LLM error on attempt 2/3: unexpected end of JSON input; retrying..." {
+			infoCount++
+		}
+	}
+	if infoCount != 2 {
+		t.Fatalf("json retry session info notices = %d, want 2", infoCount)
+	}
+}
+
 func TestRequestLLMAsync_503FinalFailureMarksSessionAborted(t *testing.T) {
 	client := &recordingLLMClient{
 		providerType: llm.ProviderType("streamtest"),

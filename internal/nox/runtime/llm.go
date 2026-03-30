@@ -250,6 +250,7 @@ func isRetryableLLMError(err error) bool {
 		strings.Contains(msg, "connection refused") ||
 		strings.Contains(msg, "connection aborted") ||
 		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected end of json input") ||
 		strings.Contains(msg, "unexpected eof") ||
 		strings.Contains(msg, "timeout awaiting response headers") ||
 		strings.Contains(msg, "server closed the connection") ||
