@@ -26,7 +26,7 @@ const (
 	starlarkQuotaEdit    = 8
 	starlarkQuotaSession = 6
 	starlarkQuotaDurable = 8
-	starlarkQuotaDanger  = 1
+	starlarkQuotaDanger  = 3
 	starlarkQuotaControl = 4
 
 	starlarkFSListMaxEntries               = 200
