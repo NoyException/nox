@@ -2674,7 +2674,19 @@ func drawText(screen tcell.Screen, x, y, width int, text string, style tcell.Sty
 	for i := 0; i < width; i++ {
 		screen.SetContent(x+i, y, ' ', nil, style)
 	}
-	screen.PutStrStyled(x, y, truncateDisplayText(text, width), style)
+	col := 0
+	forEachDisplayCluster(truncateDisplayText(text, width), func(cluster displayCluster) bool {
+		if col >= width {
+			return false
+		}
+		drawnWidth := cluster.width
+		if drawnWidth <= 0 {
+			drawnWidth = 1
+		}
+		screen.SetContent(x+col, y, []rune(cluster.text)[0], nil, style)
+		col += drawnWidth
+		return col < width
+	})
 }
 
 func wrappedCursorPosition(text string, cursor, width int) (int, int, bool) {

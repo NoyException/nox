@@ -71,3 +71,12 @@ func joinStyledGlyphs(line []styledGlyph) string {
 	}
 	return out
 }
+
+func TestTruncateDisplayText_DropsResidualTailWhenReplacingLongerLine(t *testing.T) {
+	if got := truncateDisplayText("abcdefghijkl", 12); got != "abcdefghijkl" {
+		t.Fatalf("first=%q want=%q", got, "abcdefghijkl")
+	}
+	if got := truncateDisplayText("short", 12); got != "short" {
+		t.Fatalf("second=%q want=%q", got, "short")
+	}
+}
