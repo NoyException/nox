@@ -25,7 +25,7 @@ func TestRuntime_ApplyPatch_WritesWorkspaceFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
@@ -103,7 +103,7 @@ func TestRuntime_ApplyPatch_EmitsStructuredSuccessOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
@@ -177,7 +177,7 @@ func TestRuntime_ApplyPatch_EmitsFailureLocationOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
@@ -260,7 +260,7 @@ func TestRuntime_ApplyPatch_PartialFailureStillReportsAppliedFiles(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
@@ -333,7 +333,7 @@ func TestRuntime_ApplyPatch_InvalidPatchStillReturnsTopLevelError(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
@@ -397,7 +397,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	tid, err := rt.CreateWorkerSession(ctx, "patch files", nil)
@@ -445,7 +445,7 @@ func TestRuntime_ApplyPatch_RequestsPermissionInsteadOfImmediateFailure(t *testi
 		t.Fatalf("expected apply_patch permission shortage to request approval instead of immediate failure, got events=%v", snap.FlattenActionEvents())
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -499,7 +499,7 @@ func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	parentID, err := rt.CreateWorkerSession(ctx, "parent", nil)
@@ -544,7 +544,7 @@ func TestRuntime_ApplyPatch_RequestTargetsDirectSupervisorWhenParentScopeAllows(
 		t.Fatalf("HandleAction: %v", err)
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -577,7 +577,7 @@ func TestRuntime_ApproveAll_ApprovesMixedApplyPatchAndTerminalRequests(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	ctx := context.Background()
 	tid, err := rt.CreateWorkerSession(ctx, "mixed approvals", nil)

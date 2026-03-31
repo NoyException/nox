@@ -13,7 +13,7 @@ func TestHandleAction_PublishesActionSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {

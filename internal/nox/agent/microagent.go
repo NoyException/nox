@@ -28,7 +28,36 @@ type MicroAgent interface {
 	SessionID() session.ID
 	Mailbox() chan<- event.Event
 	Status() llmreply.AgentStatus
+	TryParkNowForExit() bool
+	InterruptAndParkForExit(reason string)
+	UnparkAfterExitAbort()
+	ExitParked() bool
 	Run(ctx context.Context, emit func(action.Action))
+}
+
+type ControlState struct {
+	Status            llmreply.AgentStatus
+	Blocked           bool
+	SafePoint         bool
+	ExitParkRequested bool
+	ExitParked        bool
+}
+
+type discardedUserMessage struct {
+	Text   string
+	Reason string
+}
+
+type loopEffects struct {
+	actions             []action.Action
+	cancelActionIDs     []uint64
+	discardedMessages   []discardedUserMessage
+	diagnosticRequestID string
+	publishStatus       bool
+	publishSpeech       string
+	requestLLMResume    bool
+	persist             bool
+	shouldContinue      bool
 }
 
 type LLMMessage struct {
@@ -108,17 +137,24 @@ type Agent struct {
 	pendingContinueDelivery bool
 	stopRequested           bool
 	stopReason              string
+	exitParkRequested       bool
+	exitParked              bool
 
 	// Local-only state.
 	local   LocalContext
 	localMu sync.RWMutex
+
+	statusMu     sync.RWMutex
+	publishMu    sync.Mutex
+	controlState ControlState
 
 	pendingApprovalActionIDs             map[uint64]struct{}
 	pendingDescendantBlockers            map[session.ID]struct{}
 	pendingActionIDs                     map[uint64]struct{}
 	historyCompressionTriggerTokenBudget int
 	historyCompressionTargetTokenBudget  int
-	resumeCh                             chan struct{}
+	llmResumeCh                          chan struct{}
+	unparkCh                             chan struct{}
 }
 
 type CompressionConfig struct {
@@ -175,7 +211,13 @@ func NewAgent(id AgentID, sessionID session.ID, args ...any) *Agent {
 		pendingActionIDs:                     map[uint64]struct{}{},
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
-		resumeCh:                             make(chan struct{}, 1),
+		llmResumeCh:                          make(chan struct{}, 1),
+		unparkCh:                             make(chan struct{}, 1),
+		controlState: ControlState{
+			Status:    llmreply.AgentStatus{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
+			Blocked:   true,
+			SafePoint: true,
+		},
 	}
 }
 
@@ -183,9 +225,7 @@ func (a *Agent) ID() AgentID                 { return a.id }
 func (a *Agent) SessionID() session.ID       { return a.sessionID }
 func (a *Agent) Mailbox() chan<- event.Event { return a.mb }
 func (a *Agent) Status() llmreply.AgentStatus {
-	a.localMu.RLock()
-	defer a.localMu.RUnlock()
-	return a.local.SelfStatus
+	return a.ControlState().Status
 }
 
 func (a *Agent) LocalContextSnapshot() LocalContext {
@@ -194,21 +234,109 @@ func (a *Agent) LocalContextSnapshot() LocalContext {
 	return cloneLocalContext(a.local)
 }
 
+func (a *Agent) ControlState() ControlState {
+	if a == nil {
+		return ControlState{}
+	}
+	a.statusMu.RLock()
+	defer a.statusMu.RUnlock()
+	return a.controlState
+}
+
+func (a *Agent) TryParkNowForExit() bool {
+	if a == nil {
+		return false
+	}
+	if !a.localMu.TryLock() {
+		return false
+	}
+	a.recomputeControlStateLocked()
+	if !a.exitParkReadyLocked() {
+		a.localMu.Unlock()
+		return false
+	}
+	a.exitParkRequested = true
+	a.llmResumeRequested = false
+	a.pendingContinueDelivery = false
+	a.exitParked = true
+	a.recomputeControlStateLocked()
+	a.localMu.Unlock()
+	a.invalidatePublishedStatus()
+	a.publishStatus(false)
+	return true
+}
+
+func (a *Agent) InterruptAndParkForExit(reason string) {
+	if a == nil {
+		return
+	}
+	a.localMu.Lock()
+	a.exitParkRequested = true
+	a.clearStopRequest()
+	if requestID := strings.TrimSpace(a.activeLLMRequestID); requestID != "" {
+		a.lastSettledRequestID = requestID
+		if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+			a.lastSettledRequestSeq = seq
+		}
+		a.activeLLMRequestID = ""
+	}
+	if a.awaitingReplyScriptResult && a.local.CurrentTurn != 0 {
+		clearAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn)
+		a.discardReplyScriptTurn = a.local.CurrentTurn
+	}
+	a.llmResumeRequested = false
+	a.pendingContinueDelivery = false
+	a.local.LLMParseErrors = nil
+	_ = discardAllPendingUserMessages(&a.local)
+	_ = discardUnansweredFutureTurnMessages(&a.local)
+	a.pendingApprovalActionIDs = map[uint64]struct{}{}
+	a.pendingDescendantBlockers = map[session.ID]struct{}{}
+	a.settleLLMWait(false)
+	a.setStatusBlocked(true)
+	a.setAgentStatusLocked(llmreply.AgentStatus{
+		State:  llmreply.StateIdle,
+		Target: interruptReasonText(reason),
+	})
+	a.exitParked = a.exitParkReadyLocked()
+	a.recomputeControlStateLocked()
+	a.localMu.Unlock()
+	a.invalidatePublishedStatus()
+	a.publishStatus(false)
+}
+
+func (a *Agent) UnparkAfterExitAbort() {
+	if a == nil {
+		return
+	}
+	a.localMu.Lock()
+	a.exitParkRequested = false
+	a.exitParked = false
+	a.recomputeControlStateLocked()
+	a.localMu.Unlock()
+	a.publishStatus(false)
+	select {
+	case a.unparkCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) ExitParked() bool {
+	return a.ControlState().ExitParked
+}
+
 func (a *Agent) RestoreLocalContext(snapshot LocalContext) {
 	if a == nil {
 		return
 	}
 	a.localMu.Lock()
-	defer a.localMu.Unlock()
 	restored := cloneLocalContext(snapshot)
 	if restored.SelfStatus.State == "" {
 		restored.SelfStatus = a.local.SelfStatus
 	}
 	a.local = restored
-	a.lastPublishedStatus = restored.SelfStatus
-	a.lastPublishedBlocked = a.blocked
-	a.lastPublishedSafePoint = a.isSafePointLocked()
-	a.hasPublishedStatus = false
+	a.recomputeControlStateLocked()
+	a.localMu.Unlock()
+	a.invalidatePublishedStatus()
 }
 
 func (a *Agent) overview() *session.Overview {
@@ -230,9 +358,13 @@ func (a *Agent) publishStatus(blocked bool) {
 	if a == nil || a.overviewProvider == nil {
 		return
 	}
-	status := a.local.SelfStatus
+	state := a.ControlState()
+	status := state.Status
 	status.Speech = ""
-	safePoint := a.isSafePointLocked()
+	blocked = state.Blocked
+	safePoint := state.SafePoint
+	a.publishMu.Lock()
+	defer a.publishMu.Unlock()
 	if a.hasPublishedStatus && a.lastPublishedBlocked == blocked && a.lastPublishedSafePoint == safePoint && a.lastPublishedStatus == status {
 		return
 	}
@@ -241,6 +373,15 @@ func (a *Agent) publishStatus(blocked bool) {
 	a.lastPublishedSafePoint = safePoint
 	a.hasPublishedStatus = true
 	_ = a.overviewProvider.UpdateAgentStatus(a.sessionID, status, blocked, safePoint)
+}
+
+func (a *Agent) invalidatePublishedStatus() {
+	if a == nil {
+		return
+	}
+	a.publishMu.Lock()
+	a.hasPublishedStatus = false
+	a.publishMu.Unlock()
 }
 
 func (a *Agent) publishSpeech(speech string) {
@@ -324,6 +465,27 @@ func discardAllPendingUserMessages(lc *LocalContext) []string {
 			}
 		}
 		lc.TurnBundles[i].UserMessages = kept
+	}
+	return discarded
+}
+
+func discardUnansweredFutureTurnMessages(lc *LocalContext) []string {
+	if lc == nil || len(lc.TurnBundles) == 0 {
+		return nil
+	}
+	var discarded []string
+	for i := range lc.TurnBundles {
+		bundle := &lc.TurnBundles[i]
+		if bundle.Turn <= lc.CurrentTurn || strings.TrimSpace(bundle.AssistantReply) != "" {
+			continue
+		}
+		for _, msg := range bundle.UserMessages {
+			text := strings.TrimSpace(msg.Text)
+			if text != "" {
+				discarded = append(discarded, text)
+			}
+		}
+		bundle.UserMessages = nil
 	}
 	return discarded
 }
@@ -829,13 +991,7 @@ func (a *Agent) refreshPermissionGroups() {
 }
 
 func (a *Agent) refreshBlocked() {
-	a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
-	blocked := a.statusBlocked || a.approvalBlocked || a.executionBlocked()
-	if a.blocked == blocked {
-		return
-	}
-	a.blocked = blocked
-	a.publishStatus(a.blocked)
+	a.recomputeControlStateLocked()
 }
 
 func (a *Agent) executionBlocked() bool {
@@ -895,27 +1051,103 @@ func (a *Agent) settleLLMWait(waitingOnReplyScript bool) {
 }
 
 func (a *Agent) canResumeLLM() bool {
-	return a.llmResumeRequested && !a.blocked && !a.llmInFlight && !a.awaitingReplyScriptResult && len(a.mb) == 0
+	return a.llmResumeRequested && !a.blocked && !a.llmInFlight && !a.awaitingReplyScriptResult && !a.exitParkRequested && !a.exitParked && len(a.mb) == 0
 }
 
 func (a *Agent) isSafePointLocked() bool {
 	if a == nil {
 		return false
 	}
-	return a.statusBlocked && !a.approvalBlocked && !a.executionBlocked()
+	return a.local.SelfStatus.State != llmreply.StateWorking
 }
 
 func (a *Agent) shouldResumeAfterUnblock(wasBlocked bool) bool {
-	if a == nil || !wasBlocked || a.blocked || a.stopRequested {
+	if a == nil || !wasBlocked || a.blocked || a.stopRequested || a.exitParkRequested || a.exitParked {
 		return false
 	}
 	return a.local.SelfStatus.State == llmreply.StateWorking
 }
 
+func (a *Agent) exitParkReadyLocked() bool {
+	if a == nil {
+		return false
+	}
+	if !a.isSafePointLocked() {
+		return false
+	}
+	if a.pendingContinueDelivery || a.llmResumeRequested {
+		return false
+	}
+	return true
+}
+
+func (a *Agent) applyExitParkIfReadyLocked() bool {
+	if a == nil || !a.exitParkRequested || a.exitParked || !a.exitParkReadyLocked() {
+		return false
+	}
+	a.exitParked = true
+	a.llmResumeRequested = false
+	a.pendingContinueDelivery = false
+	a.recomputeControlStateLocked()
+	return true
+}
+
+func (a *Agent) canRemainNonWorkingLocked() bool {
+	if a == nil || !a.statusBlocked {
+		return false
+	}
+	if a.approvalBlocked || a.executionBlocked() {
+		return false
+	}
+	if a.pendingContinueDelivery || a.llmResumeRequested {
+		return false
+	}
+	return true
+}
+
+func (a *Agent) recomputeControlStateLocked() ControlState {
+	if a == nil {
+		return ControlState{}
+	}
+	a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
+	blocked := a.statusBlocked || a.approvalBlocked || a.executionBlocked()
+	status := a.local.SelfStatus
+	if status.State == "" {
+		status.State = llmreply.StateIdle
+	}
+	if status.State != llmreply.StateWorking && !a.canRemainNonWorkingLocked() {
+		status.State = llmreply.StateWorking
+		if strings.TrimSpace(status.Target) == "" {
+			status.Target = "continuing with pending work"
+		}
+	}
+	a.local.SelfStatus = status
+	a.blocked = blocked
+	state := ControlState{
+		Status:            status,
+		Blocked:           blocked,
+		SafePoint:         status.State != llmreply.StateWorking,
+		ExitParkRequested: a.exitParkRequested,
+		ExitParked:        a.exitParked,
+	}
+	a.statusMu.Lock()
+	a.controlState = state
+	a.statusMu.Unlock()
+	return state
+}
+
+func (a *Agent) setAgentStatusLocked(status llmreply.AgentStatus) {
+	if a == nil {
+		return
+	}
+	a.local.SelfStatus = status
+	a.recomputeControlStateLocked()
+}
+
 func (a *Agent) requestLLMResume() {
 	a.llmResumeRequested = true
 	select {
-	case a.resumeCh <- struct{}{}:
+	case a.llmResumeCh <- struct{}{}:
 	default:
 	}
 }
@@ -971,17 +1203,16 @@ func (a *Agent) applyPendingStopLocked() bool {
 	}
 	a.llmResumeRequested = false
 	a.local.LLMParseErrors = nil
-	a.local.SelfStatus = llmreply.AgentStatus{
+	a.setStatusBlocked(true)
+	a.setAgentStatusLocked(llmreply.AgentStatus{
 		State:  llmreply.StateIdle,
 		Target: a.stopReason,
-	}
-	a.setStatusBlocked(true)
-	a.publishStatus(a.blocked)
+	})
 	return true
 }
 
 func (a *Agent) tryRequestLLM(ctx context.Context) {
-	if a.blocked || a.sessionID == 0 || a.llmRequester == nil {
+	if a.blocked || a.sessionID == 0 || a.llmRequester == nil || a.exitParkRequested || a.exitParked {
 		return
 	}
 	a.setLLMInFlight(true)
@@ -1000,592 +1231,649 @@ func (a *Agent) tryResumeLLM(ctx context.Context) {
 		return
 	}
 	if a.applyPendingStopLocked() {
+		a.publishStatus(a.blocked)
 		return
 	}
 	a.llmResumeRequested = false
 	a.tryRequestLLM(ctx)
 }
 
-func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
-	shouldDiscardReplyScriptProgress := func(p event.ActionProgressPayload) bool {
-		if a.discardReplyScriptTurn == 0 || !strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
-			return false
-		}
-		if p.ActionID == 0 {
-			return true
-		}
-		if turn, ok := a.local.ActionStartedTurns[p.ActionID]; ok && turn == a.discardReplyScriptTurn {
-			return true
-		}
-		if turn, ok := a.local.ActionUpdatedTurns[p.ActionID]; ok && turn == a.discardReplyScriptTurn {
-			return true
-		}
+func (a *Agent) shouldDiscardReplyScriptProgressLocked(p event.ActionProgressPayload) bool {
+	if a.discardReplyScriptTurn == 0 || !strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
 		return false
 	}
-	clearDiscardedReplyScriptTurn := func(actionID uint64) {
-		if a.discardReplyScriptTurn == 0 {
-			return
+	if p.ActionID == 0 {
+		return true
+	}
+	if turn, ok := a.local.ActionStartedTurns[p.ActionID]; ok && turn == a.discardReplyScriptTurn {
+		return true
+	}
+	if turn, ok := a.local.ActionUpdatedTurns[p.ActionID]; ok && turn == a.discardReplyScriptTurn {
+		return true
+	}
+	return false
+}
+
+func (a *Agent) clearDiscardedReplyScriptTurnLocked(actionID uint64) {
+	if a.discardReplyScriptTurn == 0 {
+		return
+	}
+	if actionID == 0 {
+		a.discardReplyScriptTurn = 0
+		return
+	}
+	if turn, ok := a.local.ActionStartedTurns[actionID]; ok && turn == a.discardReplyScriptTurn {
+		a.discardReplyScriptTurn = 0
+		return
+	}
+	if turn, ok := a.local.ActionUpdatedTurns[actionID]; ok && turn == a.discardReplyScriptTurn {
+		a.discardReplyScriptTurn = 0
+	}
+}
+
+func appendDiscardedMessages(dst []discardedUserMessage, msgs []string, reason string) []discardedUserMessage {
+	reason = strings.TrimSpace(reason)
+	for _, msg := range msgs {
+		text := strings.TrimSpace(msg)
+		if text == "" {
+			continue
 		}
-		if actionID == 0 {
-			a.discardReplyScriptTurn = 0
-			return
-		}
-		if turn, ok := a.local.ActionStartedTurns[actionID]; ok && turn == a.discardReplyScriptTurn {
-			a.discardReplyScriptTurn = 0
-			return
-		}
-		if turn, ok := a.local.ActionUpdatedTurns[actionID]; ok && turn == a.discardReplyScriptTurn {
-			a.discardReplyScriptTurn = 0
+		dst = append(dst, discardedUserMessage{Text: text, Reason: reason})
+	}
+	return dst
+}
+
+func (a *Agent) applyLoopEffects(ctx context.Context, effects loopEffects, emit func(action.Action)) {
+	if effects.persist {
+		a.persistSessionState()
+	}
+	if effects.publishStatus {
+		a.publishStatus(false)
+	}
+	if speech := strings.TrimSpace(effects.publishSpeech); speech != "" {
+		a.publishSpeech(speech)
+	}
+	if effects.diagnosticRequestID != "" {
+		a.logDiagnosticSnapshot(effects.diagnosticRequestID)
+	}
+	for _, act := range effects.actions {
+		emit(act)
+	}
+	if len(effects.discardedMessages) > 0 {
+		if publisher, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
+			for _, msg := range effects.discardedMessages {
+				if text := strings.TrimSpace(msg.Text); text != "" {
+					_ = publisher.EmitSayDiscarded(a.sessionID, text, strings.TrimSpace(msg.Reason))
+				}
+			}
 		}
 	}
-
-	processEvent := func(e event.Event) bool {
-		shouldContinue := false
-		var cancelActionIDs []uint64
-		var discardedMessages []string
-		diagnosticRequestID := ""
-		shouldRequestLLM := false
-		shouldPersist := false
-		defer func() {
-			if shouldPersist {
-				a.persistSessionState()
+	if effects.requestLLMResume {
+		a.requestLLMResume()
+	}
+	a.tryResumeLLM(ctx)
+	if len(effects.cancelActionIDs) > 0 {
+		if canceler, ok := a.overviewProvider.(detachedActionCanceler); ok {
+			seen := map[uint64]struct{}{}
+			for _, actionID := range effects.cancelActionIDs {
+				if actionID == 0 {
+					continue
+				}
+				if _, ok := seen[actionID]; ok {
+					continue
+				}
+				seen[actionID] = struct{}{}
+				_ = canceler.CancelDetachedAction(ctx, actionID, nil)
 			}
-		}()
-		func() {
-			a.localMu.Lock()
-			defer a.localMu.Unlock()
-			switch e.Type {
-			case event.TypeAgentDiagnosticRequested:
-				var p event.AgentDiagnosticRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					diagnosticRequestID = p.RequestID
-				}
-				shouldContinue = true
-				return
-			case event.TypeAgentCompressionRequested:
-				var p event.AgentCompressionRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.compressHistoryForPrompt(ctx, p.TargetTokens)
-				} else {
-					a.compressHistoryForPrompt(ctx, 0)
-				}
-				shouldContinue = true
-				return
-			case event.TypeActionStart:
-				var p event.ActionStartPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if p.ActionID != 0 {
-						if a.local.ActionStartedTurns == nil {
-							a.local.ActionStartedTurns = map[uint64]uint64{}
-						}
-						if a.local.ActionStartedTurns[p.ActionID] == 0 {
-							a.local.ActionStartedTurns[p.ActionID] = a.local.CurrentTurn
-						}
-					}
-					if policy, ok := actionPolicySnapshotFromStart(p); ok {
-						if a.local.ActionPolicies == nil {
-							a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
-						}
-						a.local.ActionPolicies[p.ActionID] = policy
-					}
-					if shouldTrackPendingAction(p) {
-						if a.pendingActionIDs == nil {
-							a.pendingActionIDs = map[uint64]struct{}{}
-						}
-						a.pendingActionIDs[p.ActionID] = struct{}{}
-					}
-					shouldPersist = true
-				}
-			case event.TypeSayRequested:
-				var p event.SayRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					msg := strings.TrimSpace(p.Message)
-					appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
-					if a.stopRequested && !a.isSafePointLocked() {
-						shouldPersist = true
-						return
-					}
-					a.clearStopRequest()
-					if a.statusBlocked {
-						a.local.SelfStatus.State = llmreply.StateWorking
-						if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Target) == "" {
-							a.local.SelfStatus.Target = "resuming after user input"
-						}
-					}
-					a.setStatusBlocked(false)
-					a.publishStatus(a.blocked)
-					shouldRequestLLM = true
-					shouldPersist = true
-				}
-			case event.TypeContinueRequested:
-				if a.stopRequested && !a.isSafePointLocked() {
-					shouldPersist = true
-					return
-				}
-				if a.statusBlocked {
-					a.clearStopRequest()
-					a.pendingContinueDelivery = true
-					a.local.SelfStatus.State = llmreply.StateWorking
-					if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Target) == "" {
-						a.local.SelfStatus.Target = "resuming after continue"
-					}
-					a.setStatusBlocked(false)
-					a.publishStatus(a.blocked)
-					shouldRequestLLM = true
-					shouldPersist = true
-				}
+		}
+	}
+}
 
-			case event.TypeStopRequested:
-				var p event.StopRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.queueStop(p.Reason)
-					a.applyPendingStopLocked()
-					shouldPersist = true
-				}
+func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffects {
+	effects := loopEffects{}
 
-			case event.TypeInterruptRequested:
-				var p event.InterruptRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.clearStopRequest()
-					if requestID := strings.TrimSpace(a.activeLLMRequestID); requestID != "" {
-						a.lastSettledRequestID = requestID
-						if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
-							a.lastSettledRequestSeq = seq
-						}
-						a.activeLLMRequestID = ""
-					}
-					if a.awaitingReplyScriptResult && a.local.CurrentTurn != 0 {
-						clearAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn)
-						a.discardReplyScriptTurn = a.local.CurrentTurn
-					}
-					a.llmResumeRequested = false
-					a.pendingContinueDelivery = false
-					a.local.LLMParseErrors = nil
-					discardedMessages = append(discardedMessages, discardAllPendingUserMessages(&a.local)...)
-					seenCancel := map[uint64]struct{}{}
-					for actionID := range a.pendingActionIDs {
-						if actionID == 0 {
-							continue
-						}
-						if _, seen := seenCancel[actionID]; seen {
-							continue
-						}
-						seenCancel[actionID] = struct{}{}
-						cancelActionIDs = append(cancelActionIDs, actionID)
-					}
-					for _, snap := range a.local.ActionSnapshots {
-						if snap.ActionID == 0 {
-							continue
-						}
-						if _, seen := seenCancel[snap.ActionID]; seen {
-							continue
-						}
-						seenCancel[snap.ActionID] = struct{}{}
-						cancelActionIDs = append(cancelActionIDs, snap.ActionID)
-					}
-					a.pendingApprovalActionIDs = map[uint64]struct{}{}
-					a.pendingDescendantBlockers = map[session.ID]struct{}{}
-					a.local.SelfStatus = llmreply.AgentStatus{
-						State:  llmreply.StateIdle,
-						Target: interruptReasonText(p.Reason),
-					}
-					a.settleLLMWait(false)
-					a.setStatusBlocked(true)
-					a.publishStatus(a.blocked)
-					shouldPersist = true
-				}
+	switch e.Type {
+	case event.TypeAgentDiagnosticRequested:
+		var p event.AgentDiagnosticRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			effects.diagnosticRequestID = p.RequestID
+		}
+		effects.shouldContinue = true
+		return effects
 
-			case event.TypeInterruptApplied:
-				var p event.InterruptRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.local.SelfStatus = llmreply.AgentStatus{
-						State:  llmreply.StateIdle,
-						Target: interruptedWaitingReasonText(p.Reason),
-					}
-					a.setStatusBlocked(true)
-					a.publishStatus(a.blocked)
-					shouldPersist = true
-				}
+	case event.TypeAgentCompressionRequested:
+		var p event.AgentCompressionRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			a.compressHistoryForPrompt(ctx, p.TargetTokens)
+		} else {
+			a.compressHistoryForPrompt(ctx, 0)
+		}
+		effects.shouldContinue = true
+		return effects
 
-			case event.TypeUserApprovalRequested:
-				var p event.UserApprovalRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.addApprovalBlock(p.ActionID)
-					shouldPersist = true
+	case event.TypeActionStart:
+		var p event.ActionStartPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			if p.ActionID != 0 {
+				if a.local.ActionStartedTurns == nil {
+					a.local.ActionStartedTurns = map[uint64]uint64{}
 				}
-			case event.TypePermissionRequested:
-				var p event.PermissionRequestedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.addApprovalBlock(p.ActionID)
-					shouldPersist = true
-				}
-			case event.TypeUserApprovalGranted:
-				var p event.UserApprovalGrantedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					wasBlocked := a.blocked
-					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
-					shouldPersist = true
-				}
-			case event.TypeUserApprovalRejected:
-				var p event.UserApprovalRejectedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					wasBlocked := a.blocked
-					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
-					shouldPersist = true
-				}
-			case event.TypePermissionGranted:
-				var p event.PermissionGrantedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					wasBlocked := a.blocked
-					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
-					shouldPersist = true
-				}
-			case event.TypePermissionRejected:
-				var p event.PermissionRejectedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					wasBlocked := a.blocked
-					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
-					shouldPersist = true
-				}
-			case event.TypeSessionApprovalBlocked:
-				var p event.SessionApprovalBlockedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.addDescendantApprovalBlock(session.ID(p.SourceSessionID))
-					markSessionTreeStatusUpdate(&a.local)
-					shouldPersist = true
-				}
-			case event.TypeSessionApprovalUnblocked:
-				var p event.SessionApprovalUnblockedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					wasBlocked := a.blocked
-					a.removeDescendantApprovalBlock(session.ID(p.SourceSessionID))
-					markSessionTreeStatusUpdate(&a.local)
-					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
-					shouldPersist = true
-				}
-			case event.TypeStatusUpdated, event.TypeSessionStatusChanged, event.TypeSessionCreated, event.TypeSessionDeleted, event.TypePatchApplied, event.TypePatchRejected:
-				markSessionTreeStatusUpdate(&a.local)
-
-			case event.TypeActionProgress:
-				var p event.ActionProgressPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if shouldDiscardReplyScriptProgress(p) {
-						clearDiscardedReplyScriptTurn(p.ActionID)
-						shouldContinue = true
-						return
-					}
-					isCompletedScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == "completed"
-					isErroredScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == string(tool.StatusErrored)
-					isFinishedScript := isCompletedScript || isErroredScript
-					if p.ActionID != 0 {
-						delete(a.pendingActionIDs, p.ActionID)
-					}
-					markSupersededActionEventsByProgress(&a.local, p)
-					markActionUpdatedTurn(&a.local, p.ActionID)
-					if policy, ok := actionPolicySnapshotFromProgress(p); ok {
-						if a.local.ActionPolicies == nil {
-							a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
-						}
-						a.local.ActionPolicies[p.ActionID] = policy
-					}
-					if key, snap, ok := actionSnapshotFromProgress(p); ok {
-						if a.local.ActionSnapshots == nil {
-							a.local.ActionSnapshots = map[string]ActionSnapshot{}
-						}
-						setActionSnapshotTurnMetadata(a.local.CurrentTurn, a.local.ActionSnapshots[key], &snap)
-						setActionSnapshotStartTurn(&a.local, a.local.ActionSnapshots[key], &snap)
-						a.local.ActionSnapshots[key] = snap
-					} else if a.local.ActionSnapshots != nil {
-						removeActionSnapshotsByActionID(&a.local, p.ActionID)
-					}
-					if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
-						shouldRequestLLM = true
-						shouldPersist = true
-					}
-					if applyPlanUpdateOutput(&a.local, p) {
-						shouldRequestLLM = true
-						shouldPersist = true
-					}
-					if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindSession)) {
-						markSessionTreeStatusUpdate(&a.local)
-						shouldRequestLLM = true
-						shouldPersist = true
-					}
-					if item, ok := actionEventFromProgress(p); ok {
-						upsertActionEvent(&a.local, item)
-					}
-					if a.awaitingReplyScriptResult && isFinishedScript {
-						a.setAwaitingReplyScriptResult(false)
-						a.local.LLMParseErrors = nil
-						if isCompletedScript {
-							shouldRequestLLM = a.local.SelfStatus.State == llmreply.StateWorking
-						} else {
-							a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "script failed; reviewing error output"}
-							a.setStatusBlocked(false)
-							a.publishStatus(a.blocked)
-							shouldRequestLLM = true
-						}
-					} else if isErroredScript {
-						if a.awaitingReplyScriptResult {
-							a.setAwaitingReplyScriptResult(false)
-						}
-						shouldRequestLLM = a.local.SelfStatus.State == llmreply.StateWorking
-					}
-					if !strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning)) {
-						shouldPersist = true
-					}
-				}
-
-			case event.TypeActionEnd:
-				var p event.ActionEndPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
-					wasBlocked := a.blocked
-					if a.awaitingReplyScriptResult && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
-						a.setAwaitingReplyScriptResult(false)
-					}
-					if a.discardReplyScriptTurn != 0 && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
-						clearDiscardedReplyScriptTurn(p.ActionID)
-					}
-					delete(a.local.ActionStartedTurns, p.ActionID)
-					delete(a.pendingActionIDs, p.ActionID)
-					removeActionSnapshotsByActionID(&a.local, p.ActionID)
-					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
-					shouldPersist = true
-				}
-
-			case event.TypeActionTimeout:
-				var p event.ActionTimeoutPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					if p.ActionID != 0 {
-						wasBlocked := a.blocked
-						if a.awaitingReplyScriptResult && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
-							a.setAwaitingReplyScriptResult(false)
-						}
-						delete(a.local.ActionStartedTurns, p.ActionID)
-						delete(a.pendingActionIDs, p.ActionID)
-						shouldRequestLLM = shouldRequestLLM || a.shouldResumeAfterUnblock(wasBlocked)
-					}
-					markActionUpdatedTurn(&a.local, p.ActionID)
-					if item, ok := actionEventFromTimeout(p, a.local.ActionPolicies[p.ActionID]); ok {
-						upsertActionEvent(&a.local, item)
-						shouldRequestLLM = true
-					}
-					removeActionSnapshotsByActionID(&a.local, p.ActionID)
-					shouldPersist = true
-				}
-
-			case event.TypeLLMResultReady:
-				var p event.LLMResultReadyPayload
-				if err := json.Unmarshal(e.Payload, &p); err != nil {
-					zap.L().Error("Failed to parse LLMResultReady payload", zap.Error(err), zap.ByteString("payload", e.Payload))
-					shouldContinue = true
-					return
-				}
-				requestID := strings.TrimSpace(p.RequestID)
-				if requestID != "" {
-					if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
-						shouldContinue = true
-						return
-					}
-					if strings.TrimSpace(a.activeLLMRequestID) == "" {
-						if requestID == strings.TrimSpace(a.lastSettledRequestID) {
-							shouldContinue = true
-							return
-						}
-						if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
-							shouldContinue = true
-							return
-						}
-					}
-				}
-				if requestID != "" {
-					a.lastSettledRequestID = requestID
-					if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
-						a.lastSettledRequestSeq = seq
-					}
-					if requestID == strings.TrimSpace(a.activeLLMRequestID) {
-						a.activeLLMRequestID = ""
-					}
-				}
-				replyText := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
-				if replyText == "" {
-					a.settleLLMWait(false)
-					a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same session context."}
-					a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM returned empty response; retrying"}
-					a.setStatusBlocked(false)
-					a.publishStatus(a.blocked)
-					shouldRequestLLM = true
-					shouldPersist = true
-					break
-				}
-				parsed := llmreply.ParseLLMReply(replyText)
-				a.local.CurrentTurn++
-				acceptedReplyText, acceptedReplyErr := llmreply.AcceptedReplyText(replyText)
-				if acceptedReplyErr != nil {
-					acceptedReplyText = replyText
-				}
-				storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReplyText, parsed.Status.Speech)
-				if len(parsed.ParseErrors) > 0 {
-					a.settleLLMWait(false)
-					a.local.LLMParseErrors = append([]string(nil), parsed.ParseErrors...)
-					storeTurnParseErrors(&a.local, a.local.CurrentTurn, parsed.ParseErrors)
-					a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"}
-					a.setStatusBlocked(false)
-					a.publishStatus(a.blocked)
-					shouldRequestLLM = true
-					shouldPersist = true
-					break
-				}
-
-				a.local.LLMParseErrors = nil
-				storeTurnParseErrors(&a.local, a.local.CurrentTurn, nil)
-				a.local.SelfStatus = parsed.Status
-				statusBlocks := parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished || parsed.Status.State == llmreply.StateRequestDecision
-				if parsed.Status.State == llmreply.StateRequestDecision {
-					if publisher, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
-						for _, msg := range discardAllPendingUserMessages(&a.local) {
-							_ = publisher.EmitSayDiscarded(a.sessionID, msg, "assistant requested user decision")
-						}
-					} else {
-						_ = discardAllPendingUserMessages(&a.local)
-					}
-				}
-				if strings.TrimSpace(parsed.Script) == "" {
-					a.settleLLMWait(false)
-				} else {
-					a.settleLLMWait(true)
-				}
-				a.setStatusBlocked(statusBlocks)
-				a.publishStatus(a.blocked)
-				a.publishSpeech(parsed.Status.Speech)
-				a.refreshPermissionGroups()
-				if (parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished) && hasPendingUserMessages(a.local) {
-					a.local.SelfStatus = llmreply.AgentStatus{
-						State:  llmreply.StateWorking,
-						Target: "continuing with pending user input",
-					}
-					a.setStatusBlocked(false)
-					a.publishStatus(a.blocked)
-					shouldRequestLLM = true
-					shouldPersist = true
-					break
-				}
-
-				if strings.TrimSpace(parsed.Script) == "" {
-					shouldRequestLLM = parsed.Status.State == llmreply.StateWorking
-					shouldPersist = true
-					break
-				}
-
-				emit(action.NewScriptActionWithPlan(parsed.Script, scriptPlanItemsFromState(a.local.PlanState)))
-				shouldPersist = true
-
-			case event.TypeLLMFailed:
-				var p event.LLMFailedPayload
-				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					requestID := strings.TrimSpace(p.RequestID)
-					if requestID != "" {
-						if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
-							shouldContinue = true
-							return
-						}
-						if strings.TrimSpace(a.activeLLMRequestID) == "" {
-							if requestID == strings.TrimSpace(a.lastSettledRequestID) {
-								shouldContinue = true
-								return
-							}
-							if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
-								shouldContinue = true
-								return
-							}
-						}
-					}
-					a.settleLLMWait(false)
-					if requestID != "" {
-						a.lastSettledRequestID = requestID
-						if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
-							a.lastSettledRequestSeq = seq
-						}
-						if requestID == strings.TrimSpace(a.activeLLMRequestID) {
-							a.activeLLMRequestID = ""
-						}
-					}
-					reason := strings.TrimSpace(p.Reason)
-					if reason == "" {
-						reason = "LLM request failed; waiting for SAY or CONTINUE to resume"
-					}
-					if p.Retryable || strings.Contains(strings.ToLower(reason), "deadline exceeded") || strings.Contains(strings.ToLower(reason), "timeout") {
-						reason = "LLM request timed out; waiting for SAY or CONTINUE to resume"
-					}
-					a.local.SelfStatus = llmreply.AgentStatus{
-						State:  llmreply.StateIdle,
-						Target: reason,
-					}
-					a.setStatusBlocked(true)
-					a.publishStatus(a.blocked)
-					shouldPersist = true
+				if a.local.ActionStartedTurns[p.ActionID] == 0 {
+					a.local.ActionStartedTurns[p.ActionID] = a.local.CurrentTurn
 				}
 			}
+			if policy, ok := actionPolicySnapshotFromStart(p); ok {
+				if a.local.ActionPolicies == nil {
+					a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
+				}
+				a.local.ActionPolicies[p.ActionID] = policy
+			}
+			if shouldTrackPendingAction(p) {
+				if a.pendingActionIDs == nil {
+					a.pendingActionIDs = map[uint64]struct{}{}
+				}
+				a.pendingActionIDs[p.ActionID] = struct{}{}
+			}
+			effects.persist = true
+		}
+
+	case event.TypeSayRequested:
+		if a.exitParkRequested || a.exitParked {
+			effects.persist = true
+			break
+		}
+		var p event.SayRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			msg := strings.TrimSpace(p.Message)
+			appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
+			if a.stopRequested && !a.isSafePointLocked() {
+				effects.persist = true
+				break
+			}
+			a.clearStopRequest()
+			if a.statusBlocked {
+				a.local.SelfStatus.State = llmreply.StateWorking
+				if strings.TrimSpace(a.local.SelfStatus.Target) == "" {
+					a.local.SelfStatus.Target = "resuming after user input"
+				}
+			}
+			a.setStatusBlocked(false)
+			effects.publishStatus = true
+			effects.requestLLMResume = true
+			effects.persist = true
+		}
+
+	case event.TypeContinueRequested:
+		if a.exitParkRequested || a.exitParked {
+			effects.persist = true
+			break
+		}
+		if a.stopRequested && !a.isSafePointLocked() {
+			effects.persist = true
+			break
+		}
+		if a.statusBlocked {
+			a.clearStopRequest()
+			a.pendingContinueDelivery = true
+			a.local.SelfStatus.State = llmreply.StateWorking
+			if strings.TrimSpace(a.local.SelfStatus.Target) == "" {
+				a.local.SelfStatus.Target = "resuming after continue"
+			}
+			a.setStatusBlocked(false)
+			effects.publishStatus = true
+			effects.requestLLMResume = true
+			effects.persist = true
+		}
+
+	case event.TypeStopRequested:
+		var p event.StopRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			a.queueStop(p.Reason)
 			if a.applyPendingStopLocked() {
-				shouldRequestLLM = false
-				shouldPersist = true
+				effects.publishStatus = true
 			}
-		}()
-		if diagnosticRequestID != "" {
-			a.logDiagnosticSnapshot(diagnosticRequestID)
+			effects.persist = true
 		}
-		if len(discardedMessages) > 0 {
-			if publisher, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
-				for _, msg := range discardedMessages {
-					_ = publisher.EmitSayDiscarded(a.sessionID, msg, "session interrupted")
+
+	case event.TypeInterruptRequested:
+		var p event.InterruptRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			a.clearStopRequest()
+			if requestID := strings.TrimSpace(a.activeLLMRequestID); requestID != "" {
+				a.lastSettledRequestID = requestID
+				if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+					a.lastSettledRequestSeq = seq
+				}
+				a.activeLLMRequestID = ""
+			}
+			if a.awaitingReplyScriptResult && a.local.CurrentTurn != 0 {
+				clearAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn)
+				a.discardReplyScriptTurn = a.local.CurrentTurn
+			}
+			a.llmResumeRequested = false
+			a.pendingContinueDelivery = false
+			a.local.LLMParseErrors = nil
+			effects.discardedMessages = appendDiscardedMessages(effects.discardedMessages, discardAllPendingUserMessages(&a.local), "session interrupted")
+			effects.discardedMessages = appendDiscardedMessages(effects.discardedMessages, discardUnansweredFutureTurnMessages(&a.local), "session interrupted")
+			seenCancel := map[uint64]struct{}{}
+			for actionID := range a.pendingActionIDs {
+				if actionID == 0 {
+					continue
+				}
+				if _, seen := seenCancel[actionID]; seen {
+					continue
+				}
+				seenCancel[actionID] = struct{}{}
+				effects.cancelActionIDs = append(effects.cancelActionIDs, actionID)
+			}
+			for _, snap := range a.local.ActionSnapshots {
+				if snap.ActionID == 0 {
+					continue
+				}
+				if _, seen := seenCancel[snap.ActionID]; seen {
+					continue
+				}
+				seenCancel[snap.ActionID] = struct{}{}
+				effects.cancelActionIDs = append(effects.cancelActionIDs, snap.ActionID)
+			}
+			a.pendingApprovalActionIDs = map[uint64]struct{}{}
+			a.pendingDescendantBlockers = map[session.ID]struct{}{}
+			a.settleLLMWait(false)
+			a.setStatusBlocked(true)
+			a.setAgentStatusLocked(llmreply.AgentStatus{
+				State:  llmreply.StateIdle,
+				Target: interruptReasonText(p.Reason),
+			})
+			effects.publishStatus = true
+			effects.persist = true
+		}
+
+	case event.TypeInterruptApplied:
+		var p event.InterruptRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			a.setStatusBlocked(true)
+			a.setAgentStatusLocked(llmreply.AgentStatus{
+				State:  llmreply.StateIdle,
+				Target: interruptedWaitingReasonText(p.Reason),
+			})
+			effects.publishStatus = true
+			effects.persist = true
+		}
+
+	case event.TypeUserApprovalRequested:
+		var p event.UserApprovalRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			a.addApprovalBlock(p.ActionID)
+			effects.persist = true
+		}
+	case event.TypePermissionRequested:
+		var p event.PermissionRequestedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			a.addApprovalBlock(p.ActionID)
+			effects.persist = true
+		}
+	case event.TypeUserApprovalGranted:
+		var p event.UserApprovalGrantedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			wasBlocked := a.blocked
+			a.removeApprovalBlock(p.ActionID)
+			effects.requestLLMResume = a.shouldResumeAfterUnblock(wasBlocked)
+			effects.persist = true
+		}
+	case event.TypeUserApprovalRejected:
+		var p event.UserApprovalRejectedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			wasBlocked := a.blocked
+			a.removeApprovalBlock(p.ActionID)
+			effects.requestLLMResume = a.shouldResumeAfterUnblock(wasBlocked)
+			effects.persist = true
+		}
+	case event.TypePermissionGranted:
+		var p event.PermissionGrantedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			wasBlocked := a.blocked
+			a.removeApprovalBlock(p.ActionID)
+			effects.requestLLMResume = a.shouldResumeAfterUnblock(wasBlocked)
+			effects.persist = true
+		}
+	case event.TypePermissionRejected:
+		var p event.PermissionRejectedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			wasBlocked := a.blocked
+			a.removeApprovalBlock(p.ActionID)
+			effects.requestLLMResume = a.shouldResumeAfterUnblock(wasBlocked)
+			effects.persist = true
+		}
+	case event.TypeSessionApprovalBlocked:
+		var p event.SessionApprovalBlockedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			a.addDescendantApprovalBlock(session.ID(p.SourceSessionID))
+			markSessionTreeStatusUpdate(&a.local)
+			effects.persist = true
+		}
+	case event.TypeSessionApprovalUnblocked:
+		var p event.SessionApprovalUnblockedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			wasBlocked := a.blocked
+			a.removeDescendantApprovalBlock(session.ID(p.SourceSessionID))
+			markSessionTreeStatusUpdate(&a.local)
+			effects.requestLLMResume = a.shouldResumeAfterUnblock(wasBlocked)
+			effects.persist = true
+		}
+	case event.TypeStatusUpdated, event.TypeSessionStatusChanged, event.TypeSessionCreated, event.TypeSessionDeleted, event.TypePatchApplied, event.TypePatchRejected:
+		markSessionTreeStatusUpdate(&a.local)
+
+	case event.TypeActionProgress:
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			if a.shouldDiscardReplyScriptProgressLocked(p) {
+				a.clearDiscardedReplyScriptTurnLocked(p.ActionID)
+				effects.shouldContinue = true
+				return effects
+			}
+			isCompletedScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == "completed"
+			isErroredScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == string(tool.StatusErrored)
+			isFinishedScript := isCompletedScript || isErroredScript
+			if p.ActionID != 0 {
+				delete(a.pendingActionIDs, p.ActionID)
+			}
+			markSupersededActionEventsByProgress(&a.local, p)
+			markActionUpdatedTurn(&a.local, p.ActionID)
+			if policy, ok := actionPolicySnapshotFromProgress(p); ok {
+				if a.local.ActionPolicies == nil {
+					a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{}
+				}
+				a.local.ActionPolicies[p.ActionID] = policy
+			}
+			if key, snap, ok := actionSnapshotFromProgress(p); ok {
+				if a.local.ActionSnapshots == nil {
+					a.local.ActionSnapshots = map[string]ActionSnapshot{}
+				}
+				setActionSnapshotTurnMetadata(a.local.CurrentTurn, a.local.ActionSnapshots[key], &snap)
+				setActionSnapshotStartTurn(&a.local, a.local.ActionSnapshots[key], &snap)
+				a.local.ActionSnapshots[key] = snap
+			} else if a.local.ActionSnapshots != nil {
+				removeActionSnapshotsByActionID(&a.local, p.ActionID)
+			}
+			if applyDurableUpdateOutput(&a.local, a.local.CurrentTurn, p) {
+				effects.requestLLMResume = true
+				effects.persist = true
+			}
+			if applyPlanUpdateOutput(&a.local, p) {
+				effects.requestLLMResume = true
+				effects.persist = true
+			}
+			if strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindSession)) {
+				markSessionTreeStatusUpdate(&a.local)
+				effects.requestLLMResume = true
+				effects.persist = true
+			}
+			if item, ok := actionEventFromProgress(p); ok {
+				upsertActionEvent(&a.local, item)
+			}
+			if a.awaitingReplyScriptResult && isFinishedScript {
+				a.setAwaitingReplyScriptResult(false)
+				a.local.LLMParseErrors = nil
+				if isCompletedScript {
+					effects.requestLLMResume = a.local.SelfStatus.State == llmreply.StateWorking
+				} else {
+					a.setStatusBlocked(false)
+					a.setAgentStatusLocked(llmreply.AgentStatus{State: llmreply.StateWorking, Target: "script failed; reviewing error output"})
+					effects.publishStatus = true
+					effects.requestLLMResume = true
+				}
+			} else if isErroredScript {
+				if a.awaitingReplyScriptResult {
+					a.setAwaitingReplyScriptResult(false)
+				}
+				effects.requestLLMResume = a.local.SelfStatus.State == llmreply.StateWorking
+			}
+			if !strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning)) {
+				effects.persist = true
+			}
+		}
+
+	case event.TypeActionEnd:
+		var p event.ActionEndPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
+			wasBlocked := a.blocked
+			if a.awaitingReplyScriptResult && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
+				a.setAwaitingReplyScriptResult(false)
+			}
+			if a.discardReplyScriptTurn != 0 && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
+				a.clearDiscardedReplyScriptTurnLocked(p.ActionID)
+			}
+			delete(a.local.ActionStartedTurns, p.ActionID)
+			delete(a.pendingActionIDs, p.ActionID)
+			removeActionSnapshotsByActionID(&a.local, p.ActionID)
+			effects.requestLLMResume = a.shouldResumeAfterUnblock(wasBlocked)
+			effects.persist = true
+		}
+
+	case event.TypeActionTimeout:
+		var p event.ActionTimeoutPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			if p.ActionID != 0 {
+				wasBlocked := a.blocked
+				if a.awaitingReplyScriptResult && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
+					a.setAwaitingReplyScriptResult(false)
+				}
+				delete(a.local.ActionStartedTurns, p.ActionID)
+				delete(a.pendingActionIDs, p.ActionID)
+				effects.requestLLMResume = effects.requestLLMResume || a.shouldResumeAfterUnblock(wasBlocked)
+			}
+			markActionUpdatedTurn(&a.local, p.ActionID)
+			if item, ok := actionEventFromTimeout(p, a.local.ActionPolicies[p.ActionID]); ok {
+				upsertActionEvent(&a.local, item)
+				effects.requestLLMResume = true
+			}
+			removeActionSnapshotsByActionID(&a.local, p.ActionID)
+			effects.persist = true
+		}
+
+	case event.TypeLLMResultReady:
+		var p event.LLMResultReadyPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			zap.L().Error("Failed to parse LLMResultReady payload", zap.Error(err), zap.ByteString("payload", e.Payload))
+			effects.shouldContinue = true
+			return effects
+		}
+		requestID := strings.TrimSpace(p.RequestID)
+		if requestID != "" {
+			if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
+				effects.shouldContinue = true
+				return effects
+			}
+			if strings.TrimSpace(a.activeLLMRequestID) == "" {
+				if requestID == strings.TrimSpace(a.lastSettledRequestID) {
+					effects.shouldContinue = true
+					return effects
+				}
+				if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
+					effects.shouldContinue = true
+					return effects
 				}
 			}
 		}
-		if shouldRequestLLM {
-			a.requestLLMResume()
-		}
-		a.tryResumeLLM(ctx)
-		if len(cancelActionIDs) > 0 {
-			if canceler, ok := a.overviewProvider.(detachedActionCanceler); ok {
-				seen := map[uint64]struct{}{}
-				for _, actionID := range cancelActionIDs {
-					if actionID == 0 {
-						continue
-					}
-					if _, ok := seen[actionID]; ok {
-						continue
-					}
-					seen[actionID] = struct{}{}
-					_ = canceler.CancelDetachedAction(ctx, actionID, nil)
-				}
+		if requestID != "" {
+			a.lastSettledRequestID = requestID
+			if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+				a.lastSettledRequestSeq = seq
+			}
+			if requestID == strings.TrimSpace(a.activeLLMRequestID) {
+				a.activeLLMRequestID = ""
 			}
 		}
-		return shouldContinue
+		replyText := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
+		if replyText == "" {
+			a.settleLLMWait(false)
+			a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same session context."}
+			a.setStatusBlocked(false)
+			a.setAgentStatusLocked(llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM returned empty response; retrying"})
+			effects.publishStatus = true
+			effects.requestLLMResume = true
+			effects.persist = true
+			break
+		}
+		parsed := llmreply.ParseLLMReply(replyText)
+		a.local.CurrentTurn++
+		acceptedReplyText, acceptedReplyErr := llmreply.AcceptedReplyText(replyText)
+		if acceptedReplyErr != nil {
+			acceptedReplyText = replyText
+		}
+		storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReplyText, parsed.Status.Speech)
+		if len(parsed.ParseErrors) > 0 {
+			a.settleLLMWait(false)
+			a.local.LLMParseErrors = append([]string(nil), parsed.ParseErrors...)
+			storeTurnParseErrors(&a.local, a.local.CurrentTurn, parsed.ParseErrors)
+			a.setStatusBlocked(false)
+			a.setAgentStatusLocked(llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"})
+			effects.publishStatus = true
+			effects.requestLLMResume = true
+			effects.persist = true
+			break
+		}
+
+		a.local.LLMParseErrors = nil
+		storeTurnParseErrors(&a.local, a.local.CurrentTurn, nil)
+		statusBlocks := parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished || parsed.Status.State == llmreply.StateRequestDecision
+		if parsed.Status.State == llmreply.StateRequestDecision {
+			effects.discardedMessages = appendDiscardedMessages(effects.discardedMessages, discardAllPendingUserMessages(&a.local), "assistant requested user decision")
+		}
+		if strings.TrimSpace(parsed.Script) == "" {
+			a.settleLLMWait(false)
+		} else {
+			a.settleLLMWait(true)
+		}
+		a.setStatusBlocked(statusBlocks)
+		a.setAgentStatusLocked(parsed.Status)
+		effects.publishStatus = true
+		effects.publishSpeech = parsed.Status.Speech
+		a.refreshPermissionGroups()
+		if (parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished) && hasPendingUserMessages(a.local) {
+			a.setAgentStatusLocked(llmreply.AgentStatus{
+				State:  llmreply.StateWorking,
+				Target: "continuing with pending user input",
+			})
+			a.setStatusBlocked(false)
+			effects.publishStatus = true
+			effects.requestLLMResume = true
+			effects.persist = true
+			break
+		}
+
+		if strings.TrimSpace(parsed.Script) == "" {
+			effects.requestLLMResume = parsed.Status.State == llmreply.StateWorking
+			effects.persist = true
+			break
+		}
+
+		effects.actions = append(effects.actions, action.NewScriptActionWithPlan(parsed.Script, scriptPlanItemsFromState(a.local.PlanState)))
+		effects.persist = true
+
+	case event.TypeLLMFailed:
+		var p event.LLMFailedPayload
+		if err := json.Unmarshal(e.Payload, &p); err == nil {
+			requestID := strings.TrimSpace(p.RequestID)
+			if requestID != "" {
+				if strings.TrimSpace(a.activeLLMRequestID) != "" && requestID != strings.TrimSpace(a.activeLLMRequestID) {
+					effects.shouldContinue = true
+					return effects
+				}
+				if strings.TrimSpace(a.activeLLMRequestID) == "" {
+					if requestID == strings.TrimSpace(a.lastSettledRequestID) {
+						effects.shouldContinue = true
+						return effects
+					}
+					if seq, ok := parseAgentLLMRequestSeq(requestID); ok && seq <= a.lastSettledRequestSeq {
+						effects.shouldContinue = true
+						return effects
+					}
+				}
+			}
+			a.settleLLMWait(false)
+			if requestID != "" {
+				a.lastSettledRequestID = requestID
+				if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
+					a.lastSettledRequestSeq = seq
+				}
+				if requestID == strings.TrimSpace(a.activeLLMRequestID) {
+					a.activeLLMRequestID = ""
+				}
+			}
+			reason := strings.TrimSpace(p.Reason)
+			if reason == "" {
+				reason = "LLM request failed; waiting for SAY or CONTINUE to resume"
+			}
+			if p.Retryable || strings.Contains(strings.ToLower(reason), "deadline exceeded") || strings.Contains(strings.ToLower(reason), "timeout") {
+				reason = "LLM request timed out; waiting for SAY or CONTINUE to resume"
+			}
+			a.setStatusBlocked(true)
+			a.setAgentStatusLocked(llmreply.AgentStatus{
+				State:  llmreply.StateIdle,
+				Target: reason,
+			})
+			effects.publishStatus = true
+			effects.persist = true
+		}
 	}
 
+	if a.applyPendingStopLocked() {
+		effects.requestLLMResume = false
+		effects.publishStatus = true
+		effects.persist = true
+	}
+	if a.applyExitParkIfReadyLocked() {
+		effects.requestLLMResume = false
+		effects.publishStatus = true
+		effects.persist = true
+	}
+	return effects
+}
+
+func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
+	processEvent := func(e event.Event) {
+		a.localMu.Lock()
+		effects := a.processEventLocked(ctx, e)
+		a.localMu.Unlock()
+		a.applyLoopEffects(ctx, effects, emit)
+	}
+
+outer:
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case e := <-a.mb:
-			if processEvent(e) {
+		if a.ExitParked() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.unparkCh:
 				continue
 			}
-		default:
+		}
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case e := <-a.mb:
+				processEvent(e)
+				if a.ExitParked() {
+					continue outer
+				}
+				continue
+			default:
+			}
+			break
 		}
 
 		select {
 		case <-ctx.Done():
 			return
 		case e := <-a.mb:
-			if processEvent(e) {
+			processEvent(e)
+			if a.ExitParked() {
 				continue
 			}
-		case <-a.resumeCh:
+		case <-a.llmResumeCh:
 			a.tryResumeLLM(ctx)
 		}
 	}

@@ -26,7 +26,7 @@ func TestRuntime_Tick_StrictConcurrencyMaxAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rt.SetSchedulerMaxAgents(1)
 
@@ -116,7 +116,7 @@ func TestRuntime_SchedulerOnlyGatesConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {

@@ -35,7 +35,7 @@ func TestNewWithConfig_RegistersFilesystemTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	spec, ok := rt.ToolSpec("filesystem")
 	if !ok {
@@ -64,7 +64,7 @@ func TestNewWithConfig_DefaultsWorkspaceRootToWorkingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 	if rt.WorkspaceRoot() != wd {
 		t.Fatalf("workspace root = %q, want %q", rt.WorkspaceRoot(), wd)
 	}
@@ -75,7 +75,7 @@ func TestNewWithConfig_DefaultsHistoryCompressionBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	if got := rt.HistoryCompressionTriggerTokenBudget(); got != 192000 {
 		t.Fatalf("history compression trigger token budget = %d, want 192000", got)
@@ -93,7 +93,7 @@ func TestNewWithConfig_AllowsOverridingHistoryCompressionBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	if got := rt.HistoryCompressionTriggerTokenBudget(); got != 12345 {
 		t.Fatalf("history compression trigger token budget = %d, want 12345", got)
@@ -109,7 +109,7 @@ func TestCreateSession_DefaultScopeUsesWorkspaceRootWritable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestHandleAction_FilesystemListUsesConfiguredWorkspaceRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -153,7 +153,7 @@ func TestNewWithConfig_MockReplyUsesFilesystemList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	client, ok := rt.LLMClient(rt.DefaultLLMProvider())
 	if !ok {
@@ -171,7 +171,7 @@ func TestHandleAction_FilesystemListIsNotBlockedByNetworkDeny(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -200,7 +200,7 @@ func TestRuntimeExecTool_EmitsToolResultSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -248,7 +248,7 @@ func TestRuntime_NoxMainLog_StoresOnlyNonSessionEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -276,14 +276,14 @@ func TestRuntime_NoxMainLog_StoresOnlyNonSessionEvents(t *testing.T) {
 	}
 }
 
-func TestRuntime_PrepareForExit_ConvergesWorkingAgentsAndRunningSessions(t *testing.T) {
+func TestRuntime_ForceExit_ConvergesWorkingAgentsAndRunningSessions(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, ".nox", "events.jsonl")
 	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "exit convergence", nil)
 	if err != nil {
@@ -296,35 +296,39 @@ func TestRuntime_PrepareForExit_ConvergesWorkingAgentsAndRunningSessions(t *test
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
-	if err := rt.PrepareForExit(context.Background(), "test shutdown"); err != nil {
-		t.Fatalf("PrepareForExit: %v", err)
+	blockers, err := rt.ForceExit(context.Background(), "test shutdown")
+	if err != nil {
+		t.Fatalf("ForceExit: %v (blockers=%v)", err, blockers)
+	}
+	if len(blockers) != 0 {
+		t.Fatalf("ForceExit blockers=%v want none", blockers)
 	}
 
 	overview := rt.Overview()
 	gotStatus, ok := overview.AgentStatuses[sid]
 	if !ok {
-		t.Fatal("expected agent status after PrepareForExit")
+		t.Fatal("expected agent status after ForceExit")
 	}
-	if gotStatus.State != llmreply.StateWorking {
-		t.Fatalf("agent status=%s want %s", gotStatus.State, llmreply.StateWorking)
+	if gotStatus.State != llmreply.StateIdle {
+		t.Fatalf("agent status=%s want %s", gotStatus.State, llmreply.StateIdle)
 	}
 	sess, ok := rt.SessionByID(sid)
 	if !ok {
-		t.Fatal("expected session after PrepareForExit")
+		t.Fatal("expected session after ForceExit")
 	}
 	if sess.Status != session.StatusAborted {
 		t.Fatalf("session status=%s want %s", sess.Status, session.StatusAborted)
 	}
 }
 
-func TestRuntime_PrepareForExit_ConvergesSafeRunningSessionsToAborted(t *testing.T) {
+func TestRuntime_SafeExit_ConvergesSafeRunningSessionsToAborted(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, ".nox", "events.jsonl")
 	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "exit preserve idle", nil)
 	if err != nil {
@@ -337,27 +341,31 @@ func TestRuntime_PrepareForExit_ConvergesSafeRunningSessionsToAborted(t *testing
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
-	if err := rt.PrepareForExit(context.Background(), "test shutdown"); err != nil {
-		t.Fatalf("PrepareForExit: %v", err)
+	blockers, err := rt.SafeExit(context.Background(), "test shutdown")
+	if err != nil {
+		t.Fatalf("SafeExit: %v", err)
+	}
+	if len(blockers) != 0 {
+		t.Fatalf("SafeExit blockers=%v want none", blockers)
 	}
 
 	sess, ok := rt.SessionByID(sid)
 	if !ok {
-		t.Fatal("expected session after PrepareForExit")
+		t.Fatal("expected session after SafeExit")
 	}
 	if sess.Status != session.StatusAborted {
 		t.Fatalf("session status=%s want %s", sess.Status, session.StatusAborted)
 	}
 }
 
-func TestRuntime_PrepareForExitIfSafe_ReportsUnsafeSessions(t *testing.T) {
+func TestRuntime_SafeExit_ReportsUnsafeSessions(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, ".nox", "events.jsonl")
 	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "unsafe exit check", nil)
 	if err != nil {
@@ -370,33 +378,33 @@ func TestRuntime_PrepareForExitIfSafe_ReportsUnsafeSessions(t *testing.T) {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
-	lines, err := rt.PrepareForExitIfSafe(context.Background(), "test shutdown")
+	blockers, err := rt.SafeExit(context.Background(), "test shutdown")
 	if err != nil {
-		t.Fatalf("PrepareForExitIfSafe: %v", err)
+		t.Fatalf("SafeExit: %v", err)
 	}
-	if len(lines) != 1 {
-		t.Fatalf("lines=%v want exactly one blocker", lines)
+	if len(blockers) != 1 {
+		t.Fatalf("blockers=%v want exactly one blocker", blockers)
 	}
-	if !strings.Contains(lines[0], "session") || !strings.Contains(lines[0], "running expensive loop") {
-		t.Fatalf("unexpected blocker line: %q", lines[0])
+	if blockers[0] != sid {
+		t.Fatalf("blockers=%v want [%d]", blockers, sid)
 	}
 	sess, ok := rt.SessionByID(sid)
 	if !ok {
-		t.Fatal("expected session after PrepareForExitIfSafe")
+		t.Fatal("expected session after SafeExit")
 	}
 	if sess.Status != session.StatusRunning {
 		t.Fatalf("session status=%s want %s", sess.Status, session.StatusRunning)
 	}
 }
 
-func TestRuntime_InterruptUnsafeAndPrepareForExit_InterruptsUntilSafe(t *testing.T) {
+func TestRuntime_ForceExit_InterruptsUntilSafe(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, ".nox", "events.jsonl")
 	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "forced exit", nil)
 	if err != nil {
@@ -411,12 +419,12 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_InterruptsUntilSafe(t *testing
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	lines, err := rt.InterruptUnsafeAndPrepareForExit(ctx, "forced shutdown")
+	blockers, err := rt.ForceExit(ctx, "forced shutdown")
 	if err != nil {
-		t.Fatalf("InterruptUnsafeAndPrepareForExit: %v (lines=%v)", err, lines)
+		t.Fatalf("ForceExit: %v (blockers=%v)", err, blockers)
 	}
-	if len(lines) != 0 {
-		t.Fatalf("unexpected blocker lines after forced exit: %v", lines)
+	if len(blockers) != 0 {
+		t.Fatalf("unexpected blockers after forced exit: %v", blockers)
 	}
 
 	overview := rt.Overview()

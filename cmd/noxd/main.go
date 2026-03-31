@@ -29,7 +29,7 @@ func main() {
 		continueLog = flag.String("continue-log", "", "if set with -replay, continue running and append new events here")
 
 		graphPath   = flag.String("graph", "", "path to a session graph file (.json array or .jsonl). If set, sessions are created from this file")
-		rootSummary = flag.String("root-summary", "满足用户需求", "summary for the auto-created root session when starting with an empty graph")
+		rootSummary = flag.String("root-summary", "satisfy user request", "summary for the auto-created root session when starting with an empty graph")
 
 		ticks     = flag.Int("ticks", 10, "number of ticks to run")
 		tickSleep = flag.Duration("tick-sleep", 100*time.Millisecond, "sleep between ticks")
@@ -60,7 +60,7 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
-		defer func() { _ = rt.Close() }()
+		defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 		s, err := rt.Replay(ctx, *replayPath)
 		if err != nil {
@@ -103,7 +103,7 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
-		defer func() { _ = rt2.Close() }()
+		defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 		if _, err := rt2.Replay(ctx, *replayPath); err != nil {
 			panic(err)
 		}
@@ -129,7 +129,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	restored, err := restoreRuntimeFromPersistence(ctx, rt, *logPath)
 	if err != nil {

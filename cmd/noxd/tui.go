@@ -42,7 +42,7 @@ func runTUI(args []string) int {
 
 	logPath := fs.String("log", "", "path to events.jsonl (optional). If omitted, use .nox/events.jsonl in the working directory")
 	connect := fs.Bool("connect", true, "start a runtime in-process and allow HACP commands")
-	rootSummary := fs.String("root-summary", "满足用户需求", "summary for the auto-created root session when starting with an empty graph (when -connect)")
+	rootSummary := fs.String("root-summary", "satisfy user request", "summary for the auto-created root session when starting with an empty graph (when -connect)")
 	logLevelStr := fs.String("log-level", "info", "minimum log level shown in the TUI Log panel: debug|info|warn|error")
 	logStderr := fs.Bool("log-stderr", false, "also write zap logs to stderr (may interfere with TUI rendering)")
 	runtimeFlags := bindRuntimeConfigFlags(fs)
@@ -93,7 +93,7 @@ func runTUI(args []string) int {
 			_, _ = fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		defer func() { _ = rt.Close() }()
+		defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 		ctrl = rt
 		if _, err := restoreRuntimeFromPersistence(ctx, rt, *logPath); err != nil {
 			_, _ = fmt.Fprintln(os.Stderr, err)

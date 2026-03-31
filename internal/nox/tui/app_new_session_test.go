@@ -27,14 +27,13 @@ type createSessionCaptureController struct {
 }
 
 type managedExitCaptureController struct {
-	safeLines      []string
-	safeErr        error
-	forceLines     []string
-	forceErr       error
-	forceBlock     <-chan struct{}
-	prepareReasons []string
-	safeReasons    []string
-	forceReasons   []string
+	safeBlockers  []session.ID
+	safeErr       error
+	forceBlockers []session.ID
+	forceErr      error
+	forceBlock    <-chan struct{}
+	safeReasons   []string
+	forceReasons  []string
 }
 
 func ptrSessionID(id session.ID) *uint64 {
@@ -182,6 +181,12 @@ func (c *createSessionCaptureController) CreateSession(ctx context.Context, summ
 	return 42, nil
 }
 func (c *createSessionCaptureController) SyncProviders() error { return nil }
+func (c *createSessionCaptureController) SafeExit(ctx context.Context, reason string) ([]session.ID, error) {
+	return nil, nil
+}
+func (c *createSessionCaptureController) ForceExit(ctx context.Context, reason string) ([]session.ID, error) {
+	return nil, nil
+}
 func (c *createSessionCaptureController) StopSession(ctx context.Context, sid session.ID, reason string) error {
 	return nil
 }
@@ -214,6 +219,21 @@ func (c *managedExitCaptureController) CreateSession(ctx context.Context, summar
 	return 0, nil
 }
 func (c *managedExitCaptureController) SyncProviders() error { return nil }
+func (c *managedExitCaptureController) SafeExit(ctx context.Context, reason string) ([]session.ID, error) {
+	c.safeReasons = append(c.safeReasons, reason)
+	return append([]session.ID(nil), c.safeBlockers...), c.safeErr
+}
+func (c *managedExitCaptureController) ForceExit(ctx context.Context, reason string) ([]session.ID, error) {
+	c.forceReasons = append(c.forceReasons, reason)
+	if c.forceBlock != nil {
+		select {
+		case <-c.forceBlock:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return append([]session.ID(nil), c.forceBlockers...), c.forceErr
+}
 func (c *managedExitCaptureController) StopSession(ctx context.Context, sid session.ID, reason string) error {
 	return nil
 }
@@ -234,25 +254,6 @@ func (c *managedExitCaptureController) ApproveUserTool(ctx context.Context, sid 
 }
 func (c *managedExitCaptureController) RejectUserTool(ctx context.Context, sid session.ID, actionID uint64, reason string) error {
 	return nil
-}
-func (c *managedExitCaptureController) PrepareForExit(ctx context.Context, reason string) error {
-	c.prepareReasons = append(c.prepareReasons, reason)
-	return nil
-}
-func (c *managedExitCaptureController) PrepareForExitIfSafe(ctx context.Context, reason string) ([]string, error) {
-	c.safeReasons = append(c.safeReasons, reason)
-	return append([]string(nil), c.safeLines...), c.safeErr
-}
-func (c *managedExitCaptureController) InterruptUnsafeAndPrepareForExit(ctx context.Context, reason string) ([]string, error) {
-	c.forceReasons = append(c.forceReasons, reason)
-	if c.forceBlock != nil {
-		select {
-		case <-c.forceBlock:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return append([]string(nil), c.forceLines...), c.forceErr
 }
 
 func waitForApprovalRequest(t *testing.T, logPath string, sid session.ID, timeout time.Duration) {
@@ -296,13 +297,13 @@ func newApprovalBlockedApp(t *testing.T) (*App, *runtimepkg.Runtime, session.ID,
 	rt, logPath := newRuntimeForExitCommandTest(t)
 	sid, err := rt.CreateWorkerSession(context.Background(), "approval blocked", nil)
 	if err != nil {
-		_ = rt.Close()
+		_, _ = rt.ForceExit(context.Background(), "cleanup")
 		_ = os.Remove(logPath)
 		t.Fatalf("CreateWorkerSession: %v", err)
 	}
 	aid, err := rt.SpawnAgent(context.Background(), sid)
 	if err != nil {
-		_ = rt.Close()
+		_, _ = rt.ForceExit(context.Background(), "cleanup")
 		_ = os.Remove(logPath)
 		t.Fatalf("SpawnAgent: %v", err)
 	}
@@ -310,7 +311,7 @@ func newApprovalBlockedApp(t *testing.T) (*App, *runtimepkg.Runtime, session.ID,
 		TerminalType: "powershell.exe",
 		Content:      "Write-Output needs-approval",
 	})); err != nil {
-		_ = rt.Close()
+		_, _ = rt.ForceExit(context.Background(), "cleanup")
 		_ = os.Remove(logPath)
 		t.Fatalf("HandleAction(terminal): %v", err)
 	}
@@ -1467,9 +1468,6 @@ func TestHandleKeyCtrlCUsesManagedForceExitPath(t *testing.T) {
 	if len(ctrl.safeReasons) != 0 {
 		t.Fatalf("safeReasons=%v want none", ctrl.safeReasons)
 	}
-	if len(ctrl.prepareReasons) != 0 {
-		t.Fatalf("prepareReasons=%v want none", ctrl.prepareReasons)
-	}
 }
 
 func TestHandleKeyCtrlCDoesNotBlockEventLoopWhileManagedForceExitRuns(t *testing.T) {
@@ -1563,9 +1561,6 @@ func TestAppRequestForceExitFromOutsideEventLoopUsesManagedForceExit(t *testing.
 	if len(ctrl.safeReasons) != 0 {
 		t.Fatalf("safeReasons=%v want none", ctrl.safeReasons)
 	}
-	if len(ctrl.prepareReasons) != 0 {
-		t.Fatalf("prepareReasons=%v want none", ctrl.prepareReasons)
-	}
 }
 
 func TestExitCommandUsesManagedSafeExitPath(t *testing.T) {
@@ -1597,9 +1592,6 @@ func TestExitCommandUsesManagedSafeExitPath(t *testing.T) {
 	}
 	if len(ctrl.forceReasons) != 0 {
 		t.Fatalf("forceReasons=%v want none", ctrl.forceReasons)
-	}
-	if len(ctrl.prepareReasons) != 0 {
-		t.Fatalf("prepareReasons=%v want none", ctrl.prepareReasons)
 	}
 }
 
@@ -1633,7 +1625,7 @@ func TestExitForceCommandUsesManagedForceExitPath(t *testing.T) {
 
 func TestExitCommandShowsSafePointBlockers(t *testing.T) {
 	ctrl := &managedExitCaptureController{
-		safeLines: []string{"session 7: agent is working"},
+		safeBlockers: []session.ID{7},
 	}
 	app := NewApp(ctrl, NewProjection(32, 32))
 	app.focus = focusInput
@@ -1666,7 +1658,7 @@ func TestExitCommandShowsSafePointBlockers(t *testing.T) {
 	if entries[len(entries)-2].Text != "cannot exit: sessions not at safe point" {
 		t.Fatalf("summary log=%q", entries[len(entries)-2].Text)
 	}
-	if entries[len(entries)-1].Text != "session 7: agent is working" {
+	if entries[len(entries)-1].Text != "session 7" {
 		t.Fatalf("detail log=%q", entries[len(entries)-1].Text)
 	}
 }
@@ -1674,7 +1666,7 @@ func TestExitCommandShowsSafePointBlockers(t *testing.T) {
 func TestExitCommandWithRealRuntimePendingApprovalReturnsPromptly(t *testing.T) {
 	app, rt, sid, logPath := newApprovalBlockedApp(t)
 	defer func() {
-		_ = rt.Close()
+		_, _ = rt.ForceExit(context.Background(), "cleanup")
 		_ = os.Remove(logPath)
 	}()
 
@@ -1711,7 +1703,7 @@ func TestExitCommandWithRealRuntimePendingApprovalReturnsPromptly(t *testing.T) 
 func TestExitForceCommandWithRealRuntimePendingApprovalCompletes(t *testing.T) {
 	app, rt, sid, logPath := newApprovalBlockedApp(t)
 	defer func() {
-		_ = rt.Close()
+		_, _ = rt.ForceExit(context.Background(), "cleanup")
 		_ = os.Remove(logPath)
 	}()
 
@@ -1770,7 +1762,7 @@ func TestExitForceCommandWithRealRuntimePendingApprovalCompletes(t *testing.T) {
 func TestRunExitCommandWithRealRuntimePendingApprovalStaysResponsive(t *testing.T) {
 	app, rt, sid, logPath := newApprovalBlockedApp(t)
 	defer func() {
-		_ = rt.Close()
+		_, _ = rt.ForceExit(context.Background(), "cleanup")
 		_ = os.Remove(logPath)
 	}()
 	screen := newInterruptScreen(32)
@@ -1828,7 +1820,7 @@ func TestRunExitCommandWithRealRuntimePendingApprovalStaysResponsive(t *testing.
 func TestRunExitForceCommandWithRealRuntimePendingApprovalCompletes(t *testing.T) {
 	app, rt, sid, logPath := newApprovalBlockedApp(t)
 	defer func() {
-		_ = rt.Close()
+		_, _ = rt.ForceExit(context.Background(), "cleanup")
 		_ = os.Remove(logPath)
 	}()
 	screen := newInterruptScreen(32)

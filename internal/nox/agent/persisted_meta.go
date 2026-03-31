@@ -96,6 +96,5 @@ func (a *Agent) RestorePersistedMeta(meta PersistedMeta) {
 	}
 	a.pendingActionIDs = map[uint64]struct{}{}
 	a.refreshBlocked()
-	a.lastPublishedBlocked = a.blocked
-	a.hasPublishedStatus = false
+	a.invalidatePublishedStatus()
 }

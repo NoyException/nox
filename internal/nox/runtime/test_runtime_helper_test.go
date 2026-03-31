@@ -65,26 +65,10 @@ func newRuntimeForTest(logPath string) (*Runtime, error) {
 }
 
 func newRuntimeWithConfigForTest(cfg Config) (*Runtime, error) {
-	logPath, err := normalizeRuntimeTestLogPath(cfg.LogPath)
-	if err != nil {
-		return nil, err
-	}
-	rtCfg := noxconfig.DefaultRuntime()
-	rtCfg.Global.LogPath = logPath
-	rtCfg.Global.LLM.Provider = cfg.LLMProvider
-	rtCfg.Global.LLM.Model = cfg.LLMModel
-	rtCfg.Global.LLM.Stream = cfg.LLMStream
-	rtCfg.Global.HistoryCompression.TriggerTokenBudget = cfg.HistoryCompressionTriggerTokenBudget
-	rtCfg.Global.HistoryCompression.TargetTokenBudget = cfg.HistoryCompressionTargetTokenBudget
-	rtCfg.Global.Providers.OpenAI.APIKey = cfg.OpenAIAPIKey
-	rtCfg.Global.Providers.OpenAI.BaseURL = cfg.OpenAIBaseURL
-	rtCfg.Global.Providers.DeepSeek.APIKey = cfg.DeepSeekAPIKey
-	rtCfg.Global.Providers.DeepSeek.BaseURL = cfg.DeepSeekBaseURL
-	rtCfg.Agent.WorkspaceRoot = cfg.WorkspaceRoot
-	return bootstrap.NewRuntime(rtCfg)
+	return newRuntimeWithBuilderForTest(cfg, nil, nil)
 }
 
-func newRuntimeWithLLMRegistryForTest(cfg Config, reg *llm.Registry) (*Runtime, error) {
+func newRuntimeWithBuilderForTest(cfg Config, reg *llm.Registry, mutate func(*bootstrap.RuntimeBuilder)) (*Runtime, error) {
 	logPath, err := normalizeRuntimeTestLogPath(cfg.LogPath)
 	if err != nil {
 		return nil, err
@@ -112,7 +96,14 @@ func newRuntimeWithLLMRegistryForTest(cfg Config, reg *llm.Registry) (*Runtime, 
 			return reg, nil
 		}
 	}
+	if mutate != nil {
+		mutate(builder)
+	}
 	return builder.Build()
+}
+
+func newRuntimeWithLLMRegistryForTest(cfg Config, reg *llm.Registry) (*Runtime, error) {
+	return newRuntimeWithBuilderForTest(cfg, reg, nil)
 }
 
 func requireRuntime(tb testing.TB, rt *Runtime, err error) *Runtime {

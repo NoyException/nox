@@ -14,19 +14,10 @@ import (
 
 	"github.com/gdamore/tcell/v3"
 
-	log "github.com/nox/internal/nox/action/log"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
-
-type actionSource interface {
-	log.Source
-}
-
-type overviewSource interface {
-	Overview() *session.Overview
-}
 
 type sessionHistoricalEventSource interface {
 	SessionHistoricalEvents(sid session.ID) ([]event.Event, error)
@@ -38,15 +29,6 @@ type sessionEventSource interface {
 
 type controlEventSource interface {
 	SubscribeControlEvents(buffer int) (<-chan event.Event, func())
-}
-
-type exitController interface {
-	PrepareForExit(ctx context.Context, reason string) error
-}
-
-type managedExitController interface {
-	PrepareForExitIfSafe(ctx context.Context, reason string) ([]string, error)
-	InterruptUnsafeAndPrepareForExit(ctx context.Context, reason string) ([]string, error)
 }
 
 type defaultProviderSource interface {
@@ -383,7 +365,7 @@ func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
 	}()
 
 	if a.ctrl != nil {
-		if src, ok := a.ctrl.(overviewSource); ok {
+		if src, ok := a.ctrl.(session.OverviewSource); ok {
 			if overview := src.Overview(); overview != nil {
 				a.proj.SeedOverview(overview)
 				a.rebuildSessionRows()
@@ -1240,27 +1222,15 @@ func (a *App) focusLabel() string {
 	}
 }
 
-func (a *App) prepareExit(reason string) {
-	if a == nil {
-		return
-	}
-	a.closing.Store(true)
-	if ctrl, ok := a.ctrl.(exitController); ok && ctrl != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = ctrl.PrepareForExit(ctx, reason)
-	}
-}
-
 func (a *App) requestSafeExit(reason string) bool {
 	if a == nil {
 		return true
 	}
-	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
-		a.startManagedSafeExit(ctrl, reason)
+	if a.ctrl != nil {
+		a.startManagedSafeExit(reason)
 		return false
 	}
-	a.prepareExit(reason)
+	a.closing.Store(true)
 	return true
 }
 
@@ -1268,28 +1238,36 @@ func (a *App) forceExit(reason string) bool {
 	if a == nil {
 		return true
 	}
-	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
-		a.startManagedForceExit(ctrl, reason)
+	if a.ctrl != nil {
+		a.startManagedForceExit(reason)
 		return false
 	}
-	a.prepareExit(reason)
+	a.closing.Store(true)
 	return true
 }
 
 func (a *App) RequestForceExit(reason string) {
-	if a == nil {
-		return
+	if a.forceExit(reason) {
+		a.interrupt()
 	}
-	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
-		a.startManagedForceExit(ctrl, reason)
-		return
-	}
-	a.prepareExit(reason)
-	a.interrupt()
 }
 
-func (a *App) startManagedForceExit(ctrl managedExitController, reason string) {
-	if a == nil || ctrl == nil {
+func formatExitBlockerLines(ids []session.ID) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(ids))
+	for _, sid := range ids {
+		if sid == 0 {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("session %d", sid))
+	}
+	return lines
+}
+
+func (a *App) startManagedForceExit(reason string) {
+	if a == nil || a.ctrl == nil {
 		return
 	}
 	a.exitMu.Lock()
@@ -1307,9 +1285,9 @@ func (a *App) startManagedForceExit(ctrl managedExitController, reason string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		lines, err := ctrl.InterruptUnsafeAndPrepareForExit(ctx, reason)
+		blockers, err := a.ctrl.ForceExit(ctx, reason)
 		a.exitMu.Lock()
-		a.exitLines = append([]string(nil), lines...)
+		a.exitLines = formatExitBlockerLines(blockers)
 		a.exitErr = err
 		a.exitInProgress = false
 		a.exitMu.Unlock()
@@ -1319,29 +1297,24 @@ func (a *App) startManagedForceExit(ctrl managedExitController, reason string) {
 	}()
 }
 
-func (a *App) startManagedSafeExit(ctrl managedExitController, reason string) {
-	if a == nil || ctrl == nil {
+func (a *App) startManagedSafeExit(reason string) {
+	if a == nil || a.ctrl == nil {
 		return
 	}
-	go func(selected session.ID) {
+	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		lines, err := ctrl.PrepareForExitIfSafe(ctx, reason)
+		blockers, err := a.ctrl.SafeExit(ctx, reason)
 		update := safeExitResultUpdate{
-			lines: append([]string(nil), lines...),
+			lines: formatExitBlockerLines(blockers),
 		}
 		if err != nil {
 			update.errText = err.Error()
-		} else if len(lines) == 0 {
+		} else if len(blockers) == 0 {
 			update.shouldQuit = true
 		}
-		if !update.shouldQuit && selected != 0 {
-			for i := range update.lines {
-				update.lines[i] = strings.TrimSpace(update.lines[i])
-			}
-		}
 		a.postUpdate(appUpdate{safeExit: &update})
-	}(a.selectedSession)
+	}()
 }
 
 func (a *App) WaitForPendingExit() ([]string, error) {
@@ -1476,7 +1449,7 @@ func (a *App) syncProjectionFromControllerOverview() {
 	if a == nil || a.proj == nil {
 		return
 	}
-	if src, ok := a.ctrl.(overviewSource); ok {
+	if src, ok := a.ctrl.(session.OverviewSource); ok {
 		if overview := src.Overview(); overview != nil {
 			a.proj.SeedOverview(overview)
 		}

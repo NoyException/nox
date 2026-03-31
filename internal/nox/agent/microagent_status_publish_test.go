@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
@@ -48,6 +52,7 @@ func TestAgent_PublishStatus_DedupesUnchangedStatus(t *testing.T) {
 	}
 
 	a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "working", Speech: "started"}
+	a.recomputeControlStateLocked()
 	a.publishStatus(false)
 	a.publishStatus(false)
 
@@ -69,6 +74,82 @@ func TestAgent_PublishSpeech_UsesSeparateEmitter(t *testing.T) {
 	}
 	if provider.lastSpeech != "hello" {
 		t.Fatalf("speech=%q", provider.lastSpeech)
+	}
+}
+
+func TestAgent_TryParkNowForExit_FailsFastWhenLocalStateIsBusy(t *testing.T) {
+	a := NewAgent(1, 1)
+	a.localMu.Lock()
+	defer a.localMu.Unlock()
+
+	start := time.Now()
+	if a.TryParkNowForExit() {
+		t.Fatal("expected TryParkNowForExit to fail while local state lock is held")
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("TryParkNowForExit blocked for %v", elapsed)
+	}
+}
+
+func TestAgent_Run_EmitsActionsOutsideLocalLock(t *testing.T) {
+	a := NewAgent(1, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	emitted := make(chan bool, 1)
+	go a.Run(ctx, func(act action.Action) {
+		if act.Kind != action.KindScript {
+			return
+		}
+		locked := a.localMu.TryLock()
+		if locked {
+			a.localMu.Unlock()
+		}
+		emitted <- locked
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		Text: reply("<working_memory>\nrun script\n</working_memory>\n<status>\n<state>working</state>\n<summary>emit script</summary>\n</status>\n<speech>\nstarting script\n</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"hello\")"),
+	})}
+
+	select {
+	case unlocked := <-emitted:
+		if !unlocked {
+			t.Fatal("expected emit to run after localMu was released")
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("timed out waiting for emitted action")
+	}
+}
+
+func TestAgent_ParkedAgent_IsNotResumedBySayUntilRuntimeUnparks(t *testing.T) {
+	requester := newRecordingLLMRequester(4)
+	a := NewAgent(1, 1, requester)
+	if !a.TryParkNowForExit() {
+		t.Fatal("expected initial idle agent to park immediately")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.Run(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "resume work"})}
+
+	select {
+	case call := <-requester.ch:
+		t.Fatalf("parked agent should not request llm before runtime unpark, got %+v", call)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	a.UnparkAfterExitAbort()
+
+	select {
+	case call := <-requester.ch:
+		if got := strings.TrimSpace(call.req.Messages[len(call.req.Messages)-1].Content); got == "" {
+			t.Fatalf("expected resumed llm request to include prompt messages, got %+v", call.req)
+		}
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected queued SAY to resume only after runtime unpark")
 	}
 }
 

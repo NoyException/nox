@@ -9,6 +9,8 @@ import (
 // Controller is the minimal control surface the TUI needs.
 // It lets us keep UI decoupled from runtime.
 type Controller interface {
+	SafeExit(ctx context.Context, reason string) ([]session.ID, error)
+	ForceExit(ctx context.Context, reason string) ([]session.ID, error)
 	SaySession(ctx context.Context, sid session.ID, message string) error
 	ContinueSession(ctx context.Context, sid session.ID) error
 	CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error)

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 
 	"github.com/nox/internal/nox/persist"
+	"github.com/nox/internal/nox/session"
 )
 
 func removeFileEventually(t *testing.T, path string) {
@@ -58,8 +60,12 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 		t.Fatalf("CheckSession sid2: %v", err)
 	}
 
-	if err := rt1.Close(); err != nil {
-		t.Fatalf("Close first runtime: %v", err)
+	blockers, err := rt1.ForceExit(ctx, "persist order test cleanup")
+	if err != nil {
+		t.Fatalf("ForceExit first runtime: %v (blockers=%v)", err, blockers)
+	}
+	if len(blockers) != 0 {
+		t.Fatalf("ForceExit blockers=%v want none", blockers)
 	}
 
 	for _, sid := range []uint64{uint64(sid1), uint64(sid2), uint64(sid3)} {
@@ -76,12 +82,26 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 	if len(records) != 3 {
 		t.Fatalf("len(ReadAllRecords before reopen)=%d want 3", len(records))
 	}
+	sort.Slice(records, func(i, j int) bool {
+		return persist.SessionRecordSortLess(records[i], records[j])
+	})
+	gotRecordOrder := []session.ID{
+		session.ID(records[0].SessionID),
+		session.ID(records[1].SessionID),
+		session.ID(records[2].SessionID),
+	}
+	wantOrder := []session.ID{sid3, sid2, sid1}
+	for i := range wantOrder {
+		if gotRecordOrder[i] != wantOrder[i] {
+			t.Fatalf("record order=%v want=%v", gotRecordOrder, wantOrder)
+		}
+	}
 
 	rt2, err := newRuntimeForTest(logPath)
 	if err != nil {
 		t.Fatalf("New reopen: %v", err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatalf("Replay: %v", err)
@@ -95,5 +115,46 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 	}
 	if order[0] != sid3 || order[1] != sid2 || order[2] != sid1 {
 		t.Fatalf("SessionOrder=%v want [%d %d %d]", order, sid3, sid2, sid1)
+	}
+}
+
+func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput_StableAcrossRepeats(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		t.Run(fmt.Sprintf("iter_%02d", i), func(t *testing.T) {
+			TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t)
+		})
+	}
+}
+
+func TestRuntime_ForceExitPersistsBeforeReturning(t *testing.T) {
+	ctx := context.Background()
+	logPath := filepath.Join(t.TempDir(), ".nox", "events.jsonl")
+
+	rt, err := newRuntimeForTest(logPath)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	sid, err := rt.CreateWorkerSession(ctx, "close-settle", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if err := rt.SaySession(ctx, sid, "touch"); err != nil {
+		t.Fatalf("SaySession: %v", err)
+	}
+	blockers, err := rt.ForceExit(ctx, "close-settle")
+	if err != nil {
+		t.Fatalf("ForceExit: %v (blockers=%v)", err, blockers)
+	}
+	if len(blockers) != 0 {
+		t.Fatalf("ForceExit blockers=%v want none", blockers)
+	}
+
+	store := persist.NewSessionStoreFromLogPath(logPath)
+	record, err := store.ReadSessionRecord(sid)
+	if err != nil {
+		t.Fatalf("ReadSessionRecord after force exit: %v", err)
+	}
+	if record.SessionID != uint64(sid) {
+		t.Fatalf("record session_id=%d want %d", record.SessionID, sid)
 	}
 }

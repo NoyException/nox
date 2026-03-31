@@ -19,7 +19,7 @@ func TestRuntime_PatchSession_WritesAppliedEventAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rt.Close()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "before", nil)
 	if err != nil {
@@ -35,7 +35,7 @@ func TestRuntime_PatchSession_WritesAppliedEventAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rt2.Close()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
 	replayed, err := rt2.Replay(ctx, logPath)
 	if err != nil {

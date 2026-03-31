@@ -190,7 +190,7 @@ func TestCodeMoveHandlerRequestsSupervisorPermissionOutsideScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	if err := os.MkdirAll(filepath.Join(root, "subdir"), 0o755); err != nil {
 		t.Fatal(err)

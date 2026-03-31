@@ -50,7 +50,7 @@ func TestHandleAction_ScriptWebMethodsUseDangerousQuota(t *testing.T) {
 	baseURL = server.URL
 
 	rt := newRuntimeWithCustomWebToolForTest(t, dir, logPath, server.URL+"/search", server.Client())
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "web", nil)
 	if err != nil {
@@ -114,7 +114,7 @@ func TestHandleAction_ScriptWebApprovalIsSingleUseAndResumes(t *testing.T) {
 	defer server.Close()
 
 	rt := newRuntimeWithCustomWebToolForTest(t, dir, logPath, server.URL, server.Client())
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "web approval", nil)
 	if err != nil {
@@ -216,7 +216,7 @@ func TestHandleAction_ScriptWebSearchHonorsRequestedTimeout(t *testing.T) {
 	defer server.Close()
 
 	rt := newRuntimeWithCustomWebToolForTest(t, dir, logPath, server.URL, server.Client())
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "web timeout", nil)
 	if err != nil {
@@ -308,7 +308,7 @@ func TestHandleAction_ScriptWebSearchWaitsLongerThanDefaultScriptSyncTimeout(t *
 	defer server.Close()
 
 	rt := newRuntimeWithCustomWebToolForTest(t, dir, logPath, server.URL, server.Client())
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "web long wait", nil)
 	if err != nil {

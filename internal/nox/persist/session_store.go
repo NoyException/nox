@@ -229,6 +229,40 @@ func (s *SessionStore) sessionContextPath(id session.ID) string {
 	return filepath.Join(s.sessionDir(id), sessionContextName)
 }
 
+func writeJSONFileAtomically(path string, value any) error {
+	if strings.TrimSpace(path) == "" {
+		return os.ErrInvalid
+	}
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 func (s *SessionStore) SessionEventsPath(id session.ID) string {
 	if s == nil || id == 0 {
 		return ""
@@ -304,12 +338,7 @@ func (s *SessionStore) WriteSessionRecords(records []SessionRecord) error {
 		if err := os.MkdirAll(s.sessionDir(sid), 0o755); err != nil {
 			return err
 		}
-		data, err := json.MarshalIndent(record, "", "  ")
-		if err != nil {
-			return err
-		}
-		data = append(data, '\n')
-		if err := os.WriteFile(s.sessionContextPath(sid), data, 0o600); err != nil {
+		if err := writeJSONFileAtomically(s.sessionContextPath(sid), record); err != nil {
 			return err
 		}
 	}
@@ -333,12 +362,7 @@ func (s *SessionStore) WriteSessionRecord(record SessionRecord) error {
 	if err := os.MkdirAll(s.sessionDir(sid), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return os.WriteFile(s.sessionContextPath(sid), data, 0o600)
+	return writeJSONFileAtomically(s.sessionContextPath(sid), record)
 }
 
 func (s *SessionStore) removeStaleSessionContexts(keep map[session.ID]struct{}) error {
@@ -505,6 +529,18 @@ func (s *SessionStore) ReadAllRecords() ([]SessionRecord, error) {
 		return out[i].SessionID < out[j].SessionID
 	})
 	return out, nil
+}
+
+func SessionRecordSortLess(a SessionRecord, b SessionRecord) bool {
+	aHasInput := !a.LastUserInputAt.IsZero()
+	bHasInput := !b.LastUserInputAt.IsZero()
+	if aHasInput != bHasInput {
+		return !aHasInput
+	}
+	if aHasInput && bHasInput && !a.LastUserInputAt.Equal(b.LastUserInputAt) {
+		return a.LastUserInputAt.After(b.LastUserInputAt)
+	}
+	return a.SessionID > b.SessionID
 }
 
 func (s *SessionStore) ReadAllEvents() ([]event.Event, error) {

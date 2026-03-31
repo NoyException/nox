@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"sort"
 	"testing"
 	"time"
 
@@ -77,6 +78,27 @@ func TestSessionOrderFromLastInputRecords_ZeroTimestampSessionsTrailOrderedOnes(
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("sessionOrderFromLastInputRecords=%v want %v", got, want)
+		}
+	}
+}
+
+func TestRuntimeSessionOrderLess_NilTimestampIsNewestAndHigherSessionIDBreaksTie(t *testing.T) {
+	base := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	order := []session.ID{2, 5, 7, 9}
+	inputs := map[session.ID]time.Time{
+		2: base,
+		5: base,
+	}
+	sort.Slice(order, func(i, j int) bool {
+		return runtimeSessionOrderLess(inputs, order[i], order[j])
+	})
+	want := []session.ID{9, 7, 5, 2}
+	if len(order) != len(want) {
+		t.Fatalf("len(order)=%d want %d", len(order), len(want))
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("runtimeSessionOrderLess order=%v want %v", order, want)
 		}
 	}
 }

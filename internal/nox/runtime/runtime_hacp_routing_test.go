@@ -26,7 +26,7 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	parentTID, err := rt.CreateWorkerSession(ctx, "parent", nil)
 	if err != nil {
@@ -110,7 +110,7 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	parentTID, err := rt.CreateWorkerSession(ctx, "parent", nil)
 	if err != nil {

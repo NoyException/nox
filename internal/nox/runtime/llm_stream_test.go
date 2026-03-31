@@ -28,7 +28,7 @@ func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 		}},
 	}
 	rt, logPath := newStreamRuntimeForTest(t, client, true)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "stream session", nil)
 	if err != nil {
@@ -116,7 +116,7 @@ func TestRequestLLMAsync_RetriesNetworkErrorAndEmitsSessionInfo(t *testing.T) {
 		},
 	}
 	rt, logPath := newStreamRuntimeForTest(t, client, false)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "retry session", nil)
 	if err != nil {
@@ -179,7 +179,7 @@ func TestRequestLLMAsync_RetriesDeadlineExceeded(t *testing.T) {
 		},
 	}
 	rt, logPath := newStreamRuntimeForTest(t, client, false)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "deadline retry session", nil)
 	if err != nil {
@@ -239,7 +239,7 @@ func TestRequestLLMAsync_RetriesUnexpectedEndOfJSONInput(t *testing.T) {
 		},
 	}
 	rt, logPath := newStreamRuntimeForTest(t, client, false)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "json retry session", nil)
 	if err != nil {
@@ -300,7 +300,7 @@ func TestRequestLLMAsync_503FinalFailureMarksSessionAborted(t *testing.T) {
 		},
 	}
 	rt, logPath := newStreamRuntimeForTest(t, client, false)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "503 final failure session", nil)
 	if err != nil {
@@ -397,7 +397,7 @@ func TestInterruptSession_CancelsInflightLLMRequestWithoutRetry(t *testing.T) {
 		done:         make(chan error, 1),
 	}
 	rt, _ := newStreamRuntimeForTest(t, client, false)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "interrupt session", nil)
 	if err != nil {
@@ -459,7 +459,7 @@ func TestCollectLLMStream_UsesIdleTimeoutPerDelta(t *testing.T) {
 		}},
 	}
 	rt, _ := newStreamRuntimeForTest(t, client, true)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	res, err := rt.collectLLMStream(
 		context.Background(),
@@ -491,7 +491,7 @@ func TestCollectLLMStream_TimesOutWhenNoDeltaArrives(t *testing.T) {
 		}},
 	}
 	rt, _ := newStreamRuntimeForTest(t, client, true)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	_, err := rt.collectLLMStream(
 		context.Background(),
@@ -520,7 +520,7 @@ func TestCollectLLMStream_FirstDeltaTimeoutIsSeparateFromIdleTimeout(t *testing.
 		}},
 	}
 	rt, _ := newStreamRuntimeForTest(t, client, true)
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	res, err := rt.collectLLMStream(
 		context.Background(),

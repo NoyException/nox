@@ -29,6 +29,10 @@ func (o Overview) DisplayStatus(sid ID) string {
 	return string(s.State)
 }
 
+type OverviewSource interface {
+	Overview() *Overview
+}
+
 type OverviewProvider interface {
 	Overview() *Overview
 	UpdateAgentStatus(sid ID, status llmreply.AgentStatus, blocked bool, safePoint bool) error

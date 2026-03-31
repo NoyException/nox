@@ -18,7 +18,7 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateSessionStateOrSummaryForNonFinis
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
@@ -59,7 +59,7 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsSessionAndReopensOnLaterWo
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
@@ -125,7 +125,7 @@ func TestRuntime_EmitAgentSpeech_EmitsDedicatedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
@@ -138,7 +138,7 @@ func TestRuntime_EmitAgentSpeech_EmitsDedicatedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestRuntime_UpdateAgentStatus_StripsSpeechFromStatusEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
@@ -190,7 +190,7 @@ func TestRuntime_UpdateAgentStatus_StripsSpeechFromStatusEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "session summary", nil)
 	if err != nil {
@@ -251,7 +251,7 @@ func TestRuntime_SpawnAgent_EmitsInitialAgentStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +291,7 @@ func TestRuntime_SubscribeControlEvents_ReceivesInitialIdleStatusForSpawnedSessi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	controlCh, unsubscribe := rt.SubscribeControlEvents(16)
 	defer unsubscribe()

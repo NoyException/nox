@@ -47,7 +47,7 @@ func TestRuntime_PatchSession_PersistsContextImmediately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "before", nil)
 	if err != nil {
@@ -95,7 +95,7 @@ func TestRuntime_SayWhileLLMInflight_PersistsQueuedPendingSayIntoContext(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "persist pending say", nil)
 	if err != nil {

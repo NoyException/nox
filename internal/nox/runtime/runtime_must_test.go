@@ -23,7 +23,7 @@ func TestRuntime_MUST1_TaskTransitionsToRunningOnSpawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
@@ -48,7 +48,7 @@ func TestRuntime_MUST2_SpawnIsIdempotent_NoDuplicateAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
@@ -80,7 +80,7 @@ func TestRuntime_MUST3_DetachedFilesystemAction_IsNonBlocking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	// Create and spawn two sessions.
 	t1, _ := rt.CreateWorkerSession(ctx, "tool session", nil)
@@ -109,7 +109,7 @@ func TestRuntime_TerminalAsync_EmitsProgressWithoutGraceDelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	reg := action.NewRegistry()
 	for _, spec := range action.NewDefaultRegistry().List() {
@@ -169,7 +169,7 @@ func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "terminal session", nil)
 	if err != nil {
@@ -222,7 +222,7 @@ func TestRuntime_DangerousTerminalSendRequiresDirectUserApproval(t *testing.T) {
 	if st2.Status != session.StatusRunning {
 		t.Fatalf("expected running after direct user approval, got %s", st2.Status)
 	}
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	nevts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +251,7 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "terminal reject session", nil)
 	if err != nil {
@@ -299,7 +299,7 @@ func TestRuntime_DangerousTerminalSendRejectCarriesReason(t *testing.T) {
 	if st2.Status != session.StatusRunning {
 		t.Fatalf("expected running after direct user rejection, got %s", st2.Status)
 	}
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +335,7 @@ func TestRuntime_ApproveCurrent_ApprovesQueuedUserRequestsSequentially(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "bulk approvals", nil)
 	if err != nil {
@@ -389,7 +389,7 @@ func TestRuntime_ApproveCurrent_ApprovesQueuedUserRequestsSequentially(t *testin
 		t.Fatalf("expected detached action record 2 after second approval")
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -415,7 +415,7 @@ func TestRuntime_PendingApprovals_AreExposedOnePerSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	firstID, err := rt.CreateWorkerSession(ctx, "first approval session", nil)
 	if err != nil {
@@ -481,7 +481,7 @@ func TestRuntime_ApprovalBlocking_PropagatesToAncestors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateSessionDetailed(ctx, "root", nil, nil, nil)
 	if err != nil {
@@ -514,7 +514,7 @@ func TestRuntime_ApprovalBlocking_PropagatesToAncestors(t *testing.T) {
 		t.Fatalf("ApproveUserTool child: %v", err)
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -558,7 +558,7 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	if err := os.MkdirAll(filepath.Join(root, "subdir"), 0o755); err != nil {
 		t.Fatal(err)
@@ -647,7 +647,7 @@ func TestRuntime_CodeMoveSupervisorApprovalUnblocksAfterSuccessfulResume(t *test
 		t.Fatalf("expected running after code.move approval resume, got %s", st.Status)
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -695,7 +695,7 @@ func TestRuntime_FailedDetachedActionStoredInLocalContextActionLogs(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "detached action failure", nil)
 	if err != nil {
@@ -747,7 +747,7 @@ func TestRuntime_CancelDetachedTerminalStopsLongRunningProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "cancel terminal", nil)
 	if err != nil {

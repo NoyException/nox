@@ -26,7 +26,7 @@ func TestRestoreRuntimeFromPersistence_ReplaysExistingLog(t *testing.T) {
 	if _, err := rt.CreateWorkerSession(ctx, "restored", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.Close(); err != nil {
+	if _, err := rt.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -34,7 +34,7 @@ func TestRestoreRuntimeFromPersistence_ReplaysExistingLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
 	restored, err := restoreRuntimeFromPersistence(ctx, rt2, logPath)
 	if err != nil {
@@ -67,7 +67,7 @@ func TestRestoreRuntimeFromPersistence_FallsBackToIndexSnapshot(t *testing.T) {
 	if _, err := rt.CreateWorkerSession(ctx, "snapshot-only", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.Close(); err != nil {
+	if _, err := rt.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(logPath); err != nil {
@@ -78,7 +78,7 @@ func TestRestoreRuntimeFromPersistence_FallsBackToIndexSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
 	restored, err := restoreRuntimeFromPersistence(ctx, rt2, logPath)
 	if err != nil {
@@ -107,7 +107,7 @@ func TestRestoreRuntimeFromPersistence_EmptyNoxStateDoesNotError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	restored, err := restoreRuntimeFromPersistence(context.Background(), rt, logPath)
 	if err != nil {

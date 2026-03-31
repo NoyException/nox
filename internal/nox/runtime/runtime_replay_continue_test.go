@@ -23,7 +23,7 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt1.Close() }()
+	defer func() { _, _ = rt1.ForceExit(context.Background(), "cleanup") }()
 
 	a, err := rt1.CreateWorkerSession(ctx, "A", nil)
 	if err != nil {
@@ -37,13 +37,13 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 		_ = rt1.Tick(ctx)
 		time.Sleep(10 * time.Millisecond)
 	}
-	_ = rt1.Close()
+	_, _ = rt1.ForceExit(context.Background(), "cleanup")
 
 	rt2, err := newRuntimeForTest(log2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
 	if _, err := rt2.Replay(ctx, log1); err != nil {
 		t.Fatal(err)
@@ -62,14 +62,14 @@ func TestRuntime_ReplayThenContinue_AppendsNewEventsAndKeepsIDsMonotonic(t *test
 		_ = rt2.Tick(ctx)
 		time.Sleep(10 * time.Millisecond)
 	}
-	_ = rt2.Close()
+	_, _ = rt2.ForceExit(context.Background(), "cleanup")
 
 	// Replay the continuation log and ensure session C exists.
 	rt3, err := newRuntimeForTest(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt3.Close() }()
+	defer func() { _, _ = rt3.ForceExit(context.Background(), "cleanup") }()
 
 	s3, err := rt3.Replay(ctx, log2)
 	if err != nil {
@@ -89,7 +89,7 @@ func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLog(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt1.Close() }()
+	defer func() { _, _ = rt1.ForceExit(context.Background(), "cleanup") }()
 
 	a, err := rt1.CreateWorkerSession(ctx, "A", nil)
 	if err != nil {
@@ -99,7 +99,7 @@ func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLog(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = rt1.Close()
+	_, _ = rt1.ForceExit(context.Background(), "cleanup")
 
 	if err := os.Remove(logPath); err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLog(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
 	replayed, err := rt2.Replay(ctx, logPath)
 	if err != nil {
@@ -139,7 +139,7 @@ func TestRuntime_Replay_SaySessionRevivesLiveAgentForRestoredRunningSession(t *t
 	if _, err := rt1.SpawnAgent(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt1.Close(); err != nil {
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,7 +147,7 @@ func TestRuntime_Replay_SaySessionRevivesLiveAgentForRestoredRunningSession(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestRuntime_Replay_SaySessionSurvivesCallerContextCancellationAfterRevival(
 	if _, err := rt1.SpawnAgent(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt1.Close(); err != nil {
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -203,7 +203,7 @@ func TestRuntime_Replay_SaySessionSurvivesCallerContextCancellationAfterRevival(
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestRuntime_Replay_ContinueSessionRevivesLiveAgentForRestoredAbortedSession
 	if err := rt1.StopSession(ctx, sid, "pause before shutdown"); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt1.Close(); err != nil {
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -272,7 +272,7 @@ func TestRuntime_Replay_ContinueSessionRevivesLiveAgentForRestoredAbortedSession
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestRuntime_Replay_RestoresPersistedSessionLLMConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt1.Close(); err != nil {
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -333,7 +333,7 @@ func TestRuntime_Replay_RestoresPersistedSessionLLMConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestRuntime_Replay_RestoresPersistedSessionLLMConfig(t *testing.T) {
 	}
 }
 
-func TestRuntime_CloseAndReplay_DoNotClearPerSessionEventLog(t *testing.T) {
+func TestRuntime_ForceExitAndReplay_DoNotClearPerSessionEventLog(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, ".nox", "events.jsonl")
@@ -367,7 +367,7 @@ func TestRuntime_CloseAndReplay_DoNotClearPerSessionEventLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(150 * time.Millisecond)
-	if err := rt1.Close(); err != nil {
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -394,7 +394,7 @@ func TestRuntime_CloseAndReplay_DoNotClearPerSessionEventLog(t *testing.T) {
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt2.Close(); err != nil {
+	if _, err := rt2.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatal(err)
 	}
 

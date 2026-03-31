@@ -20,7 +20,7 @@ func TestRuntime_CreateSession_DefaultSplittable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
@@ -63,7 +63,7 @@ func TestRuntime_HandleAction_AddChildCreatesTreeChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
@@ -118,7 +118,7 @@ func TestRuntime_HandleAction_AddChildCanDependOnEarlierAddChildInSameReply(t *t
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
@@ -180,7 +180,7 @@ func TestRuntime_CreateChildSession_RejectsNonSplittableParent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
@@ -201,7 +201,7 @@ func TestRuntime_HandleAction_SessionDeleteDeletesFinishedLeafSession(t *testing
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
@@ -237,7 +237,7 @@ func TestRuntime_DeleteSession_RejectsParentWithoutRecursive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
@@ -262,7 +262,7 @@ func TestRuntime_DeleteSession_RecursiveDeletesSubtree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	rootID, err := rt.CreateWorkerSession(ctx, "root", nil)
 	if err != nil {
@@ -297,7 +297,7 @@ func TestRuntime_DeleteSession_AllowsRunningSessionWhenAgentNotWorking(t *testin
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "idle session", nil)
 	if err != nil {
@@ -329,13 +329,13 @@ func TestRuntime_DeleteSession_RemovesPersistedSessionData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer func() { _ = rt1.Close() }()
+	defer func() { _, _ = rt1.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt1.CreateWorkerSession(ctx, "persisted", nil)
 	if err != nil {
 		t.Fatalf("CreateWorkerSession: %v", err)
 	}
-	if err := rt1.Close(); err != nil {
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
@@ -348,7 +348,7 @@ func TestRuntime_DeleteSession_RemovesPersistedSessionData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New reopen: %v", err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 	if _, err := rt2.Replay(ctx, logPath); err != nil {
 		t.Fatalf("Replay: %v", err)
 	}

@@ -21,7 +21,7 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	// Import a small graph: 1 -> 2
 	if _, err := rt.CreateSessionWithID(ctx, 1, "A", nil); err != nil {
@@ -75,12 +75,12 @@ func TestRuntime_GraphImport_StableIDsAndDepsUnlock(t *testing.T) {
 	}
 
 	// Ensure replay preserves the IDs.
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	rt2, err := newRuntimeForTest(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 	s, err := rt2.Replay(ctx, logPath)
 	if err != nil {
 		t.Fatal(err)

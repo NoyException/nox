@@ -12,6 +12,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	agentpkg "github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/bootstrap"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
@@ -177,7 +178,7 @@ func containsMessage(messages []agentpkg.LLMMessage, needle string) bool {
 	return false
 }
 
-func TestRuntime_InterruptUnsafeAndPrepareForExit_ConvergesMixedSessionsWithinOneSecond(t *testing.T) {
+func TestRuntime_ForceExit_ConvergesMixedSessionsWithinOneSecond(t *testing.T) {
 	dir := t.TempDir()
 	logFile, err := os.CreateTemp("", "nox-exit-mixed-*.jsonl")
 	if err != nil {
@@ -206,7 +207,7 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_ConvergesMixedSessionsWithinOn
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	safeSID, err := rt.CreateWorkerSession(context.Background(), "safe idle", nil)
 	if err != nil {
@@ -257,13 +258,13 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_ConvergesMixedSessionsWithinOn
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	lines, err := rt.InterruptUnsafeAndPrepareForExit(ctx, "force exit mixed states")
+	blockers, err := rt.ForceExit(ctx, "force exit mixed states")
 	elapsed := time.Since(start)
 	if err != nil {
-		t.Fatalf("InterruptUnsafeAndPrepareForExit: %v (lines=%v)", err, lines)
+		t.Fatalf("ForceExit: %v (blockers=%v)", err, blockers)
 	}
-	if len(lines) != 0 {
-		t.Fatalf("unexpected blocker lines: %v", lines)
+	if len(blockers) != 0 {
+		t.Fatalf("unexpected blockers: %v", blockers)
 	}
 	if elapsed >= time.Second {
 		t.Fatalf("forced exit took %v, want < 1s", elapsed)
@@ -297,8 +298,8 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_ConvergesMixedSessionsWithinOn
 	if err := rt.ApproveUserTool(context.Background(), approvalSID, approvalActionID, "should already be cancelled"); err == nil {
 		t.Fatal("expected approval queue to be cleared after forced exit")
 	}
-	if lines, err := rt.PrepareForExitIfSafe(context.Background(), "post force check"); err != nil || len(lines) != 0 {
-		t.Fatalf("PrepareForExitIfSafe after forced exit = lines=%v err=%v", lines, err)
+	if blockers, err := rt.SafeExit(context.Background(), "post force check"); err != nil || len(blockers) != 0 {
+		t.Fatalf("SafeExit after forced exit = blockers=%v err=%v", blockers, err)
 	}
 }
 
@@ -322,7 +323,7 @@ func TestRuntime_StopSession_RetainsQueuedSayUntilExplicitResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "stop retains queued say", nil)
 	if err != nil {
@@ -391,7 +392,7 @@ func TestRuntime_StopSession_RetainsQueuedSayUntilExplicitResume(t *testing.T) {
 	}
 }
 
-func TestRuntime_PrepareForExitIfSafe_ReturnsPendingApprovalBlockersQuickly(t *testing.T) {
+func TestRuntime_SafeExit_ReturnsPendingApprovalBlockersQuickly(t *testing.T) {
 	logFile, err := os.CreateTemp("", "nox-exit-safe-approval-*.jsonl")
 	if err != nil {
 		t.Fatal(err)
@@ -404,7 +405,7 @@ func TestRuntime_PrepareForExitIfSafe_ReturnsPendingApprovalBlockersQuickly(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "approval blocked", nil)
 	if err != nil {
@@ -425,20 +426,19 @@ func TestRuntime_PrepareForExitIfSafe_ReturnsPendingApprovalBlockersQuickly(t *t
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	lines, err := rt.PrepareForExitIfSafe(ctx, "safe exit check")
+	blockers, err := rt.SafeExit(ctx, "safe exit check")
 	elapsed := time.Since(start)
 	if err != nil {
-		t.Fatalf("PrepareForExitIfSafe: %v", err)
+		t.Fatalf("SafeExit: %v", err)
 	}
 	if elapsed >= time.Second {
-		t.Fatalf("PrepareForExitIfSafe took %v, want < 1s", elapsed)
+		t.Fatalf("SafeExit took %v, want < 1s", elapsed)
 	}
-	if len(lines) == 0 {
+	if len(blockers) == 0 {
 		t.Fatal("expected pending approval to block safe exit")
 	}
-	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "pending approval") {
-		t.Fatalf("blocker lines=%v want pending approval reason", lines)
+	if blockers[0] != sid {
+		t.Fatalf("blockers=%v want first blocker %d", blockers, sid)
 	}
 	got, ok := rt.SessionByID(sid)
 	if !ok {
@@ -449,7 +449,7 @@ func TestRuntime_PrepareForExitIfSafe_ReturnsPendingApprovalBlockersQuickly(t *t
 	}
 }
 
-func TestRuntime_InterruptUnsafeAndPrepareForExit_DiscardsQueuedSayAlreadyAtSafePoint(t *testing.T) {
+func TestRuntime_ForceExit_DiscardsQueuedSayAlreadyAtSafePoint(t *testing.T) {
 	dir := t.TempDir()
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
@@ -469,7 +469,7 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_DiscardsQueuedSayAlreadyAtSafe
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(context.Background(), "queued say safepoint", nil)
 	if err != nil {
@@ -519,12 +519,12 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_DiscardsQueuedSayAlreadyAtSafe
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	lines, err := rt.InterruptUnsafeAndPrepareForExit(ctx, "force exit queued say")
+	blockers, err := rt.ForceExit(ctx, "force exit queued say")
 	if err != nil {
-		t.Fatalf("InterruptUnsafeAndPrepareForExit: %v (lines=%v)", err, lines)
+		t.Fatalf("ForceExit: %v (blockers=%v)", err, blockers)
 	}
-	if len(lines) != 0 {
-		t.Fatalf("unexpected blocker lines: %v", lines)
+	if len(blockers) != 0 {
+		t.Fatalf("unexpected blockers: %v", blockers)
 	}
 
 	waitForSessionStatus(t, rt, sid, session.StatusAborted, 2*time.Second)
@@ -534,5 +534,174 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_DiscardsQueuedSayAlreadyAtSafe
 	}
 	if pending := pendingUndeliveredMessages(local); len(pending) != 0 {
 		t.Fatalf("expected forced exit to discard queued SAY at safepoint, got %v", pending)
+	}
+}
+
+func TestRuntime_SafeExit_ReopensGateWhenSessionsAreNotAtSafePoint(t *testing.T) {
+	dir := t.TempDir()
+	rt, err := newRuntimeWithConfigForTest(Config{WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	sid, err := rt.CreateWorkerSession(context.Background(), "unsafe safe-exit probe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.UpdateAgentStatus(sid, llmreply.AgentStatus{State: llmreply.StateWorking, Target: "busy"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	blockers, err := rt.SafeExit(context.Background(), "probe")
+	if err != nil {
+		t.Fatalf("SafeExit: %v", err)
+	}
+	if len(blockers) != 1 || blockers[0] != sid {
+		t.Fatalf("blockers=%v want [%d]", blockers, sid)
+	}
+
+	if _, err := rt.CreateWorkerSession(context.Background(), "still open", nil); err != nil {
+		t.Fatalf("expected runtime gate to reopen after rejected safe exit, got %v", err)
+	}
+}
+
+func TestRuntime_SafeExit_RollsBackParkedAgentsWhenBlocked(t *testing.T) {
+	dir := t.TempDir()
+	client := &gatedLLMClient{
+		providerType: llm.ProviderType("gated"),
+		requests:     make(chan agentpkg.LLMRequest, 8),
+		releases:     make(chan gatedLLMResult, 8),
+		done:         make(chan error, 8),
+	}
+	reg := llm.NewRegistry()
+	if err := reg.Register("gated", client); err != nil {
+		t.Fatalf("register llm: %v", err)
+	}
+	rt, err := newRuntimeWithLLMRegistryForTest(Config{
+		WorkspaceRoot: dir,
+		LLMProvider:   "gated",
+		LLMModel:      "test-model",
+	}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	safeSID, err := rt.CreateWorkerSession(context.Background(), "safe rollback target", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), safeSID); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.UpdateAgentStatus(safeSID, llmreply.AgentStatus{State: llmreply.StateIdle, Target: "safe idle"}, true, true); err != nil {
+		t.Fatal(err)
+	}
+
+	unsafeSID, err := rt.CreateWorkerSession(context.Background(), "unsafe blocker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.SpawnAgent(context.Background(), unsafeSID); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.UpdateAgentStatus(unsafeSID, llmreply.AgentStatus{State: llmreply.StateWorking, Target: "busy"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	blockers, err := rt.SafeExit(context.Background(), "probe rollback")
+	if err != nil {
+		t.Fatalf("SafeExit: %v", err)
+	}
+	if len(blockers) != 1 || blockers[0] != unsafeSID {
+		t.Fatalf("blockers=%v want [%d]", blockers, unsafeSID)
+	}
+
+	if err := rt.SaySession(context.Background(), safeSID, "resume after failed safe exit"); err != nil {
+		t.Fatalf("SaySession after failed SafeExit: %v", err)
+	}
+	req := waitForLLMCall(t, client.requests, 2*time.Second)
+	if !containsMessage(req.Messages, "resume after failed safe exit") {
+		t.Fatalf("llm request after failed SafeExit did not include resumed SAY, messages=%#v", req.Messages)
+	}
+
+	client.releases <- gatedLLMResult{
+		response: llm.Response{
+			Model: "test-model",
+			Text:  idleReply("resumed after failed safe exit", "consumed resumed input"),
+		},
+	}
+	select {
+	case err := <-client.done:
+		if err != nil {
+			t.Fatalf("unexpected llm completion error after failed SafeExit: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for resumed llm completion after failed SafeExit")
+	}
+}
+
+func TestRuntime_ForceExit_RejectsNewExternalInputWhileClosing(t *testing.T) {
+	dir := t.TempDir()
+	cleanupStarted := make(chan struct{}, 1)
+	cleanupRelease := make(chan struct{})
+	rt, err := newRuntimeWithBuilderForTest(Config{WorkspaceRoot: dir}, nil, func(builder *bootstrap.RuntimeBuilder) {
+		origCleanup := builder.Deps.ToolCleanup
+		builder.Deps.ToolCleanup = func() {
+			select {
+			case cleanupStarted <- struct{}{}:
+			default:
+			}
+			<-cleanupRelease
+			if origCleanup != nil {
+				origCleanup()
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := rt.CreateWorkerSession(context.Background(), "pending before close", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct {
+		blockers []session.ID
+		err      error
+	}, 1)
+	go func() {
+		blockers, err := rt.ForceExit(context.Background(), "force close gate")
+		done <- struct {
+			blockers []session.ID
+			err      error
+		}{blockers: blockers, err: err}
+	}()
+
+	select {
+	case <-cleanupStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for close cleanup to start")
+	}
+
+	if _, err := rt.CreateWorkerSession(context.Background(), "rejected while closing", nil); err == nil || !strings.Contains(err.Error(), "runtime is exiting") {
+		t.Fatalf("expected closing gate rejection, got %v", err)
+	}
+
+	close(cleanupRelease)
+	result := <-done
+	if result.err != nil {
+		t.Fatalf("ForceExit: %v (blockers=%v)", result.err, result.blockers)
+	}
+	if len(result.blockers) != 0 {
+		t.Fatalf("unexpected blockers: %v", result.blockers)
+	}
+
+	if _, err := rt.CreateWorkerSession(context.Background(), "rejected after close", nil); err == nil || !strings.Contains(err.Error(), "runtime is closed") {
+		t.Fatalf("expected closed gate rejection, got %v", err)
 	}
 }

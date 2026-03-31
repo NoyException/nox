@@ -43,7 +43,7 @@ func TestRuntime_CheckSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T) {
 	}
 	defer func() {
 		if rt != nil {
-			_ = rt.Close()
+			_, _ = rt.ForceExit(context.Background(), "cleanup")
 		}
 	}()
 
@@ -69,7 +69,7 @@ func TestRuntime_CheckSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T) {
 		t.Fatal("CheckSession blocked on logger path")
 	}
 
-	assertRuntimeCloseReturns(t, rt, 200*time.Millisecond)
+	assertRuntimeForceExitReturns(t, rt, 200*time.Millisecond)
 	rt = nil
 }
 
@@ -78,7 +78,7 @@ func TestRuntime_CheckSession_NoAgentStillReturns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", []session.ID{999})
 	if err != nil {
@@ -121,7 +121,7 @@ func TestRuntime_CompressSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T)
 	}
 	defer func() {
 		if rt != nil {
-			_ = rt.Close()
+			_, _ = rt.ForceExit(context.Background(), "cleanup")
 		}
 	}()
 
@@ -147,7 +147,7 @@ func TestRuntime_CompressSession_ReturnsEvenIfLoggerSinkWouldBlock(t *testing.T)
 		t.Fatal("CompressSession blocked on logger path")
 	}
 
-	assertRuntimeCloseReturns(t, rt, 200*time.Millisecond)
+	assertRuntimeForceExitReturns(t, rt, 200*time.Millisecond)
 	rt = nil
 }
 
@@ -156,7 +156,7 @@ func TestRuntime_CompressSession_NoAgentStillReturns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", []session.ID{999})
 	if err != nil {
@@ -178,19 +178,22 @@ func TestRuntime_CompressSession_NoAgentStillReturns(t *testing.T) {
 	}
 }
 
-func assertRuntimeCloseReturns(t *testing.T, rt interface{ Close() error }, timeout time.Duration) {
+func assertRuntimeForceExitReturns(t *testing.T, rt interface {
+	ForceExit(context.Context, string) ([]session.ID, error)
+}, timeout time.Duration) {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		done <- rt.Close()
+		_, err := rt.ForceExit(context.Background(), "cleanup")
+		done <- err
 	}()
 
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("Close: %v", err)
+			t.Fatalf("ForceExit: %v", err)
 		}
 	case <-time.After(timeout):
-		t.Fatal("Close blocked on logger path")
+		t.Fatal("ForceExit blocked on logger path")
 	}
 }

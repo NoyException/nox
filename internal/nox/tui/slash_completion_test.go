@@ -34,6 +34,14 @@ func (c *slashCompletionControllerStub) SyncProviders() error {
 	return nil
 }
 
+func (c *slashCompletionControllerStub) SafeExit(ctx context.Context, reason string) ([]session.ID, error) {
+	return nil, nil
+}
+
+func (c *slashCompletionControllerStub) ForceExit(ctx context.Context, reason string) ([]session.ID, error) {
+	return nil, nil
+}
+
 func (c *slashCompletionControllerStub) StopSession(ctx context.Context, sid session.ID, reason string) error {
 	if c != nil && c.stopCh != nil {
 		c.stopCh <- reason

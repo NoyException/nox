@@ -15,7 +15,7 @@ func TestRuntime_SessionDeleteFailure_IsDeliveredToAgentAsActionProgressError(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {

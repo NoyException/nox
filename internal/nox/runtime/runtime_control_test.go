@@ -33,7 +33,7 @@ func TestRuntime_ControlPlane_SayStopInterrupt_EventsAndState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
@@ -90,7 +90,7 @@ func TestRuntime_ControlPlane_SayStopInterrupt_EventsAndState(t *testing.T) {
 		t.Fatalf("expected interrupting or aborted after interrupt, got %s", got.Status)
 	}
 
-	_ = rt.Close() // ensure file is closed before read on Windows
+	_, _ = rt.ForceExit(context.Background(), "cleanup") // ensure file is closed before read on Windows
 
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
@@ -141,7 +141,7 @@ func TestRuntime_ContinueSession_RevivesAbortedSessionWithoutRespawningAgent(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "revive", nil)
 	if err != nil {
@@ -199,7 +199,7 @@ func TestRuntime_SayDelivered_IsDeferredUntilAgentConsumesMessage(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
@@ -246,7 +246,7 @@ func TestRuntime_InterruptSession_CancelsPendingApprovalRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "interrupt approval", nil)
 	if err != nil {
@@ -298,7 +298,7 @@ func TestRuntime_InterruptSession_CancelsPendingApprovalRequests(t *testing.T) {
 		t.Fatal("expected no pending approval after interrupt")
 	}
 
-	_ = rt.Close()
+	_, _ = rt.ForceExit(context.Background(), "cleanup")
 	evts, err := event.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -354,7 +354,7 @@ func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
@@ -395,7 +395,7 @@ func TestRuntime_SubscribeControlEvents_ReceivesSessionCreated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	controlCh, unsubscribe := rt.SubscribeControlEvents(8)
 	defer unsubscribe()
@@ -424,7 +424,7 @@ func TestRuntime_SubscribeControlEvents_ReceivesSessionDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	controlCh, unsubscribe := rt.SubscribeControlEvents(8)
 	defer unsubscribe()
@@ -467,7 +467,7 @@ func TestRuntime_ContinueSession_WhileRunning_DoesNotEmitContinueDelivered(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "t", nil)
 	if err != nil {
@@ -501,7 +501,7 @@ func TestRuntime_CheckSession_AfterStop_StillReachesPausedAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	sid, err := rt.CreateWorkerSession(ctx, "stopped-check", nil)
 	if err != nil {

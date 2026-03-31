@@ -16,7 +16,7 @@ func TestHandleAction_UsesActionRegistryForDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -46,7 +46,7 @@ func TestHandleAction_DetachedToolLifecycleUsesManager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -111,7 +111,7 @@ func TestHandleAction_FilesystemPinAcrossActionsUsesUnionForSameFile(t *testing.
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {

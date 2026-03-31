@@ -34,7 +34,7 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -80,7 +80,7 @@ func TestHandleAction_ScriptLogProfilesEmitStructuredLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -153,7 +153,7 @@ func TestHandleAction_ScriptAllowsWhileLoopsInsideScriptBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -204,7 +204,7 @@ func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -271,7 +271,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFileWithDefaultWorkspaceWriteSco
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -308,7 +308,7 @@ func TestHandleAction_ScriptReadDoesNotBlockLaterCommandsWithoutQuota(t *testing
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -372,7 +372,7 @@ func TestHandleAction_ScriptFSExistsDoesNotConsumeReadQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -422,7 +422,7 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -533,7 +533,7 @@ func TestHandleAction_ScriptTermRunRequiresExplicitTerminalType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -583,7 +583,7 @@ func TestHandleAction_ScriptTermExecRequiresExplicitTerminalType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -639,7 +639,7 @@ func TestHandleAction_ScriptTermExecReturnsStructuredTuple(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -746,7 +746,7 @@ func TestHandleAction_ScriptTermExecSafePrefixBypassesApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -796,7 +796,7 @@ func TestHandleAction_ScriptCodeMoveSupervisorApprovalCanResumeAndContinue(t *te
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	if err := os.MkdirAll(filepath.Join(dir, "subdir"), 0o755); err != nil {
 		t.Fatalf("MkdirAll(subdir): %v", err)
@@ -950,7 +950,7 @@ func TestHandleAction_ScriptTermExecRejectedApprovalReturnsErrValue(t *testing.T
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1043,7 +1043,7 @@ func TestHandleAction_ScriptTermExecWhitelistedMissingCommandReturnsErrValue(t *
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1119,7 +1119,7 @@ func TestHandleAction_ScriptTermExecWaitsForConfiguredTimeoutWindow(t *testing.T
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1185,7 +1185,7 @@ func TestHandleAction_ScriptTermExecSupportsPositionalTerminalTypeWithDefaults(t
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1242,7 +1242,7 @@ func TestHandleAction_ScriptTermExecAllowsOmittedEnvAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1292,7 +1292,7 @@ func TestHandleAction_ScriptTermAwaitWaitsForTerminalProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1449,7 +1449,7 @@ func TestHandleAction_ScriptPlanCreateAndUpdateEmitsPlanOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1514,7 +1514,7 @@ func TestHandleAction_ScriptPlanUpdateResumesExistingPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1588,7 +1588,7 @@ func TestHandleAction_ScriptCodeApplyPatchWritesFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1621,7 +1621,7 @@ func TestHandleAction_ScriptCodeApplyPatchInvalidDocumentFailsApplyPatchOnly(t *
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1677,7 +1677,7 @@ func TestHandleAction_ScriptCodeApplyPatchComposeWithinOneTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1717,7 +1717,7 @@ func TestHandleAction_ScriptCodeApplyPatchPartialFailureResultsSupportFiveValueU
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1746,7 +1746,7 @@ func TestHandleAction_ScriptCodeApplyPatchPartialFailureResultsSupportFiveValueU
 	if err != nil {
 		t.Fatalf("NewWithConfig(logged): %v", err)
 	}
-	defer func() { _ = rt2.Close() }()
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
 	tid2, err := rt2.CreateWorkerSession(context.Background(), "t2", nil)
 	if err != nil {
@@ -1801,7 +1801,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesRawTripleQuotedContent(t *tes
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1845,7 +1845,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsFailureLocationTuple(t *testing
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1901,7 +1901,7 @@ func TestHandleAction_ScriptCodeApplyPatchReturnsPathWithoutLineWhenZeroLinesMat
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -1959,7 +1959,7 @@ func TestHandleAction_ScriptCodeApplyPatchContinuesAcrossFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2019,7 +2019,7 @@ func TestHandleAction_ScriptFailDoesNotDuplicatePrintedLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2077,7 +2077,7 @@ func TestHandleAction_ScriptRuntimeErrorReportsOriginalLineContent(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2127,7 +2127,7 @@ func TestHandleAction_ScriptCompileErrorReportsOriginalLineContent(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2185,7 +2185,7 @@ func TestHandleAction_ScriptCodeTranscodeReportsRelativePathForVCSDeniedWrite(t 
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2240,7 +2240,7 @@ func TestHandleAction_ScriptControlStopRejectsNonChildTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	parentID, err := rt.CreateWorkerSession(context.Background(), "parent", nil)
 	if err != nil {
@@ -2320,7 +2320,7 @@ func TestHandleAction_ScriptGlobMatchesNestedGoFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2378,7 +2378,7 @@ func TestHandleAction_ScriptFindRejectsInvalidLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2438,7 +2438,7 @@ func TestHandleAction_ScriptFindReturnsStructuredEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2501,7 +2501,7 @@ func TestHandleAction_ScriptGrepFindsMatchesWithContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2552,7 +2552,7 @@ func TestHandleAction_ScriptReadSupportsPositiveAndNegativeRanges(t *testing.T) 
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2603,7 +2603,7 @@ func TestHandleAction_ScriptMatchContextReturnsPerMatchWindows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2653,7 +2653,7 @@ func TestHandleAction_ScriptMatchContextSupportsContentLists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2700,7 +2700,7 @@ func TestHandleAction_ScriptReadMissingFileReturnsErrValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2754,7 +2754,7 @@ func TestHandleAction_ScriptAllowsWhitelistedOfficialModules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2801,7 +2801,7 @@ func TestHandleAction_ScriptMatcherMatchesAndReplaceStrings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2848,7 +2848,7 @@ func TestHandleAction_ScriptRejectsNonWhitelistedLoadModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2901,7 +2901,7 @@ func TestHandleAction_ScriptReadLinesDecodesGBKToUTF8(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2954,7 +2954,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesGBKEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -2999,7 +2999,7 @@ func TestHandleAction_ScriptCodeApplyPatchPreservesUTF16LEBOMEncoding(t *testing
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {
@@ -3040,7 +3040,7 @@ func TestHandleAction_ScriptCodeTranscodeRewritesFileToRequestedEncoding(t *test
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	defer func() { _ = rt.Close() }()
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
 
 	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
 	if err != nil {

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ func newScriptExecutorForWorkspace(t *testing.T, root string) *scriptExecutor {
 	if err != nil {
 		t.Fatalf("NewWithConfig: %v", err)
 	}
-	t.Cleanup(func() { _ = rt.Close() })
+	t.Cleanup(func() { _, _ = rt.ForceExit(context.Background(), "cleanup") })
 
 	return &scriptExecutor{
 		engine: &DefaultEngine{rt: rt},
