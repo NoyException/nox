@@ -261,16 +261,7 @@ func (g *Graph) Clone() *Graph {
 		if t == nil {
 			continue
 		}
-		cp := *t
-		cp.Scope.Paths = append([]string(nil), t.Scope.Paths...)
-		cp.Deps = append([]ID(nil), t.Deps...)
-		cp.Children = append([]ID(nil), t.Children...)
-		cp.Notes = append([]string(nil), t.Notes...)
-		if t.Parent != nil {
-			pid := *t.Parent
-			cp.Parent = &pid
-		}
-		out.Sessions[id] = &cp
+		out.Sessions[id] = CloneSession(t)
 	}
 	return out
 }
