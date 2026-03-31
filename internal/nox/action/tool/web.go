@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nox/internal/nox/action"
@@ -117,19 +119,30 @@ func (w Web) Update(ctx context.Context, state State, req ControlRequest) (State
 		return state, nil
 	}
 
+	requestCtx := ctx
+	if timeout, ok := webTimeoutFromInput(input); ok {
+		var cancel context.CancelFunc
+		requestCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
 	var next map[string]any
 	var summary string
 	var err error
 	switch op {
 	case "search":
-		next, summary, err = w.search(ctx, input)
+		next, summary, err = w.search(requestCtx, input)
 	case "fetch":
-		next, summary, err = w.fetch(ctx, input)
+		next, summary, err = w.fetch(requestCtx, input)
 	default:
 		err = fmt.Errorf("unsupported web operation %q", op)
 	}
 	if err != nil {
-		state.Status = StatusErrored
+		if errors.Is(err, context.DeadlineExceeded) {
+			state.Status = StatusTimedOut
+		} else {
+			state.Status = StatusErrored
+		}
 		state.Error = err.Error()
 		state.Summary = err.Error()
 		state.Snapshot = map[string]any{
@@ -271,6 +284,32 @@ func (w Web) doRequest(ctx context.Context, rawURL string) ([]byte, *neturl.URL,
 		return nil, resp.Request.URL, resp, fmt.Errorf("web request failed: %s", resp.Status)
 	}
 	return body, resp.Request.URL, resp, nil
+}
+
+func webTimeoutFromInput(input map[string]any) (time.Duration, bool) {
+	if input == nil {
+		return 0, false
+	}
+	timeoutMS, ok := numberToInt64(input["timeout_ms"])
+	if !ok || timeoutMS <= 0 {
+		return 0, false
+	}
+	return time.Duration(timeoutMS) * time.Millisecond, true
+}
+
+func numberToInt64(value any) (int64, bool) {
+	switch v := value.(type) {
+	case int:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	default:
+		return 0, false
+	}
 }
 
 func (w Web) httpClient() *http.Client {

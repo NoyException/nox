@@ -7,6 +7,7 @@ import (
 	neturl "net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWebSearchParsesResults(t *testing.T) {
@@ -127,5 +128,39 @@ func TestWebFetchExtractsReadablePageContent(t *testing.T) {
 	display, _ := res.Output["display"].(string)
 	if !strings.Contains(display, "status_code: 200") || !strings.Contains(display, "Example Page") {
 		t.Fatalf("display=%q", display)
+	}
+}
+
+func TestWebSearchHonorsInputTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><body><a class="result__a" href="https://go.dev/">Go</a></body></html>`))
+	}))
+	defer server.Close()
+
+	web := Web{Client: server.Client(), SearchURL: server.URL, UserAgent: "nox-test"}
+	start := time.Now()
+	res, err := web.Run(context.Background(), Request{
+		ID:   "web-timeout-search",
+		Name: "web",
+		Input: map[string]any{
+			"operation":  "search",
+			"query":      "golang",
+			"timeout_ms": int64(40),
+		},
+	}, nil)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.OK {
+		t.Fatalf("expected timeout result, got ok output=%#v", res.Output)
+	}
+	if !strings.Contains(res.Error, context.DeadlineExceeded.Error()) {
+		t.Fatalf("expected deadline exceeded, got err=%q", res.Error)
+	}
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("expected timeout before handler completed, elapsed=%v", elapsed)
 	}
 }

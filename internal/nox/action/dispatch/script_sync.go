@@ -50,6 +50,21 @@ func (o scriptActionOutcome) errString() string {
 	return ""
 }
 
+func (o scriptActionOutcome) isLocalWaitTimeout() bool {
+	text := strings.TrimSpace(o.errString())
+	return strings.Contains(text, "timed out waiting for action ")
+}
+
+func (o scriptActionOutcome) withDetachedFallback(detached scriptActionOutcome) scriptActionOutcome {
+	if detached.progress == nil {
+		return o
+	}
+	if o.progress == nil || o.isLocalWaitTimeout() {
+		return detached
+	}
+	return o
+}
+
 func (o scriptActionOutcome) renderKey() string {
 	if o.progress == nil {
 		return ""
@@ -292,7 +307,7 @@ func (c *scriptEventCapture) wait(ctx context.Context, executionMode action.Acti
 		case <-ctx.Done():
 			return c.snapshot(), ctx.Err()
 		case <-deadlineCh:
-			return c.snapshot(), fmt.Errorf("timed out waiting for %d", c.actionID)
+			return c.snapshot(), fmt.Errorf("timed out waiting for tool result after %s", waitTimeout)
 		case <-c.ch:
 		case evt, ok := <-events:
 			if !ok {
@@ -303,11 +318,121 @@ func (c *scriptEventCapture) wait(ctx context.Context, executionMode action.Acti
 	}
 }
 
+func (s *scriptExecutor) detachedOutcome(actionID uint64) scriptActionOutcome {
+	if s == nil || s.engine == nil || actionID == 0 {
+		return scriptActionOutcome{}
+	}
+	rec, ok := s.engine.detachedActions.Get(actionID)
+	if !ok || rec.State.Status == tool.StatusRunning {
+		return scriptActionOutcome{}
+	}
+	rendered, err := rec.Tool.Render(protocol.CloneToolState(rec.State))
+	if err != nil {
+		rendered = action.Rendered{
+			ActionID:  rec.ActionID,
+			RenderKey: rec.State.RenderKey,
+			Summary:   rec.State.Error,
+			Output:    tool.CloneMap(rec.State.Snapshot),
+		}
+	}
+	summary := protocol.FirstNonEmpty(strings.TrimSpace(rendered.Summary), strings.TrimSpace(rec.State.Error), strings.TrimSpace(rec.State.Summary))
+	if rec.State.Status == tool.StatusErrored || rec.State.Status == tool.StatusTimedOut || rec.State.Status == tool.StatusCancelled {
+		summary = protocol.FirstNonEmpty(strings.TrimSpace(rec.State.Error), strings.TrimSpace(rec.State.Summary), strings.TrimSpace(rendered.Summary))
+	}
+	progress := event.ActionProgressPayload{
+		Kind:          string(rec.Kind),
+		ActionID:      rec.ActionID,
+		Name:          rec.Name,
+		Status:        string(rec.State.Status),
+		Summary:       summary,
+		RenderKey:     rendered.RenderKey,
+		Display:       rendered.Display,
+		Output:        rendered.Output,
+		ExecutionMode: string(rec.Spec.ExecutionMode),
+		Visibility:    string(rec.Spec.Visibility),
+		ClosePolicy:   string(rec.Spec.ClosePolicy),
+	}
+	return scriptActionOutcome{progress: &progress}
+}
+
+func (s *scriptExecutor) waitForDetachedAction(ctx context.Context, capture *scriptEventCapture, actionID uint64, waitTimeout time.Duration, events <-chan event.Event) (scriptActionOutcome, error) {
+	if waitTimeout <= 0 {
+		waitTimeout = scriptActionWaitTimeout
+	}
+	deadline := time.NewTimer(waitTimeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if detached := s.detachedOutcome(actionID); detached.progress != nil {
+			return detached, nil
+		}
+		outcome := capture.snapshot()
+		if outcome.progress != nil || outcome.userApprovalRejected != nil || outcome.permissionRejected != nil {
+			return outcome, nil
+		}
+		if detached := s.detachedOutcome(actionID); detached.progress != nil {
+			return detached, nil
+		}
+		select {
+		case <-ctx.Done():
+			if detached := s.detachedOutcome(actionID); detached.progress != nil {
+				return detached, nil
+			}
+			return capture.snapshot(), ctx.Err()
+		case <-deadline.C:
+			if detached := s.detachedOutcome(actionID); detached.progress != nil {
+				return detached, nil
+			}
+			graceUntil := time.Now().Add(75 * time.Millisecond)
+			for time.Now().Before(graceUntil) {
+				if detached := s.detachedOutcome(actionID); detached.progress != nil {
+					return detached, nil
+				}
+				select {
+				case <-ctx.Done():
+					if detached := s.detachedOutcome(actionID); detached.progress != nil {
+						return detached, nil
+					}
+					return capture.snapshot(), ctx.Err()
+				case evt, ok := <-events:
+					if ok {
+						capture.captureEvent(evt)
+					}
+				case <-capture.ch:
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			outcome := capture.snapshot()
+			if outcome.progress != nil {
+				return outcome, nil
+			}
+			return outcome, fmt.Errorf("timed out waiting for tool result after %s", waitTimeout)
+		case <-poll.C:
+		case <-capture.ch:
+		case evt, ok := <-events:
+			if !ok {
+				continue
+			}
+			capture.captureEvent(evt)
+			if detached := s.detachedOutcome(actionID); detached.progress != nil {
+				return detached, nil
+			}
+		}
+	}
+}
+
 func scriptActionWaitTimeoutFor(act action.Action) time.Duration {
 	if act.Kind == action.KindTerminal && act.Terminal != nil && strings.EqualFold(strings.TrimSpace(act.Terminal.Method), "exec") {
 		timeout := time.Duration(act.Terminal.TimeoutMS) * time.Millisecond
 		if timeout > 0 {
 			return timeout + scriptTerminalExecWaitSlack
+		}
+	}
+	if act.Kind == action.KindWeb && act.Web != nil {
+		timeout := time.Duration(act.Web.TimeoutMS) * time.Millisecond
+		if timeout > 0 {
+			return timeout
 		}
 	}
 	return scriptActionWaitTimeout
@@ -358,7 +483,18 @@ func (s *scriptExecutor) executeActionNow(act action.Action) (scriptActionOutcom
 			if err := handler.Start(s.ctx, inv); err != nil {
 				return scriptActionOutcome{}, err
 			}
-			return capture.wait(s.ctx, spec.ExecutionMode, waitTimeout, eventCh)
+			outcome, err := s.waitForDetachedAction(s.ctx, capture, actionID, waitTimeout, eventCh)
+			detached := s.detachedOutcome(actionID)
+			outcome = outcome.withDetachedFallback(detached)
+			if outcome.progress != nil {
+				return outcome, nil
+			}
+			if outcome.isLocalWaitTimeout() || (err != nil && strings.Contains(strings.TrimSpace(err.Error()), "timed out waiting for")) {
+				if detached.progress != nil {
+					return detached, nil
+				}
+			}
+			return outcome, err
 		}
 		return scriptActionOutcome{}, fmt.Errorf("no detached handler for %q", act.Kind)
 	default:

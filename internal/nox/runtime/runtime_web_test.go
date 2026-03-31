@@ -201,6 +201,168 @@ func TestHandleAction_ScriptWebApprovalIsSingleUseAndResumes(t *testing.T) {
 	}
 }
 
+func TestHandleAction_ScriptWebSearchHonorsRequestedTimeout(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`
+			<html><body>
+				<a class="result__a" href="https://go.dev/">Go</a>
+			</body></html>
+		`))
+	}))
+	defer server.Close()
+
+	rt := newRuntimeWithCustomWebToolForTest(t, dir, logPath, server.URL, server.Client())
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "web timeout", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if err := rt.PatchSessionWithoutUserInput(context.Background(), tid, session.Patch{Scope: &session.Scope{
+		Paths:   []string{"."},
+		Perms:   session.ScopeRW,
+		Network: session.NetworkAllow,
+	}}); err != nil {
+		t.Fatalf("PatchSessionWithoutUserInput: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	start := time.Now()
+	script := "results, err = web.search(query=\"slow search\", limit=1, timeout=\"40ms\")\nprint(\"search_len\", len(results), \"err\", err)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
+		t.Fatalf("expected runtime to stop well before server completes, elapsed=%v", elapsed)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var display string
+	var webProgress []string
+	var webTimeouts []string
+	for _, e := range evts {
+		switch e.Type {
+		case event.TypeActionProgress:
+			var p event.ActionProgressPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal action_progress: %v", err)
+			}
+			if p.Kind == string(action.KindScript) {
+				display = p.Display
+			}
+			if p.Kind == string(action.KindWeb) {
+				webProgress = append(webProgress, p.Status+":"+p.Summary)
+			}
+		case event.TypeActionTimeout:
+			var p event.ActionTimeoutPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatalf("unmarshal action_timeout: %v", err)
+			}
+			if p.Kind == string(action.KindWeb) {
+				webTimeouts = append(webTimeouts, p.Reason)
+			}
+		}
+	}
+	rec, ok := rt.DetachedActionRecord(2)
+	if !ok {
+		t.Fatalf("expected detached web action record")
+	}
+	if rec.State.Status != tool.StatusTimedOut {
+		t.Fatalf("expected detached web action to time out, got status=%q error=%q summary=%q", rec.State.Status, rec.State.Error, rec.State.Summary)
+	}
+	if !strings.Contains(rec.State.Error, "deadline exceeded") {
+		t.Fatalf("expected detached web action deadline error, got %q", rec.State.Error)
+	}
+	if strings.Contains(display, "timed out waiting for tool result") || strings.Contains(display, "timed out waiting for action") || strings.Contains(display, "timed out waiting for 2") {
+		t.Fatalf("expected web timeout to control script wait, but script wait fired first: display=%q web_progress=%v web_timeouts=%v detached_status=%q detached_error=%q detached_summary=%q", display, webProgress, webTimeouts, rec.State.Status, rec.State.Error, rec.State.Summary)
+	}
+	if !strings.Contains(display, "context deadline exceeded") && !strings.Contains(display, "deadline exceeded") {
+		t.Fatalf("expected deadline exceeded in script display, got display=%q web_progress=%v web_timeouts=%v", display, webProgress, webTimeouts)
+	}
+}
+
+func TestHandleAction_ScriptWebSearchWaitsLongerThanDefaultScriptSyncTimeout(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(3 * time.Second)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`
+			<html><body>
+				<a class="result__a" href="https://example.com/trail">MacLehose Trail</a>
+				<div class="result__snippet">Hong Kong long-distance hiking route.</div>
+			</body></html>
+		`))
+	}))
+	defer server.Close()
+
+	rt := newRuntimeWithCustomWebToolForTest(t, dir, logPath, server.URL, server.Client())
+	defer func() { _ = rt.Close() }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "web long wait", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	if err := rt.PatchSessionWithoutUserInput(context.Background(), tid, session.Patch{Scope: &session.Scope{
+		Paths:   []string{"."},
+		Perms:   session.ScopeRW,
+		Network: session.NetworkAllow,
+	}}); err != nil {
+		t.Fatalf("PatchSessionWithoutUserInput: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+
+	start := time.Now()
+	script := "results, err = web.search(query=\"麦理浩径\", limit=1, timeout=\"5s\")\nif err:\n    fail(err)\nprint(\"search\", len(results), results[0][\"title\"])"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	elapsed := time.Since(start)
+	if elapsed < 3*time.Second {
+		t.Fatalf("expected script to wait past 2s sync default and complete after server response, elapsed=%v", elapsed)
+	}
+	if elapsed >= 5*time.Second {
+		t.Fatalf("expected search to finish before requested timeout, elapsed=%v", elapsed)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile(events): %v", err)
+	}
+	var display string
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind == string(action.KindScript) {
+			display = p.Display
+		}
+	}
+	if !strings.Contains(display, "search 1 MacLehose Trail") {
+		t.Fatalf("expected successful search output, got %q", display)
+	}
+}
+
 func waitForSupervisorWebApproval(t *testing.T, logPath string, afterActionID uint64) uint64 {
 	t.Helper()
 
