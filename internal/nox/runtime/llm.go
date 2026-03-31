@@ -20,7 +20,11 @@ import (
 
 // RequestLLM executes a single LLM request initiated by an agent.
 // It is intentionally outside the Action system.
-func (r *Runtime) RequestLLM(ctx context.Context, aid agent.AgentID, sid session.ID, req agent.LLMRequest) error {
+func (r *Runtime) RequestLLM(ctx context.Context, sid session.ID, req session.LLMRequest) error {
+	aid, ok := r.agentIDForSession(sid)
+	if !ok {
+		return fmt.Errorf("runtime: no live agent bound to session %d", sid)
+	}
 	requestID := strings.TrimSpace(req.RequestID)
 	if requestID == "" {
 		requestID = fmt.Sprintf("%d:%d:%d", sid, aid, time.Now().UnixNano())
@@ -32,7 +36,7 @@ func (r *Runtime) RequestLLM(ctx context.Context, aid agent.AgentID, sid session
 	return nil
 }
 
-func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid session.ID, req agent.LLMRequest) {
+func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid session.ID, req session.LLMRequest) {
 	// Messages are assembled by the agent loop directly from overviewProvider + LocalContext.
 	var (
 		msgs    []llm.Message

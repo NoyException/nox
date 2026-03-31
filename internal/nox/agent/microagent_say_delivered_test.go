@@ -23,11 +23,11 @@ func TestAgent_SayDelivered_EmittedWhenPendingUserMessageEntersLLMRequest(t *tes
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgent(1, 1, provider, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
@@ -63,11 +63,11 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgent(1, 1, provider, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
@@ -209,11 +209,11 @@ func TestAgent_QueuedPendingSayRequestsPersistence(t *testing.T) {
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgent(1, 1, provider, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
@@ -249,11 +249,11 @@ func TestAgent_CompletedActionProgressRequestsPersistence(t *testing.T) {
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgent(1, 1, provider)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{
 		Type: event.TypeActionProgress,

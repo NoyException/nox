@@ -44,7 +44,7 @@ func TestAgent_PublishStatus_DedupesUnchangedStatus(t *testing.T) {
 			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}},
 		},
 	}
-	a := NewAgent(1, 1, provider)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider), AgentOptions{})
 
 	a.publishStatus(true)
 	if provider.calls != 0 {
@@ -67,7 +67,7 @@ func TestAgent_PublishSpeech_UsesSeparateEmitter(t *testing.T) {
 			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}},
 		},
 	}
-	a := NewAgent(1, 1, provider)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider), AgentOptions{})
 	a.publishSpeech("hello")
 	if provider.speechCalls != 1 {
 		t.Fatalf("speech calls=%d want 1", provider.speechCalls)
@@ -78,7 +78,7 @@ func TestAgent_PublishSpeech_UsesSeparateEmitter(t *testing.T) {
 }
 
 func TestAgent_TryParkNowForExit_FailsFastWhenLocalStateIsBusy(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	a.localMu.Lock()
 	defer a.localMu.Unlock()
 
@@ -92,12 +92,12 @@ func TestAgent_TryParkNowForExit_FailsFastWhenLocalStateIsBusy(t *testing.T) {
 }
 
 func TestAgent_Run_EmitsActionsOutsideLocalLock(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	emitted := make(chan bool, 1)
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		if act.Kind != action.KindScript {
 			return
 		}
@@ -124,14 +124,14 @@ func TestAgent_Run_EmitsActionsOutsideLocalLock(t *testing.T) {
 
 func TestAgent_ParkedAgent_IsNotResumedBySayUntilRuntimeUnparks(t *testing.T) {
 	requester := newRecordingLLMRequester(4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	if !a.TryParkNowForExit() {
 		t.Fatal("expected initial idle agent to park immediately")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "resume work"})}
 
@@ -168,7 +168,7 @@ func TestAgent_LogDiagnosticSnapshot_PublishesReadableDiagnosticWithProvider(t *
 	}); err != nil {
 		t.Fatalf("add session: %v", err)
 	}
-	a := NewAgent(1, 1, provider)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider), AgentOptions{})
 	a.logDiagnosticSnapshot("req-1")
 	if provider.infoCalls != 1 {
 		t.Fatalf("info calls=%d want 1", provider.infoCalls)

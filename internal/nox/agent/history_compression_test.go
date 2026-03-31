@@ -143,7 +143,7 @@ func TestCompressTurnBundleHistory_AccountsForFixedPromptMessages(t *testing.T) 
 		},
 	}
 
-	compressTurnBundleHistoryWithThresholds(&lc, 300, 180, LLMMessage{Role: "developer", Content: largeFixed})
+	compressTurnBundleHistoryWithThresholds(&lc, 300, 180, session.LLMMessage{Role: "developer", Content: largeFixed})
 
 	if !lc.TurnBundles[0].Compressed {
 		t.Fatalf("expected fixed prompt budget pressure to compress oldest bundle, got %#v", lc.TurnBundles[0])
@@ -160,8 +160,8 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 	a := NewAgent(
 		1,
 		1,
-		staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{}}},
-		CompressionConfig{HistoryTriggerTokenBudget: 2000, HistoryTargetTokenBudget: 800},
+		newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{}}}),
+		AgentOptions{Compression: CompressionConfig{HistoryTriggerTokenBudget: 2000, HistoryTargetTokenBudget: 800}},
 	)
 	a.local = LocalContext{
 		CurrentTurn: 4,

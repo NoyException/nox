@@ -11,16 +11,14 @@ import (
 	"github.com/nox/internal/nox/session"
 )
 
-type diagnosticSessionProvider interface {
-	DiagnosticProviderModel(sid session.ID) (string, string)
-}
-
 func diagnosticProviderModel(a *Agent) (string, string) {
-	if a == nil || a.overviewProvider == nil {
+	if a == nil {
 		return "", ""
 	}
-	if provider, ok := a.overviewProvider.(diagnosticSessionProvider); ok {
-		return provider.DiagnosticProviderModel(a.sessionID)
+	if a.runtime != nil {
+		if provider, model := a.runtime.DiagnosticProviderModel(a.sessionID); strings.TrimSpace(provider) != "" || strings.TrimSpace(model) != "" {
+			return provider, model
+		}
 	}
 	overview := a.overview()
 	if overview == nil || overview.Graph == nil {
@@ -160,7 +158,7 @@ func (a *Agent) logDiagnosticSnapshot(requestID string) {
 	snap := a.buildDiagnosticSnapshot(requestID)
 	provider, model := diagnosticProviderModel(a)
 	message := formatDiagnosticSnapshot(a.sessionID, a.id, provider, model, snap)
-	if publisher, ok := a.overviewProvider.(infoPublisher); ok {
-		_ = publisher.EmitSessionInfo(a.sessionID, message)
+	if a.runtime != nil {
+		_ = a.runtime.EmitSessionInfo(a.sessionID, message)
 	}
 }

@@ -15,17 +15,17 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "hello from parent"})}
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.sid != 1 {
+		if call.sid != 1 {
 			t.Fatalf("unexpected llm request routing: %+v", call)
 		}
 		if len(call.req.Messages) == 0 {
@@ -37,11 +37,11 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 }
 
 func TestAgent_Wake_WaitsWithoutIncomingPrompt(t *testing.T) {
-	a := NewAgent(1, session.ID(1))
+	a := NewAgent(1, session.ID(1), nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	select {
 	case <-time.After(400 * time.Millisecond):
@@ -52,11 +52,11 @@ func TestAgent_Wake_StaysIdleUntilSay(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgent(1, session.ID(1), staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, session.ID(1), newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(_ action.Action) {})
+	go a.RunWithEmit(ctx, func(_ action.Action) {})
 
 	select {
 	case call := <-requester.ch:
@@ -69,17 +69,17 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgent(1, session.ID(1), staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, session.ID(1), newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(_ action.Action) {})
+	go a.RunWithEmit(ctx, func(_ action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.sid != 1 {
+		if call.sid != 1 {
 			t.Fatalf("unexpected llm request routing: %+v", call)
 		}
 		if len(call.req.Messages) == 0 {
@@ -94,11 +94,11 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	requester := newRecordingLLMRequester(2)
-	a := NewAgent(1, session.ID(1), staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, session.ID(1), newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(_ action.Action) {})
+	go a.RunWithEmit(ctx, func(_ action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	var first llmRequestCall

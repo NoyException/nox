@@ -518,6 +518,19 @@ func (r *Runtime) Overview() *session.Overview {
 	}
 }
 
+func (r *Runtime) agentIDForSession(sid session.ID) (agent.AgentID, bool) {
+	if r == nil || sid == 0 {
+		return 0, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.store == nil {
+		return 0, false
+	}
+	aid, ok := r.store.AgentForSession(sid)
+	return aid, ok
+}
+
 func sessionOrderFromLastInputRecords(graph *session.Graph, records []persist.SessionRecord) []session.ID {
 	if graph == nil || len(graph.Sessions) == 0 {
 		return nil
@@ -2046,9 +2059,11 @@ func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agen
 		aid,
 		sid,
 		r,
-		agent.CompressionConfig{
-			HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
-			HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
+		agent.AgentOptions{
+			Compression: agent.CompressionConfig{
+				HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
+				HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
+			},
 		},
 	)
 	if hasRecord {
@@ -2083,9 +2098,7 @@ func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agen
 		return 0, err
 	}
 
-	go a.Run(ctxA, func(act action.Action) {
-		_ = r.handleAction(context.Background(), aid, sid, act)
-	})
+	go a.Run(ctxA)
 
 	return aid, nil
 }
@@ -2384,9 +2397,11 @@ func (r *Runtime) SpawnAgent(ctx context.Context, sid session.ID) (agent.AgentID
 		aid,
 		sid,
 		r,
-		agent.CompressionConfig{
-			HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
-			HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
+		agent.AgentOptions{
+			Compression: agent.CompressionConfig{
+				HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
+				HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
+			},
 		},
 	)
 	r.bus.Register(aid, a.Mailbox())
@@ -2412,9 +2427,7 @@ func (r *Runtime) SpawnAgent(ctx context.Context, sid session.ID) (agent.AgentID
 		return 0, err
 	}
 
-	go a.Run(ctxA, func(act action.Action) {
-		_ = r.handleAction(context.Background(), aid, sid, act)
-	})
+	go a.Run(ctxA)
 
 	return aid, nil
 }

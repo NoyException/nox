@@ -16,11 +16,11 @@ func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlockin
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, func(act action.Action) {
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, func(act action.Action) {
 		if act.Kind != action.KindScript {
 			return
 		}
@@ -72,11 +72,11 @@ func TestAgent_WorkingScriptImmediatelyResumesLLMWhenUnblocked(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
@@ -102,11 +102,11 @@ func TestAgent_WorkingReplyWithoutScriptImmediatelyResumesLLM(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
@@ -132,12 +132,12 @@ func TestAgent_WorkingScriptFailureImmediatelyResumesLLM(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	emittedActions := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		emittedActions <- act
 	})
 

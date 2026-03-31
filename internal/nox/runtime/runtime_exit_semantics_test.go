@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
-	agentpkg "github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/bootstrap"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
@@ -26,7 +26,7 @@ type gatedLLMResult struct {
 
 type gatedLLMClient struct {
 	providerType llm.ProviderType
-	requests     chan agentpkg.LLMRequest
+	requests     chan session.LLMRequest
 	releases     chan gatedLLMResult
 	done         chan error
 
@@ -44,7 +44,7 @@ func (c *gatedLLMClient) Complete(ctx context.Context, req llm.Request) (llm.Res
 	c.mu.Unlock()
 
 	select {
-	case c.requests <- agentpkg.LLMRequest{
+	case c.requests <- session.LLMRequest{
 		RequestID: req.ID,
 		Messages:  cloneLLMMessages(req.Messages),
 	}:
@@ -78,13 +78,13 @@ func (c *gatedLLMClient) CompleteCalls() int {
 	return c.completeCalls
 }
 
-func cloneLLMMessages(in []llm.Message) []agentpkg.LLMMessage {
+func cloneLLMMessages(in []llm.Message) []session.LLMMessage {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]agentpkg.LLMMessage, 0, len(in))
+	out := make([]session.LLMMessage, 0, len(in))
 	for _, msg := range in {
-		out = append(out, agentpkg.LLMMessage{Role: msg.Role, Content: msg.Content})
+		out = append(out, session.LLMMessage{Role: msg.Role, Content: msg.Content})
 	}
 	return out
 }
@@ -97,14 +97,14 @@ func idleReply(target string, speak string) string {
 	return "<reply>\n<state>\nidle\n</state>\n<target>\n" + strings.TrimSpace(target) + "\n</target>\n<speak>\n" + strings.TrimSpace(speak) + "\n</speak>\n</reply>"
 }
 
-func waitForLLMCall(t *testing.T, ch <-chan agentpkg.LLMRequest, timeout time.Duration) agentpkg.LLMRequest {
+func waitForLLMCall(t *testing.T, ch <-chan session.LLMRequest, timeout time.Duration) session.LLMRequest {
 	t.Helper()
 	select {
 	case req := <-ch:
 		return req
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for llm request")
-		return agentpkg.LLMRequest{}
+		return session.LLMRequest{}
 	}
 }
 
@@ -149,7 +149,7 @@ func waitForUserApprovalActionID(t *testing.T, logPath string, sid session.ID, t
 	return 0
 }
 
-func pendingUndeliveredMessages(local agentpkg.LocalContext) []string {
+func pendingUndeliveredMessages(local agent.LocalContext) []string {
 	var out []string
 	for _, bundle := range local.TurnBundles {
 		for _, msg := range bundle.UserMessages {
@@ -165,7 +165,7 @@ func pendingUndeliveredMessages(local agentpkg.LocalContext) []string {
 	return out
 }
 
-func containsMessage(messages []agentpkg.LLMMessage, needle string) bool {
+func containsMessage(messages []session.LLMMessage, needle string) bool {
 	needle = strings.TrimSpace(needle)
 	if needle == "" {
 		return false
@@ -190,7 +190,7 @@ func TestRuntime_ForceExit_ConvergesMixedSessionsWithinOneSecond(t *testing.T) {
 
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan agentpkg.LLMRequest, 8),
+		requests:     make(chan session.LLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}
@@ -307,7 +307,7 @@ func TestRuntime_StopSession_RetainsQueuedSayUntilExplicitResume(t *testing.T) {
 	dir := t.TempDir()
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan agentpkg.LLMRequest, 8),
+		requests:     make(chan session.LLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}
@@ -453,7 +453,7 @@ func TestRuntime_ForceExit_DiscardsQueuedSayAlreadyAtSafePoint(t *testing.T) {
 	dir := t.TempDir()
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan agentpkg.LLMRequest, 8),
+		requests:     make(chan session.LLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}
@@ -573,7 +573,7 @@ func TestRuntime_SafeExit_RollsBackParkedAgentsWhenBlocked(t *testing.T) {
 	dir := t.TempDir()
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan agentpkg.LLMRequest, 8),
+		requests:     make(chan session.LLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}

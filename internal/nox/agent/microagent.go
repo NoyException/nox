@@ -32,7 +32,7 @@ type MicroAgent interface {
 	InterruptAndParkForExit(reason string)
 	UnparkAfterExitAbort()
 	ExitParked() bool
-	Run(ctx context.Context, emit func(action.Action))
+	Run(ctx context.Context)
 }
 
 type ControlState struct {
@@ -60,46 +60,6 @@ type loopEffects struct {
 	shouldContinue      bool
 }
 
-type LLMMessage struct {
-	Role    string
-	Content string
-}
-
-type LLMRequest struct {
-	RequestID string
-	Messages  []LLMMessage
-}
-
-type LLMRequester interface {
-	RequestLLM(ctx context.Context, aid AgentID, sid session.ID, req LLMRequest) error
-}
-
-type detachedActionUpdater interface {
-	UpdateDetachedAction(ctx context.Context, actionID uint64, input map[string]any) (tool.State, action.Rendered, error)
-}
-
-type detachedActionCanceler interface {
-	CancelDetachedAction(ctx context.Context, actionID uint64, input map[string]any) error
-}
-
-type speechPublisher interface {
-	EmitAgentSpeech(sid session.ID, speech string) error
-}
-
-type infoPublisher interface {
-	EmitSessionInfo(sid session.ID, text string) error
-}
-
-type sayDeliveryPublisher interface {
-	EmitSayDelivered(sid session.ID, message string) error
-	EmitSayDiscarded(sid session.ID, message string, reason string) error
-	EmitContinueDelivered(sid session.ID) error
-}
-
-type snapshotPersistencePublisher interface {
-	PersistSessionState(sid session.ID) error
-}
-
 // Agent is the unified MicroAgent implementation.
 //
 // It runs a cheap loop by default (reacting to events, maintaining tiny local state).
@@ -118,8 +78,7 @@ type Agent struct {
 	llmInFlight               bool
 	awaitingReplyScriptResult bool
 
-	overviewProvider session.OverviewProvider
-	llmRequester     LLMRequester
+	runtime session.AgentRuntime
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
@@ -157,28 +116,28 @@ type Agent struct {
 	unparkCh                             chan struct{}
 }
 
+type llmRequesterAvailability interface {
+	HasLLMRequester() bool
+}
+
+type sayDeliveryAvailability interface {
+	HasSayDeliveryPublisher() bool
+}
+
+type detachedActionAvailability interface {
+	HasDetachedActionController() bool
+}
+
 // NewAgent creates a unified agent.
 // Agent permissions are derived from session role; the agent does not depend on tool registry.
-func NewAgent(id AgentID, sessionID session.ID, args ...any) *Agent {
-	var provider session.OverviewProvider
-	var llmRequester LLMRequester
+func NewAgent(id AgentID, sessionID session.ID, runtimeHost session.AgentRuntime, opts AgentOptions) *Agent {
 	compressionTriggerBudget := DefaultHistoryCompressionTriggerTokenBudget()
 	compressionTargetBudget := DefaultHistoryCompressionTargetTokenBudget()
-	for _, arg := range args {
-		if v, ok := arg.(session.OverviewProvider); ok {
-			provider = v
-		}
-		if v, ok := arg.(LLMRequester); ok {
-			llmRequester = v
-		}
-		if v, ok := arg.(CompressionConfig); ok {
-			if v.HistoryTriggerTokenBudget > 0 {
-				compressionTriggerBudget = v.HistoryTriggerTokenBudget
-			}
-			if v.HistoryTargetTokenBudget > 0 {
-				compressionTargetBudget = v.HistoryTargetTokenBudget
-			}
-		}
+	if cfg := opts.Compression; cfg.HistoryTriggerTokenBudget > 0 {
+		compressionTriggerBudget = cfg.HistoryTriggerTokenBudget
+	}
+	if cfg := opts.Compression; cfg.HistoryTargetTokenBudget > 0 {
+		compressionTargetBudget = cfg.HistoryTargetTokenBudget
 	}
 	if compressionTargetBudget > compressionTriggerBudget {
 		compressionTargetBudget = compressionTriggerBudget
@@ -190,8 +149,7 @@ func NewAgent(id AgentID, sessionID session.ID, args ...any) *Agent {
 		permissionGroups: NewPermissionGroupsForSessionRole(session.RoleWorker),
 		blocked:          true,
 		statusBlocked:    true,
-		overviewProvider: provider,
-		llmRequester:     llmRequester,
+		runtime:          runtimeHost,
 		local: LocalContext{
 			SelfStatus: llmreply.AgentStatus{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
 		},
@@ -335,8 +293,8 @@ func (a *Agent) RestoreLocalContext(snapshot LocalContext) {
 }
 
 func (a *Agent) overview() *session.Overview {
-	if a.overviewProvider != nil {
-		if overview := a.overviewProvider.Overview(); overview != nil {
+	if a.runtime != nil {
+		if overview := a.runtime.Overview(); overview != nil {
 			if overview.Graph == nil {
 				overview.Graph = session.NewGraph()
 			}
@@ -349,8 +307,38 @@ func (a *Agent) overview() *session.Overview {
 	return &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}
 }
 
+func runtimeHasLLMRequester(rt session.AgentRuntime) bool {
+	if rt == nil {
+		return false
+	}
+	if v, ok := rt.(llmRequesterAvailability); ok {
+		return v.HasLLMRequester()
+	}
+	return true
+}
+
+func runtimeHasSayDelivery(rt session.AgentRuntime) bool {
+	if rt == nil {
+		return false
+	}
+	if v, ok := rt.(sayDeliveryAvailability); ok {
+		return v.HasSayDeliveryPublisher()
+	}
+	return true
+}
+
+func runtimeHasDetachedActionController(rt session.AgentRuntime) bool {
+	if rt == nil {
+		return false
+	}
+	if v, ok := rt.(detachedActionAvailability); ok {
+		return v.HasDetachedActionController()
+	}
+	return true
+}
+
 func (a *Agent) publishStatus(blocked bool) {
-	if a == nil || a.overviewProvider == nil {
+	if a == nil || a.runtime == nil {
 		return
 	}
 	state := a.ControlState()
@@ -367,7 +355,7 @@ func (a *Agent) publishStatus(blocked bool) {
 	a.lastPublishedBlocked = blocked
 	a.lastPublishedSafePoint = safePoint
 	a.hasPublishedStatus = true
-	_ = a.overviewProvider.UpdateAgentStatus(a.sessionID, status, blocked, safePoint)
+	_ = a.runtime.UpdateAgentStatus(a.sessionID, status, blocked, safePoint)
 }
 
 func (a *Agent) invalidatePublishedStatus() {
@@ -380,36 +368,32 @@ func (a *Agent) invalidatePublishedStatus() {
 }
 
 func (a *Agent) publishSpeech(speech string) {
-	if a == nil || a.overviewProvider == nil {
+	if a == nil || a.runtime == nil {
 		return
 	}
 	speech = strings.TrimSpace(speech)
 	if speech == "" {
 		return
 	}
-	if publisher, ok := a.overviewProvider.(speechPublisher); ok {
-		_ = publisher.EmitAgentSpeech(a.sessionID, speech)
-	}
+	_ = a.runtime.EmitAgentSpeech(a.sessionID, speech)
 }
 
 func (a *Agent) persistSessionState() {
-	if a == nil || a.sessionID == 0 || a.overviewProvider == nil {
+	if a == nil || a.sessionID == 0 || a.runtime == nil {
 		return
 	}
-	if publisher, ok := a.overviewProvider.(snapshotPersistencePublisher); ok {
-		_ = publisher.PersistSessionState(a.sessionID)
-	}
+	_ = a.runtime.PersistSessionState(a.sessionID)
 }
 
-func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
+func (a *Agent) buildLLMRequest(ctx context.Context) session.LLMRequest {
 	sys, devPolicy, devContext, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
-	if pub, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
+	if runtimeHasSayDelivery(a.runtime) {
 		if a.pendingContinueDelivery {
-			_ = pub.EmitContinueDelivered(a.sessionID)
+			_ = a.runtime.EmitContinueDelivered(a.sessionID)
 			a.pendingContinueDelivery = false
 		}
 		for _, msg := range consumePendingUserMessages(&a.local) {
-			_ = pub.EmitSayDelivered(a.sessionID, msg)
+			_ = a.runtime.EmitSayDelivered(a.sessionID, msg)
 		}
 	}
 	captureCurrentTurnHistoryStatusUpdates(a.overview(), a.sessionID, &a.local)
@@ -419,24 +403,24 @@ func (a *Agent) buildLLMRequest(ctx context.Context) LLMRequest {
 	a.local.StatusUpdates = StatusUpdateState{}
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]LLMMessage, 0, 6+len(history))
+	msgs := make([]session.LLMMessage, 0, 6+len(history))
 	if strings.TrimSpace(sys) != "" {
-		msgs = append(msgs, LLMMessage{Role: "system", Content: sys})
+		msgs = append(msgs, session.LLMMessage{Role: "system", Content: sys})
 	}
 	if strings.TrimSpace(devPolicy) != "" {
-		msgs = append(msgs, LLMMessage{Role: "developer", Content: devPolicy})
+		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devPolicy})
 	}
 	if strings.TrimSpace(devContext) != "" {
-		msgs = append(msgs, LLMMessage{Role: "developer", Content: devContext})
+		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devContext})
 	}
 	msgs = append(msgs, history...)
 	if strings.TrimSpace(currentState) != "" {
-		msgs = append(msgs, LLMMessage{Role: "developer", Content: currentState})
+		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: currentState})
 	}
 	if strings.TrimSpace(devReturn) != "" {
-		msgs = append(msgs, LLMMessage{Role: "developer", Content: devReturn})
+		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devReturn})
 	}
-	return LLMRequest{Messages: msgs}
+	return session.LLMRequest{Messages: msgs}
 }
 
 func discardAllPendingUserMessages(lc *LocalContext) []string {
@@ -505,8 +489,8 @@ func scriptPlanItemsFromState(state PlanState) []action.ScriptPlanItem {
 	return out
 }
 
-func nonEmptyPromptMessages(msgs ...LLMMessage) []LLMMessage {
-	out := make([]LLMMessage, 0, len(msgs))
+func nonEmptyPromptMessages(msgs ...session.LLMMessage) []session.LLMMessage {
+	out := make([]session.LLMMessage, 0, len(msgs))
 	for _, msg := range msgs {
 		if strings.TrimSpace(msg.Role) == "" || strings.TrimSpace(msg.Content) == "" {
 			continue
@@ -619,22 +603,18 @@ func discardNextPendingUserMessage(lc *LocalContext, want string) {
 }
 
 func (a *Agent) refreshPendingActions(ctx context.Context) {
-	if a == nil || len(a.pendingActionIDs) == 0 {
-		return
-	}
-	updater, ok := a.overviewProvider.(detachedActionUpdater)
-	if !ok {
+	if a == nil || len(a.pendingActionIDs) == 0 || !runtimeHasDetachedActionController(a.runtime) {
 		return
 	}
 	for actionID := range a.pendingActionIDs {
 		if actionID == 0 {
 			continue
 		}
-		state, rendered, err := updater.UpdateDetachedAction(ctx, actionID, nil)
+		state, rendered, err := a.runtime.UpdateDetachedAction(ctx, actionID, nil)
 		if err != nil {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(string(state.Status)), string(tool.StatusRunning)) {
+		if strings.EqualFold(strings.TrimSpace(state.Status), string(tool.StatusRunning)) {
 			continue
 		}
 		delete(a.pendingActionIDs, actionID)
@@ -990,14 +970,14 @@ func (a *Agent) applyPendingStopLocked() bool {
 }
 
 func (a *Agent) tryRequestLLM(ctx context.Context) {
-	if a.blocked || a.sessionID == 0 || a.llmRequester == nil || a.exitParkRequested || a.exitParked {
+	if a.blocked || a.sessionID == 0 || !runtimeHasLLMRequester(a.runtime) || a.exitParkRequested || a.exitParked {
 		return
 	}
 	a.setLLMInFlight(true)
 	req := a.buildLLMRequest(ctx)
 	req.RequestID = a.nextLLMRequestID()
 	a.activeLLMRequestID = req.RequestID
-	if err := a.llmRequester.RequestLLM(ctx, a.id, a.sessionID, req); err != nil {
+	if err := a.runtime.RequestLLM(ctx, a.sessionID, req); err != nil {
 		a.activeLLMRequestID = ""
 		a.setLLMInFlight(false)
 	}
@@ -1077,12 +1057,10 @@ func (a *Agent) applyLoopEffects(ctx context.Context, effects loopEffects, emit 
 	for _, act := range effects.actions {
 		emit(act)
 	}
-	if len(effects.discardedMessages) > 0 {
-		if publisher, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
-			for _, msg := range effects.discardedMessages {
-				if text := strings.TrimSpace(msg.Text); text != "" {
-					_ = publisher.EmitSayDiscarded(a.sessionID, text, strings.TrimSpace(msg.Reason))
-				}
+	if len(effects.discardedMessages) > 0 && runtimeHasSayDelivery(a.runtime) {
+		for _, msg := range effects.discardedMessages {
+			if text := strings.TrimSpace(msg.Text); text != "" {
+				_ = a.runtime.EmitSayDiscarded(a.sessionID, text, strings.TrimSpace(msg.Reason))
 			}
 		}
 	}
@@ -1090,19 +1068,17 @@ func (a *Agent) applyLoopEffects(ctx context.Context, effects loopEffects, emit 
 		a.requestLLMResume()
 	}
 	a.tryResumeLLM(ctx)
-	if len(effects.cancelActionIDs) > 0 {
-		if canceler, ok := a.overviewProvider.(detachedActionCanceler); ok {
-			seen := map[uint64]struct{}{}
-			for _, actionID := range effects.cancelActionIDs {
-				if actionID == 0 {
-					continue
-				}
-				if _, ok := seen[actionID]; ok {
-					continue
-				}
-				seen[actionID] = struct{}{}
-				_ = canceler.CancelDetachedAction(ctx, actionID, nil)
+	if len(effects.cancelActionIDs) > 0 && runtimeHasDetachedActionController(a.runtime) {
+		seen := map[uint64]struct{}{}
+		for _, actionID := range effects.cancelActionIDs {
+			if actionID == 0 {
+				continue
 			}
+			if _, ok := seen[actionID]; ok {
+				continue
+			}
+			seen[actionID] = struct{}{}
+			_ = a.runtime.CancelDetachedAction(ctx, actionID, nil)
 		}
 	}
 }
@@ -1594,7 +1570,23 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 	return effects
 }
 
-func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
+func (a *Agent) emitAction(ctx context.Context, act action.Action) {
+	if a == nil || a.runtime == nil {
+		return
+	}
+	_ = a.runtime.EmitAction(ctx, a.sessionID, act)
+}
+
+func (a *Agent) Run(ctx context.Context) {
+	a.RunWithEmit(ctx, func(act action.Action) {
+		a.emitAction(ctx, act)
+	})
+}
+
+func (a *Agent) RunWithEmit(ctx context.Context, emit func(action.Action)) {
+	if emit == nil {
+		emit = func(action.Action) {}
+	}
 	processEvent := func(e event.Event) {
 		a.localMu.Lock()
 		effects := a.processEventLocked(ctx, e)

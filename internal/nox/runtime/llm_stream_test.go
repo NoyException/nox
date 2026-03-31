@@ -38,9 +38,9 @@ func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 	mailbox := make(chan event.Event, 4)
 	rt.RegisterAgentMailbox(aid, mailbox)
 
-	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-stream-1",
-		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
 	})
 
 	select {
@@ -126,9 +126,9 @@ func TestRequestLLMAsync_RetriesNetworkErrorAndEmitsSessionInfo(t *testing.T) {
 	mailbox := make(chan event.Event, 8)
 	rt.RegisterAgentMailbox(aid, mailbox)
 
-	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-retry-1",
-		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
 	})
 
 	select {
@@ -189,9 +189,9 @@ func TestRequestLLMAsync_RetriesDeadlineExceeded(t *testing.T) {
 	mailbox := make(chan event.Event, 8)
 	rt.RegisterAgentMailbox(aid, mailbox)
 
-	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-deadline-retry-1",
-		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
 	})
 
 	select {
@@ -249,9 +249,9 @@ func TestRequestLLMAsync_RetriesUnexpectedEndOfJSONInput(t *testing.T) {
 	mailbox := make(chan event.Event, 8)
 	rt.RegisterAgentMailbox(aid, mailbox)
 
-	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-json-retry-1",
-		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
 	})
 
 	select {
@@ -310,9 +310,9 @@ func TestRequestLLMAsync_503FinalFailureMarksSessionAborted(t *testing.T) {
 	mailbox := make(chan event.Event, 8)
 	rt.RegisterAgentMailbox(aid, mailbox)
 
-	rt.requestLLMAsync(context.Background(), aid, tid, agent.LLMRequest{
+	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-503-final-1",
-		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
 	})
 
 	select {
@@ -406,10 +406,11 @@ func TestInterruptSession_CancelsInflightLLMRequestWithoutRetry(t *testing.T) {
 	aid := agent.AgentID(52)
 	mailbox := make(chan event.Event, 8)
 	rt.RegisterAgentMailbox(aid, mailbox)
+	rt.store.Agents[aid] = sid
 
-	if err := rt.RequestLLM(context.Background(), aid, sid, agent.LLMRequest{
+	if err := rt.RequestLLM(context.Background(), sid, session.LLMRequest{
 		RequestID: "req-interrupt-1",
-		Messages:  []agent.LLMMessage{{Role: "user", Content: "hello"}},
+		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
 	}); err != nil {
 		t.Fatalf("RequestLLM: %v", err)
 	}

@@ -11,12 +11,12 @@ import (
 )
 
 func TestAgent_BlocksOnIdleUntilSay(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, got, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, got, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-1",
@@ -53,11 +53,11 @@ func TestAgent_BlocksOnIdleUntilSay(t *testing.T) {
 }
 
 func TestAgent_BlocksOnRequestParentDecision(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		RequestID: "req-2",

@@ -20,6 +20,10 @@ type CompressionConfig struct {
 	HistoryTargetTokenBudget  int
 }
 
+type AgentOptions struct {
+	Compression CompressionConfig
+}
+
 func DefaultHistoryCompressionTriggerTokenBudget() int {
 	return historyCompressionTriggerTokenBudget
 }
@@ -28,7 +32,7 @@ func DefaultHistoryCompressionTargetTokenBudget() int {
 	return historyCompressionTargetTokenBudget
 }
 
-func compressTurnBundleHistory(lc *LocalContext, fixedMessages ...LLMMessage) {
+func compressTurnBundleHistory(lc *LocalContext, fixedMessages ...session.LLMMessage) {
 	compressTurnBundleHistoryWithThresholds(
 		lc,
 		historyCompressionTriggerTokenBudget,
@@ -37,7 +41,7 @@ func compressTurnBundleHistory(lc *LocalContext, fixedMessages ...LLMMessage) {
 	)
 }
 
-func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, targetBudget int, fixedMessages ...LLMMessage) {
+func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, targetBudget int, fixedMessages ...session.LLMMessage) {
 	if lc == nil || triggerBudget <= 0 || targetBudget <= 0 || len(lc.TurnBundles) == 0 {
 		return
 	}
@@ -69,7 +73,7 @@ func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, ta
 	}
 }
 
-func compressTurnBundleHistoryToTarget(lc *LocalContext, targetBudget int, fixedMessages ...LLMMessage) {
+func compressTurnBundleHistoryToTarget(lc *LocalContext, targetBudget int, fixedMessages ...session.LLMMessage) {
 	if lc == nil || targetBudget <= 0 || len(lc.TurnBundles) == 0 {
 		return
 	}
@@ -119,7 +123,7 @@ func compressTurnBundle(bundle TurnBundle) TurnBundle {
 	}
 }
 
-func estimatePromptTokenUsage(fixedMessages []LLMMessage, bundles []TurnBundle) int {
+func estimatePromptTokenUsage(fixedMessages []session.LLMMessage, bundles []TurnBundle) int {
 	totalChars := 0
 	totalMsgs := 0
 	for _, msg := range fixedMessages {
@@ -135,32 +139,32 @@ func estimatePromptTokenUsage(fixedMessages []LLMMessage, bundles []TurnBundle) 
 	return estimated
 }
 
-func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext) []LLMMessage {
+func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext) []session.LLMMessage {
 	if len(lc.TurnBundles) == 0 {
 		return nil
 	}
 	sorted := sortedTurnBundles(lc.TurnBundles)
-	msgs := make([]LLMMessage, 0, len(sorted)*3)
+	msgs := make([]session.LLMMessage, 0, len(sorted)*3)
 	for _, bundle := range sorted {
 		if bundle.Compressed {
 			if rendered := renderCompressedTurnBundle(bundle); rendered != "" {
-				msgs = append(msgs, LLMMessage{Role: "developer", Content: rendered})
+				msgs = append(msgs, session.LLMMessage{Role: "developer", Content: rendered})
 			}
 			continue
 		}
 		for _, userMsg := range bundle.UserMessages {
 			content := strings.TrimSpace(userMsg.Text)
 			if content != "" {
-				msgs = append(msgs, LLMMessage{Role: "user", Content: content})
+				msgs = append(msgs, session.LLMMessage{Role: "user", Content: content})
 			}
 		}
 		if transcript, role := renderTurnTranscript(bundle); transcript != "" {
-			msgs = append(msgs, LLMMessage{Role: role, Content: transcript})
+			msgs = append(msgs, session.LLMMessage{Role: role, Content: transcript})
 		}
 		historyLC := lc
 		historyLC.TurnBundles = sorted
 		if updates := renderTurnHistoryUpdates(overview, sid, bundle, historyLC); updates != "" {
-			msgs = append(msgs, LLMMessage{Role: "developer", Content: updates})
+			msgs = append(msgs, session.LLMMessage{Role: "developer", Content: updates})
 		}
 	}
 	return msgs
@@ -194,11 +198,11 @@ func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) 
 	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.sessionID, a.local)
 	devReturn := BuildDeveloperReturnFormatPrompt(hasPendingUserMessages(a.local))
 	fixed := nonEmptyPromptMessages(
-		LLMMessage{Role: "system", Content: sys},
-		LLMMessage{Role: "developer", Content: devPolicy},
-		LLMMessage{Role: "developer", Content: devContext},
-		LLMMessage{Role: "developer", Content: currentState},
-		LLMMessage{Role: "developer", Content: devReturn},
+		session.LLMMessage{Role: "system", Content: sys},
+		session.LLMMessage{Role: "developer", Content: devPolicy},
+		session.LLMMessage{Role: "developer", Content: devContext},
+		session.LLMMessage{Role: "developer", Content: currentState},
+		session.LLMMessage{Role: "developer", Content: devReturn},
 	)
 	if manualTarget > 0 {
 		compressTurnBundleHistoryToTarget(&a.local, manualTarget, fixed...)

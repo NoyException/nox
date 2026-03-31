@@ -3,7 +3,7 @@ package agent
 import "testing"
 
 func TestRestorePersistedMeta_DropsStaleReplyScriptWaitState(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 
 	a.RestorePersistedMeta(PersistedMeta{
 		Blocked:                   true,

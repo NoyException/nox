@@ -780,7 +780,7 @@ func renderPlanUpdate(state PlanState) string {
 	return "# Plan Update\n" + block
 }
 
-func BuildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext) []LLMMessage {
+func BuildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext) []session.LLMMessage {
 	return buildHistoryMessagesFromBundles(overview, sid, lc)
 }
 

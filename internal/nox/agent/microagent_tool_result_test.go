@@ -15,13 +15,13 @@ import (
 
 type detachedUpdateOverviewProvider struct {
 	staticOverviewProvider
-	state       tool.State
-	rendered    action.Rendered
+	state       session.DetachedActionState
+	rendered    session.DetachedActionRender
 	calls       int
 	cancelCalls []uint64
 }
 
-func (p *detachedUpdateOverviewProvider) UpdateDetachedAction(_ context.Context, _ uint64, _ map[string]any) (tool.State, action.Rendered, error) {
+func (p *detachedUpdateOverviewProvider) UpdateDetachedAction(_ context.Context, _ uint64, _ map[string]any) (session.DetachedActionState, session.DetachedActionRender, error) {
 	p.calls++
 	return p.state, p.rendered, nil
 }
@@ -32,12 +32,12 @@ func (p *detachedUpdateOverviewProvider) CancelDetachedAction(_ context.Context,
 }
 
 func TestAgent_ActionProgress_TracksLiveAttachedActionInPendingSet(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -77,11 +77,11 @@ func TestAgent_ActionProgress_TracksLiveAttachedActionInPendingSet(t *testing.T)
 
 func TestAgent_Stop_KeepsPendingAttachedActionsRunning(t *testing.T) {
 	provider := &detachedUpdateOverviewProvider{}
-	a := NewAgent(1, 1, provider)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(event.ActionStartPayload{
 		ActionID:      11,
@@ -131,11 +131,11 @@ func TestAgent_Stop_KeepsPendingAttachedActionsRunning(t *testing.T) {
 
 func TestAgent_Interrupt_CancelsPendingAttachedActionsAndWaitsForSafepoint(t *testing.T) {
 	provider := &detachedUpdateOverviewProvider{}
-	a := NewAgent(1, 1, provider)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(event.ActionStartPayload{
 		ActionID:      11,
@@ -186,12 +186,12 @@ func TestAgent_Interrupt_CancelsPendingAttachedActionsAndWaitsForSafepoint(t *te
 }
 
 func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -220,12 +220,12 @@ func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *test
 }
 
 func TestAgent_ActionProgress_ErroredResultStoredIntoLocalContext(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -255,13 +255,13 @@ func TestAgent_ActionProgress_ErroredResultStoredIntoLocalContext(t *testing.T) 
 }
 
 func TestAgent_ActionProgress_ScriptWithPlanOutputStillKeepsScriptDisplayHistory(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	a.local.CurrentTurn = 1
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -302,12 +302,12 @@ func TestAgent_ActionProgress_ScriptWithPlanOutputStillKeepsScriptDisplayHistory
 }
 
 func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -337,11 +337,11 @@ func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
 
 func TestAgent_ActionStartForTrackedAsync_DoesNotBlockNextLLMAfterReplyScriptSettles(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, func(act action.Action) {
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, func(act action.Action) {
 		if act.Kind != action.KindScript {
 			return
 		}
@@ -410,7 +410,7 @@ func TestAgent_ActionStartForTrackedAsync_DoesNotBlockNextLLMAfterReplyScriptSet
 }
 
 func disabledTestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	a.local.TurnBundles = []TurnBundle{{
 		Turn: 1,
 		ActionEvents: []ActionEventEntry{
@@ -427,7 +427,7 @@ func disabledTestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *t
 	defer cancel()
 
 	got := make(chan action.Action, 8)
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, got, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, got, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		Text: reply("" +
@@ -480,12 +480,12 @@ func disabledTestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *t
 }
 
 func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	a.lastLLMRequestUnix = 1710000200
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		Text: reply("<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>waiting after storing memory</summary>\n</status>\n<speech>waiting after the new filesystem result was incorporated</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
@@ -506,11 +506,11 @@ func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 }
 
 func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		Text: "<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting\n</speak>\n</reply>\ntrailing tail should be dropped",
@@ -536,11 +536,11 @@ func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t
 }
 
 func TestAgent_LLMResultReady_StoresOnlyFirstReplyFromConcatenatedBoundary(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
 		Text: "<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\nfirst reply\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\nsecond reply\n</speak>\n</reply>",
@@ -566,12 +566,12 @@ func TestAgent_LLMResultReady_StoresOnlyFirstReplyFromConcatenatedBoundary(t *te
 }
 
 func TestAgent_ActionProgress_RunningAttachedActionStaysPendingAndOutOfHistory(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	a.pendingActionIDs[7] = struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
 		Kind:          string(action.KindTerminal),
 		Name:          "terminal",
@@ -595,11 +595,11 @@ func TestAgent_ActionProgress_RunningAttachedActionStaysPendingAndOutOfHistory(t
 }
 
 func TestAgent_ActionProgress_CompletedAttachedActionLeavesPendingSet(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(event.ActionStartPayload{
 		ActionID:      7,
 		Kind:          string(action.KindTerminal),
@@ -672,11 +672,11 @@ func TestAgent_BuildLLMRequest_CompletedPendingTerminalMovesIntoActionEvents(t *
 	_ = overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 	provider := &detachedUpdateOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{overview: overview},
-		state: tool.State{
+		state: session.DetachedActionState{
 			ActionID:  7,
 			Name:      "terminal",
 			RenderKey: "terminal:7",
-			Status:    tool.StatusCompleted,
+			Status:    string(tool.StatusCompleted),
 			Summary:   "terminal pid=7 completed",
 			Snapshot: map[string]any{
 				"pid":          7,
@@ -685,7 +685,7 @@ func TestAgent_BuildLLMRequest_CompletedPendingTerminalMovesIntoActionEvents(t *
 				"recent_lines": []string{"[sent] > go test ./...", "[received] < ok"},
 			},
 		},
-		rendered: action.Rendered{
+		rendered: session.DetachedActionRender{
 			ActionID:  7,
 			RenderKey: "terminal:7",
 			Summary:   "terminal pid=7 completed",
@@ -695,7 +695,7 @@ func TestAgent_BuildLLMRequest_CompletedPendingTerminalMovesIntoActionEvents(t *
 			},
 		},
 	}
-	a := NewAgent(1, 1, provider)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider), AgentOptions{})
 	a.pendingActionIDs[7] = struct{}{}
 	a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{
 		7: {
@@ -718,7 +718,7 @@ func TestAgent_BuildLLMRequest_CompletedPendingTerminalMovesIntoActionEvents(t *
 }
 
 func TestAgent_ActionProgress_TerminalReusePIDMarksOlderResultStale(t *testing.T) {
-	a := NewAgent(1, 1)
+	a := NewAgent(1, 1, nil, AgentOptions{})
 	a.local.TurnBundles = []TurnBundle{{
 		Turn: 1,
 		ActionEvents: []ActionEventEntry{{
@@ -740,7 +740,7 @@ func TestAgent_ActionProgress_TerminalReusePIDMarksOlderResultStale(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
 		Kind:          string(action.KindTerminal),

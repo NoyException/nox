@@ -8,9 +8,8 @@ import (
 )
 
 type llmRequestCall struct {
-	aid AgentID
 	sid session.ID
-	req LLMRequest
+	req session.LLMRequest
 }
 
 type recordingLLMRequester struct {
@@ -26,8 +25,8 @@ func newRecordingLLMRequester(buffer int) *recordingLLMRequester {
 	return &recordingLLMRequester{ch: make(chan llmRequestCall, buffer)}
 }
 
-func (r *recordingLLMRequester) RequestLLM(_ context.Context, aid AgentID, sid session.ID, req LLMRequest) error {
-	call := llmRequestCall{aid: aid, sid: sid, req: req}
+func (r *recordingLLMRequester) RequestLLM(_ context.Context, sid session.ID, req session.LLMRequest) error {
+	call := llmRequestCall{sid: sid, req: req}
 	r.mu.Lock()
 	r.calls = append(r.calls, call)
 	r.mu.Unlock()

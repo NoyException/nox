@@ -10,7 +10,11 @@ import (
 	"github.com/nox/internal/nox/session"
 )
 
-func buildPromptFixtureRequest(t *testing.T) LLMRequest {
+func staticRuntimeForOverview(overview *session.Overview) session.AgentRuntime {
+	return newTestAgentRuntimeWithOverview(overview)
+}
+
+func buildPromptFixtureRequest(t *testing.T) session.LLMRequest {
 	t.Helper()
 
 	g := session.NewGraph()
@@ -62,10 +66,10 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 		sessionID:        2,
 		permissionGroups: groups,
 		local:            lc,
-		overviewProvider: staticOverviewProvider{overview: &session.Overview{
+		runtime: staticRuntimeForOverview(&session.Overview{
 			Graph:         g,
 			AgentStatuses: map[session.ID]llmreply.AgentStatus{3: {State: llmreply.StateIdle, Target: "waiting"}},
-		}},
+		}),
 	}
 
 	return a.buildLLMRequest(t.Context())
@@ -309,10 +313,10 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 				},
 			},
 		},
-		overviewProvider: staticOverviewProvider{overview: &session.Overview{
+		runtime: staticRuntimeForOverview(&session.Overview{
 			Graph:         g,
 			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
-		}},
+		}),
 	}
 
 	a.local.DurableState = DurableState{
@@ -361,10 +365,10 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 				AssistantReply: reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")"),
 			}},
 		},
-		overviewProvider: staticOverviewProvider{overview: &session.Overview{
+		runtime: staticRuntimeForOverview(&session.Overview{
 			Graph:         g,
 			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
-		}},
+		}),
 	}
 
 	a.local.DurableState = DurableState{
@@ -429,7 +433,7 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	}
 }
 
-func messagesContain(messages []LLMMessage, needles ...string) bool {
+func messagesContain(messages []session.LLMMessage, needles ...string) bool {
 	for _, msg := range messages {
 		match := true
 		for _, needle := range needles {
@@ -526,10 +530,10 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 		sessionID:        1,
 		permissionGroups: groups,
 		local:            LocalContext{},
-		overviewProvider: staticOverviewProvider{overview: &session.Overview{
+		runtime: staticRuntimeForOverview(&session.Overview{
 			Graph:         g,
 			AgentStatuses: map[session.ID]llmreply.AgentStatus{2: {State: llmreply.StateIdle, Target: "waiting"}},
-		}},
+		}),
 	}
 
 	req := a.buildLLMRequest(t.Context())
@@ -565,10 +569,10 @@ func TestBuildPromptMessages_AfterInitialSessionsPutsStatusUpdatesIntoHistory(t 
 				AssistantReply: reply("<working_memory>\nprevious turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")"),
 			}},
 		},
-		overviewProvider: staticOverviewProvider{overview: &session.Overview{
+		runtime: staticRuntimeForOverview(&session.Overview{
 			Graph:         g,
 			AgentStatuses: map[session.ID]llmreply.AgentStatus{2: {State: llmreply.StateIdle, Target: "waiting"}},
-		}},
+		}),
 	}
 
 	req := a.buildLLMRequest(t.Context())

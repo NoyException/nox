@@ -13,12 +13,12 @@ import (
 func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	got := make(chan action.Action, 16)
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, got, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, got, nil))
 
 	time.Sleep(50 * time.Millisecond)
 	for {
@@ -73,11 +73,11 @@ sendLLM:
 func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nthere are two blockers: user approval and supervisor guidance; wait for both before resuming execution.\n</working_memory>\n<status>\n<state>request_decision</state>\n<summary>need approval and guidance</summary>\n</status>\n<speech>execution also requires user approval and supervisor guidance, so both blocking sources must remain active until each is resolved</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 2, Tool: "terminal", Reason: "needs approval"})}
 
@@ -114,11 +114,11 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 func TestAgent_MultipleApprovalRequests_StayBlockedUntilAllResolved(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetSessionID: 1, Message: "start"})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 1, Tool: "terminal", Reason: "first"})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 2, Tool: "terminal", Reason: "second"})}
@@ -154,11 +154,11 @@ func TestAgent_MultipleApprovalRequests_StayBlockedUntilAllResolved(t *testing.T
 func TestAgent_InterruptRequested_ClearsApprovalBlockingImmediately(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 9, Tool: "terminal", Reason: "needs approval"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
@@ -186,11 +186,11 @@ func TestAgent_InterruptRequested_ClearsApprovalBlockingImmediately(t *testing.T
 func TestAgent_InterruptRequested_DoesNotAdvertiseResume(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
@@ -214,11 +214,11 @@ func TestAgent_InterruptRequested_DoesNotAdvertiseResume(t *testing.T) {
 func TestAgent_InterruptApplied_AdvertisesResumeAfterConvergence(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptApplied, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 

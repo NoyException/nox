@@ -82,17 +82,17 @@ func TestAgent_SessionOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Splittable: false})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.sid != 1 || len(call.req.Messages) == 0 {
+		if call.sid != 1 || len(call.req.Messages) == 0 {
 			t.Fatalf("expected llm request, got %+v", call)
 		}
 	case <-time.After(750 * time.Millisecond):

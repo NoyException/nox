@@ -7,6 +7,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/session"
 )
 
 func upsertActionEvent(lc *LocalContext, entry ActionEventEntry) {
@@ -248,8 +249,8 @@ func actionEventFromTimeout(p event.ActionTimeoutPayload, policy ActionPolicySna
 	}, true
 }
 
-func actionEventFromDetachedState(actionID uint64, state tool.State, rendered action.Rendered, policy ActionPolicySnapshot) (ActionEventEntry, bool) {
-	status := strings.TrimSpace(string(state.Status))
+func actionEventFromDetachedState(actionID uint64, state session.DetachedActionState, rendered session.DetachedActionRender, policy ActionPolicySnapshot) (ActionEventEntry, bool) {
+	status := strings.TrimSpace(state.Status)
 	if actionID == 0 || status == "" {
 		return ActionEventEntry{}, false
 	}

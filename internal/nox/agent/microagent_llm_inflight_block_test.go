@@ -14,17 +14,17 @@ import (
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
 
 	select {
 	case call := <-requester.ch:
-		if call.aid != 1 || call.sid != 1 || len(call.req.Messages) == 0 {
+		if call.sid != 1 || len(call.req.Messages) == 0 {
 			t.Fatalf("expected initial llm request, got %+v", call)
 		}
 	case <-time.After(800 * time.Millisecond):
@@ -43,11 +43,11 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 
 func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
@@ -80,11 +80,11 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 
 func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	var call llmRequestCall
@@ -122,11 +122,11 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 func TestAgent_LLMResultReady_EmptyResponseDoesNotAdvanceTurnAndRetries(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	var first llmRequestCall
@@ -155,11 +155,11 @@ func TestAgent_LLMResultReady_EmptyResponseDoesNotAdvanceTurnAndRetries(t *testi
 
 func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	var first llmRequestCall
@@ -200,11 +200,11 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 
 func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
 	select {
@@ -252,11 +252,11 @@ func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
 
 func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
 	select {
@@ -325,11 +325,11 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 
 func TestAgent_ContinueWhileRunning_IsIgnored(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
 	select {
@@ -358,11 +358,11 @@ func TestAgent_AbortedRecovery_DoesNotRedeliverEarlierPendingSay(t *testing.T) {
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, provider, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
 	select {
@@ -426,11 +426,11 @@ func TestAgent_ContinueBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgent(1, 1, provider, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider, requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
 	select {
@@ -481,11 +481,11 @@ func TestAgent_ContinueBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T
 func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -528,11 +528,11 @@ func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *te
 
 func TestAgent_Stop_ImmediatelyBlocksWhenNoLLMIsInFlight(t *testing.T) {
 	requester := newRecordingLLMRequester(4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(action.Action) {})
+	go a.RunWithEmit(ctx, func(action.Action) {})
 
 	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
 
@@ -554,11 +554,11 @@ func TestAgent_Stop_ImmediatelyBlocksWhenNoLLMIsInFlight(t *testing.T) {
 func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -604,11 +604,11 @@ func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -669,11 +669,11 @@ func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T)
 func TestAgent_ReplyScriptWait_BlocksBetweenLLMReplyAndScriptCompletion(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -721,11 +721,11 @@ func TestAgent_ReplyScriptWait_BlocksBetweenLLMReplyAndScriptCompletion(t *testi
 func TestAgent_ReplyScriptWait_ClearsOnScriptActionEnd(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 
@@ -780,11 +780,11 @@ func TestAgent_ReplyScriptWait_ClearsOnScriptActionEnd(t *testing.T) {
 func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgent(1, 1, requester)
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(requester), AgentOptions{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go a.Run(ctx, func(act action.Action) {
+	go a.RunWithEmit(ctx, func(act action.Action) {
 		got <- act
 	})
 

@@ -16,6 +16,14 @@ func (r *Runtime) handleAction(ctx context.Context, aid agent.AgentID, sid sessi
 	return r.dispatchAction(ctx, aid, sid, act, nil)
 }
 
+func (r *Runtime) EmitAction(ctx context.Context, sid session.ID, act action.Action) error {
+	aid, ok := r.agentIDForSession(sid)
+	if !ok {
+		return fmt.Errorf("runtime: no live agent bound to session %d", sid)
+	}
+	return r.handleAction(ctx, aid, sid, act)
+}
+
 func (r *Runtime) dispatchAction(ctx context.Context, aid agent.AgentID, sid session.ID, act action.Action, resume *action.ActionRequest) error {
 	r.publishAction(log.Summarize(time.Now(), sid, uint64(aid), act))
 
