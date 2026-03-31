@@ -5,21 +5,6 @@ import (
 	"github.com/nox/internal/nox/llmreply"
 )
 
-type ActionSnapshot struct {
-	ActionID      uint64         `json:"action_id,omitempty"`
-	StartTurn     uint64         `json:"start_turn,omitempty"`
-	Kind          string         `json:"kind,omitempty"`
-	Name          string         `json:"name,omitempty"`
-	Status        string         `json:"status,omitempty"`
-	Summary       string         `json:"summary,omitempty"`
-	RenderKey     string         `json:"render_key,omitempty"`
-	Display       string         `json:"display,omitempty"`
-	Output        map[string]any `json:"output,omitempty"`
-	ExecutionMode string         `json:"execution_mode,omitempty"`
-	Visibility    string         `json:"visibility,omitempty"`
-	ClosePolicy   string         `json:"close_policy,omitempty"`
-}
-
 type ActionPolicySnapshot struct {
 	ExecutionMode string `json:"execution_mode,omitempty"`
 	Visibility    string `json:"visibility,omitempty"`
@@ -119,7 +104,6 @@ type StatusUpdateState struct {
 }
 
 type LocalContext struct {
-	ActionSnapshots     map[string]ActionSnapshot       `json:"action_snapshots,omitempty"`
 	ActionPolicies      map[uint64]ActionPolicySnapshot `json:"action_policies,omitempty"`
 	TurnBundles         []TurnBundle                    `json:"turn_bundles,omitempty"`
 	NextHistorySeq      uint64                          `json:"next_history_seq,omitempty"`
@@ -135,19 +119,6 @@ type LocalContext struct {
 	// LLMParseErrors records recent parse/validation failures of LLM replies.
 	// It is included in the next system prompt so the model can self-correct its format.
 	LLMParseErrors []string `json:"llm_parse_errors,omitempty"`
-}
-
-func cloneActionSnapshots(in map[string]ActionSnapshot) map[string]ActionSnapshot {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]ActionSnapshot, len(in))
-	for k, v := range in {
-		cp := v
-		cp.Output = cloneAnyMap(v.Output)
-		out[k] = cp
-	}
-	return out
 }
 
 func cloneAnyMap(in map[string]any) map[string]any {

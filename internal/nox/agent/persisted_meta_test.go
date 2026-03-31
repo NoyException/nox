@@ -8,7 +8,6 @@ func TestRestorePersistedMeta_DropsStaleReplyScriptWaitState(t *testing.T) {
 	a.RestorePersistedMeta(PersistedMeta{
 		Blocked:                   true,
 		AwaitingReplyScriptResult: true,
-		PendingActionIDs:          []uint64{11, 13},
 	})
 
 	if a.awaitingReplyScriptResult {

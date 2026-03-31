@@ -136,8 +136,7 @@ func persistedMetaEmpty(meta agent.PersistedMeta) bool {
 		strings.TrimSpace(meta.LastSettledRequestID) == "" &&
 		meta.LastSettledRequestSeq == 0 &&
 		len(meta.PendingApprovalActionIDs) == 0 &&
-		len(meta.PendingDescendantBlockers) == 0 &&
-		len(meta.PendingActionIDs) == 0
+		len(meta.PendingDescendantBlockers) == 0
 }
 
 type SessionStore struct {

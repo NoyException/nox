@@ -1355,7 +1355,6 @@ func finalizeSessionPersistenceRecord(item sessionPersistenceCandidate) persist.
 		// Reply-script execution does not survive restart, so persisting that
 		// execution wait only creates unrecoverable stale blocks on replay.
 		record.AgentMeta.AwaitingReplyScriptResult = false
-		record.AgentMeta.PendingActionIDs = nil
 		record.AgentMeta.Blocked = record.AgentMeta.StatusBlocked || record.AgentMeta.ApprovalBlocked
 	}
 	if item.shutdownPrepared && (record.Status == string(session.StatusRunning) || record.Status == string(session.StatusStopping) || record.Status == string(session.StatusInterrupting)) {

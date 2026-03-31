@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,6 +14,11 @@ const (
 	historyCompressionTargetTokenBudget  = 20000
 	historyCompressionMessageOverhead    = 12
 )
+
+type CompressionConfig struct {
+	HistoryTriggerTokenBudget int
+	HistoryTargetTokenBudget  int
+}
 
 func DefaultHistoryCompressionTriggerTokenBudget() int {
 	return historyCompressionTriggerTokenBudget
@@ -177,4 +183,41 @@ func compressedTurnPatchUpdate(bundle TurnBundle) string {
 		return existing
 	}
 	return renderPatchUpdateBlock(summarizeTurnPatchUpdates(bundle.ActionEvents))
+}
+
+func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
+	a.refreshPermissionGroups()
+	a.refreshPendingActions(ctx)
+	sys := BuildSystemPrompt(a.overview(), a.sessionID, a.local, a.permissionGroups)
+	devPolicy := BuildDeveloperPolicyPrompt(a.permissionGroups)
+	devContext := BuildDeveloperContextPrompt(a.overview(), a.sessionID)
+	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.sessionID, a.local)
+	devReturn := BuildDeveloperReturnFormatPrompt(hasPendingUserMessages(a.local))
+	fixed := nonEmptyPromptMessages(
+		LLMMessage{Role: "system", Content: sys},
+		LLMMessage{Role: "developer", Content: devPolicy},
+		LLMMessage{Role: "developer", Content: devContext},
+		LLMMessage{Role: "developer", Content: currentState},
+		LLMMessage{Role: "developer", Content: devReturn},
+	)
+	if manualTarget > 0 {
+		compressTurnBundleHistoryToTarget(&a.local, manualTarget, fixed...)
+	} else {
+		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget(), fixed...)
+	}
+	return sys, devPolicy, devContext, currentState, devReturn
+}
+
+func (a *Agent) historyCompressionTriggerBudget() int {
+	if a == nil || a.historyCompressionTriggerTokenBudget <= 0 {
+		return DefaultHistoryCompressionTriggerTokenBudget()
+	}
+	return a.historyCompressionTriggerTokenBudget
+}
+
+func (a *Agent) historyCompressionTargetBudget() int {
+	if a == nil || a.historyCompressionTargetTokenBudget <= 0 {
+		return DefaultHistoryCompressionTargetTokenBudget()
+	}
+	return a.historyCompressionTargetTokenBudget
 }

@@ -287,7 +287,6 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 			StopRequested:            true,
 			StopReason:               "paused",
 			PendingApprovalActionIDs: []uint64{9, 11},
-			PendingActionIDs:         []uint64{21},
 		},
 	}
 	if err := store.WriteSessionRecords([]SessionRecord{want}); err != nil {

@@ -248,21 +248,40 @@ func actionEventFromTimeout(p event.ActionTimeoutPayload, policy ActionPolicySna
 	}, true
 }
 
-func actionEventFromSnapshotState(snap ActionSnapshot) (ActionEventEntry, bool) {
-	status := strings.TrimSpace(snap.Status)
-	if snap.ActionID == 0 || status == "" {
+func actionEventFromDetachedState(actionID uint64, state tool.State, rendered action.Rendered, policy ActionPolicySnapshot) (ActionEventEntry, bool) {
+	status := strings.TrimSpace(string(state.Status))
+	if actionID == 0 || status == "" {
 		return ActionEventEntry{}, false
 	}
+	kind := strings.TrimSpace(state.Name)
+	renderKey := strings.TrimSpace(rendered.RenderKey)
+	if renderKey == "" {
+		renderKey = strings.TrimSpace(state.RenderKey)
+	}
+	summary := strings.TrimSpace(rendered.Summary)
+	if summary == "" {
+		summary = strings.TrimSpace(state.Summary)
+	}
+	if summary == "" {
+		summary = strings.TrimSpace(state.Error)
+	}
+	output := cloneAnyMap(rendered.Output)
+	if len(output) == 0 {
+		output = cloneAnyMap(state.Result)
+	}
+	if len(output) == 0 {
+		output = cloneAnyMap(state.Snapshot)
+	}
 	entry := ActionEventEntry{
-		ActionID:   snap.ActionID,
-		Kind:       strings.TrimSpace(snap.Kind),
-		Name:       strings.TrimSpace(snap.Name),
-		Visibility: strings.TrimSpace(snap.Visibility),
+		ActionID:   actionID,
+		Kind:       kind,
+		Name:       kind,
+		Visibility: strings.TrimSpace(policy.Visibility),
 		Status:     status,
-		Summary:    strings.TrimSpace(snap.Summary),
-		Display:    strings.TrimSpace(snap.Display),
-		Output:     cloneAnyMap(snap.Output),
-		RenderKey:  strings.TrimSpace(snap.RenderKey),
+		Summary:    summary,
+		Display:    strings.TrimSpace(rendered.Display),
+		Output:     output,
+		RenderKey:  renderKey,
 	}
 	switch tool.Status(status) {
 	case tool.StatusCompleted, tool.StatusErrored, tool.StatusTimedOut, tool.StatusCancelled:

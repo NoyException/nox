@@ -31,7 +31,7 @@ func (p *detachedUpdateOverviewProvider) CancelDetachedAction(_ context.Context,
 	return nil
 }
 
-func TestAgent_ActionProgress_StoresDetachedSnapshotIntoLocalContext(t *testing.T) {
+func TestAgent_ActionProgress_TracksLiveAttachedActionInPendingSet(t *testing.T) {
 	a := NewAgent(1, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -63,17 +63,16 @@ func TestAgent_ActionProgress_StoresDetachedSnapshotIntoLocalContext(t *testing.
 		case <-got:
 		default:
 		}
-		snap, ok := a.local.ActionSnapshots["terminal:7"]
-		if ok && snap.ActionID == 1 && snap.Status == "running" {
+		if _, ok := a.pendingActionIDs[1]; ok {
 			if len(a.local.FlattenActionEvents()) != 0 {
-				t.Fatalf("running snapshot should not be stored in action history, got events=%#v", a.local.FlattenActionEvents())
+				t.Fatalf("running action should not be stored in action history, got events=%#v", a.local.FlattenActionEvents())
 			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	t.Fatalf("expected action snapshot in local context, got %#v", a.local.ActionSnapshots)
+	t.Fatalf("expected running attached action in pendingActionIDs, got %#v", a.pendingActionIDs)
 }
 
 func TestAgent_Stop_KeepsPendingAttachedActionsRunning(t *testing.T) {
@@ -110,13 +109,13 @@ func TestAgent_Stop_KeepsPendingAttachedActionsRunning(t *testing.T) {
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if snap, ok := a.local.ActionSnapshots["terminal:11"]; ok && snap.ActionID == 11 && snap.Status == string(tool.StatusRunning) {
+		if _, ok := a.pendingActionIDs[11]; ok {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if snap, ok := a.local.ActionSnapshots["terminal:11"]; !ok || snap.ActionID != 11 || snap.Status != string(tool.StatusRunning) {
-		t.Fatalf("expected running attached action snapshot before stop, snapshots=%#v", a.local.ActionSnapshots)
+	if _, ok := a.pendingActionIDs[11]; !ok {
+		t.Fatalf("expected running attached action before stop, pending=%#v", a.pendingActionIDs)
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
@@ -125,8 +124,8 @@ func TestAgent_Stop_KeepsPendingAttachedActionsRunning(t *testing.T) {
 	if len(provider.cancelCalls) != 0 {
 		t.Fatalf("expected stop not to cancel attached actions, cancelCalls=%v", provider.cancelCalls)
 	}
-	if snap, ok := a.local.ActionSnapshots["terminal:11"]; !ok || snap.ActionID != 11 || snap.Status != string(tool.StatusRunning) {
-		t.Fatalf("expected stop to keep running action snapshot, snapshots=%#v", a.local.ActionSnapshots)
+	if _, ok := a.pendingActionIDs[11]; !ok {
+		t.Fatalf("expected stop to keep running attached action live, pending=%#v", a.pendingActionIDs)
 	}
 }
 
@@ -164,13 +163,13 @@ func TestAgent_Interrupt_CancelsPendingAttachedActionsAndWaitsForSafepoint(t *te
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if snap, ok := a.local.ActionSnapshots["terminal:11"]; ok && snap.ActionID == 11 && snap.Status == string(tool.StatusRunning) {
+		if _, ok := a.pendingActionIDs[11]; ok {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if snap, ok := a.local.ActionSnapshots["terminal:11"]; !ok || snap.ActionID != 11 || snap.Status != string(tool.StatusRunning) {
-		t.Fatalf("expected running attached action snapshot before stop, snapshots=%#v", a.local.ActionSnapshots)
+	if _, ok := a.pendingActionIDs[11]; !ok {
+		t.Fatalf("expected running attached action before interrupt, pending=%#v", a.pendingActionIDs)
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
@@ -183,7 +182,7 @@ func TestAgent_Interrupt_CancelsPendingAttachedActionsAndWaitsForSafepoint(t *te
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	t.Fatalf("expected interrupt to request cancellation and move into interrupted idle state, cancelCalls=%v blocked=%v statusBlocked=%v pending=%v snapshots=%#v", provider.cancelCalls, a.blocked, a.statusBlocked, a.pendingActionIDs, a.local.ActionSnapshots)
+	t.Fatalf("expected interrupt to request cancellation and move into interrupted idle state, cancelCalls=%v blocked=%v statusBlocked=%v pending=%v", provider.cancelCalls, a.blocked, a.statusBlocked, a.pendingActionIDs)
 }
 
 func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *testing.T) {
@@ -566,20 +565,9 @@ func TestAgent_LLMResultReady_StoresOnlyFirstReplyFromConcatenatedBoundary(t *te
 	t.Fatalf("expected first accepted assistant reply to be stored, got %#v", a.local.TurnBundles)
 }
 
-func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *testing.T) {
+func TestAgent_ActionProgress_RunningAttachedActionStaysPendingAndOutOfHistory(t *testing.T) {
 	a := NewAgent(1, 1)
-	a.local.ActionSnapshots = map[string]ActionSnapshot{
-		"terminal:7": {
-			ActionID:      7,
-			Kind:          string(action.KindTerminal),
-			Name:          "terminal",
-			Status:        "running",
-			RenderKey:     "terminal:7",
-			Display:       "[sent] > dir\n[status] still running",
-			Visibility:    string(action.VisibilityAttached),
-			ExecutionMode: string(action.ExecutionAsync),
-		},
-	}
+	a.pendingActionIDs[7] = struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -598,15 +586,88 @@ func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *te
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if snap, ok := a.local.ActionSnapshots["terminal:7"]; ok && snap.Status == string(tool.StatusRunning) && len(a.local.FlattenActionEvents()) == 0 {
+		if _, ok := a.pendingActionIDs[7]; ok && len(a.local.FlattenActionEvents()) == 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected running update to stay in current state and out of history, got snapshots=%#v events=%#v", a.local.ActionSnapshots, a.local.FlattenActionEvents())
+	t.Fatalf("expected running update to stay pending and out of history, got pending=%#v events=%#v", a.pendingActionIDs, a.local.FlattenActionEvents())
 }
 
-func TestAgent_BuildLLMRequest_CompletedTerminalSnapshotMovesIntoActionEvents(t *testing.T) {
+func TestAgent_ActionProgress_CompletedAttachedActionLeavesPendingSet(t *testing.T) {
+	a := NewAgent(1, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+	a.Mailbox() <- event.Event{Type: event.TypeActionStart, Payload: event.MustMarshalPayload(event.ActionStartPayload{
+		ActionID:      7,
+		Kind:          string(action.KindTerminal),
+		Name:          "terminal",
+		ExecutionMode: string(action.ExecutionAsync),
+		Visibility:    string(action.VisibilityAttached),
+		ClosePolicy:   string(action.ClosePolicyManual),
+	})}
+	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:          string(action.KindTerminal),
+		Name:          "terminal",
+		ActionID:      7,
+		Status:        string(tool.StatusRunning),
+		RenderKey:     "terminal:7",
+		Summary:       "terminal pid=7 running",
+		Display:       "[received] < still running\n[status] still running",
+		ExecutionMode: string(action.ExecutionAsync),
+		Visibility:    string(action.VisibilityAttached),
+		ClosePolicy:   string(action.ClosePolicyManual),
+		Output: map[string]any{
+			"pid": 7,
+		},
+	})}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, ok := a.pendingActionIDs[7]; ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := a.pendingActionIDs[7]; !ok {
+		t.Fatalf("expected running attached action to be tracked before completion, pending=%#v", a.pendingActionIDs)
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
+		Kind:          string(action.KindTerminal),
+		Name:          "terminal",
+		ActionID:      7,
+		Status:        string(tool.StatusCompleted),
+		RenderKey:     "terminal:7",
+		Summary:       "terminal pid=7 completed",
+		Display:       "[received] < ok\n[status] completed",
+		ExecutionMode: string(action.ExecutionAsync),
+		Visibility:    string(action.VisibilityAttached),
+		ClosePolicy:   string(action.ClosePolicyManual),
+		Output: map[string]any{
+			"pid": 7,
+		},
+	})}
+
+	deadline = time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, ok := a.pendingActionIDs[7]; ok {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		for _, item := range a.local.FlattenActionEvents() {
+			if item.ActionID == 7 && item.EventKind == ActionEventKindResult && item.Status == string(tool.StatusCompleted) {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected completed attached action to leave pending set and enter history, pending=%#v events=%#v", a.pendingActionIDs, a.local.FlattenActionEvents())
+}
+
+func TestAgent_BuildLLMRequest_CompletedPendingTerminalMovesIntoActionEvents(t *testing.T) {
 	overview := &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}
 	_ = overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 	provider := &detachedUpdateOverviewProvider{
@@ -635,22 +696,18 @@ func TestAgent_BuildLLMRequest_CompletedTerminalSnapshotMovesIntoActionEvents(t 
 		},
 	}
 	a := NewAgent(1, 1, provider)
-	a.local.ActionSnapshots = map[string]ActionSnapshot{
-		"terminal:7": {
-			ActionID:      7,
-			Kind:          string(action.KindTerminal),
-			Name:          "terminal",
-			Status:        "running",
-			RenderKey:     "terminal:7",
-			Display:       "[received] < (no output yet)\n[status] still running",
-			Visibility:    string(action.VisibilityAttached),
+	a.pendingActionIDs[7] = struct{}{}
+	a.local.ActionPolicies = map[uint64]ActionPolicySnapshot{
+		7: {
 			ExecutionMode: string(action.ExecutionAsync),
+			Visibility:    string(action.VisibilityAttached),
+			ClosePolicy:   string(action.ClosePolicyManual),
 		},
 	}
 
 	_ = a.buildLLMRequest(context.Background())
-	if len(a.local.ActionSnapshots) != 0 {
-		t.Fatalf("expected completed terminal snapshot to be removed from current snapshots, got %#v", a.local.ActionSnapshots)
+	if len(a.pendingActionIDs) != 0 {
+		t.Fatalf("expected completed terminal to be removed from pending live actions, got %#v", a.pendingActionIDs)
 	}
 	for _, item := range a.local.FlattenActionEvents() {
 		if item.ActionID == 7 && item.EventKind == ActionEventKindResult && strings.Contains(item.Display, "[status] completed") {
