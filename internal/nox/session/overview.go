@@ -1,6 +1,11 @@
 package session
 
-import "github.com/nox/internal/nox/llmreply"
+import (
+	"sort"
+	"time"
+
+	"github.com/nox/internal/nox/llmreply"
+)
 
 type Overview struct {
 	Graph         *Graph                      `json:"graph"`
@@ -36,4 +41,32 @@ type OverviewSource interface {
 type OverviewProvider interface {
 	Overview() *Overview
 	UpdateAgentStatus(sid ID, status llmreply.AgentStatus, blocked bool, safePoint bool) error
+}
+
+func OrderLess(lastInputAt map[ID]time.Time, left ID, right ID) bool {
+	leftAt := lastInputAt[left]
+	rightAt := lastInputAt[right]
+	leftHasTS := !leftAt.IsZero()
+	rightHasTS := !rightAt.IsZero()
+	if leftHasTS != rightHasTS {
+		return !leftHasTS
+	}
+	if leftHasTS && !leftAt.Equal(rightAt) {
+		return leftAt.After(rightAt)
+	}
+	return left > right
+}
+
+func OrderFromLastInputMap(graph *Graph, lastInputAt map[ID]time.Time) []ID {
+	if graph == nil || len(graph.Sessions) == 0 {
+		return nil
+	}
+	order := make([]ID, 0, len(graph.Sessions))
+	for sid := range graph.Sessions {
+		order = append(order, sid)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		return OrderLess(lastInputAt, order[i], order[j])
+	})
+	return order
 }

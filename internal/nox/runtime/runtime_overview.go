@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"sort"
 	"time"
 
 	"github.com/nox/internal/nox/agent"
@@ -30,7 +29,7 @@ func (r *Runtime) Overview() *session.Overview {
 	return &session.Overview{
 		Graph:         graph,
 		AgentStatuses: agentStatuses,
-		SessionOrder:  sessionOrderFromLastInputMap(graph, sessionLastInputAt),
+		SessionOrder:  session.OrderFromLastInputMap(graph, sessionLastInputAt),
 	}
 }
 
@@ -64,33 +63,5 @@ func sessionOrderFromLastInputRecords(graph *session.Graph, records []persist.Se
 			lastInputAt[sid] = record.LastUserInputAt
 		}
 	}
-	return sessionOrderFromLastInputMap(graph, lastInputAt)
-}
-
-func runtimeSessionOrderLess(sessionLastInputAt map[session.ID]time.Time, left session.ID, right session.ID) bool {
-	leftAt := sessionLastInputAt[left]
-	rightAt := sessionLastInputAt[right]
-	leftHasTS := !leftAt.IsZero()
-	rightHasTS := !rightAt.IsZero()
-	if leftHasTS != rightHasTS {
-		return !leftHasTS
-	}
-	if leftHasTS && !leftAt.Equal(rightAt) {
-		return leftAt.After(rightAt)
-	}
-	return left > right
-}
-
-func sessionOrderFromLastInputMap(graph *session.Graph, lastInputAt map[session.ID]time.Time) []session.ID {
-	if graph == nil || len(graph.Sessions) == 0 {
-		return nil
-	}
-	order := make([]session.ID, 0, len(graph.Sessions))
-	for sid := range graph.Sessions {
-		order = append(order, sid)
-	}
-	sort.Slice(order, func(i, j int) bool {
-		return runtimeSessionOrderLess(lastInputAt, order[i], order[j])
-	})
-	return order
+	return session.OrderFromLastInputMap(graph, lastInputAt)
 }
