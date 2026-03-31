@@ -124,10 +124,17 @@ type sessionCreateResultUpdate struct {
 	errText string
 }
 
+type safeExitResultUpdate struct {
+	lines      []string
+	errText    string
+	shouldQuit bool
+}
+
 type appUpdate struct {
 	projection *projectionEventUpdate
 	command    *commandResultUpdate
 	create     *sessionCreateResultUpdate
+	safeExit   *safeExitResultUpdate
 }
 
 type focusPane int
@@ -287,6 +294,12 @@ type App struct {
 	pasteActive bool
 	pasteTarget pasteTarget
 	pasteBuf    strings.Builder
+
+	exitMu         sync.Mutex
+	exitDone       chan struct{}
+	exitLines      []string
+	exitErr        error
+	exitInProgress bool
 }
 
 type cmdLogPreviewTab struct {
@@ -296,6 +309,7 @@ type cmdLogPreviewTab struct {
 }
 
 var clipboardWriteText = writeClipboardText
+var newScreen = tcell.NewScreen
 
 type appLayout struct {
 	showSessions bool
@@ -348,7 +362,7 @@ func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
 		}
 	}()
 
-	screen, err := tcell.NewScreen()
+	screen, err := newScreen()
 	if err != nil {
 		return err
 	}
@@ -386,7 +400,7 @@ func (a *App) Run(ctx context.Context, eventLogPath string) (runErr error) {
 	for {
 		select {
 		case <-ctx.Done():
-			a.prepareExit("context canceled")
+			a.closing.Store(true)
 			return ctx.Err()
 		case ev, ok := <-screen.EventQ():
 			if !ok {
@@ -1243,22 +1257,8 @@ func (a *App) requestSafeExit(reason string) bool {
 		return true
 	}
 	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		lines, err := ctrl.PrepareForExitIfSafe(ctx, reason)
-		if err != nil {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: err.Error()})
-			return false
-		}
-		if len(lines) > 0 {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: "cannot exit: sessions not at safe point"})
-			for _, line := range lines {
-				a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: line})
-			}
-			return false
-		}
-		a.closing.Store(true)
-		return true
+		a.startManagedSafeExit(ctrl, reason)
+		return false
 	}
 	a.prepareExit(reason)
 	return true
@@ -1269,21 +1269,95 @@ func (a *App) forceExit(reason string) bool {
 		return true
 	}
 	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		lines, err := ctrl.InterruptUnsafeAndPrepareForExit(ctx, reason)
-		if err != nil {
-			a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: err.Error()})
-			for _, line := range lines {
-				a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: line})
-			}
-			return false
-		}
-		a.closing.Store(true)
-		return true
+		a.startManagedForceExit(ctrl, reason)
+		return false
 	}
 	a.prepareExit(reason)
 	return true
+}
+
+func (a *App) RequestForceExit(reason string) {
+	if a == nil {
+		return
+	}
+	if ctrl, ok := a.ctrl.(managedExitController); ok && ctrl != nil {
+		a.startManagedForceExit(ctrl, reason)
+		return
+	}
+	a.prepareExit(reason)
+	a.interrupt()
+}
+
+func (a *App) startManagedForceExit(ctrl managedExitController, reason string) {
+	if a == nil || ctrl == nil {
+		return
+	}
+	a.exitMu.Lock()
+	if a.exitInProgress {
+		a.exitMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	a.exitInProgress = true
+	a.exitDone = done
+	a.exitLines = nil
+	a.exitErr = nil
+	a.exitMu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lines, err := ctrl.InterruptUnsafeAndPrepareForExit(ctx, reason)
+		a.exitMu.Lock()
+		a.exitLines = append([]string(nil), lines...)
+		a.exitErr = err
+		a.exitInProgress = false
+		a.exitMu.Unlock()
+		a.closing.Store(true)
+		a.interrupt()
+		close(done)
+	}()
+}
+
+func (a *App) startManagedSafeExit(ctrl managedExitController, reason string) {
+	if a == nil || ctrl == nil {
+		return
+	}
+	go func(selected session.ID) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lines, err := ctrl.PrepareForExitIfSafe(ctx, reason)
+		update := safeExitResultUpdate{
+			lines: append([]string(nil), lines...),
+		}
+		if err != nil {
+			update.errText = err.Error()
+		} else if len(lines) == 0 {
+			update.shouldQuit = true
+		}
+		if !update.shouldQuit && selected != 0 {
+			for i := range update.lines {
+				update.lines[i] = strings.TrimSpace(update.lines[i])
+			}
+		}
+		a.postUpdate(appUpdate{safeExit: &update})
+	}(a.selectedSession)
+}
+
+func (a *App) WaitForPendingExit() ([]string, error) {
+	if a == nil {
+		return nil, nil
+	}
+	a.exitMu.Lock()
+	done := a.exitDone
+	a.exitMu.Unlock()
+	if done == nil {
+		return nil, nil
+	}
+	<-done
+	a.exitMu.Lock()
+	defer a.exitMu.Unlock()
+	return append([]string(nil), a.exitLines...), a.exitErr
 }
 
 func (a *App) bindSelectedSessionLiveStream() {
@@ -1344,7 +1418,7 @@ func (a *App) interrupt() {
 	a.screenMu.RLock()
 	screen := a.screen
 	a.screenMu.RUnlock()
-	if screen == nil || a.closing.Load() {
+	if screen == nil {
 		return
 	}
 	select {
@@ -1368,6 +1442,9 @@ func (a *App) drainUpdates() {
 			}
 			if update.create != nil {
 				a.applySessionCreateResult(*update.create)
+			}
+			if update.safeExit != nil {
+				a.applySafeExitResult(*update.safeExit)
 			}
 		default:
 			return
@@ -1522,9 +1599,9 @@ func (a *App) rebuildSessionRows() {
 	rows := make([]sessionListItem, 0, len(items)+1)
 	rows = append(rows, sessionListItem{Text: "+ session", Create: true})
 	for _, sess := range items {
-		status := a.proj.SnapshotAgentStatus(sess.ID)
 		state := string(sess.Status)
-		if status.State != "" {
+		status := a.proj.SnapshotAgentStatus(sess.ID)
+		if sess.Status == session.StatusRunning && status.State != "" {
 			state = string(status.State)
 		}
 		text := fmt.Sprintf("%d [%s] %s", sess.ID, state, strings.TrimSpace(sess.Summary))
@@ -1683,7 +1760,11 @@ func (a *App) submitInput(ctx context.Context) {
 		return
 	}
 	if cmd.Kind == CmdEXIT {
-		a.requestSafeExit("user requested exit")
+		if cmd.Force {
+			a.forceExit("user forced exit")
+		} else {
+			a.requestSafeExit("user requested exit")
+		}
 		a.inputBuf.Clear()
 		a.refreshSlashCompletion()
 		return
@@ -1769,6 +1850,32 @@ func (a *App) applyCommandResult(update commandResultUpdate) {
 		a.clearPendingInputByText(update.cmd.Text)
 	}
 	a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: update.cmd.SID, Text: update.errText})
+}
+
+func (a *App) applySafeExitResult(update safeExitResultUpdate) {
+	if a == nil {
+		return
+	}
+	if update.shouldQuit {
+		a.closing.Store(true)
+		a.interrupt()
+		return
+	}
+	if strings.TrimSpace(update.errText) != "" {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: update.errText})
+		return
+	}
+	if len(update.lines) == 0 {
+		return
+	}
+	a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: "cannot exit: sessions not at safe point"})
+	for _, line := range update.lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: line})
+	}
 }
 
 func (a *App) openCreateSessionDialog() {
@@ -2927,6 +3034,7 @@ func helpLines() []string {
 		"select + session and press Enter to create a new top-level session",
 		"/help",
 		"/exit",
+		"/exit force",
 		"/continue",
 		"/check",
 		"/stop <reason>",

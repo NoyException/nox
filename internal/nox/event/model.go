@@ -156,9 +156,9 @@ type ActionTimeoutPayload struct {
 }
 
 type StatusUpdatedPayload struct {
-	Status    llmreply.Status `json:"status"`
-	Blocked   bool            `json:"blocked,omitempty"`
-	SafePoint bool            `json:"safe_point,omitempty"`
+	Status    llmreply.AgentStatus `json:"status"`
+	Blocked   bool                 `json:"blocked,omitempty"`
+	SafePoint bool                 `json:"safe_point,omitempty"`
 }
 
 type AgentSpokePayload struct {
@@ -335,12 +335,12 @@ type AgentCompressionRequestedPayload struct {
 }
 
 type AgentDiagnosticSnapshotPayload struct {
-	RequestID        string   `json:"request_id"`
-	Blocked          bool     `json:"blocked"`
-	StatusBlocked    bool     `json:"status_blocked"`
-	ApprovalBlocked  bool     `json:"approval_blocked"`
-	ActionBlocked    bool     `json:"action_blocked"`
-	LLMInFlight      bool     `json:"llm_in_flight"`
-	PendingActionIDs []uint64 `json:"pending_action_ids,omitempty"`
-	LocalContext     any      `json:"local_context,omitempty"`
+	RequestID                 string   `json:"request_id"`
+	Blocked                   bool     `json:"blocked"`
+	StatusBlocked             bool     `json:"status_blocked"`
+	ApprovalBlocked           bool     `json:"approval_blocked"`
+	LLMInFlight               bool     `json:"llm_in_flight"`
+	AwaitingReplyScriptResult bool     `json:"awaiting_reply_script_result"`
+	PendingActionIDs          []uint64 `json:"pending_action_ids,omitempty"`
+	LocalContext              any      `json:"local_context,omitempty"`
 }

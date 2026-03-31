@@ -56,7 +56,7 @@ type Projection struct {
 	mu sync.RWMutex
 
 	graph                *session.Graph
-	agentStatusBySession map[session.ID]llmreply.Status
+	agentStatusBySession map[session.ID]llmreply.AgentStatus
 	pendingUserMessages  map[session.ID][]string
 	sessionOrder         []session.ID
 	sessionCreatedAt     map[session.ID]time.Time
@@ -85,7 +85,7 @@ func (p *Projection) SeedOverview(overview *session.Overview) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.graph = overview.Graph.Clone()
-	p.agentStatusBySession = map[session.ID]llmreply.Status{}
+	p.agentStatusBySession = map[session.ID]llmreply.AgentStatus{}
 	p.sessionCreatedAt = map[session.ID]time.Time{}
 	p.sessionLastEventAt = map[session.ID]time.Time{}
 	p.sessionOrder = p.sessionOrder[:0]
@@ -124,7 +124,7 @@ func NewProjection(maxEvents, _ int) *Projection {
 	}
 	return &Projection{
 		graph:                session.NewGraph(),
-		agentStatusBySession: map[session.ID]llmreply.Status{},
+		agentStatusBySession: map[session.ID]llmreply.AgentStatus{},
 		pendingUserMessages:  map[session.ID][]string{},
 		sessionOrder:         []session.ID{},
 		sessionCreatedAt:     map[session.ID]time.Time{},
@@ -983,7 +983,7 @@ func (p *Projection) TouchSessionOrder(sid session.ID) {
 	projectionTouchSessionOrderLocked(p, sid)
 }
 
-func (p *Projection) SnapshotAgentStatus(sid session.ID) llmreply.Status {
+func (p *Projection) SnapshotAgentStatus(sid session.ID) llmreply.AgentStatus {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.agentStatusBySession[sid]
@@ -1270,16 +1270,16 @@ func payloadMessageSnippet(evt event.Event) string {
 	return ""
 }
 
-func statusFromEvent(evt event.Event) (llmreply.Status, bool) {
+func statusFromEvent(evt event.Event) (llmreply.AgentStatus, bool) {
 	if evt.Type != event.TypeStatusUpdated {
-		return llmreply.Status{}, false
+		return llmreply.AgentStatus{}, false
 	}
 	var p event.StatusUpdatedPayload
 	if err := json.Unmarshal(evt.Payload, &p); err != nil {
-		return llmreply.Status{}, false
+		return llmreply.AgentStatus{}, false
 	}
 	if p.Status.State == "" {
-		return llmreply.Status{}, false
+		return llmreply.AgentStatus{}, false
 	}
 	return p.Status, true
 }

@@ -2,7 +2,9 @@ package persist
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,16 +26,16 @@ const (
 )
 
 type SessionRecord struct {
-	SessionID       uint64              `json:"session_id"`
-	AgentID         uint64              `json:"agent_id,omitempty"`
-	Status          string              `json:"status,omitempty"`
-	LastUserInputAt time.Time           `json:"last_user_input_at,omitempty"`
-	Session         *session.Session    `json:"session,omitempty"`
-	LLMConfig       SessionLLMConfig    `json:"llm_config,omitempty"`
-	LocalContext    agent.LocalContext  `json:"local_context,omitempty"`
-	AgentMeta       agent.PersistedMeta `json:"agent_meta,omitempty"`
-	AgentStatus     llmreply.Status     `json:"agent_status,omitempty"`
-	LastEventSeq    event.Seq           `json:"last_event_seq,omitempty"`
+	SessionID       uint64               `json:"session_id"`
+	AgentID         uint64               `json:"agent_id,omitempty"`
+	Status          string               `json:"status,omitempty"`
+	LastUserInputAt time.Time            `json:"last_user_input_at,omitempty"`
+	Session         *session.Session     `json:"session,omitempty"`
+	LLMConfig       SessionLLMConfig     `json:"llm_config,omitempty"`
+	LocalContext    agent.LocalContext   `json:"local_context,omitempty"`
+	AgentMeta       agent.PersistedMeta  `json:"agent_meta,omitempty"`
+	AgentStatus     llmreply.AgentStatus `json:"agent_status,omitempty"`
+	LastEventSeq    event.Seq            `json:"last_event_seq,omitempty"`
 }
 
 type SessionLLMConfig struct {
@@ -56,9 +58,9 @@ type sessionRecordLLMJSON struct {
 }
 
 type sessionRecordAgentJSON struct {
-	ID     uint64              `json:"id,omitempty"`
-	Status llmreply.Status     `json:"status,omitempty"`
-	Meta   agent.PersistedMeta `json:"meta,omitempty"`
+	ID     uint64               `json:"id,omitempty"`
+	Status llmreply.AgentStatus `json:"status,omitempty"`
+	Meta   agent.PersistedMeta  `json:"meta,omitempty"`
 }
 
 func (r SessionRecord) MarshalJSON() ([]byte, error) {
@@ -124,7 +126,7 @@ func persistedMetaEmpty(meta agent.PersistedMeta) bool {
 	return !meta.Blocked &&
 		!meta.StatusBlocked &&
 		!meta.ApprovalBlocked &&
-		!meta.ActionBlocked &&
+		!meta.AwaitingReplyScriptResult &&
 		!meta.StopRequested &&
 		strings.TrimSpace(meta.StopReason) == "" &&
 		!meta.PendingContinueDelivery &&
@@ -446,19 +448,36 @@ func (s *SessionStore) ReadSessionRecord(id session.ID) (SessionRecord, error) {
 	if s == nil || id == 0 {
 		return SessionRecord{}, nil
 	}
-	data, err := os.ReadFile(s.sessionContextPath(id))
-	if err == nil {
-		var out SessionRecord
-		if err := json.Unmarshal(data, &out); err != nil {
+	path := s.sessionContextPath(id)
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			var out SessionRecord
+			if err := json.Unmarshal(data, &out); err != nil {
+				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+					lastErr = err
+					time.Sleep(10 * time.Millisecond)
+					continue
+				}
+				return SessionRecord{}, err
+			}
+			if out.SessionID == 0 {
+				out.SessionID = uint64(id)
+			}
+			return out, nil
+		}
+		if !os.IsNotExist(err) {
 			return SessionRecord{}, err
 		}
-		if out.SessionID == 0 {
-			out.SessionID = uint64(id)
-		}
-		return out, nil
+		lastErr = err
+		time.Sleep(10 * time.Millisecond)
 	}
-	if !os.IsNotExist(err) {
-		return SessionRecord{}, err
+	if os.IsNotExist(lastErr) {
+		return SessionRecord{}, os.ErrNotExist
+	}
+	if lastErr != nil {
+		return SessionRecord{}, lastErr
 	}
 	return SessionRecord{}, os.ErrNotExist
 }

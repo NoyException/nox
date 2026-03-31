@@ -3,9 +3,9 @@ package session
 import "github.com/nox/internal/nox/llmreply"
 
 type Overview struct {
-	Graph         *Graph                 `json:"graph"`
-	AgentStatuses map[ID]llmreply.Status `json:"agent_statuses"`
-	SessionOrder  []ID                   `json:"session_order,omitempty"`
+	Graph         *Graph                      `json:"graph"`
+	AgentStatuses map[ID]llmreply.AgentStatus `json:"agent_statuses"`
+	SessionOrder  []ID                        `json:"session_order,omitempty"`
 }
 
 func (o Overview) DisplayStatus(sid ID) string {
@@ -31,5 +31,5 @@ func (o Overview) DisplayStatus(sid ID) string {
 
 type OverviewProvider interface {
 	Overview() *Overview
-	UpdateAgentStatus(sid ID, status llmreply.Status, blocked bool, safePoint bool) error
+	UpdateAgentStatus(sid ID, status llmreply.AgentStatus, blocked bool, safePoint bool) error
 }

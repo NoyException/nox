@@ -48,11 +48,14 @@ type Runtime struct {
 	nextSID session.ID
 	nextAID agent.AgentID
 
-	agents          map[agent.AgentID]context.CancelFunc
-	agentObjs       map[agent.AgentID]agent.MicroAgent
-	agentStatuses   map[session.ID]llmreply.Status
-	agentSafePoints map[session.ID]bool
-	runningAgents   int
+	agents              map[agent.AgentID]context.CancelFunc
+	agentObjs           map[agent.AgentID]agent.MicroAgent
+	agentStatuses       map[session.ID]llmreply.AgentStatus
+	agentSafePoints     map[session.ID]bool
+	stopReasons         map[session.ID]string
+	interruptReasons    map[session.ID]string
+	pendingResumeInputs map[session.ID]int
+	runningAgents       int
 
 	llms               *llm.Registry
 	syncProviders      func() (*llm.Registry, error)
@@ -61,7 +64,6 @@ type Runtime struct {
 	llmDefaultModel    string
 	llmStream          bool
 	sessionProviders   map[session.ID]sessionLLMConfig
-	sessionOrder       []session.ID
 	sessionLastInputAt map[session.ID]time.Time
 
 	historyCompressionTriggerTokenBudget int
@@ -126,80 +128,385 @@ type exitSafetyIssue struct {
 	Reason    string
 }
 
+type runtimeSessionSnapshot struct {
+	SessionID             session.ID
+	AgentID               agent.AgentID
+	Lifecycle             session.Status
+	Status                llmreply.AgentStatus
+	HasAgentBinding       bool
+	HasLiveAgent          bool
+	AgentSafePoint        bool
+	HasPendingApproval    bool
+	HasPendingResumeInput bool
+	StopRequested         bool
+	InterruptRequested    bool
+}
+
+func runtimeControlTransitionReady(status session.Status, requested bool, agentSafePoint bool, hasPendingApproval bool) bool {
+	if !requested || !agentSafePoint || hasPendingApproval {
+		return false
+	}
+	switch status {
+	case session.StatusStopping, session.StatusInterrupting:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s runtimeSessionSnapshot) controlTransitionReady(status session.Status) bool {
+	switch status {
+	case session.StatusStopping:
+		return runtimeControlTransitionReady(status, s.StopRequested, s.AgentSafePoint, s.HasPendingApproval)
+	case session.StatusInterrupting:
+		return runtimeControlTransitionReady(status, s.InterruptRequested, s.AgentSafePoint, s.HasPendingApproval)
+	default:
+		return false
+	}
+}
+
+func (s runtimeSessionSnapshot) exitReady() bool {
+	switch s.Lifecycle {
+	case session.StatusPending, session.StatusFinished:
+		return true
+	case session.StatusStopping, session.StatusInterrupting:
+		return false
+	}
+	if s.HasPendingApproval || s.HasPendingResumeInput {
+		return false
+	}
+	return s.AgentSafePoint
+}
+
+func (s runtimeSessionSnapshot) exitBlockReason() string {
+	switch s.Lifecycle {
+	case session.StatusStopping:
+		if s.controlTransitionReady(session.StatusStopping) {
+			return "session reached a safe point and is finalizing stop"
+		}
+		return "session is still stopping toward a safe point"
+	case session.StatusInterrupting:
+		if s.controlTransitionReady(session.StatusInterrupting) {
+			return "session reached a safe point and is finalizing interrupt cleanup"
+		}
+		return "session is still interrupting toward a safe point"
+	}
+	if s.HasPendingApproval {
+		return "session still has pending approval work"
+	}
+	if s.HasPendingResumeInput {
+		return "session still has queued input that could resume later"
+	}
+	if reason := strings.TrimSpace(s.Status.Target); reason != "" {
+		return reason
+	}
+	return "agent not at safe point"
+}
+
+func runtimeSessionIsDescendant(sid session.ID, root session.ID, parents map[session.ID]session.ID) bool {
+	if sid == 0 || root == 0 || sid == root {
+		return sid == root
+	}
+	seen := map[session.ID]struct{}{}
+	current := sid
+	for current != 0 {
+		parent, ok := parents[current]
+		if !ok || parent == 0 {
+			return false
+		}
+		if parent == root {
+			return true
+		}
+		if _, dup := seen[parent]; dup {
+			return false
+		}
+		seen[parent] = struct{}{}
+		current = parent
+	}
+	return false
+}
+
+func (r *Runtime) collectRuntimeSessionSnapshots() []runtimeSessionSnapshot {
+	if r == nil || r.store == nil || r.store.Graph == nil {
+		return nil
+	}
+
+	r.mu.Lock()
+	items := make([]runtimeSessionSnapshot, 0, len(r.store.Graph.Sessions))
+	parents := make(map[session.ID]session.ID, len(r.store.Graph.Sessions))
+	for sid, sess := range r.store.Graph.Sessions {
+		if sess == nil {
+			continue
+		}
+		item := runtimeSessionSnapshot{
+			SessionID:             sid,
+			Lifecycle:             sess.Status,
+			Status:                r.agentStatuses[sid],
+			StopRequested:         r.stopReasons[sid] != "",
+			InterruptRequested:    r.interruptReasons[sid] != "",
+			HasPendingResumeInput: r.pendingResumeInputs[sid] > 0,
+			AgentSafePoint:        true,
+		}
+		if sess.Parent != nil {
+			parents[sid] = *sess.Parent
+		}
+		if aid, ok := r.store.AgentForSession(sid); ok && aid != 0 {
+			item.AgentID = aid
+			item.HasAgentBinding = true
+			_, hasCancel := r.agents[aid]
+			_, hasObj := r.agentObjs[aid]
+			item.HasLiveAgent = hasCancel || hasObj
+			if item.HasLiveAgent {
+				item.AgentSafePoint = r.agentSafePoints[sid]
+			}
+		}
+		items = append(items, item)
+	}
+	r.mu.Unlock()
+
+	r.permMu.Lock()
+	approvalSessions := make(map[session.ID]struct{}, len(r.permQueue))
+	for _, q := range r.permQueue {
+		if q.SessionID != 0 {
+			approvalSessions[q.SessionID] = struct{}{}
+		}
+	}
+	r.permMu.Unlock()
+
+	for i := range items {
+		for approvalSID := range approvalSessions {
+			if runtimeSessionIsDescendant(approvalSID, items[i].SessionID, parents) {
+				items[i].HasPendingApproval = true
+				break
+			}
+		}
+	}
+
+	sort.Slice(items, func(i, j int) bool { return items[i].SessionID < items[j].SessionID })
+	return items
+}
+
+func (r *Runtime) stabilizeControlTransitions(ctx context.Context) error {
+	for _, item := range r.collectRuntimeSessionSnapshots() {
+		switch item.Lifecycle {
+		case session.StatusStopping:
+			if item.controlTransitionReady(session.StatusStopping) {
+				if err := r.finalizeControlTransition(ctx, item.SessionID, item.AgentID, session.StatusStopping); err != nil {
+					return err
+				}
+			}
+		case session.StatusInterrupting:
+			if item.controlTransitionReady(session.StatusInterrupting) {
+				if err := r.finalizeControlTransition(ctx, item.SessionID, item.AgentID, session.StatusInterrupting); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func controlRejectReason(prefix string, reason string) string {
+	prefix = strings.TrimSpace(prefix)
+	reason = strings.TrimSpace(reason)
+	switch {
+	case prefix == "" && reason == "":
+		return ""
+	case reason == "":
+		return prefix
+	case prefix == "":
+		return reason
+	default:
+		return prefix + ": " + reason
+	}
+}
+
+func (r *Runtime) sessionStatus(sid session.ID) (session.Status, bool) {
+	if r == nil || r.store == nil || r.store.Graph == nil || sid == 0 {
+		return "", false
+	}
+	sess, ok := r.store.Graph.Get(sid)
+	if !ok || sess == nil {
+		return "", false
+	}
+	return sess.Status, true
+}
+
+func (r *Runtime) transitionSessionStatus(ctx context.Context, sid session.ID, aid agent.AgentID, to session.Status) error {
+	if r == nil || sid == 0 || to == "" {
+		return nil
+	}
+	current, ok := r.sessionStatus(sid)
+	if !ok || current == to {
+		return nil
+	}
+	_, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
+		From: string(current),
+		To:   string(to),
+	})
+	return err
+}
+
+func (r *Runtime) controlTransitionReadyLocked(sid session.ID, status session.Status) bool {
+	if r == nil || r.store == nil || sid == 0 {
+		return false
+	}
+	switch status {
+	case session.StatusStopping, session.StatusInterrupting:
+	default:
+		return false
+	}
+	aid, ok := r.store.AgentForSession(sid)
+	if !ok || aid == 0 {
+		return runtimeControlTransitionReady(status, true, true, false)
+	}
+	_, hasCancel := r.agents[aid]
+	_, hasObj := r.agentObjs[aid]
+	agentSafePoint := (!hasCancel && !hasObj) || r.agentSafePoints[sid]
+	requested := false
+	switch status {
+	case session.StatusStopping:
+		_, requested = r.stopReasons[sid]
+	case session.StatusInterrupting:
+		_, requested = r.interruptReasons[sid]
+	}
+	return runtimeControlTransitionReady(status, requested, agentSafePoint, false)
+}
+
+func (r *Runtime) finalizeControlTransition(ctx context.Context, sid session.ID, aid agent.AgentID, status session.Status) error {
+	if r == nil || sid == 0 {
+		return nil
+	}
+	var (
+		ready  bool
+		reason string
+	)
+	r.mu.Lock()
+	ready = r.controlTransitionReadyLocked(sid, status)
+	if !ready {
+		r.mu.Unlock()
+		return nil
+	}
+	switch status {
+	case session.StatusStopping:
+		var ok bool
+		reason, ok = r.stopReasons[sid]
+		if !ok {
+			r.mu.Unlock()
+			return nil
+		}
+		delete(r.stopReasons, sid)
+	case session.StatusInterrupting:
+		var ok bool
+		reason, ok = r.interruptReasons[sid]
+		if !ok {
+			r.mu.Unlock()
+			return nil
+		}
+		delete(r.interruptReasons, sid)
+	}
+	r.mu.Unlock()
+
+	if err := r.transitionSessionStatus(ctx, sid, aid, session.StatusAborted); err != nil {
+		return err
+	}
+	switch status {
+	case session.StatusStopping:
+		_, err := r.emit(ctx, event.TypeStopApplied, "runtime", &sid, &aid, event.StopRequestedPayload{Reason: reason})
+		return err
+	case session.StatusInterrupting:
+		payload := event.InterruptRequestedPayload{Reason: reason}
+		_, err := r.emit(ctx, event.TypeInterruptApplied, "runtime", &sid, &aid, payload)
+		if err == nil && aid != 0 {
+			r.bus.Deliver(aid, event.Event{Type: event.TypeInterruptApplied, Payload: event.MustMarshalPayload(payload)})
+		}
+		return err
+	default:
+		return nil
+	}
+}
+
+func (r *Runtime) finalizeSessionControlState(ctx context.Context, sid session.ID, aid agent.AgentID) error {
+	status, ok := r.sessionStatus(sid)
+	if !ok {
+		return nil
+	}
+	switch status {
+	case session.StatusStopping, session.StatusInterrupting:
+		return r.finalizeControlTransition(ctx, sid, aid, status)
+	default:
+		return nil
+	}
+}
+
 func (r *Runtime) Overview() *session.Overview {
 	graph := session.NewGraph()
 	if r != nil && r.store != nil && r.store.Graph != nil {
 		graph = r.store.Graph.Clone()
 	}
-	agentStatuses := make(map[session.ID]llmreply.Status)
-	sessionOrder := []session.ID{}
+	agentStatuses := make(map[session.ID]llmreply.AgentStatus)
+	sessionLastInputAt := map[session.ID]time.Time{}
 	if r != nil {
 		r.mu.Lock()
 		for sid, st := range r.agentStatuses {
 			agentStatuses[sid] = st
 		}
-		sessionOrder = normalizedSessionOrder(r.store.Graph, r.sessionOrder)
+		for sid, ts := range r.sessionLastInputAt {
+			sessionLastInputAt[sid] = ts
+		}
 		r.mu.Unlock()
 	}
 	return &session.Overview{
 		Graph:         graph,
 		AgentStatuses: agentStatuses,
-		SessionOrder:  sessionOrder,
+		SessionOrder:  sessionOrderFromLastInputMap(graph, sessionLastInputAt),
 	}
 }
 
 func sessionOrderFromLastInputRecords(graph *session.Graph, records []persist.SessionRecord) []session.ID {
-	if graph == nil || len(records) == 0 {
-		return normalizedSessionOrder(graph, nil)
+	if graph == nil || len(graph.Sessions) == 0 {
+		return nil
 	}
-
-	type rankedSession struct {
-		id         session.ID
-		lastInput  time.Time
-		hasInputAt bool
-	}
-
-	items := make([]rankedSession, 0, len(records))
-	seen := make(map[session.ID]struct{}, len(records))
+	lastInputAt := make(map[session.ID]time.Time, len(records))
 	for _, record := range records {
 		sid := session.ID(record.SessionID)
 		if sid == 0 {
 			continue
 		}
-		if _, ok := seen[sid]; ok {
-			continue
-		}
 		if _, ok := graph.Get(sid); !ok {
 			continue
 		}
-		seen[sid] = struct{}{}
-		items = append(items, rankedSession{
-			id:         sid,
-			lastInput:  record.LastUserInputAt,
-			hasInputAt: !record.LastUserInputAt.IsZero(),
-		})
+		if current := lastInputAt[sid]; current.Before(record.LastUserInputAt) {
+			lastInputAt[sid] = record.LastUserInputAt
+		}
 	}
-	if len(items) == 0 {
-		return normalizedSessionOrder(graph, nil)
-	}
+	return sessionOrderFromLastInputMap(graph, lastInputAt)
+}
 
-	sort.SliceStable(items, func(i, j int) bool {
-		left := items[i]
-		right := items[j]
-		if left.hasInputAt != right.hasInputAt {
-			return left.hasInputAt
+func sessionOrderFromLastInputMap(graph *session.Graph, lastInputAt map[session.ID]time.Time) []session.ID {
+	if graph == nil || len(graph.Sessions) == 0 {
+		return nil
+	}
+	order := make([]session.ID, 0, len(graph.Sessions))
+	for sid := range graph.Sessions {
+		order = append(order, sid)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		leftID := order[i]
+		rightID := order[j]
+		leftTS := lastInputAt[leftID]
+		rightTS := lastInputAt[rightID]
+		leftHasTS := !leftTS.IsZero()
+		rightHasTS := !rightTS.IsZero()
+		if leftHasTS != rightHasTS {
+			return !leftHasTS
 		}
-		if left.hasInputAt && right.hasInputAt && !left.lastInput.Equal(right.lastInput) {
-			return left.lastInput.After(right.lastInput)
+		if leftHasTS && !leftTS.Equal(rightTS) {
+			return leftTS.After(rightTS)
 		}
-		return left.id < right.id
+		return leftID > rightID
 	})
-
-	order := make([]session.ID, 0, len(items))
-	for _, item := range items {
-		order = append(order, item.id)
-	}
-	return normalizedSessionOrder(graph, order)
+	return order
 }
 
 type permissionRequest struct {
@@ -287,8 +594,11 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		agentConfig:                          agentCfg,
 		agents:                               map[agent.AgentID]context.CancelFunc{},
 		agentObjs:                            map[agent.AgentID]agent.MicroAgent{},
-		agentStatuses:                        map[session.ID]llmreply.Status{},
+		agentStatuses:                        map[session.ID]llmreply.AgentStatus{},
 		agentSafePoints:                      map[session.ID]bool{},
+		stopReasons:                          map[session.ID]string{},
+		interruptReasons:                     map[session.ID]string{},
+		pendingResumeInputs:                  map[session.ID]int{},
 		nextSID:                              1,
 		nextAID:                              1,
 		llms:                                 llmReg,
@@ -297,7 +607,6 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		llmDefaultModel:                      defModel,
 		llmStream:                            defStream,
 		sessionProviders:                     map[session.ID]sessionLLMConfig{},
-		sessionOrder:                         []session.ID{},
 		sessionLastInputAt:                   map[session.ID]time.Time{},
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
@@ -340,10 +649,16 @@ func (r *Runtime) PrepareForExit(ctx context.Context, reason string) error {
 	r.shutdownOnce.Do(func() {
 		r.shutdownErr = r.prepareForExit(ctx, reason)
 	})
-	return r.shutdownErr
+	if r.shutdownErr != nil {
+		return r.shutdownErr
+	}
+	return r.finishExitPersistence()
 }
 
 func (r *Runtime) PrepareForExitIfSafe(ctx context.Context, reason string) ([]string, error) {
+	if err := r.stabilizeControlTransitions(ctx); err != nil {
+		return nil, err
+	}
 	issues := r.exitSafetyIssueLines()
 	if len(issues) > 0 {
 		return issues, nil
@@ -352,24 +667,36 @@ func (r *Runtime) PrepareForExitIfSafe(ctx context.Context, reason string) ([]st
 }
 
 func (r *Runtime) InterruptUnsafeAndPrepareForExit(ctx context.Context, reason string) ([]string, error) {
-	issues := r.exitSafetyIssues()
-	interrupted := map[session.ID]struct{}{}
-	for _, issue := range issues {
-		if issue.SessionID == 0 {
-			continue
-		}
-		if _, ok := interrupted[issue.SessionID]; ok {
-			continue
-		}
-		if err := r.InterruptSessionWithoutUserInput(ctx, issue.SessionID, reason); err != nil {
+	for {
+		if err := r.stabilizeControlTransitions(ctx); err != nil {
 			return nil, err
 		}
-		interrupted[issue.SessionID] = struct{}{}
-	}
-	for {
-		issues = r.exitSafetyIssues()
+		snapshots := r.collectRuntimeSessionSnapshots()
+		issues := make([]exitSafetyIssue, 0, len(snapshots))
+		for _, item := range snapshots {
+			switch item.Lifecycle {
+			case session.StatusPending, session.StatusFinished:
+				continue
+			}
+			if item.exitReady() {
+				continue
+			}
+			issues = append(issues, exitSafetyIssue{
+				SessionID: item.SessionID,
+				Reason:    item.exitBlockReason(),
+			})
+			if item.Lifecycle == session.StatusInterrupting && item.InterruptRequested {
+				continue
+			}
+			if err := r.InterruptSessionWithoutUserInput(ctx, item.SessionID, reason); err != nil {
+				return nil, err
+			}
+		}
 		if len(issues) == 0 {
-			return nil, r.PrepareForExit(ctx, reason)
+			if err := r.PrepareForExit(ctx, reason); err != nil {
+				return nil, err
+			}
+			return nil, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -377,6 +704,19 @@ func (r *Runtime) InterruptUnsafeAndPrepareForExit(ctx context.Context, reason s
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+}
+
+func (r *Runtime) finishExitPersistence() error {
+	if r == nil {
+		return nil
+	}
+	if err := r.flushSessionPersistence(); err != nil {
+		return err
+	}
+	if r.state != nil {
+		return r.state.Flush()
+	}
+	return nil
 }
 
 func (r *Runtime) exitSafetyIssueLines() []string {
@@ -399,42 +739,19 @@ func exitSafetyIssueLines(issues []exitSafetyIssue) []string {
 }
 
 func (r *Runtime) exitSafetyIssues() []exitSafetyIssue {
-	if r == nil || r.store == nil || r.store.Graph == nil {
-		return nil
-	}
-	type sessionExitState struct {
-		sid       session.ID
-		safePoint bool
-		status    llmreply.Status
-	}
-	r.mu.Lock()
-	items := make([]sessionExitState, 0, len(r.store.Graph.Sessions))
-	for sid := range r.store.Graph.Sessions {
-		aid, ok := r.store.AgentForSession(sid)
-		if !ok || aid == 0 {
-			continue
-		}
-		items = append(items, sessionExitState{
-			sid:       sid,
-			safePoint: r.agentSafePoints[sid],
-			status:    r.agentStatuses[sid],
-		})
-	}
-	r.mu.Unlock()
-
-	sort.Slice(items, func(i, j int) bool { return items[i].sid < items[j].sid })
+	items := r.collectRuntimeSessionSnapshots()
 	issues := make([]exitSafetyIssue, 0, len(items))
 	for _, item := range items {
-		if item.safePoint {
+		switch item.Lifecycle {
+		case session.StatusPending, session.StatusFinished:
 			continue
 		}
-		reason := strings.TrimSpace(item.status.Target)
-		if reason == "" {
-			reason = "agent not at safe point"
+		if item.exitReady() {
+			continue
 		}
 		issues = append(issues, exitSafetyIssue{
-			SessionID: item.sid,
-			Reason:    reason,
+			SessionID: item.SessionID,
+			Reason:    item.exitBlockReason(),
 		})
 	}
 	return issues
@@ -461,11 +778,12 @@ func (r *Runtime) prepareForExit(ctx context.Context, reason string) error {
 	r.shutdownPrepared = true
 	if r.store != nil {
 		for sid, sess := range r.store.Graph.Sessions {
-			if sess == nil || sess.Status != session.StatusRunning {
+			if sess == nil {
 				continue
 			}
-			st, ok := r.agentStatuses[sid]
-			if !ok || st.State != llmreply.StateWorking {
+			switch sess.Status {
+			case session.StatusRunning, session.StatusStopping, session.StatusInterrupting:
+			default:
 				continue
 			}
 			aid, _ := r.store.AgentForSession(sid)
@@ -487,10 +805,7 @@ func (r *Runtime) prepareForExit(ctx context.Context, reason string) error {
 		cancel()
 	}
 	for _, item := range runningSessions {
-		if _, err := r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &item.sid, &item.aid, event.SessionStatusChangedPayload{
-			From: string(session.StatusRunning),
-			To:   string(session.StatusAborted),
-		}); err != nil {
+		if err := r.transitionSessionStatus(ctx, item.sid, item.aid, session.StatusAborted); err != nil {
 			return err
 		}
 	}
@@ -559,7 +874,6 @@ func (r *Runtime) applySessionOrderEventLocked(evt event.Event) {
 			if err := json.Unmarshal(evt.Payload, &pl); err == nil {
 				ids := runtimeSessionDeleteIDsFromPayload(evt.SessionID, pl)
 				for _, sid := range ids {
-					r.removeSessionOrderLocked(sid)
 					delete(r.sessionLastInputAt, sid)
 				}
 			}
@@ -571,7 +885,6 @@ func (r *Runtime) applySessionOrderEventLocked(evt event.Event) {
 		if err := json.Unmarshal(evt.Payload, &pl); err == nil {
 			ids := runtimeSessionDeleteIDsFromPayload(evt.SessionID, pl)
 			for _, sid := range ids {
-				r.removeSessionOrderLocked(sid)
 				delete(r.sessionLastInputAt, sid)
 			}
 			return
@@ -581,7 +894,6 @@ func (r *Runtime) applySessionOrderEventLocked(evt event.Event) {
 	if sid == 0 {
 		return
 	}
-	r.touchSessionOrderLocked(sid)
 	r.setSessionLastInputAtLocked(sid, evt.TS)
 }
 
@@ -620,20 +932,6 @@ func (r *Runtime) markSessionUserInputAccepted(ctx context.Context, sid session.
 	return err
 }
 
-func (r *Runtime) touchSessionOrderLocked(sid session.ID) {
-	if r == nil || sid == 0 {
-		return
-	}
-	touchSessionOrder(&r.sessionOrder, sid)
-}
-
-func (r *Runtime) removeSessionOrderLocked(sid session.ID) {
-	if r == nil || sid == 0 {
-		return
-	}
-	removeSessionOrder(&r.sessionOrder, sid)
-}
-
 func (r *Runtime) setSessionLastInputAtLocked(sid session.ID, ts time.Time) {
 	if r == nil || sid == 0 || ts.IsZero() {
 		return
@@ -660,77 +958,6 @@ func runtimeSessionDeleteIDsFromPayload(evtSessionID *uint64, pl event.SessionDe
 	return out
 }
 
-func touchSessionOrder(order *[]session.ID, sid session.ID) {
-	if order == nil || sid == 0 {
-		return
-	}
-	items := *order
-	for i, id := range items {
-		if id != sid {
-			continue
-		}
-		if i == 0 {
-			return
-		}
-		copy(items[1:i+1], items[0:i])
-		items[0] = sid
-		*order = items
-		return
-	}
-	*order = append([]session.ID{sid}, items...)
-}
-
-func removeSessionOrder(order *[]session.ID, sid session.ID) {
-	if order == nil || sid == 0 {
-		return
-	}
-	items := *order
-	for i, id := range items {
-		if id != sid {
-			continue
-		}
-		*order = append(items[:i], items[i+1:]...)
-		return
-	}
-}
-
-func maxTime(current, candidate time.Time) time.Time {
-	if current.Before(candidate) {
-		return candidate
-	}
-	return current
-}
-
-func normalizedSessionOrder(graph *session.Graph, order []session.ID) []session.ID {
-	if graph == nil || len(graph.Sessions) == 0 {
-		return nil
-	}
-	out := make([]session.ID, 0, len(graph.Sessions))
-	seen := make(map[session.ID]struct{}, len(graph.Sessions))
-	for _, sid := range order {
-		if sid == 0 {
-			continue
-		}
-		if _, ok := graph.Get(sid); !ok {
-			continue
-		}
-		if _, ok := seen[sid]; ok {
-			continue
-		}
-		out = append(out, sid)
-		seen[sid] = struct{}{}
-	}
-	rest := make([]session.ID, 0, len(graph.Sessions)-len(out))
-	for sid := range graph.Sessions {
-		if _, ok := seen[sid]; ok {
-			continue
-		}
-		rest = append(rest, sid)
-	}
-	sort.Slice(rest, func(i, j int) bool { return rest[i] > rest[j] })
-	return append(out, rest...)
-}
-
 func (r *Runtime) emitAndDeliver(ctx context.Context, aid agent.AgentID, typ string, actor string, sid session.ID, payload any) error {
 	evt, err := r.emit(ctx, typ, actor, &sid, &aid, payload)
 	if err != nil {
@@ -740,22 +967,23 @@ func (r *Runtime) emitAndDeliver(ctx context.Context, aid agent.AgentID, typ str
 	return nil
 }
 
-func (r *Runtime) UpdateAgentStatus(sid session.ID, status llmreply.Status, blocked bool, safePoint bool) error {
+func (r *Runtime) UpdateAgentStatus(sid session.ID, status llmreply.AgentStatus, blocked bool, safePoint bool) error {
 	if r == nil {
 		return nil
 	}
 	speech := strings.TrimSpace(status.Speech)
 	status.Speech = ""
 	var aid agent.AgentID
-	var prev llmreply.Status
+	var prev llmreply.AgentStatus
 	var currentSessionStatus session.Status
 	var hasSession bool
 	var transitionTo session.Status
+	var finalizeControlStatus session.Status
 	shouldTransition := false
 	adjustRunningBy := 0
 	r.mu.Lock()
 	if r.agentStatuses == nil {
-		r.agentStatuses = map[session.ID]llmreply.Status{}
+		r.agentStatuses = map[session.ID]llmreply.AgentStatus{}
 	}
 	if r.agentSafePoints == nil {
 		r.agentSafePoints = map[session.ID]bool{}
@@ -776,12 +1004,22 @@ func (r *Runtime) UpdateAgentStatus(sid session.ID, status llmreply.Status, bloc
 	if prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished {
 		adjustRunningBy = 1
 	}
-	if hasSession && currentSessionStatus != session.StatusAborted {
+	if hasSession {
 		switch {
-		case status.State == llmreply.StateFinished && currentSessionStatus != session.StatusFinished:
+		case currentSessionStatus == session.StatusStopping && safePoint:
+			if _, ok := r.stopReasons[sid]; !ok {
+				break
+			}
+			finalizeControlStatus = session.StatusStopping
+		case currentSessionStatus == session.StatusInterrupting && safePoint:
+			if _, ok := r.interruptReasons[sid]; !ok {
+				break
+			}
+			finalizeControlStatus = session.StatusInterrupting
+		case currentSessionStatus != session.StatusAborted && status.State == llmreply.StateFinished && currentSessionStatus != session.StatusFinished:
 			transitionTo = session.StatusFinished
 			shouldTransition = true
-		case prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished && currentSessionStatus == session.StatusFinished:
+		case currentSessionStatus == session.StatusFinished && prev.State == llmreply.StateFinished && status.State != llmreply.StateFinished:
 			transitionTo = session.StatusRunning
 			shouldTransition = true
 		}
@@ -800,6 +1038,11 @@ func (r *Runtime) UpdateAgentStatus(sid session.ID, status llmreply.Status, bloc
 			To:   string(transitionTo),
 		})
 		if err != nil {
+			return err
+		}
+	}
+	if finalizeControlStatus != "" {
+		if err := r.finalizeControlTransition(context.Background(), sid, aid, finalizeControlStatus); err != nil {
 			return err
 		}
 	}
@@ -910,13 +1153,13 @@ func finalizeSessionPersistenceRecord(item sessionPersistenceCandidate) persist.
 	if item.agent != nil {
 		record.LocalContext = item.agent.LocalContextSnapshot()
 		record.AgentMeta = item.agent.PersistedMetaSnapshot()
-		// Detached actions do not survive restart, so persisting their blocking
-		// state only creates unrecoverable stale blocks on replay.
-		record.AgentMeta.ActionBlocked = false
+		// Reply-script execution does not survive restart, so persisting that
+		// execution wait only creates unrecoverable stale blocks on replay.
+		record.AgentMeta.AwaitingReplyScriptResult = false
 		record.AgentMeta.PendingActionIDs = nil
 		record.AgentMeta.Blocked = record.AgentMeta.StatusBlocked || record.AgentMeta.ApprovalBlocked
 	}
-	if record.Status == string(session.StatusRunning) && item.shutdownPrepared && record.AgentStatus.State == llmreply.StateWorking {
+	if item.shutdownPrepared && (record.Status == string(session.StatusRunning) || record.Status == string(session.StatusStopping) || record.Status == string(session.StatusInterrupting)) {
 		record.Status = string(session.StatusAborted)
 		if record.Session != nil {
 			record.Session.Status = session.StatusAborted
@@ -972,6 +1215,49 @@ func (r *Runtime) clearAgentStatus(sid session.ID) {
 	r.mu.Lock()
 	delete(r.agentStatuses, sid)
 	delete(r.agentSafePoints, sid)
+	delete(r.stopReasons, sid)
+	delete(r.interruptReasons, sid)
+	delete(r.pendingResumeInputs, sid)
+	r.mu.Unlock()
+}
+
+func (r *Runtime) markPendingResumeInput(sid session.ID) {
+	if r == nil || sid == 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.pendingResumeInputs == nil {
+		r.pendingResumeInputs = map[session.ID]int{}
+	}
+	r.pendingResumeInputs[sid]++
+	r.mu.Unlock()
+}
+
+func (r *Runtime) settlePendingResumeInput(sid session.ID) {
+	if r == nil || sid == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pendingResumeInputs == nil {
+		return
+	}
+	switch n := r.pendingResumeInputs[sid]; {
+	case n <= 1:
+		delete(r.pendingResumeInputs, sid)
+	default:
+		r.pendingResumeInputs[sid] = n - 1
+	}
+}
+
+func (r *Runtime) clearPendingResumeInputs(sid session.ID) {
+	if r == nil || sid == 0 {
+		return
+	}
+	r.mu.Lock()
+	if r.pendingResumeInputs != nil {
+		delete(r.pendingResumeInputs, sid)
+	}
 	r.mu.Unlock()
 }
 
@@ -1283,7 +1569,9 @@ func (r *Runtime) saySession(ctx context.Context, sid session.ID, message string
 			return err
 		}
 	}
+	r.markPendingResumeInput(sid)
 	if err := r.emitAndDeliver(ctx, aid, event.TypeSayRequested, "runtime", sid, pl); err != nil {
+		r.settlePendingResumeInput(sid)
 		return err
 	}
 	if recordUserInput {
@@ -1329,7 +1617,9 @@ func (r *Runtime) continueSession(ctx context.Context, sid session.ID, recordUse
 			return err
 		}
 	}
+	r.markPendingResumeInput(sid)
 	if err := r.emitAndDeliver(ctx, aid, event.TypeContinueRequested, "runtime", sid, pl); err != nil {
+		r.settlePendingResumeInput(sid)
 		return err
 	}
 	if recordUserInput {
@@ -1345,6 +1635,7 @@ func (r *Runtime) EmitSayDelivered(sid session.ID, message string) error {
 	if r == nil {
 		return nil
 	}
+	r.settlePendingResumeInput(sid)
 	pl := event.SayRequestedPayload{TargetSessionID: uint64(sid), Message: message}
 	var aid agent.AgentID
 	r.mu.Lock()
@@ -1360,6 +1651,7 @@ func (r *Runtime) EmitSayDiscarded(sid session.ID, message string, reason string
 	if r == nil {
 		return nil
 	}
+	r.settlePendingResumeInput(sid)
 	pl := event.SayDiscardedPayload{
 		TargetSessionID: uint64(sid),
 		Message:         message,
@@ -1379,6 +1671,7 @@ func (r *Runtime) EmitContinueDelivered(sid session.ID) error {
 	if r == nil {
 		return nil
 	}
+	r.settlePendingResumeInput(sid)
 	pl := event.ContinueRequestedPayload{TargetSessionID: uint64(sid)}
 	var aid agent.AgentID
 	r.mu.Lock()
@@ -1460,11 +1753,10 @@ func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agen
 	}
 	r.mu.Unlock()
 
-	a := agent.NewAgentWithTools(
+	a := agent.NewAgent(
 		aid,
 		sid,
 		r,
-		r.tools,
 		agent.CompressionConfig{
 			HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
 			HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
@@ -1486,6 +1778,7 @@ func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agen
 		r.agentObjs = map[agent.AgentID]agent.MicroAgent{}
 	}
 	r.agentObjs[aid] = a
+	r.store.Agents[aid] = sid
 	r.mu.Unlock()
 
 	ctxA, cancel := r.newAgentContext()
@@ -1518,22 +1811,58 @@ func (r *Runtime) StopSessionWithoutUserInput(ctx context.Context, sid session.I
 func (r *Runtime) stopSession(ctx context.Context, sid session.ID, reason string, recordUserInput bool) error {
 	_, _ = r.emit(ctx, event.TypeStopRequested, "runtime", &sid, nil, event.StopRequestedPayload{Reason: reason})
 
-	from := ""
-	if t, ok := r.store.Graph.Get(sid); ok {
-		from = string(t.Status)
+	var aid agent.AgentID
+	immediateApplied := false
+	if boundAID, ok := r.store.AgentForSession(sid); ok {
+		aid = boundAID
 	}
-	to := string(session.StatusAborted)
-	_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, nil, event.SessionStatusChangedPayload{From: from, To: to})
-	r.clearAgentStatus(sid)
 
-	if aid, ok := r.store.AgentForSession(sid); ok {
+	r.mu.Lock()
+	if r.stopReasons == nil {
+		r.stopReasons = map[session.ID]string{}
+	}
+	r.stopReasons[sid] = reason
+	r.mu.Unlock()
+
+	cancelReason := controlRejectReason("session stopped", reason)
+	r.cancelPendingApprovalsForSession(ctx, sid, aid, cancelReason)
+
+	current, ok := r.sessionStatus(sid)
+	if !ok {
+		return fmt.Errorf("session %d not found", sid)
+	}
+	switch current {
+	case session.StatusFinished:
+		r.mu.Lock()
+		delete(r.stopReasons, sid)
+		r.mu.Unlock()
+		return nil
+	case session.StatusPending, session.StatusAborted:
+		immediateApplied = true
+		if err := r.transitionSessionStatus(ctx, sid, aid, session.StatusAborted); err != nil {
+			return err
+		}
+	default:
+		if err := r.transitionSessionStatus(ctx, sid, aid, session.StatusStopping); err != nil {
+			return err
+		}
+	}
+
+	if aid != 0 {
 		// Graceful stop is resumable: keep the agent alive so CHECK and SAY still work.
 		r.bus.Deliver(aid, event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: reason})})
 	}
-
-	_, err := r.emit(ctx, event.TypeStopApplied, "runtime", &sid, nil, event.StopRequestedPayload{Reason: reason})
-	if err != nil {
-		return err
+	if immediateApplied {
+		r.mu.Lock()
+		delete(r.stopReasons, sid)
+		r.mu.Unlock()
+		if _, err := r.emit(ctx, event.TypeStopApplied, "runtime", &sid, &aid, event.StopRequestedPayload{Reason: reason}); err != nil {
+			return err
+		}
+	} else {
+		if err := r.finalizeSessionControlState(ctx, sid, aid); err != nil {
+			return err
+		}
 	}
 	if recordUserInput {
 		if err := r.markSessionUserInputAccepted(ctx, sid, "stop"); err != nil {
@@ -1552,29 +1881,69 @@ func (r *Runtime) InterruptSessionWithoutUserInput(ctx context.Context, sid sess
 }
 
 func (r *Runtime) interruptSession(ctx context.Context, sid session.ID, reason string, recordUserInput bool) error {
-	_, _ = r.emit(ctx, event.TypeInterruptRequested, "runtime", &sid, nil, event.InterruptRequestedPayload{Reason: reason})
-
-	from := ""
-	if t, ok := r.store.Graph.Get(sid); ok {
-		from = string(t.Status)
-	}
-	to := string(session.StatusAborted)
-	_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, nil, event.SessionStatusChangedPayload{From: from, To: to})
-	r.clearAgentStatus(sid)
+	payload := event.InterruptRequestedPayload{Reason: reason}
+	_, _ = r.emit(ctx, event.TypeInterruptRequested, "runtime", &sid, nil, payload)
 
 	var aid agent.AgentID
+	immediateApplied := false
 	if boundAID, ok := r.store.AgentForSession(sid); ok {
 		aid = boundAID
-		// Interrupt is immediate but resumable: cancel in-flight work, then keep the
-		// agent alive so SAY/CHECK can still reach the paused session.
-		r.bus.Deliver(aid, event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: reason})})
 	}
-	r.cancelPendingApprovalsForSession(ctx, sid, aid, reason)
+
+	r.mu.Lock()
+	if r.interruptReasons == nil {
+		r.interruptReasons = map[session.ID]string{}
+	}
+	r.interruptReasons[sid] = reason
+	if r.pendingResumeInputs != nil {
+		delete(r.pendingResumeInputs, sid)
+	}
+	r.mu.Unlock()
+
+	cancelReason := controlRejectReason("session interrupted", reason)
+	r.cancelPendingApprovalsForSession(ctx, sid, aid, cancelReason)
 	r.cancelSessionLLMRequests(sid)
 
-	_, err := r.emit(ctx, event.TypeInterruptApplied, "runtime", &sid, nil, event.InterruptRequestedPayload{Reason: reason})
-	if err != nil {
-		return err
+	current, ok := r.sessionStatus(sid)
+	if !ok {
+		return fmt.Errorf("session %d not found", sid)
+	}
+	switch current {
+	case session.StatusFinished:
+		r.mu.Lock()
+		delete(r.interruptReasons, sid)
+		r.mu.Unlock()
+		return nil
+	case session.StatusPending, session.StatusAborted:
+		immediateApplied = true
+		if err := r.transitionSessionStatus(ctx, sid, aid, session.StatusAborted); err != nil {
+			return err
+		}
+	default:
+		if err := r.transitionSessionStatus(ctx, sid, aid, session.StatusInterrupting); err != nil {
+			return err
+		}
+	}
+
+	if aid != 0 {
+		// Interrupt immediately cancels in-flight work and keeps the agent alive
+		// only long enough to converge its local state to a safe point.
+		r.bus.Deliver(aid, event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(payload)})
+	}
+	if immediateApplied {
+		r.mu.Lock()
+		delete(r.interruptReasons, sid)
+		r.mu.Unlock()
+		if _, err := r.emit(ctx, event.TypeInterruptApplied, "runtime", &sid, &aid, payload); err != nil {
+			return err
+		}
+		if aid != 0 {
+			r.bus.Deliver(aid, event.Event{Type: event.TypeInterruptApplied, Payload: event.MustMarshalPayload(payload)})
+		}
+	} else {
+		if err := r.finalizeSessionControlState(ctx, sid, aid); err != nil {
+			return err
+		}
 	}
 	if recordUserInput {
 		if err := r.markSessionUserInputAccepted(ctx, sid, "interrupt"); err != nil {
@@ -1584,15 +1953,13 @@ func (r *Runtime) interruptSession(ctx context.Context, sid session.ID, reason s
 	return r.PersistSessionState(sid)
 }
 
-func (r *Runtime) cancelPendingApprovalsForSession(ctx context.Context, sid session.ID, aid agent.AgentID, reason string) {
+func (r *Runtime) cancelPendingApprovalsForSession(ctx context.Context, sid session.ID, aid agent.AgentID, cancelReason string) {
 	if r == nil || sid == 0 {
 		return
 	}
-	cancelReason := strings.TrimSpace(reason)
+	cancelReason = strings.TrimSpace(cancelReason)
 	if cancelReason == "" {
-		cancelReason = "session interrupted"
-	} else {
-		cancelReason = "session interrupted: " + cancelReason
+		cancelReason = "session cancelled pending approval"
 	}
 	before := r.approvalAncestorBlockState(sid)
 	var cancelled []permissionRequest
@@ -1708,11 +2075,10 @@ func (r *Runtime) SpawnAgent(ctx context.Context, sid session.ID) (agent.AgentID
 
 	// Unified agent: cheap loop + conditional expensive (LLM) loop.
 	// Prompt/messages are assembled by the agent.
-	a := agent.NewAgentWithTools(
+	a := agent.NewAgent(
 		aid,
 		sid,
 		r,
-		r.tools,
 		agent.CompressionConfig{
 			HistoryTriggerTokenBudget: r.historyCompressionTriggerTokenBudget,
 			HistoryTargetTokenBudget:  r.historyCompressionTargetTokenBudget,
@@ -2387,37 +2753,35 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 	_ = ctx
 	evts, err := replayEvents(eventsPath)
 	if err != nil {
-		s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, sessionOrder, sessionLastInputAt, snapErr := replaySessionSnapshot(eventsPath)
+		s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, sessionLastInputAt, snapErr := replaySessionSnapshot(eventsPath)
 		if snapErr != nil {
 			return nil, err
 		}
-		r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, agentSafePoints, sessionProviders, sessionOrder, sessionLastInputAt)
+		r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, agentSafePoints, sessionProviders, sessionLastInputAt)
 		return s, nil
 	}
 	if len(evts) == 0 {
-		if s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, sessionOrder, sessionLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
-			r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, agentSafePoints, sessionProviders, sessionOrder, sessionLastInputAt)
+		if s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, sessionLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
+			r.applyReplayedState(s, lastSeq, map[string]event.LLMRespondedPayload{}, agentStatuses, agentSafePoints, sessionProviders, sessionLastInputAt)
 			return s, nil
 		}
 	}
 
 	s := store.NewMemStore()
 	llmReplay := map[string]event.LLMRespondedPayload{}
-	agentStatuses := map[session.ID]llmreply.Status{}
+	agentStatuses := map[session.ID]llmreply.AgentStatus{}
 	agentSafePoints := map[session.ID]bool{}
 	restoredProviders := map[session.ID]sessionLLMConfig{}
-	sessionOrder := []session.ID{}
 	sessionLastInputAt := map[session.ID]time.Time{}
-	if _, _, _, _, snapProviders, snapOrder, snapLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
+	if _, _, _, _, snapProviders, snapLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
 		restoredProviders = snapProviders
-		sessionOrder = snapOrder
 		sessionLastInputAt = snapLastInputAt
 	}
 	var lastSeq event.Seq
 	for _, e := range evts {
 		if err := s.Apply(e); err != nil {
-			if snap, snapLastSeq, snapAgentStatuses, snapAgentSafePoints, snapProviders, snapOrder, snapLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
-				r.applyReplayedState(snap, snapLastSeq, map[string]event.LLMRespondedPayload{}, snapAgentStatuses, snapAgentSafePoints, snapProviders, snapOrder, snapLastInputAt)
+			if snap, snapLastSeq, snapAgentStatuses, snapAgentSafePoints, snapProviders, snapLastInputAt, snapErr := replaySessionSnapshot(eventsPath); snapErr == nil {
+				r.applyReplayedState(snap, snapLastSeq, map[string]event.LLMRespondedPayload{}, snapAgentStatuses, snapAgentSafePoints, snapProviders, snapLastInputAt)
 				return snap, nil
 			}
 			return nil, err
@@ -2449,27 +2813,27 @@ func (r *Runtime) Replay(ctx context.Context, eventsPath string) (*store.MemStor
 		}
 		if runtimeShouldTouchSessionOrder(e) {
 			if sid := runtimeEventSessionID(e); sid != 0 {
-				touchSessionOrder(&sessionOrder, sid)
-				sessionLastInputAt[sid] = maxTime(sessionLastInputAt[sid], e.TS)
+				if current := sessionLastInputAt[sid]; current.Before(e.TS) {
+					sessionLastInputAt[sid] = e.TS
+				}
 			}
 		}
 		if e.Type == event.TypeSessionDeleted {
 			var pl event.SessionDeletedPayload
 			if err := json.Unmarshal(e.Payload, &pl); err == nil {
 				for _, sid := range runtimeSessionDeleteIDsFromPayload(e.SessionID, pl) {
-					removeSessionOrder(&sessionOrder, sid)
 					delete(sessionLastInputAt, sid)
 				}
 			}
 		}
 	}
 
-	r.applyReplayedState(s, lastSeq, llmReplay, agentStatuses, agentSafePoints, restoredProviders, sessionOrder, sessionLastInputAt)
+	r.applyReplayedState(s, lastSeq, llmReplay, agentStatuses, agentSafePoints, restoredProviders, sessionLastInputAt)
 
 	return s, nil
 }
 
-func (r *Runtime) applyReplayedState(s *store.MemStore, lastSeq event.Seq, llmReplay map[string]event.LLMRespondedPayload, agentStatuses map[session.ID]llmreply.Status, agentSafePoints map[session.ID]bool, restoredProviders map[session.ID]sessionLLMConfig, sessionOrder []session.ID, sessionLastInputAt map[session.ID]time.Time) {
+func (r *Runtime) applyReplayedState(s *store.MemStore, lastSeq event.Seq, llmReplay map[string]event.LLMRespondedPayload, agentStatuses map[session.ID]llmreply.AgentStatus, agentSafePoints map[session.ID]bool, restoredProviders map[session.ID]sessionLLMConfig, sessionLastInputAt map[session.ID]time.Time) {
 	if r == nil {
 		return
 	}
@@ -2483,32 +2847,32 @@ func (r *Runtime) applyReplayedState(s *store.MemStore, lastSeq event.Seq, llmRe
 	r.llmReplay = llmReplay
 	r.agentStatuses = agentStatuses
 	r.agentSafePoints = make(map[session.ID]bool, len(agentSafePoints))
+	r.pendingResumeInputs = map[session.ID]int{}
 	for sid, safePoint := range agentSafePoints {
 		r.agentSafePoints[sid] = safePoint
 	}
 	r.sessionProviders = r.restoreSessionProvidersLocked(s, restoredProviders)
-	r.sessionOrder = normalizedSessionOrder(s.Graph, sessionOrder)
 	r.sessionLastInputAt = make(map[session.ID]time.Time, len(sessionLastInputAt))
 	for sid, ts := range sessionLastInputAt {
 		r.sessionLastInputAt[sid] = ts
 	}
 }
 
-func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[session.ID]llmreply.Status, map[session.ID]bool, map[session.ID]sessionLLMConfig, []session.ID, map[session.ID]time.Time, error) {
+func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[session.ID]llmreply.AgentStatus, map[session.ID]bool, map[session.ID]sessionLLMConfig, map[session.ID]time.Time, error) {
 	pers := persist.NewSessionStoreFromLogPath(eventsPath)
 	if pers == nil {
-		return nil, 0, nil, nil, nil, nil, nil, os.ErrNotExist
+		return nil, 0, nil, nil, nil, nil, os.ErrNotExist
 	}
 	records, err := pers.ReadAllRecords()
 	if err != nil {
-		return nil, 0, nil, nil, nil, nil, nil, err
+		return nil, 0, nil, nil, nil, nil, err
 	}
 	if len(records) == 0 {
-		return nil, 0, nil, nil, nil, nil, nil, os.ErrNotExist
+		return nil, 0, nil, nil, nil, nil, os.ErrNotExist
 	}
 
 	s := store.NewMemStore()
-	agentStatuses := map[session.ID]llmreply.Status{}
+	agentStatuses := map[session.ID]llmreply.AgentStatus{}
 	agentSafePoints := map[session.ID]bool{}
 	sessionProviders := map[session.ID]sessionLLMConfig{}
 	sessionLastInputAt := map[session.ID]time.Time{}
@@ -2543,7 +2907,7 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 		if record.AgentStatus.State != "" {
 			agentStatuses[sid] = record.AgentStatus
 		}
-		if record.AgentMeta.StatusBlocked {
+		if record.AgentMeta.StatusBlocked && !record.AgentMeta.ApprovalBlocked && !record.AgentMeta.AwaitingReplyScriptResult {
 			agentSafePoints[sid] = true
 		}
 		if strings.TrimSpace(record.LLMConfig.ProviderName) != "" {
@@ -2560,7 +2924,7 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 	for parentID, childIDs := range parentToChildren {
 		parent, ok := sessionsByID[parentID]
 		if !ok || parent == nil {
-			return nil, 0, nil, nil, nil, nil, nil, fmt.Errorf("missing parent session %d during snapshot replay", parentID)
+			return nil, 0, nil, nil, nil, nil, fmt.Errorf("missing parent session %d during snapshot replay", parentID)
 		}
 		sort.Slice(childIDs, func(i, j int) bool { return childIDs[i] < childIDs[j] })
 		parent.Children = append([]session.ID(nil), childIDs...)
@@ -2573,7 +2937,6 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 		}
 	}
 
-	orderedIDs := make([]session.ID, 0, len(sessionsByID))
 	seen := make(map[session.ID]struct{}, len(sessionsByID))
 	var addSubtree func(session.ID) error
 	addSubtree = func(sid session.ID) error {
@@ -2591,7 +2954,6 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 			return err
 		}
 		seen[sid] = struct{}{}
-		orderedIDs = append(orderedIDs, sid)
 		for _, childID := range sess.Children {
 			if childID == 0 {
 				continue
@@ -2606,7 +2968,7 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 	sort.Slice(rootIDs, func(i, j int) bool { return rootIDs[i] < rootIDs[j] })
 	for _, sid := range rootIDs {
 		if err := addSubtree(sid); err != nil {
-			return nil, 0, nil, nil, nil, nil, nil, err
+			return nil, 0, nil, nil, nil, nil, err
 		}
 	}
 	for sid := range sessionsByID {
@@ -2614,13 +2976,13 @@ func replaySessionSnapshot(eventsPath string) (*store.MemStore, event.Seq, map[s
 			continue
 		}
 		if err := addSubtree(sid); err != nil {
-			return nil, 0, nil, nil, nil, nil, nil, err
+			return nil, 0, nil, nil, nil, nil, err
 		}
 	}
 	if len(s.Graph.Sessions) == 0 {
-		return nil, 0, nil, nil, nil, nil, nil, os.ErrNotExist
+		return nil, 0, nil, nil, nil, nil, os.ErrNotExist
 	}
-	return s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, normalizedSessionOrder(s.Graph, sessionOrderFromLastInputRecords(s.Graph, records)), sessionLastInputAt, nil
+	return s, lastSeq, agentStatuses, agentSafePoints, sessionProviders, sessionLastInputAt, nil
 }
 
 func (r *Runtime) restoreSessionProvidersLocked(s *store.MemStore, restored map[session.ID]sessionLLMConfig) map[session.ID]sessionLLMConfig {
@@ -2872,7 +3234,11 @@ func (r *Runtime) publishEvent(evt event.Event) {
 
 	sendToControl := evt.SessionID == nil
 	switch evt.Type {
-	case event.TypeSessionCreated, event.TypeSessionDeleted, event.TypeSessionStatusChanged, event.TypePatchApplied, event.TypeStatusUpdated:
+	case event.TypeSessionCreated,
+		event.TypeSessionDeleted,
+		event.TypeSessionStatusChanged,
+		event.TypePatchApplied,
+		event.TypeStatusUpdated:
 		sendToControl = true
 	}
 	for _, ch := range sessionSubs {

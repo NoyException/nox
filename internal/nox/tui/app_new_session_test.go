@@ -3,15 +3,19 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gdamore/tcell/v3"
 	tcellcolor "github.com/gdamore/tcell/v3/color"
+	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
+	runtimepkg "github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -27,6 +31,7 @@ type managedExitCaptureController struct {
 	safeErr        error
 	forceLines     []string
 	forceErr       error
+	forceBlock     <-chan struct{}
 	prepareReasons []string
 	safeReasons    []string
 	forceReasons   []string
@@ -240,7 +245,82 @@ func (c *managedExitCaptureController) PrepareForExitIfSafe(ctx context.Context,
 }
 func (c *managedExitCaptureController) InterruptUnsafeAndPrepareForExit(ctx context.Context, reason string) ([]string, error) {
 	c.forceReasons = append(c.forceReasons, reason)
+	if c.forceBlock != nil {
+		select {
+		case <-c.forceBlock:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	return append([]string(nil), c.forceLines...), c.forceErr
+}
+
+func waitForApprovalRequest(t *testing.T, logPath string, sid session.ID, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		evts, err := event.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		for _, evt := range evts {
+			if evt.Type == event.TypeUserApprovalRequested && evt.SessionID != nil && session.ID(*evt.SessionID) == sid {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for pending approval on session %d", sid)
+}
+
+func newRuntimeForExitCommandTest(t *testing.T) (*runtimepkg.Runtime, string) {
+	t.Helper()
+	logFile, err := os.CreateTemp("", "nox-tui-exit-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := logFile.Name()
+	_ = logFile.Close()
+	rtCfg := noxconfig.DefaultRuntimeWithLogPath(logPath)
+	rtCfg.Agent.WorkspaceRoot = t.TempDir()
+	rt, err := bootstrap.NewRuntime(rtCfg)
+	if err != nil {
+		_ = os.Remove(logPath)
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	return rt, logPath
+}
+
+func newApprovalBlockedApp(t *testing.T) (*App, *runtimepkg.Runtime, session.ID, string) {
+	t.Helper()
+	rt, logPath := newRuntimeForExitCommandTest(t)
+	sid, err := rt.CreateWorkerSession(context.Background(), "approval blocked", nil)
+	if err != nil {
+		_ = rt.Close()
+		_ = os.Remove(logPath)
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), sid)
+	if err != nil {
+		_ = rt.Close()
+		_ = os.Remove(logPath)
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	if err := rt.HandleAction(context.Background(), aid, sid, action.NewTerminalAction(action.TerminalPayload{
+		TerminalType: "powershell.exe",
+		Content:      "Write-Output needs-approval",
+	})); err != nil {
+		_ = rt.Close()
+		_ = os.Remove(logPath)
+		t.Fatalf("HandleAction(terminal): %v", err)
+	}
+	waitForApprovalRequest(t, logPath, sid, 2*time.Second)
+
+	app := NewApp(rt, NewProjection(32, 32))
+	app.selectedSession = sid
+	app.focus = focusInput
+	app.screen = newInterruptScreen(8)
+	return app, rt, sid, logPath
 }
 
 func TestAppRebuildSessionRows_IncludesCreateRow(t *testing.T) {
@@ -1368,14 +1448,117 @@ func TestHandleKeyCtrlCUsesManagedForceExitPath(t *testing.T) {
 	app := NewApp(ctrl, NewProjection(32, 32))
 
 	quit := app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyCtrlC, "", tcell.ModNone))
-	if !quit {
-		t.Fatal("expected Ctrl+C to terminate the event loop when input is empty")
+	if quit {
+		t.Fatal("expected Ctrl+C to keep the event loop alive until runtime force-exit finishes")
 	}
-	if !app.closing.Load() {
-		t.Fatal("expected app to be marked closing after Ctrl+C")
+	if app.closing.Load() {
+		t.Fatal("expected app to remain open while runtime force-exit is still being coordinated")
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && (len(ctrl.forceReasons) == 0 || !app.closing.Load()) {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if len(ctrl.forceReasons) != 1 || ctrl.forceReasons[0] != "user interrupted" {
 		t.Fatalf("forceReasons=%v", ctrl.forceReasons)
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to mark closing after managed force-exit completed")
+	}
+	if len(ctrl.safeReasons) != 0 {
+		t.Fatalf("safeReasons=%v want none", ctrl.safeReasons)
+	}
+	if len(ctrl.prepareReasons) != 0 {
+		t.Fatalf("prepareReasons=%v want none", ctrl.prepareReasons)
+	}
+}
+
+func TestHandleKeyCtrlCDoesNotBlockEventLoopWhileManagedForceExitRuns(t *testing.T) {
+	block := make(chan struct{})
+	ctrl := &managedExitCaptureController{forceBlock: block}
+	app := NewApp(ctrl, NewProjection(32, 32))
+
+	start := time.Now()
+	quit := app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyCtrlC, "", tcell.ModNone))
+	elapsed := time.Since(start)
+	if quit {
+		t.Fatal("expected Ctrl+C to wait for runtime force-exit completion before terminating the event loop")
+	}
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("Ctrl+C handling blocked for %v", elapsed)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = app.WaitForPendingExit()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("WaitForPendingExit should block until force exit finishes")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(block)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("WaitForPendingExit did not finish after managed force exit completed")
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && !app.closing.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to mark closing after managed force exit completed")
+	}
+}
+
+func TestAppRequestForceExitFromOutsideEventLoopUsesManagedForceExit(t *testing.T) {
+	block := make(chan struct{})
+	ctrl := &managedExitCaptureController{forceBlock: block}
+	app := NewApp(ctrl, NewProjection(32, 32))
+
+	start := time.Now()
+	app.RequestForceExit("process interrupted")
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("RequestForceExit blocked for %v", elapsed)
+	}
+	if app.closing.Load() {
+		t.Fatal("expected app to stay open until managed force-exit completes")
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && len(ctrl.forceReasons) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(ctrl.forceReasons) != 1 || ctrl.forceReasons[0] != "process interrupted" {
+		t.Fatalf("forceReasons=%v", ctrl.forceReasons)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = app.WaitForPendingExit()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("WaitForPendingExit should block while managed force-exit is still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(block)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("WaitForPendingExit did not finish after external force-exit completed")
+	}
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && !app.closing.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to mark closing after external force-exit completed")
 	}
 	if len(ctrl.safeReasons) != 0 {
 		t.Fatalf("safeReasons=%v want none", ctrl.safeReasons)
@@ -1392,23 +1575,59 @@ func TestExitCommandUsesManagedSafeExitPath(t *testing.T) {
 	app.inputBuf.SetPlainText("/exit")
 
 	quit := app.handleEvent(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if !quit {
-		t.Fatal("expected /exit to terminate the event loop")
-	}
-	if !app.closing.Load() {
-		t.Fatal("expected app to be marked closing after /exit")
+	if quit {
+		t.Fatal("expected /exit to keep the event loop alive until managed safe-exit completes")
 	}
 	if app.inputBuf.Len() != 0 {
 		t.Fatalf("input length=%d want 0", app.inputBuf.Len())
 	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		app.drainUpdates()
+		if len(ctrl.safeReasons) == 1 && app.closing.Load() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if len(ctrl.safeReasons) != 1 || ctrl.safeReasons[0] != "user requested exit" {
 		t.Fatalf("safeReasons=%v", ctrl.safeReasons)
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to be marked closing after managed safe-exit completes")
 	}
 	if len(ctrl.forceReasons) != 0 {
 		t.Fatalf("forceReasons=%v want none", ctrl.forceReasons)
 	}
 	if len(ctrl.prepareReasons) != 0 {
 		t.Fatalf("prepareReasons=%v want none", ctrl.prepareReasons)
+	}
+}
+
+func TestExitForceCommandUsesManagedForceExitPath(t *testing.T) {
+	ctrl := &managedExitCaptureController{}
+	app := NewApp(ctrl, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("/exit force")
+
+	quit := app.handleEvent(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	if quit {
+		t.Fatal("expected /exit force to keep the event loop alive until runtime force-exit finishes")
+	}
+	if app.closing.Load() {
+		t.Fatal("expected app to remain open while managed force-exit is running")
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && (len(ctrl.forceReasons) == 0 || !app.closing.Load()) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(ctrl.forceReasons) != 1 || ctrl.forceReasons[0] != "user forced exit" {
+		t.Fatalf("forceReasons=%v", ctrl.forceReasons)
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to mark closing after managed force-exit completed")
+	}
+	if len(ctrl.safeReasons) != 0 {
+		t.Fatalf("safeReasons=%v want none", ctrl.safeReasons)
 	}
 }
 
@@ -1431,6 +1650,15 @@ func TestExitCommandShowsSafePointBlockers(t *testing.T) {
 	if app.inputBuf.Len() != 0 {
 		t.Fatalf("input length=%d want 0", app.inputBuf.Len())
 	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		app.drainUpdates()
+		entries := app.logEntriesForSelection()
+		if len(entries) >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	entries := app.logEntriesForSelection()
 	if len(entries) < 2 {
 		t.Fatalf("expected rejection logs, got %#v", entries)
@@ -1443,6 +1671,204 @@ func TestExitCommandShowsSafePointBlockers(t *testing.T) {
 	}
 }
 
+func TestExitCommandWithRealRuntimePendingApprovalReturnsPromptly(t *testing.T) {
+	app, rt, sid, logPath := newApprovalBlockedApp(t)
+	defer func() {
+		_ = rt.Close()
+		_ = os.Remove(logPath)
+	}()
+
+	app.inputBuf.SetPlainText("/exit")
+	done := make(chan bool, 1)
+	go func() {
+		done <- app.handleEvent(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	}()
+
+	select {
+	case quit := <-done:
+		if quit {
+			t.Fatal("expected /exit to refuse exit when approval is pending")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("/exit hung with pending approval")
+	}
+
+	if app.closing.Load() {
+		t.Fatal("expected app to remain open after safe exit rejection")
+	}
+	if app.inputBuf.Len() != 0 {
+		t.Fatalf("expected /exit command to be consumed, input length=%d", app.inputBuf.Len())
+	}
+	got, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatalf("missing session %d", sid)
+	}
+	if got.Status != session.StatusRunning {
+		t.Fatalf("/exit must not interrupt the session, got status=%s", got.Status)
+	}
+}
+
+func TestExitForceCommandWithRealRuntimePendingApprovalCompletes(t *testing.T) {
+	app, rt, sid, logPath := newApprovalBlockedApp(t)
+	defer func() {
+		_ = rt.Close()
+		_ = os.Remove(logPath)
+	}()
+
+	app.inputBuf.SetPlainText("/exit force")
+	done := make(chan bool, 1)
+	go func() {
+		done <- app.handleEvent(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
+	}()
+
+	select {
+	case quit := <-done:
+		if quit {
+			t.Fatal("expected /exit force to keep the event loop alive until runtime shutdown completes")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("/exit force command handling hung")
+	}
+
+	waitDone := make(chan struct{})
+	var (
+		lines []string
+		err   error
+	)
+	go func() {
+		lines, err = app.WaitForPendingExit()
+		close(waitDone)
+	}()
+
+	select {
+	case <-waitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("/exit force did not finish managed exit with pending approval")
+	}
+	if err != nil {
+		t.Fatalf("WaitForPendingExit: %v (lines=%v)", err, lines)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("unexpected exit blocker lines: %v", lines)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && !app.closing.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !app.closing.Load() {
+		t.Fatal("expected app to close after /exit force completes")
+	}
+	got, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatalf("missing session %d", sid)
+	}
+	if got.Status != session.StatusAborted {
+		t.Fatalf("expected forced exit to abort session, got status=%s", got.Status)
+	}
+}
+
+func TestRunExitCommandWithRealRuntimePendingApprovalStaysResponsive(t *testing.T) {
+	app, rt, sid, logPath := newApprovalBlockedApp(t)
+	defer func() {
+		_ = rt.Close()
+		_ = os.Remove(logPath)
+	}()
+	screen := newInterruptScreen(32)
+	oldFactory := newScreen
+	newScreen = func() (tcell.Screen, error) { return screen, nil }
+	defer func() { newScreen = oldFactory }()
+
+	app.inputBuf.SetPlainText("/exit")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- app.Run(ctx, logPath)
+	}()
+
+	screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && app.inputBuf.Len() != 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if app.inputBuf.Len() != 0 {
+		t.Fatal("/exit command was not processed while app was running")
+	}
+	if app.closing.Load() {
+		t.Fatal("expected /exit to keep app open when approval is pending")
+	}
+
+	select {
+	case err := <-runDone:
+		t.Fatalf("app.Run exited unexpectedly: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != context.Canceled {
+			t.Fatalf("app.Run err=%v want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("app.Run did not exit after context cancellation")
+	}
+
+	got, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatalf("missing session %d", sid)
+	}
+	if got.Status != session.StatusRunning {
+		t.Fatalf("/exit must not interrupt the session, got status=%s", got.Status)
+	}
+}
+
+func TestRunExitForceCommandWithRealRuntimePendingApprovalCompletes(t *testing.T) {
+	app, rt, sid, logPath := newApprovalBlockedApp(t)
+	defer func() {
+		_ = rt.Close()
+		_ = os.Remove(logPath)
+	}()
+	screen := newInterruptScreen(32)
+	oldFactory := newScreen
+	newScreen = func() (tcell.Screen, error) { return screen, nil }
+	defer func() { newScreen = oldFactory }()
+
+	app.inputBuf.SetPlainText("/exit force")
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- app.Run(context.Background(), logPath)
+	}()
+
+	screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)
+
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("app.Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("app.Run did not exit after /exit force with pending approval")
+	}
+
+	lines, err := app.WaitForPendingExit()
+	if err != nil {
+		t.Fatalf("WaitForPendingExit: %v (lines=%v)", err, lines)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("unexpected exit blocker lines: %v", lines)
+	}
+	got, ok := rt.SessionByID(sid)
+	if !ok {
+		t.Fatalf("missing session %d", sid)
+	}
+	if got.Status != session.StatusAborted {
+		t.Fatalf("expected forced exit to abort session, got status=%s", got.Status)
+	}
+}
+
 func TestLogEntriesForSelection_DoesNotShowSyntheticStatusLine(t *testing.T) {
 	graph := session.NewGraph()
 	if err := graph.Add(&session.Session{ID: 6, Status: session.StatusRunning, Summary: "demo"}); err != nil {
@@ -1451,7 +1877,7 @@ func TestLogEntriesForSelection_DoesNotShowSyntheticStatusLine(t *testing.T) {
 	proj := NewProjection(32, 32)
 	proj.SeedOverview(&session.Overview{
 		Graph: graph,
-		AgentStatuses: map[session.ID]llmreply.Status{
+		AgentStatuses: map[session.ID]llmreply.AgentStatus{
 			6: {State: llmreply.StateIdle, Target: "Agent initialized and idle"},
 		},
 	})
@@ -1461,6 +1887,37 @@ func TestLogEntriesForSelection_DoesNotShowSyntheticStatusLine(t *testing.T) {
 	entries := app.logEntriesForSelection()
 	if len(entries) != 0 {
 		t.Fatalf("expected no synthetic status log entries, got %#v", entries)
+	}
+}
+
+func TestAppRebuildSessionRows_UsesSessionStatusWhenNotRunningEvenIfAgentStatusExists(t *testing.T) {
+	graph := session.NewGraph()
+	if err := graph.Add(&session.Session{ID: 7, Status: session.StatusInterrupting, Summary: "interrupting"}); err != nil {
+		t.Fatalf("graph.Add 7: %v", err)
+	}
+	if err := graph.Add(&session.Session{ID: 8, Status: session.StatusAborted, Summary: "aborted"}); err != nil {
+		t.Fatalf("graph.Add 8: %v", err)
+	}
+
+	proj := NewProjection(32, 32)
+	proj.SeedOverview(&session.Overview{
+		Graph: graph,
+		AgentStatuses: map[session.ID]llmreply.AgentStatus{
+			7: {State: llmreply.StateIdle, Target: "stale idle"},
+			8: {State: llmreply.StateWorking, Target: "stale working"},
+		},
+		SessionOrder: []session.ID{8, 7},
+	})
+
+	app := NewApp(nil, proj)
+	if len(app.sessionRows) < 3 {
+		t.Fatalf("expected create row plus sessions, got %d rows", len(app.sessionRows))
+	}
+	if !strings.Contains(app.sessionRows[1].Text, "[aborted]") {
+		t.Fatalf("row 1=%q want aborted status", app.sessionRows[1].Text)
+	}
+	if !strings.Contains(app.sessionRows[2].Text, "[interrupting]") {
+		t.Fatalf("row 2=%q want interrupting status", app.sessionRows[2].Text)
 	}
 }
 

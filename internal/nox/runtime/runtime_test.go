@@ -292,7 +292,7 @@ func TestRuntime_PrepareForExit_ConvergesWorkingAgentsAndRunningSessions(t *test
 	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "processing"}, false, false); err != nil {
+	if err := rt.UpdateAgentStatus(sid, llmreply.AgentStatus{State: llmreply.StateWorking, Target: "processing"}, false, false); err != nil {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
@@ -317,7 +317,7 @@ func TestRuntime_PrepareForExit_ConvergesWorkingAgentsAndRunningSessions(t *test
 	}
 }
 
-func TestRuntime_PrepareForExit_LeavesNonWorkingRunningSessionsUntouched(t *testing.T) {
+func TestRuntime_PrepareForExit_ConvergesSafeRunningSessionsToAborted(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, ".nox", "events.jsonl")
 	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
@@ -333,7 +333,7 @@ func TestRuntime_PrepareForExit_LeavesNonWorkingRunningSessionsUntouched(t *test
 	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateIdle, Target: "waiting"}, true, true); err != nil {
+	if err := rt.UpdateAgentStatus(sid, llmreply.AgentStatus{State: llmreply.StateIdle, Target: "waiting"}, true, true); err != nil {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
@@ -345,8 +345,8 @@ func TestRuntime_PrepareForExit_LeavesNonWorkingRunningSessionsUntouched(t *test
 	if !ok {
 		t.Fatal("expected session after PrepareForExit")
 	}
-	if sess.Status != session.StatusRunning {
-		t.Fatalf("session status=%s want %s", sess.Status, session.StatusRunning)
+	if sess.Status != session.StatusAborted {
+		t.Fatalf("session status=%s want %s", sess.Status, session.StatusAborted)
 	}
 }
 
@@ -366,7 +366,7 @@ func TestRuntime_PrepareForExitIfSafe_ReportsUnsafeSessions(t *testing.T) {
 	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "running expensive loop"}, false, false); err != nil {
+	if err := rt.UpdateAgentStatus(sid, llmreply.AgentStatus{State: llmreply.StateWorking, Target: "running expensive loop"}, false, false); err != nil {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 
@@ -405,7 +405,7 @@ func TestRuntime_InterruptUnsafeAndPrepareForExit_InterruptsUntilSafe(t *testing
 	if _, err := rt.SpawnAgent(context.Background(), sid); err != nil {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
-	if err := rt.UpdateAgentStatus(sid, llmreply.Status{State: llmreply.StateWorking, Target: "still computing"}, false, false); err != nil {
+	if err := rt.UpdateAgentStatus(sid, llmreply.AgentStatus{State: llmreply.StateWorking, Target: "still computing"}, false, false); err != nil {
 		t.Fatalf("UpdateAgentStatus: %v", err)
 	}
 

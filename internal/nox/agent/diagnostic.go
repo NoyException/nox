@@ -48,14 +48,14 @@ func (a *Agent) buildDiagnosticSnapshot(requestID string) event.AgentDiagnosticS
 	}
 	sort.Slice(pendingActionIDs, func(i, j int) bool { return pendingActionIDs[i] < pendingActionIDs[j] })
 	return event.AgentDiagnosticSnapshotPayload{
-		RequestID:        requestID,
-		Blocked:          a.blocked,
-		StatusBlocked:    a.statusBlocked,
-		ApprovalBlocked:  a.approvalBlocked,
-		ActionBlocked:    a.actionBlocked,
-		LLMInFlight:      a.llmInFlight,
-		PendingActionIDs: pendingActionIDs,
-		LocalContext:     cloneLocalContext(a.local),
+		RequestID:                 requestID,
+		Blocked:                   a.blocked,
+		StatusBlocked:             a.statusBlocked,
+		ApprovalBlocked:           a.approvalBlocked,
+		LLMInFlight:               a.llmInFlight,
+		AwaitingReplyScriptResult: a.awaitingReplyScriptResult,
+		PendingActionIDs:          pendingActionIDs,
+		LocalContext:              cloneLocalContext(a.local),
 	}
 }
 
@@ -68,15 +68,15 @@ func formatDiagnosticLocalContext(local any) []string {
 		return []string{fmt.Sprintf("local_context: %v", local)}
 	}
 	var ctx struct {
-		SessionID       uint64          `json:"session_id,omitempty"`
-		SessionSummary  string          `json:"session_summary,omitempty"`
-		ParentSessionID uint64          `json:"parent_session_id,omitempty"`
-		ParentSummary   string          `json:"parent_summary,omitempty"`
-		UserMessages    []string        `json:"user_messages,omitempty"`
-		StatusState     string          `json:"status_state,omitempty"`
-		StatusTarget    string          `json:"status_target,omitempty"`
-		SelfStatus      llmreply.Status `json:"self_status,omitempty"`
-		LLMParseErrors  []string        `json:"llm_parse_errors,omitempty"`
+		SessionID       uint64               `json:"session_id,omitempty"`
+		SessionSummary  string               `json:"session_summary,omitempty"`
+		ParentSessionID uint64               `json:"parent_session_id,omitempty"`
+		ParentSummary   string               `json:"parent_summary,omitempty"`
+		UserMessages    []string             `json:"user_messages,omitempty"`
+		StatusState     string               `json:"status_state,omitempty"`
+		StatusTarget    string               `json:"status_target,omitempty"`
+		SelfStatus      llmreply.AgentStatus `json:"self_status,omitempty"`
+		LLMParseErrors  []string             `json:"llm_parse_errors,omitempty"`
 	}
 	if err := json.Unmarshal(b, &ctx); err != nil {
 		return []string{fmt.Sprintf("local_context: %s", string(b))}
@@ -142,8 +142,8 @@ func formatDiagnosticSnapshot(sid session.ID, agentID AgentID, provider string, 
 		fmt.Sprintf("blocked: %t", snap.Blocked),
 		fmt.Sprintf("status_blocked: %t", snap.StatusBlocked),
 		fmt.Sprintf("approval_blocked: %t", snap.ApprovalBlocked),
-		fmt.Sprintf("action_blocked: %t", snap.ActionBlocked),
 		fmt.Sprintf("llm_in_flight: %t", snap.LLMInFlight),
+		fmt.Sprintf("awaiting_reply_script_result: %t", snap.AwaitingReplyScriptResult),
 	}
 	if len(snap.PendingActionIDs) > 0 {
 		lines = append(lines, fmt.Sprintf("pending_action_ids: %v", snap.PendingActionIDs))

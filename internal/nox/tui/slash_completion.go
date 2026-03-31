@@ -26,6 +26,7 @@ func slashCompletionCatalog() []slashCompletionItem {
 	items := []slashCompletionItem{
 		{name: "help", display: "/help", insert: "help"},
 		{name: "exit", display: "/exit", insert: "exit"},
+		{name: "exit force", display: "/exit force", insert: "exit force"},
 		{name: "continue", display: "/continue", insert: "continue"},
 		{name: "check", display: "/check", insert: "check"},
 		{name: "stop", display: "/stop <reason>", insert: "stop "},

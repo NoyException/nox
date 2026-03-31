@@ -33,6 +33,7 @@ type Command struct {
 	ActionID     uint64
 	TargetTokens int
 	Recursive    bool
+	Force        bool
 }
 
 func ParseCommandInContext(input string, defaultSessionID session.ID) (Command, error) {
@@ -80,7 +81,10 @@ func parseCommandUsingSelectedSession(kind CommandKind, parts []string, defaultS
 		if len(parts) == 1 {
 			return Command{Kind: CmdEXIT}, nil
 		}
-		return Command{}, fmt.Errorf("EXIT does not accept arguments")
+		if len(parts) == 2 && strings.EqualFold(strings.TrimSpace(parts[1]), "force") {
+			return Command{Kind: CmdEXIT, Force: true}, nil
+		}
+		return Command{}, fmt.Errorf("EXIT only accepts the optional argument: force")
 	}
 
 	if defaultSessionID == 0 {
@@ -138,6 +142,12 @@ func ParseCommand(input string) (Command, error) {
 	// Support slash-prefixed commands in the TUI.
 	if strings.HasPrefix(in, "/") {
 		in = strings.TrimSpace(in[1:])
+	}
+	if cmd, ok, err := parseToCommand(in); ok {
+		return cmd, err
+	}
+	if parsed, err := parseCommandUsingSelectedSession(CommandKind(strings.ToUpper(strings.TrimSpace(strings.SplitN(in, " ", 2)[0]))), splitFirstN(in, 2), 0); err == nil && parsed.Kind == CmdEXIT {
+		return parsed, nil
 	}
 
 	// Single-token commands.

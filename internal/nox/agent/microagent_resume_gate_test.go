@@ -16,7 +16,7 @@ func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlockin
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -72,7 +72,7 @@ func TestAgent_WorkingScriptImmediatelyResumesLLMWhenUnblocked(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -102,7 +102,7 @@ func TestAgent_WorkingReplyWithoutScriptImmediatelyResumesLLM(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -132,7 +132,7 @@ func TestAgent_WorkingScriptFailureImmediatelyResumesLLM(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "root"})
 	requester := newRecordingLLMRequester(16)
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

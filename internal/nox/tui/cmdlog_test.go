@@ -706,7 +706,7 @@ func TestProjection_ApplyIfNew_DedupesRepeatedSeqForLogs(t *testing.T) {
 		Type:      event.TypeStatusUpdated,
 		SessionID: &tid,
 		Payload: event.MustMarshalPayload(event.StatusUpdatedPayload{
-			Status: llmreply.Status{State: llmreply.StateIdle, Target: "waiting", Speech: "single speech"},
+			Status: llmreply.AgentStatus{State: llmreply.StateIdle, Target: "waiting", Speech: "single speech"},
 		}),
 	}
 	if !proj.ApplyIfNew(evt) {

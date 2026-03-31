@@ -10,7 +10,7 @@ type PersistedMeta struct {
 	Blocked                   bool         `json:"blocked,omitempty"`
 	StatusBlocked             bool         `json:"status_blocked,omitempty"`
 	ApprovalBlocked           bool         `json:"approval_blocked,omitempty"`
-	ActionBlocked             bool         `json:"action_blocked,omitempty"`
+	AwaitingReplyScriptResult bool         `json:"awaiting_reply_script_result,omitempty"`
 	StopRequested             bool         `json:"stop_requested,omitempty"`
 	StopReason                string       `json:"stop_reason,omitempty"`
 	PendingContinueDelivery   bool         `json:"pending_continue_delivery,omitempty"`
@@ -29,18 +29,18 @@ func (a *Agent) PersistedMetaSnapshot() PersistedMeta {
 		return PersistedMeta{}
 	}
 	meta := PersistedMeta{
-		Blocked:                 a.blocked,
-		StatusBlocked:           a.statusBlocked,
-		ApprovalBlocked:         a.approvalBlocked,
-		ActionBlocked:           a.actionBlocked,
-		StopRequested:           a.stopRequested,
-		StopReason:              a.stopReason,
-		PendingContinueDelivery: a.pendingContinueDelivery,
-		LLMResumeRequested:      a.llmResumeRequested,
-		LastLLMRequestUnix:      a.lastLLMRequestUnix,
-		NextLLMRequestSeq:       a.nextLLMRequestSeq,
-		LastSettledRequestID:    a.lastSettledRequestID,
-		LastSettledRequestSeq:   a.lastSettledRequestSeq,
+		Blocked:                   a.blocked,
+		StatusBlocked:             a.statusBlocked,
+		ApprovalBlocked:           a.approvalBlocked,
+		AwaitingReplyScriptResult: a.awaitingReplyScriptResult,
+		StopRequested:             a.stopRequested,
+		StopReason:                a.stopReason,
+		PendingContinueDelivery:   a.pendingContinueDelivery,
+		LLMResumeRequested:        a.llmResumeRequested,
+		LastLLMRequestUnix:        a.lastLLMRequestUnix,
+		NextLLMRequestSeq:         a.nextLLMRequestSeq,
+		LastSettledRequestID:      a.lastSettledRequestID,
+		LastSettledRequestSeq:     a.lastSettledRequestSeq,
 	}
 	for actionID := range a.pendingApprovalActionIDs {
 		meta.PendingApprovalActionIDs = append(meta.PendingApprovalActionIDs, actionID)
@@ -69,9 +69,9 @@ func (a *Agent) RestorePersistedMeta(meta PersistedMeta) {
 	}
 	a.statusBlocked = meta.StatusBlocked
 	a.approvalBlocked = meta.ApprovalBlocked
-	// Detached actions are not restorable across runtime restarts, so any
-	// persisted action block is stale by definition and must not survive replay.
-	a.actionBlocked = false
+	// Reply-script execution does not survive restart, so a persisted execution wait
+	// is stale by definition and must not survive replay.
+	a.awaitingReplyScriptResult = false
 	a.stopRequested = meta.StopRequested
 	a.stopReason = meta.StopReason
 	a.pendingContinueDelivery = meta.PendingContinueDelivery

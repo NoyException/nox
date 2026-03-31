@@ -23,14 +23,16 @@ func TestParseCommand_InvalidSingleTokenDoesNotHang(t *testing.T) {
 
 func TestParseCommand_HelpAndExit(t *testing.T) {
 	for _, tc := range []struct {
-		in   string
-		kind CommandKind
+		in    string
+		kind  CommandKind
+		force bool
 	}{
 		{in: "?", kind: CmdHELP},
 		{in: "help", kind: CmdHELP},
 		{in: "/help", kind: CmdHELP},
 		{in: "exit", kind: CmdEXIT},
 		{in: "/exit", kind: CmdEXIT},
+		{in: "/exit force", kind: CmdEXIT, force: true},
 		{in: "quit", kind: CmdEXIT},
 	} {
 		cmd, err := ParseCommand(tc.in)
@@ -42,6 +44,9 @@ func TestParseCommand_HelpAndExit(t *testing.T) {
 		}
 		if cmd.SID != 0 {
 			t.Fatalf("ParseCommand(%q) sessionID=%d, want 0", tc.in, cmd.SID)
+		}
+		if cmd.Force != tc.force {
+			t.Fatalf("ParseCommand(%q) force=%v want %v", tc.in, cmd.Force, tc.force)
 		}
 	}
 }

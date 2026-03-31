@@ -82,7 +82,7 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}, 1, lc)
+	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc)
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}
@@ -157,10 +157,10 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 	large := strings.Repeat("very long history payload ", 500)
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
-	a := NewAgentWithTools(
+	a := NewAgent(
 		1,
 		1,
-		staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.Status{}}},
+		staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{}}},
 		CompressionConfig{HistoryTriggerTokenBudget: 2000, HistoryTargetTokenBudget: 800},
 	)
 	a.local = LocalContext{

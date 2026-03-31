@@ -6,20 +6,14 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
 
 func TestAgent_DirectUserApprovalToolAction_RequiresApprovalEventToUnblock(t *testing.T) {
-	reg := tool.NewRegistry()
-	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
-		t.Fatalf("register terminal: %v", err)
-	}
-
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, reg)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -77,14 +71,9 @@ sendLLM:
 }
 
 func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T) {
-	reg := tool.NewRegistry()
-	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
-		t.Fatalf("register terminal: %v", err)
-	}
-
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, reg)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -123,14 +112,9 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 }
 
 func TestAgent_MultipleApprovalRequests_StayBlockedUntilAllResolved(t *testing.T) {
-	reg := tool.NewRegistry()
-	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
-		t.Fatalf("register terminal: %v", err)
-	}
-
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, reg)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -168,14 +152,9 @@ func TestAgent_MultipleApprovalRequests_StayBlockedUntilAllResolved(t *testing.T
 }
 
 func TestAgent_InterruptRequested_ClearsApprovalBlockingImmediately(t *testing.T) {
-	reg := tool.NewRegistry()
-	if err := reg.Register(tool.NewTerminalForRuntime(tool.NewTerminalManagerForRuntime())); err != nil {
-		t.Fatalf("register terminal: %v", err)
-	}
-
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, reg)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -202,4 +181,54 @@ func TestAgent_InterruptRequested_ClearsApprovalBlockingImmediately(t *testing.T
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("expected interrupt to clear approval blocking, got blocked=%v statusBlocked=%v approvalBlocked=%v", a.blocked, a.statusBlocked, a.approvalBlocked)
+}
+
+func TestAgent_InterruptRequested_DoesNotAdvertiseResume(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.blocked && a.statusBlocked {
+			target := a.Status().Target
+			if target == "" || target == "Agent initialized and idle" {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			if target != "interrupting: pause" {
+				t.Fatalf("interrupt target = %q, want interrupting: pause", target)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected interrupt to block agent at a safepoint")
+}
+
+func TestAgent_InterruptApplied_AdvertisesResumeAfterConvergence(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(action.Action) {})
+	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
+	a.Mailbox() <- event.Event{Type: event.TypeInterruptApplied, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		target := a.Status().Target
+		if target == "interrupted: pause; waiting for SAY or CONTINUE to resume" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("interrupt_applied target = %q", a.Status().Target)
 }

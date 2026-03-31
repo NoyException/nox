@@ -72,13 +72,13 @@ func TestRuntime_ControlPlane_SayStopInterrupt_EventsAndState(t *testing.T) {
 	}
 	t.Log("stopped")
 
-	// After stop, session should be aborted.
+	// After stop, session should enter the graceful stopping path before converging to aborted.
 	got, ok := rt.SessionByID(sid)
 	if !ok {
 		t.Fatalf("missing session")
 	}
-	if got.Status != session.StatusAborted {
-		t.Fatalf("expected aborted after stop, got %s", got.Status)
+	if got.Status != session.StatusStopping && got.Status != session.StatusAborted {
+		t.Fatalf("expected stopping or aborted after stop, got %s", got.Status)
 	}
 
 	if err := rt.InterruptSession(ctx, sid, "interrupt"); err != nil {
@@ -86,8 +86,8 @@ func TestRuntime_ControlPlane_SayStopInterrupt_EventsAndState(t *testing.T) {
 	}
 	t.Log("interrupted")
 	got, _ = rt.SessionByID(sid)
-	if got.Status != session.StatusAborted {
-		t.Fatalf("expected aborted after interrupt, got %s", got.Status)
+	if got.Status != session.StatusInterrupting && got.Status != session.StatusAborted {
+		t.Fatalf("expected interrupting or aborted after interrupt, got %s", got.Status)
 	}
 
 	_ = rt.Close() // ensure file is closed before read on Windows
@@ -102,28 +102,36 @@ func TestRuntime_ControlPlane_SayStopInterrupt_EventsAndState(t *testing.T) {
 	for _, e := range evts {
 		types = append(types, e.Type)
 	}
-
-	wantInOrder := []string{
-		event.TypeSessionCreated,
-		event.TypeAgentSpawned,
-		event.TypeSayRequested,
-		event.TypeSayDelivered,
-		event.TypeStopRequested,
-		event.TypeSessionStatusChanged,
-		event.TypeStopApplied,
-		event.TypeInterruptRequested,
-		event.TypeSessionStatusChanged,
-		event.TypeInterruptApplied,
-	}
-
-	idx := 0
-	for _, typ := range types {
-		if idx < len(wantInOrder) && typ == wantInOrder[idx] {
-			idx++
+	findIndex := func(start int, want string) int {
+		for i := start; i < len(types); i++ {
+			if types[i] == want {
+				return i
+			}
 		}
+		return -1
 	}
-	if idx != len(wantInOrder) {
-		t.Fatalf("missing expected event sequence. got=%v want=%v", types, wantInOrder)
+
+	createdAt := findIndex(0, event.TypeSessionCreated)
+	spawnedAt := findIndex(createdAt+1, event.TypeAgentSpawned)
+	sayRequestedAt := findIndex(spawnedAt+1, event.TypeSayRequested)
+	sayDeliveredAt := findIndex(sayRequestedAt+1, event.TypeSayDelivered)
+	stopRequestedAt := findIndex(sayDeliveredAt+1, event.TypeStopRequested)
+	statusAfterStopAt := findIndex(stopRequestedAt+1, event.TypeSessionStatusChanged)
+	interruptRequestedAt := findIndex(stopRequestedAt+1, event.TypeInterruptRequested)
+	stopAppliedAt := findIndex(stopRequestedAt+1, event.TypeStopApplied)
+	interruptAppliedAt := findIndex(interruptRequestedAt+1, event.TypeInterruptApplied)
+
+	if createdAt == -1 || spawnedAt == -1 || sayRequestedAt == -1 || sayDeliveredAt == -1 {
+		t.Fatalf("missing core startup/say sequence in events: %v", types)
+	}
+	if stopRequestedAt == -1 || statusAfterStopAt == -1 {
+		t.Fatalf("missing stop transition events in events: %v", types)
+	}
+	if interruptRequestedAt == -1 || interruptAppliedAt == -1 {
+		t.Fatalf("missing interrupt events in events: %v", types)
+	}
+	if stopAppliedAt != -1 && stopAppliedAt > interruptAppliedAt {
+		t.Fatalf("stop_applied must settle before interrupt_applied when both occur: %v", types)
 	}
 }
 
@@ -148,9 +156,17 @@ func TestRuntime_ContinueSession_RevivesAbortedSessionWithoutRespawningAgent(t *
 		t.Fatalf("StopSession: %v", err)
 	}
 
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, ok := rt.SessionByID(sid)
+		if ok && got.Status == session.StatusAborted {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	got, ok := rt.SessionByID(sid)
 	if !ok || got.Status != session.StatusAborted {
-		t.Fatalf("expected session to be aborted after STOP and before SAY, got %+v ok=%v", got, ok)
+		t.Fatalf("expected session to converge to aborted after STOP, got %+v ok=%v", got, ok)
 	}
 
 	if err := rt.ContinueSession(ctx, sid); err != nil {

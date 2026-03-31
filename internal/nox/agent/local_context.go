@@ -130,7 +130,7 @@ type LocalContext struct {
 	ActionUpdatedTurns  map[uint64]uint64               `json:"action_updated_turns,omitempty"`
 	DurableState        DurableState                    `json:"durable_state,omitempty"`
 	PlanState           PlanState                       `json:"plan_state,omitempty"`
-	SelfStatus          llmreply.Status                 `json:"self_status,omitempty"`
+	SelfStatus          llmreply.AgentStatus            `json:"self_status,omitempty"`
 
 	// LLMParseErrors records recent parse/validation failures of LLM replies.
 	// It is included in the next system prompt so the model can self-correct its format.

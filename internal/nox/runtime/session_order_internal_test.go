@@ -22,7 +22,7 @@ func TestSessionOrderFromLastInputRecords_OrdersByLatestInputAndNormalizesGraph(
 	}
 
 	got := sessionOrderFromLastInputRecords(graph, records)
-	want := []session.ID{7, 3, 9}
+	want := []session.ID{9, 7, 3}
 	if len(got) != len(want) {
 		t.Fatalf("len(sessionOrderFromLastInputRecords)=%d want %d", len(got), len(want))
 	}
@@ -33,7 +33,7 @@ func TestSessionOrderFromLastInputRecords_OrdersByLatestInputAndNormalizesGraph(
 	}
 }
 
-func TestSessionOrderFromLastInputRecords_SameTimestampFallsBackToSessionID(t *testing.T) {
+func TestSessionOrderFromLastInputRecords_SameTimestampFallsBackToLargerSessionID(t *testing.T) {
 	graph := session.NewGraph()
 	graph.Sessions[3] = &session.Session{ID: 3}
 	graph.Sessions[7] = &session.Session{ID: 7}
@@ -46,7 +46,7 @@ func TestSessionOrderFromLastInputRecords_SameTimestampFallsBackToSessionID(t *t
 	}
 
 	got := sessionOrderFromLastInputRecords(graph, records)
-	want := []session.ID{3, 7, 9}
+	want := []session.ID{9, 7, 3}
 	if len(got) != len(want) {
 		t.Fatalf("len(sessionOrderFromLastInputRecords)=%d want %d", len(got), len(want))
 	}
@@ -70,7 +70,7 @@ func TestSessionOrderFromLastInputRecords_ZeroTimestampSessionsTrailOrderedOnes(
 	}
 
 	got := sessionOrderFromLastInputRecords(graph, records)
-	want := []session.ID{2, 5, 9}
+	want := []session.ID{9, 5, 2}
 	if len(got) != len(want) {
 		t.Fatalf("len(sessionOrderFromLastInputRecords)=%d want %d", len(got), len(want))
 	}

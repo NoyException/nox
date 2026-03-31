@@ -34,7 +34,7 @@ func TestRuntime_UpdateAgentStatus_DoesNotMutateSessionStateOrSummaryForNonFinis
 	beforeSummary := before.Summary
 	beforeStatus := before.Status
 
-	if err := rt.UpdateAgentStatus(tid, llmreply.Status{State: llmreply.StateRequestDecision, Target: "agent is waiting for parent"}, true, true); err != nil {
+	if err := rt.UpdateAgentStatus(tid, llmreply.AgentStatus{State: llmreply.StateRequestDecision, Target: "agent is waiting for parent"}, true, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,7 +72,7 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsSessionAndReopensOnLaterWo
 		t.Fatalf("running agents=%d, want 1", got)
 	}
 
-	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
+	if err := rt.UpdateAgentStatus(tid, llmreply.AgentStatus{
 		State:  llmreply.StateFinished,
 		Target: "session complete",
 		Speech: "Implemented the requested session. Main changed files: runtime tests only. Tests or validation run: unit coverage for finished transitions. Further outlook: none.",
@@ -91,7 +91,7 @@ func TestRuntime_UpdateAgentStatus_FinishedTransitionsSessionAndReopensOnLaterWo
 		t.Fatalf("running agents=%d, want 0 after finished", got)
 	}
 
-	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
+	if err := rt.UpdateAgentStatus(tid, llmreply.AgentStatus{
 		State:  llmreply.StateWorking,
 		Target: "reworking after acceptance feedback",
 		Speech: "Reopening the session after feedback and continuing with the next change.",
@@ -182,7 +182,7 @@ func TestRuntime_UpdateAgentStatus_StripsSpeechFromStatusEvent(t *testing.T) {
 	if _, err := rt.SpawnAgent(ctx, tid); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.UpdateAgentStatus(tid, llmreply.Status{
+	if err := rt.UpdateAgentStatus(tid, llmreply.AgentStatus{
 		State:  llmreply.StateWorking,
 		Target: "working",
 		Speech: "hello",

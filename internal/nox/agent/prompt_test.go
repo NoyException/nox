@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
@@ -20,7 +19,7 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 	_ = g.Add(&session.Session{ID: 3, Status: session.StatusPending, Summary: "grandchild", Parent: ptrSessionID(2)})
 
 	lc := LocalContext{
-		SelfStatus:          llmreply.Status{State: llmreply.StateWorking, Target: "implemented prompt wording"},
+		SelfStatus:          llmreply.AgentStatus{State: llmreply.StateWorking, Target: "implemented prompt wording"},
 		CurrentTurn:         2,
 		SessionTreePrompted: true,
 		StatusUpdates:       StatusUpdateState{Sessions: true},
@@ -57,19 +56,15 @@ func buildPromptFixtureRequest(t *testing.T) LLMRequest {
 		NextHistorySeq: 1,
 	}
 
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	groups := NewPermissionGroupsDefault(tReg)
+	groups := NewPermissionGroupsDefault()
 
 	a := &Agent{
 		sessionID:        2,
-		tools:            tReg,
 		permissionGroups: groups,
 		local:            lc,
 		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[session.ID]llmreply.Status{3: {State: llmreply.StateIdle, Target: "waiting"}},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{3: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -198,7 +193,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 		}},
 	}
 
-	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}, 1, lc)
+	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc)
 	foundCombined := false
 	for _, msg := range msgs {
 		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Update") {
@@ -227,7 +222,7 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}, 1, lc)
+	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc)
 	foundParseErrors := false
 	for _, msg := range msgs {
 		if msg.Role != "developer" {
@@ -298,14 +293,10 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	groups := NewPermissionGroupsDefault(tReg)
+	groups := NewPermissionGroupsDefault()
 
 	a := &Agent{
 		sessionID:        1,
-		tools:            tReg,
 		permissionGroups: groups,
 		local: LocalContext{
 			CurrentTurn:         1,
@@ -320,7 +311,7 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 		},
 		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		}},
 	}
 
@@ -357,14 +348,10 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	groups := NewPermissionGroupsDefault(tReg)
+	groups := NewPermissionGroupsDefault()
 
 	a := &Agent{
 		sessionID:        1,
-		tools:            tReg,
 		permissionGroups: groups,
 		local: LocalContext{
 			CurrentTurn:         1,
@@ -376,7 +363,7 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 		},
 		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		}},
 	}
 
@@ -533,19 +520,15 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Children: []session.ID{2}})
 	_ = g.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "child", Parent: ptrSessionID(1)})
 
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	groups := NewPermissionGroupsDefault(tReg)
+	groups := NewPermissionGroupsDefault()
 
 	a := &Agent{
 		sessionID:        1,
-		tools:            tReg,
 		permissionGroups: groups,
 		local:            LocalContext{},
 		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[session.ID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{2: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -568,14 +551,10 @@ func TestBuildPromptMessages_AfterInitialSessionsPutsStatusUpdatesIntoHistory(t 
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Children: []session.ID{2}})
 	_ = g.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "child", Parent: ptrSessionID(1)})
 
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	groups := NewPermissionGroupsDefault(tReg)
+	groups := NewPermissionGroupsDefault()
 
 	a := &Agent{
 		sessionID:        1,
-		tools:            tReg,
 		permissionGroups: groups,
 		local: LocalContext{
 			CurrentTurn:         1,
@@ -588,7 +567,7 @@ func TestBuildPromptMessages_AfterInitialSessionsPutsStatusUpdatesIntoHistory(t 
 		},
 		overviewProvider: staticOverviewProvider{overview: &session.Overview{
 			Graph:         g,
-			AgentStatuses: map[session.ID]llmreply.Status{2: {State: llmreply.StateIdle, Target: "waiting"}},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{2: {State: llmreply.StateIdle, Target: "waiting"}},
 		}},
 	}
 
@@ -662,7 +641,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 	_ = g.Add(&session.Session{ID: 3, Status: session.StatusRunning, Summary: "queued", Parent: ptrSessionID(1)})
 	_ = g.Add(&session.Session{ID: 9, Status: session.StatusPending, Summary: "running child", Parent: ptrSessionID(1)})
 	lc := LocalContext{
-		SelfStatus:         llmreply.Status{State: llmreply.StateIdle, Target: "done with current step\nwaiting"},
+		SelfStatus:         llmreply.AgentStatus{State: llmreply.StateIdle, Target: "done with current step\nwaiting"},
 		CurrentTurn:        3,
 		ActionUpdatedTurns: map[uint64]uint64{1: 3, 7: 1},
 		TurnBundles: []TurnBundle{
@@ -708,7 +687,7 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		LLMParseErrors: []string{"bad format"},
 	}
 
-	rendered := RenderLocalContext(&session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.Status{3: {State: llmreply.StateWorking}}}, 1, lc)
+	rendered := RenderLocalContext(&session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{3: {State: llmreply.StateWorking}}}, 1, lc)
 	want := []string{
 		"### Self Status",
 		"- state: `idle`",
@@ -911,11 +890,7 @@ func TestSummarizeTurnPatchUpdates_FallsBackToFailedForUnknownReason(t *testing.
 }
 
 func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.T) {
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	_ = tReg.Register(tool.Terminal{Manager: nil})
-	groups := NewPermissionGroupsDefault(tReg)
+	groups := NewPermissionGroupsDefault()
 
 	actions := RenderAvailableActions(groups)
 	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Script Rules") {

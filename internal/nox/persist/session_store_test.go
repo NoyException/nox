@@ -246,7 +246,7 @@ func TestSessionStore_WriteSessionRecords_WritesGroupedContextJSON(t *testing.T)
 			ProviderName: "demo",
 		},
 		AgentID:     9,
-		AgentStatus: llmreply.Status{State: "idle", Target: "waiting"},
+		AgentStatus: llmreply.AgentStatus{State: "idle", Target: "waiting"},
 		AgentMeta: agent.PersistedMeta{
 			Blocked:       true,
 			StopRequested: true,

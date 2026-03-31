@@ -27,7 +27,7 @@ type MicroAgent interface {
 	ID() AgentID
 	SessionID() session.ID
 	Mailbox() chan<- event.Event
-	Status() llmreply.Status
+	Status() llmreply.AgentStatus
 	Run(ctx context.Context, emit func(action.Action))
 }
 
@@ -80,35 +80,34 @@ type Agent struct {
 	sessionID session.ID
 	mb        chan event.Event
 
-	tools            *tool.Registry
 	permissionGroups *PermissionGroups
 
 	// ---- agent loop state (long-lived) ----
-	blocked         bool
-	statusBlocked   bool
-	approvalBlocked bool
-	llmInFlight     bool
-	actionBlocked   bool
+	blocked                   bool
+	statusBlocked             bool
+	approvalBlocked           bool
+	llmInFlight               bool
+	awaitingReplyScriptResult bool
 
 	overviewProvider session.OverviewProvider
 	llmRequester     LLMRequester
 
 	// Timestamp of the latest LLM request issued by this agent; used when recording
 	// structured reply memory so the reply inherits the request start time.
-	lastLLMRequestUnix        int64
-	activeLLMRequestID        string
-	nextLLMRequestSeq         uint64
-	lastSettledRequestID      string
-	lastSettledRequestSeq     uint64
-	lastPublishedStatus       llmreply.Status
-	lastPublishedBlocked      bool
-	hasPublishedStatus        bool
-	awaitingReplyScriptResult bool
-	llmResumeRequested        bool
-	discardReplyScriptTurn    uint64
-	pendingContinueDelivery   bool
-	stopRequested             bool
-	stopReason                string
+	lastLLMRequestUnix      int64
+	activeLLMRequestID      string
+	nextLLMRequestSeq       uint64
+	lastSettledRequestID    string
+	lastSettledRequestSeq   uint64
+	lastPublishedStatus     llmreply.AgentStatus
+	lastPublishedBlocked    bool
+	lastPublishedSafePoint  bool
+	hasPublishedStatus      bool
+	llmResumeRequested      bool
+	discardReplyScriptTurn  uint64
+	pendingContinueDelivery bool
+	stopRequested           bool
+	stopReason              string
 
 	// Local-only state.
 	local   LocalContext
@@ -128,19 +127,9 @@ type CompressionConfig struct {
 }
 
 // NewAgent creates a unified agent.
-func NewAgent(id AgentID, sessionID session.ID, overviewProvider ...session.OverviewProvider) *Agent {
+// Agent permissions are derived from session role; the agent does not depend on tool registry.
+func NewAgent(id AgentID, sessionID session.ID, args ...any) *Agent {
 	var provider session.OverviewProvider
-	if len(overviewProvider) > 0 {
-		provider = overviewProvider[0]
-	}
-	return NewAgentWithTools(id, sessionID, provider)
-}
-
-// NewAgentWithTools wires the tool registry for prompt rendering.
-// Passing nil keeps the agent functional but with a reduced prompt.
-func NewAgentWithTools(id AgentID, sessionID session.ID, args ...any) *Agent {
-	var provider session.OverviewProvider
-	var tools *tool.Registry
 	var llmRequester LLMRequester
 	compressionTriggerBudget := DefaultHistoryCompressionTriggerTokenBudget()
 	compressionTargetBudget := DefaultHistoryCompressionTargetTokenBudget()
@@ -150,9 +139,6 @@ func NewAgentWithTools(id AgentID, sessionID session.ID, args ...any) *Agent {
 		}
 		if v, ok := arg.(LLMRequester); ok {
 			llmRequester = v
-		}
-		if v, ok := arg.(*tool.Registry); ok {
-			tools = v
 		}
 		if v, ok := arg.(CompressionConfig); ok {
 			if v.HistoryTriggerTokenBudget > 0 {
@@ -170,17 +156,17 @@ func NewAgentWithTools(id AgentID, sessionID session.ID, args ...any) *Agent {
 		id:               id,
 		sessionID:        sessionID,
 		mb:               make(chan event.Event, 64),
-		tools:            tools,
-		permissionGroups: NewPermissionGroupsForSessionRole(session.RoleWorker, tools),
+		permissionGroups: NewPermissionGroupsForSessionRole(session.RoleWorker),
 		blocked:          true,
 		statusBlocked:    true,
 		overviewProvider: provider,
 		llmRequester:     llmRequester,
 		local: LocalContext{
-			SelfStatus: llmreply.Status{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
+			SelfStatus: llmreply.AgentStatus{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
 		},
-		lastPublishedStatus:                  llmreply.Status{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
+		lastPublishedStatus:                  llmreply.AgentStatus{State: llmreply.StateIdle, Target: "Agent initialized and idle"},
 		lastPublishedBlocked:                 true,
+		lastPublishedSafePoint:               true,
 		hasPublishedStatus:                   true,
 		llmResumeRequested:                   false,
 		pendingContinueDelivery:              false,
@@ -196,7 +182,7 @@ func NewAgentWithTools(id AgentID, sessionID session.ID, args ...any) *Agent {
 func (a *Agent) ID() AgentID                 { return a.id }
 func (a *Agent) SessionID() session.ID       { return a.sessionID }
 func (a *Agent) Mailbox() chan<- event.Event { return a.mb }
-func (a *Agent) Status() llmreply.Status {
+func (a *Agent) Status() llmreply.AgentStatus {
 	a.localMu.RLock()
 	defer a.localMu.RUnlock()
 	return a.local.SelfStatus
@@ -221,6 +207,7 @@ func (a *Agent) RestoreLocalContext(snapshot LocalContext) {
 	a.local = restored
 	a.lastPublishedStatus = restored.SelfStatus
 	a.lastPublishedBlocked = a.blocked
+	a.lastPublishedSafePoint = a.isSafePointLocked()
 	a.hasPublishedStatus = false
 }
 
@@ -231,12 +218,12 @@ func (a *Agent) overview() *session.Overview {
 				overview.Graph = session.NewGraph()
 			}
 			if overview.AgentStatuses == nil {
-				overview.AgentStatuses = map[session.ID]llmreply.Status{}
+				overview.AgentStatuses = map[session.ID]llmreply.AgentStatus{}
 			}
 			return overview
 		}
 	}
-	return &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}
+	return &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}
 }
 
 func (a *Agent) publishStatus(blocked bool) {
@@ -245,12 +232,13 @@ func (a *Agent) publishStatus(blocked bool) {
 	}
 	status := a.local.SelfStatus
 	status.Speech = ""
-	safePoint := a.statusBlocked
-	if a.hasPublishedStatus && a.lastPublishedBlocked == blocked && a.lastPublishedStatus == status {
+	safePoint := a.isSafePointLocked()
+	if a.hasPublishedStatus && a.lastPublishedBlocked == blocked && a.lastPublishedSafePoint == safePoint && a.lastPublishedStatus == status {
 		return
 	}
 	a.lastPublishedStatus = status
 	a.lastPublishedBlocked = blocked
+	a.lastPublishedSafePoint = safePoint
 	a.hasPublishedStatus = true
 	_ = a.overviewProvider.UpdateAgentStatus(a.sessionID, status, blocked, safePoint)
 }
@@ -343,7 +331,7 @@ func discardAllPendingUserMessages(lc *LocalContext) []string {
 func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
 	a.refreshPermissionGroups()
 	a.refreshActionSnapshots(ctx)
-	sys := BuildSystemPrompt(a.overview(), a.sessionID, a.local, a.permissionGroups, a.tools)
+	sys := BuildSystemPrompt(a.overview(), a.sessionID, a.local, a.permissionGroups)
 	devPolicy := BuildDeveloperPolicyPrompt(a.permissionGroups)
 	devContext := BuildDeveloperContextPrompt(a.overview(), a.sessionID)
 	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.sessionID, a.local)
@@ -567,45 +555,6 @@ func (a *Agent) refreshActionSnapshots(ctx context.Context) {
 	}
 }
 
-func (a *Agent) hasDirectUserApprovalAction(acts []action.Action) bool {
-	if a.tools == nil {
-		return false
-	}
-	for _, act := range acts {
-		switch act.Kind {
-		case action.KindTerminal:
-			if act.Terminal == nil {
-				continue
-			}
-			exec, ok := a.tools.Get("terminal")
-			if !ok {
-				continue
-			}
-			spec := exec.Spec()
-			input := map[string]any{}
-			if act.Terminal.PID > 0 {
-				input["pid"] = act.Terminal.PID
-			}
-			if act.Terminal.Content != "" {
-				input["content"] = act.Terminal.Content
-			}
-			if act.Terminal.TerminalType != "" {
-				input["terminal_type"] = act.Terminal.TerminalType
-			}
-			if aware, ok := exec.(tool.ApprovalAware); ok {
-				if approval := aware.ApprovalFor("terminal", input, nil); approval.Required && strings.EqualFold(approval.Target, "user") {
-					return true
-				}
-				continue
-			}
-			if spec.Approval.Required && strings.EqualFold(spec.Approval.Target, "user") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func cloneLocalContext(in LocalContext) LocalContext {
 	out := in
 	out.ActionSnapshots = cloneActionSnapshots(in.ActionSnapshots)
@@ -704,7 +653,7 @@ func actionPolicySnapshotFromStart(p event.ActionStartPayload) (ActionPolicySnap
 	}, true
 }
 
-func shouldBlockOnActionStart(p event.ActionStartPayload) bool {
+func shouldTrackPendingAction(p event.ActionStartPayload) bool {
 	if p.ActionID == 0 {
 		return false
 	}
@@ -868,9 +817,9 @@ func removeActionSnapshotsByActionID(lc *LocalContext, actionID uint64) {
 func (a *Agent) refreshPermissionGroups() {
 	o := a.overview()
 	role := session.RoleWorker
-	base := NewPermissionGroupsForSessionRole(role, a.tools)
+	base := NewPermissionGroupsForSessionRole(role)
 	if t, ok := o.Graph.Get(a.sessionID); ok {
-		base = NewPermissionGroupsForSessionRole(t.Role.Normalize(), a.tools)
+		base = NewPermissionGroupsForSessionRole(t.Role.Normalize())
 	}
 	if t, ok := o.Graph.Get(a.sessionID); ok && !t.Splittable {
 		base.Deny(PermissionGroupSession)
@@ -881,13 +830,19 @@ func (a *Agent) refreshPermissionGroups() {
 
 func (a *Agent) refreshBlocked() {
 	a.approvalBlocked = len(a.pendingApprovalActionIDs) > 0 || len(a.pendingDescendantBlockers) > 0
-	a.actionBlocked = len(a.pendingActionIDs) > 0
-	blocked := a.statusBlocked || a.approvalBlocked || a.llmInFlight || a.actionBlocked
+	blocked := a.statusBlocked || a.approvalBlocked || a.executionBlocked()
 	if a.blocked == blocked {
 		return
 	}
 	a.blocked = blocked
 	a.publishStatus(a.blocked)
+}
+
+func (a *Agent) executionBlocked() bool {
+	if a == nil {
+		return false
+	}
+	return a.llmInFlight || a.awaitingReplyScriptResult
 }
 
 func (a *Agent) setStatusBlocked(v bool) {
@@ -928,8 +883,33 @@ func (a *Agent) setLLMInFlight(v bool) {
 	a.refreshBlocked()
 }
 
+func (a *Agent) setAwaitingReplyScriptResult(v bool) {
+	a.awaitingReplyScriptResult = v
+	a.refreshBlocked()
+}
+
+func (a *Agent) settleLLMWait(waitingOnReplyScript bool) {
+	a.llmInFlight = false
+	a.awaitingReplyScriptResult = waitingOnReplyScript
+	a.refreshBlocked()
+}
+
 func (a *Agent) canResumeLLM() bool {
-	return a.llmResumeRequested && !a.blocked && !a.llmInFlight && len(a.mb) == 0
+	return a.llmResumeRequested && !a.blocked && !a.llmInFlight && !a.awaitingReplyScriptResult && len(a.mb) == 0
+}
+
+func (a *Agent) isSafePointLocked() bool {
+	if a == nil {
+		return false
+	}
+	return a.statusBlocked && !a.approvalBlocked && !a.executionBlocked()
+}
+
+func (a *Agent) shouldResumeAfterUnblock(wasBlocked bool) bool {
+	if a == nil || !wasBlocked || a.blocked || a.stopRequested {
+		return false
+	}
+	return a.local.SelfStatus.State == llmreply.StateWorking
 }
 
 func (a *Agent) requestLLMResume() {
@@ -943,17 +923,33 @@ func (a *Agent) requestLLMResume() {
 func stopReasonText(reason string) string {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		return "stopped; waiting for SAY to resume"
+		return "stopped; waiting for SAY or CONTINUE to resume"
 	}
-	return fmt.Sprintf("stopped: %s; waiting for SAY to resume", reason)
+	return fmt.Sprintf("stopped: %s; waiting for SAY or CONTINUE to resume", reason)
 }
 
 func interruptReasonText(reason string) string {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		return "interrupted; waiting for SAY to resume"
+		return "interrupting"
 	}
-	return fmt.Sprintf("interrupted: %s; waiting for SAY to resume", reason)
+	return fmt.Sprintf("interrupting: %s", reason)
+}
+
+func interruptedWaitingReasonText(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "interrupted; waiting for SAY or CONTINUE to resume"
+	}
+	return fmt.Sprintf("interrupted: %s; waiting for SAY or CONTINUE to resume", reason)
+}
+
+func stoppingReasonText(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "stopping; waiting to reach a safe point"
+	}
+	return fmt.Sprintf("stopping: %s; waiting to reach a safe point", reason)
 }
 
 func (a *Agent) clearStopRequest() {
@@ -964,15 +960,18 @@ func (a *Agent) clearStopRequest() {
 func (a *Agent) queueStop(reason string) {
 	a.stopRequested = true
 	a.stopReason = stopReasonText(reason)
+	if !a.isSafePointLocked() {
+		a.local.SelfStatus.Target = stoppingReasonText(reason)
+	}
 }
 
 func (a *Agent) applyPendingStopLocked() bool {
-	if !a.stopRequested || a.llmInFlight || a.awaitingReplyScriptResult {
+	if !a.stopRequested || a.executionBlocked() || a.approvalBlocked {
 		return false
 	}
 	a.llmResumeRequested = false
 	a.local.LLMParseErrors = nil
-	a.local.SelfStatus = llmreply.Status{
+	a.local.SelfStatus = llmreply.AgentStatus{
 		State:  llmreply.StateIdle,
 		Target: a.stopReason,
 	}
@@ -1043,6 +1042,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 	processEvent := func(e event.Event) bool {
 		shouldContinue := false
 		var cancelActionIDs []uint64
+		var discardedMessages []string
 		diagnosticRequestID := ""
 		shouldRequestLLM := false
 		shouldPersist := false
@@ -1088,21 +1088,24 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						}
 						a.local.ActionPolicies[p.ActionID] = policy
 					}
-					if shouldBlockOnActionStart(p) {
+					if shouldTrackPendingAction(p) {
 						if a.pendingActionIDs == nil {
 							a.pendingActionIDs = map[uint64]struct{}{}
 						}
 						a.pendingActionIDs[p.ActionID] = struct{}{}
-						a.refreshBlocked()
 					}
 					shouldPersist = true
 				}
 			case event.TypeSayRequested:
 				var p event.SayRequestedPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
-					a.clearStopRequest()
 					msg := strings.TrimSpace(p.Message)
 					appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
+					if a.stopRequested && !a.isSafePointLocked() {
+						shouldPersist = true
+						return
+					}
+					a.clearStopRequest()
 					if a.statusBlocked {
 						a.local.SelfStatus.State = llmreply.StateWorking
 						if a.local.SelfStatus.State == llmreply.StateWorking && strings.TrimSpace(a.local.SelfStatus.Target) == "" {
@@ -1115,6 +1118,10 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					shouldPersist = true
 				}
 			case event.TypeContinueRequested:
+				if a.stopRequested && !a.isSafePointLocked() {
+					shouldPersist = true
+					return
+				}
 				if a.statusBlocked {
 					a.clearStopRequest()
 					a.pendingContinueDelivery = true
@@ -1151,31 +1158,50 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						clearAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn)
 						a.discardReplyScriptTurn = a.local.CurrentTurn
 					}
-					a.awaitingReplyScriptResult = false
 					a.llmResumeRequested = false
+					a.pendingContinueDelivery = false
 					a.local.LLMParseErrors = nil
+					discardedMessages = append(discardedMessages, discardAllPendingUserMessages(&a.local)...)
+					seenCancel := map[uint64]struct{}{}
 					for actionID := range a.pendingActionIDs {
+						if actionID == 0 {
+							continue
+						}
+						if _, seen := seenCancel[actionID]; seen {
+							continue
+						}
+						seenCancel[actionID] = struct{}{}
 						cancelActionIDs = append(cancelActionIDs, actionID)
-						delete(a.pendingActionIDs, actionID)
-						delete(a.local.ActionStartedTurns, actionID)
-						removeActionSnapshotsByActionID(&a.local, actionID)
 					}
 					for _, snap := range a.local.ActionSnapshots {
 						if snap.ActionID == 0 {
 							continue
 						}
+						if _, seen := seenCancel[snap.ActionID]; seen {
+							continue
+						}
+						seenCancel[snap.ActionID] = struct{}{}
 						cancelActionIDs = append(cancelActionIDs, snap.ActionID)
-						delete(a.pendingActionIDs, snap.ActionID)
-						delete(a.local.ActionStartedTurns, snap.ActionID)
-						removeActionSnapshotsByActionID(&a.local, snap.ActionID)
 					}
 					a.pendingApprovalActionIDs = map[uint64]struct{}{}
 					a.pendingDescendantBlockers = map[session.ID]struct{}{}
-					a.local.SelfStatus = llmreply.Status{
+					a.local.SelfStatus = llmreply.AgentStatus{
 						State:  llmreply.StateIdle,
 						Target: interruptReasonText(p.Reason),
 					}
-					a.setLLMInFlight(false)
+					a.settleLLMWait(false)
+					a.setStatusBlocked(true)
+					a.publishStatus(a.blocked)
+					shouldPersist = true
+				}
+
+			case event.TypeInterruptApplied:
+				var p event.InterruptRequestedPayload
+				if err := json.Unmarshal(e.Payload, &p); err == nil {
+					a.local.SelfStatus = llmreply.AgentStatus{
+						State:  llmreply.StateIdle,
+						Target: interruptedWaitingReasonText(p.Reason),
+					}
 					a.setStatusBlocked(true)
 					a.publishStatus(a.blocked)
 					shouldPersist = true
@@ -1198,7 +1224,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
 					shouldPersist = true
 				}
 			case event.TypeUserApprovalRejected:
@@ -1206,7 +1232,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
 					shouldPersist = true
 				}
 			case event.TypePermissionGranted:
@@ -1214,7 +1240,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
 					shouldPersist = true
 				}
 			case event.TypePermissionRejected:
@@ -1222,7 +1248,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					wasBlocked := a.blocked
 					a.removeApprovalBlock(p.ActionID)
-					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
 					shouldPersist = true
 				}
 			case event.TypeSessionApprovalBlocked:
@@ -1238,7 +1264,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					wasBlocked := a.blocked
 					a.removeDescendantApprovalBlock(session.ID(p.SourceSessionID))
 					markSessionTreeStatusUpdate(&a.local)
-					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
 					shouldPersist = true
 				}
 			case event.TypeStatusUpdated, event.TypeSessionStatusChanged, event.TypeSessionCreated, event.TypeSessionDeleted, event.TypePatchApplied, event.TypePatchRejected:
@@ -1255,12 +1281,8 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					isCompletedScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == "completed"
 					isErroredScript := strings.TrimSpace(p.Kind) == string(action.KindScript) && strings.TrimSpace(p.Status) == string(tool.StatusErrored)
 					isFinishedScript := isCompletedScript || isErroredScript
-					actionUnblockedNow := false
 					if p.ActionID != 0 {
-						wasActionBlocked := a.actionBlocked
 						delete(a.pendingActionIDs, p.ActionID)
-						a.refreshBlocked()
-						actionUnblockedNow = wasActionBlocked && !a.actionBlocked && !a.blocked
 					}
 					markSupersededActionEventsByProgress(&a.local, p)
 					markActionUpdatedTurn(&a.local, p.ActionID)
@@ -1297,25 +1319,23 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						upsertActionEvent(&a.local, item)
 					}
 					if a.awaitingReplyScriptResult && isFinishedScript {
-						a.awaitingReplyScriptResult = false
+						a.setAwaitingReplyScriptResult(false)
 						a.local.LLMParseErrors = nil
 						if isCompletedScript {
 							shouldRequestLLM = a.local.SelfStatus.State == llmreply.StateWorking
 						} else {
-							a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "script failed; reviewing error output"}
+							a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "script failed; reviewing error output"}
 							a.setStatusBlocked(false)
 							a.publishStatus(a.blocked)
 							shouldRequestLLM = true
 						}
 					} else if isErroredScript {
 						if a.awaitingReplyScriptResult {
-							a.awaitingReplyScriptResult = false
+							a.setAwaitingReplyScriptResult(false)
 						}
 						shouldRequestLLM = a.local.SelfStatus.State == llmreply.StateWorking
-					} else if actionUnblockedNow {
-						shouldRequestLLM = true
 					}
-					if !strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning)) || actionUnblockedNow {
+					if !strings.EqualFold(strings.TrimSpace(p.Status), string(tool.StatusRunning)) {
 						shouldPersist = true
 					}
 				}
@@ -1324,14 +1344,16 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				var p event.ActionEndPayload
 				if err := json.Unmarshal(e.Payload, &p); err == nil && p.ActionID != 0 {
 					wasBlocked := a.blocked
+					if a.awaitingReplyScriptResult && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
+						a.setAwaitingReplyScriptResult(false)
+					}
 					if a.discardReplyScriptTurn != 0 && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
 						clearDiscardedReplyScriptTurn(p.ActionID)
 					}
 					delete(a.local.ActionStartedTurns, p.ActionID)
 					delete(a.pendingActionIDs, p.ActionID)
 					removeActionSnapshotsByActionID(&a.local, p.ActionID)
-					a.refreshBlocked()
-					shouldRequestLLM = wasBlocked && !a.blocked
+					shouldRequestLLM = a.shouldResumeAfterUnblock(wasBlocked)
 					shouldPersist = true
 				}
 
@@ -1340,10 +1362,12 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				if err := json.Unmarshal(e.Payload, &p); err == nil {
 					if p.ActionID != 0 {
 						wasBlocked := a.blocked
+						if a.awaitingReplyScriptResult && strings.EqualFold(strings.TrimSpace(p.Kind), string(action.KindScript)) {
+							a.setAwaitingReplyScriptResult(false)
+						}
 						delete(a.local.ActionStartedTurns, p.ActionID)
 						delete(a.pendingActionIDs, p.ActionID)
-						a.refreshBlocked()
-						shouldRequestLLM = shouldRequestLLM || (wasBlocked && !a.blocked)
+						shouldRequestLLM = shouldRequestLLM || a.shouldResumeAfterUnblock(wasBlocked)
 					}
 					markActionUpdatedTurn(&a.local, p.ActionID)
 					if item, ok := actionEventFromTimeout(p, a.local.ActionPolicies[p.ActionID]); ok {
@@ -1378,7 +1402,6 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						}
 					}
 				}
-				a.setLLMInFlight(false)
 				if requestID != "" {
 					a.lastSettledRequestID = requestID
 					if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
@@ -1390,8 +1413,9 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				}
 				replyText := strings.TrimSpace(strings.ReplaceAll(p.Text, "\r\n", "\n"))
 				if replyText == "" {
+					a.settleLLMWait(false)
 					a.local.LLMParseErrors = []string{"LLM returned an empty response; retrying with the same session context."}
-					a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "LLM returned empty response; retrying"}
+					a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM returned empty response; retrying"}
 					a.setStatusBlocked(false)
 					a.publishStatus(a.blocked)
 					shouldRequestLLM = true
@@ -1406,9 +1430,10 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 				}
 				storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReplyText, parsed.Status.Speech)
 				if len(parsed.ParseErrors) > 0 {
+					a.settleLLMWait(false)
 					a.local.LLMParseErrors = append([]string(nil), parsed.ParseErrors...)
 					storeTurnParseErrors(&a.local, a.local.CurrentTurn, parsed.ParseErrors)
-					a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"}
+					a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"}
 					a.setStatusBlocked(false)
 					a.publishStatus(a.blocked)
 					shouldRequestLLM = true
@@ -1429,12 +1454,17 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 						_ = discardAllPendingUserMessages(&a.local)
 					}
 				}
+				if strings.TrimSpace(parsed.Script) == "" {
+					a.settleLLMWait(false)
+				} else {
+					a.settleLLMWait(true)
+				}
 				a.setStatusBlocked(statusBlocks)
 				a.publishStatus(a.blocked)
 				a.publishSpeech(parsed.Status.Speech)
 				a.refreshPermissionGroups()
 				if (parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished) && hasPendingUserMessages(a.local) {
-					a.local.SelfStatus = llmreply.Status{
+					a.local.SelfStatus = llmreply.AgentStatus{
 						State:  llmreply.StateWorking,
 						Target: "continuing with pending user input",
 					}
@@ -1451,7 +1481,6 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					break
 				}
 
-				a.awaitingReplyScriptResult = true
 				emit(action.NewScriptActionWithPlan(parsed.Script, scriptPlanItemsFromState(a.local.PlanState)))
 				shouldPersist = true
 
@@ -1475,7 +1504,7 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 							}
 						}
 					}
-					a.setLLMInFlight(false)
+					a.settleLLMWait(false)
 					if requestID != "" {
 						a.lastSettledRequestID = requestID
 						if seq, ok := parseAgentLLMRequestSeq(requestID); ok {
@@ -1487,12 +1516,12 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					}
 					reason := strings.TrimSpace(p.Reason)
 					if reason == "" {
-						reason = "LLM request failed; waiting for SAY to resume"
+						reason = "LLM request failed; waiting for SAY or CONTINUE to resume"
 					}
 					if p.Retryable || strings.Contains(strings.ToLower(reason), "deadline exceeded") || strings.Contains(strings.ToLower(reason), "timeout") {
-						reason = "LLM request timed out; waiting for SAY to resume"
+						reason = "LLM request timed out; waiting for SAY or CONTINUE to resume"
 					}
-					a.local.SelfStatus = llmreply.Status{
+					a.local.SelfStatus = llmreply.AgentStatus{
 						State:  llmreply.StateIdle,
 						Target: reason,
 					}
@@ -1501,9 +1530,20 @@ func (a *Agent) Run(ctx context.Context, emit func(action.Action)) {
 					shouldPersist = true
 				}
 			}
+			if a.applyPendingStopLocked() {
+				shouldRequestLLM = false
+				shouldPersist = true
+			}
 		}()
 		if diagnosticRequestID != "" {
 			a.logDiagnosticSnapshot(diagnosticRequestID)
+		}
+		if len(discardedMessages) > 0 {
+			if publisher, ok := a.overviewProvider.(sayDeliveryPublisher); ok {
+				for _, msg := range discardedMessages {
+					_ = publisher.EmitSayDiscarded(a.sessionID, msg, "session interrupted")
+				}
+			}
 		}
 		if shouldRequestLLM {
 			a.requestLLMResume()

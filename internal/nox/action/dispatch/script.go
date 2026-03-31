@@ -240,7 +240,7 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 }
 
 func permissionGroupsForInvocation(inv protocol.Invocation) *agent.PermissionGroups {
-	groups := agent.NewPermissionGroupsWorker(nil)
+	groups := agent.NewPermissionGroupsWorker()
 	groups.Deny(agent.PermissionGroupFS)
 	groups.Deny(agent.PermissionGroupCode)
 	groups.Deny(agent.PermissionGroupTerm)

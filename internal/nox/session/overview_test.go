@@ -14,7 +14,7 @@ func TestOverviewDisplayStatus_OnlyOverridesRunningSessions(t *testing.T) {
 
 	o := Overview{
 		Graph: g,
-		AgentStatuses: map[ID]llmreply.Status{
+		AgentStatuses: map[ID]llmreply.AgentStatus{
 			1: {State: llmreply.StateIdle},
 			2: {State: llmreply.StateRequestDecision},
 			3: {State: llmreply.StateIdle},
@@ -40,7 +40,7 @@ func TestOverviewDisplayStatus_OverridesRunningWithAgentState(t *testing.T) {
 
 	o := Overview{
 		Graph: g,
-		AgentStatuses: map[ID]llmreply.Status{
+		AgentStatuses: map[ID]llmreply.AgentStatus{
 			1: {State: llmreply.StateIdle},
 			2: {State: llmreply.StateRequestDecision},
 			3: {State: llmreply.StateWorking},

@@ -16,8 +16,8 @@ const (
 )
 
 type LLMReply struct {
-	Status Status `json:"status,omitempty"`
-	Script string `json:"script,omitempty"`
+	Status AgentStatus `json:"status,omitempty"`
+	Script string      `json:"script,omitempty"`
 
 	ParseErrors []string `json:"parse_errors,omitempty"`
 }
@@ -70,7 +70,7 @@ func ParseLLMReply(text string) *LLMReply {
 		return &out
 	}
 
-	out.Status = Status{
+	out.Status = AgentStatus{
 		State:  state,
 		Target: target,
 		Speech: normalizeReplySpeech(speech),

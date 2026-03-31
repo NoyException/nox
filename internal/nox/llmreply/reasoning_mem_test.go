@@ -25,7 +25,7 @@ func TestParseLLMReply_AllowsOmittedSpeakForWorking(t *testing.T) {
 func TestReasoningMem_SkipsEmptyWorkingSpeech(t *testing.T) {
 	var mem ReasoningMem
 	mem.AppendLLMReply(&LLMReply{
-		Status: Status{
+		Status: AgentStatus{
 			State:  StateWorking,
 			Target: "still executing the previous plan",
 			Speech: "",
@@ -39,7 +39,7 @@ func TestReasoningMem_SkipsEmptyWorkingSpeech(t *testing.T) {
 func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
 	var mem ReasoningMem
 	mem.AppendLLMReply(&LLMReply{
-		Status: Status{
+		Status: AgentStatus{
 			State:  StateFinished,
 			Target: "mock response",
 		},
@@ -53,7 +53,7 @@ func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
 func TestReasoningMem_SkipsRepliesWithOmittedContent(t *testing.T) {
 	var mem ReasoningMem
 	mem.AppendLLMReply(&LLMReply{
-		Status: Status{
+		Status: AgentStatus{
 			State:  StateIdle,
 			Target: "waiting for input",
 		},

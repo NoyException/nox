@@ -17,7 +17,7 @@ type countingOverviewProvider struct {
 	lastInfo    string
 }
 
-func (p *countingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, blocked bool, safePoint bool) error {
+func (p *countingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.AgentStatus, blocked bool, safePoint bool) error {
 	p.calls++
 	return p.staticOverviewProvider.UpdateAgentStatus(sid, status, blocked, safePoint)
 }
@@ -37,17 +37,17 @@ func (p *countingOverviewProvider) EmitSessionInfo(_ session.ID, text string) er
 func TestAgent_PublishStatus_DedupesUnchangedStatus(t *testing.T) {
 	provider := &countingOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{
-			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}},
+			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}},
 		},
 	}
-	a := NewAgentWithTools(1, 1, provider)
+	a := NewAgent(1, 1, provider)
 
 	a.publishStatus(true)
 	if provider.calls != 0 {
 		t.Fatalf("initial unchanged status should not republish, got %d calls", provider.calls)
 	}
 
-	a.local.SelfStatus = llmreply.Status{State: llmreply.StateWorking, Target: "working", Speech: "started"}
+	a.local.SelfStatus = llmreply.AgentStatus{State: llmreply.StateWorking, Target: "working", Speech: "started"}
 	a.publishStatus(false)
 	a.publishStatus(false)
 
@@ -59,10 +59,10 @@ func TestAgent_PublishStatus_DedupesUnchangedStatus(t *testing.T) {
 func TestAgent_PublishSpeech_UsesSeparateEmitter(t *testing.T) {
 	provider := &countingOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{
-			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}},
+			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}},
 		},
 	}
-	a := NewAgentWithTools(1, 1, provider)
+	a := NewAgent(1, 1, provider)
 	a.publishSpeech("hello")
 	if provider.speechCalls != 1 {
 		t.Fatalf("speech calls=%d want 1", provider.speechCalls)
@@ -75,7 +75,7 @@ func TestAgent_PublishSpeech_UsesSeparateEmitter(t *testing.T) {
 func TestAgent_LogDiagnosticSnapshot_PublishesReadableDiagnosticWithProvider(t *testing.T) {
 	provider := &countingOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{
-			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}},
+			overview: &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}},
 		},
 	}
 	if err := provider.overview.Graph.Add(&session.Session{
@@ -87,7 +87,7 @@ func TestAgent_LogDiagnosticSnapshot_PublishesReadableDiagnosticWithProvider(t *
 	}); err != nil {
 		t.Fatalf("add session: %v", err)
 	}
-	a := NewAgentWithTools(1, 1, provider)
+	a := NewAgent(1, 1, provider)
 	a.logDiagnosticSnapshot("req-1")
 	if provider.infoCalls != 1 {
 		t.Fatalf("info calls=%d want 1", provider.infoCalls)

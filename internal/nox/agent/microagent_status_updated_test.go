@@ -16,7 +16,7 @@ func TestFormatDiagnosticSnapshot_IsHumanReadable(t *testing.T) {
 		ApprovalBlocked: false,
 		LLMInFlight:     true,
 		LocalContext: LocalContext{
-			SelfStatus:     llmreply.Status{State: llmreply.StateIdle, Target: "waiting for parent"},
+			SelfStatus:     llmreply.AgentStatus{State: llmreply.StateIdle, Target: "waiting for parent"},
 			LLMParseErrors: []string{"missing `state:` line"},
 		},
 	})

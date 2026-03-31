@@ -9,10 +9,12 @@ type ID uint64
 type Status string
 
 const (
-	StatusPending  Status = "pending"
-	StatusRunning  Status = "running"
-	StatusFinished Status = "finished"
-	StatusAborted  Status = "aborted"
+	StatusPending      Status = "pending"
+	StatusRunning      Status = "running"
+	StatusStopping     Status = "stopping"
+	StatusInterrupting Status = "interrupting"
+	StatusFinished     Status = "finished"
+	StatusAborted      Status = "aborted"
 )
 
 type Priority string
@@ -27,9 +29,8 @@ const (
 type ScopePerms string
 
 const (
-	ScopeRO   ScopePerms = "ro"
-	ScopeRW   ScopePerms = "rw"
-	ScopeExec ScopePerms = "exec"
+	ScopeRO ScopePerms = "ro"
+	ScopeRW ScopePerms = "rw"
 )
 
 type ScopeNetwork string

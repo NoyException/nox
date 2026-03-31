@@ -18,12 +18,12 @@ func TestAgent_SayDelivered_EmittedWhenPendingUserMessageEntersLLMRequest(t *tes
 	provider := &recordingOverviewProvider{
 		overview: &session.Overview{
 			Graph:         session.NewGraph(),
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgentWithTools(1, 1, provider, requester)
+	a := NewAgent(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -58,12 +58,12 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 	provider := &recordingOverviewProvider{
 		overview: &session.Overview{
 			Graph:         session.NewGraph(),
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgentWithTools(1, 1, provider, requester)
+	a := NewAgent(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -123,15 +123,15 @@ type recordingOverviewProvider struct {
 
 func (p *recordingOverviewProvider) Overview() *session.Overview {
 	if p.overview == nil {
-		p.overview = &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}
+		p.overview = &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}
 	}
 	return p.overview
 }
 
-func (p *recordingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.Status, _ bool, _ bool) error {
+func (p *recordingOverviewProvider) UpdateAgentStatus(sid session.ID, status llmreply.AgentStatus, _ bool, _ bool) error {
 	overview := p.Overview()
 	if overview.AgentStatuses == nil {
-		overview.AgentStatuses = map[session.ID]llmreply.Status{}
+		overview.AgentStatuses = map[session.ID]llmreply.AgentStatus{}
 	}
 	overview.AgentStatuses[sid] = status
 	return nil
@@ -204,12 +204,12 @@ func TestAgent_QueuedPendingSayRequestsPersistence(t *testing.T) {
 	provider := &recordingOverviewProvider{
 		overview: &session.Overview{
 			Graph:         session.NewGraph(),
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgentWithTools(1, 1, provider, requester)
+	a := NewAgent(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -244,12 +244,12 @@ func TestAgent_CompletedActionProgressRequestsPersistence(t *testing.T) {
 	provider := &recordingOverviewProvider{
 		overview: &session.Overview{
 			Graph:         session.NewGraph(),
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 
-	a := NewAgentWithTools(1, 1, provider)
+	a := NewAgent(1, 1, provider)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

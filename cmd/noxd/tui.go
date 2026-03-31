@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -79,23 +78,6 @@ func runTUI(args []string) int {
 
 	var ctrl tui.Controller
 	var rt *runtime.Runtime
-	var prepareExitOnce sync.Once
-	prepareExit := func(reason string) {
-		if rt == nil {
-			return
-		}
-		prepareExitOnce.Do(func() {
-			ctxShutdown, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancelShutdown()
-			lines, err := rt.InterruptUnsafeAndPrepareForExit(ctxShutdown, reason)
-			if err != nil {
-				for _, line := range lines {
-					_, _ = fmt.Fprintln(os.Stderr, line)
-				}
-				_, _ = fmt.Fprintln(os.Stderr, err)
-			}
-		})
-	}
 	if *connect {
 		var err error
 		globalCfg, err := runtimeFlags.Global(*logPath)
@@ -126,16 +108,15 @@ func runTUI(args []string) int {
 		_ = bootstrap.StartTickLoop(ctx, rt, 200*time.Millisecond)
 	}
 
+	app := tui.NewApp(ctrl, tui.NewProjection(400, 400))
 	signalCh := make(chan os.Signal, 1)
 	signal.Notify(signalCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signalCh)
 	go func() {
 		<-signalCh
-		prepareExit("process interrupted")
-		cancel()
+		app.RequestForceExit("process interrupted")
 	}()
 
-	app := tui.NewApp(ctrl, tui.NewProjection(400, 400))
 	minLvl, err := tui.ParseLogLevel(*logLevelStr)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
@@ -168,6 +149,13 @@ func runTUI(args []string) int {
 	log.SetOutput(app.RuntimeLogWriter(tui.LogInfo))
 
 	if err := app.Run(ctx, *logPath); err != nil && err != context.Canceled {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if lines, err := app.WaitForPendingExit(); err != nil {
+		for _, line := range lines {
+			_, _ = fmt.Fprintln(os.Stderr, line)
+		}
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

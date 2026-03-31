@@ -46,7 +46,7 @@ type scriptHistoryEntry struct {
 
 // BuildSystemPrompt constructs the system message.
 // It should only describe identity and execution environment.
-func BuildSystemPrompt(_ *session.Overview, _ session.ID, _ LocalContext, _ *PermissionGroups, _ *tool.Registry) string {
+func BuildSystemPrompt(_ *session.Overview, _ session.ID, _ LocalContext, _ *PermissionGroups) string {
 	var b strings.Builder
 	b.WriteString("You are an agent in the nox kernel.\n")
 	b.WriteString("Your job is to decide the next script step that makes progress.\n\n")
@@ -608,7 +608,7 @@ func compactActionEventSummary(summary string) string {
 	return strings.TrimSpace(summary)
 }
 
-func renderStatusBlock(title string, st llmreply.Status) string {
+func renderStatusBlock(title string, st llmreply.AgentStatus) string {
 	if st.State == "" && strings.TrimSpace(st.Target) == "" {
 		return ""
 	}

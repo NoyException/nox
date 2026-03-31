@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -47,17 +46,20 @@ func defaultPermissionGroupForSessionRole(role session.Role) DefaultPermissionGr
 	}
 }
 
-func NewPermissionGroupsForSessionRole(role session.Role, tools *tool.Registry) *PermissionGroups {
-	return NewPermissionGroupsForRole(defaultPermissionGroupForSessionRole(role), tools)
+func NewPermissionGroupsForSessionRole(role session.Role) *PermissionGroups {
+	return NewPermissionGroupsForRole(defaultPermissionGroupForSessionRole(role))
 }
 
-func NewPermissionGroupsForRole(role DefaultPermissionGroup, tools *tool.Registry) *PermissionGroups {
+func NewPermissionGroupsForRole(role DefaultPermissionGroup) *PermissionGroups {
 	groups := &PermissionGroups{allowed: map[PermissionGroup]struct{}{}}
 	groups.Allow(PermissionGroupMatcher)
 	groups.Allow(PermissionGroupPlan)
 	groups.Allow(PermissionGroupLog)
 	groups.Allow(PermissionGroupQuota)
 	groups.Allow(PermissionGroupDurable)
+	groups.Allow(PermissionGroupFS)
+	groups.Allow(PermissionGroupWeb)
+	groups.Allow(PermissionGroupTerm)
 	switch role {
 	case DefaultPermissionGroupSupervisor:
 		groups.Allow(PermissionGroupSession)
@@ -67,39 +69,23 @@ func NewPermissionGroupsForRole(role DefaultPermissionGroup, tools *tool.Registr
 	default:
 		groups.Allow(PermissionGroupCode)
 	}
-	if tools != nil {
-		if _, ok := tools.GetSpec("filesystem"); ok {
-			groups.Allow(PermissionGroupFS)
-		}
-		if _, ok := tools.GetSpec("web"); ok {
-			groups.Allow(PermissionGroupWeb)
-		}
-		if role == DefaultPermissionGroupWorker {
-			if _, ok := tools.GetSpec("apply_patch"); ok {
-				groups.Allow(PermissionGroupCode)
-			}
-		}
-		if _, ok := tools.GetSpec("terminal"); ok {
-			groups.Allow(PermissionGroupTerm)
-		}
-	}
 	return groups
 }
 
-func NewPermissionGroupsDefault(tools *tool.Registry) *PermissionGroups {
-	return NewPermissionGroupsForRole(DefaultPermissionGroupWorker, tools)
+func NewPermissionGroupsDefault() *PermissionGroups {
+	return NewPermissionGroupsForRole(DefaultPermissionGroupWorker)
 }
 
-func NewPermissionGroupsWorker(tools *tool.Registry) *PermissionGroups {
-	return NewPermissionGroupsForRole(DefaultPermissionGroupWorker, tools)
+func NewPermissionGroupsWorker() *PermissionGroups {
+	return NewPermissionGroupsForRole(DefaultPermissionGroupWorker)
 }
 
-func NewPermissionGroupsReviewer(tools *tool.Registry) *PermissionGroups {
-	return NewPermissionGroupsForRole(DefaultPermissionGroupReviewer, tools)
+func NewPermissionGroupsReviewer() *PermissionGroups {
+	return NewPermissionGroupsForRole(DefaultPermissionGroupReviewer)
 }
 
-func NewPermissionGroupsSupervisor(tools *tool.Registry) *PermissionGroups {
-	return NewPermissionGroupsForRole(DefaultPermissionGroupSupervisor, tools)
+func NewPermissionGroupsSupervisor() *PermissionGroups {
+	return NewPermissionGroupsForRole(DefaultPermissionGroupSupervisor)
 }
 
 func (g *PermissionGroups) RoleDefaultAllowed(group PermissionGroup) bool {

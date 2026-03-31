@@ -78,7 +78,7 @@ func TestAgent_ActionProgress_StoresDetachedSnapshotIntoLocalContext(t *testing.
 
 func TestAgent_Stop_KeepsPendingAttachedActionsRunning(t *testing.T) {
 	provider := &detachedUpdateOverviewProvider{}
-	a := NewAgentWithTools(1, 1, provider)
+	a := NewAgent(1, 1, provider)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -130,9 +130,9 @@ func TestAgent_Stop_KeepsPendingAttachedActionsRunning(t *testing.T) {
 	}
 }
 
-func TestAgent_Interrupt_CancelsPendingAttachedActionsImmediately(t *testing.T) {
+func TestAgent_Interrupt_CancelsPendingAttachedActionsAndWaitsForSafepoint(t *testing.T) {
 	provider := &detachedUpdateOverviewProvider{}
-	a := NewAgentWithTools(1, 1, provider)
+	a := NewAgent(1, 1, provider)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -177,13 +177,13 @@ func TestAgent_Interrupt_CancelsPendingAttachedActionsImmediately(t *testing.T) 
 
 	deadline = time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(provider.cancelCalls) == 1 && provider.cancelCalls[0] == 11 && !a.actionBlocked && len(a.pendingActionIDs) == 0 && len(a.local.ActionSnapshots) == 0 {
+		if len(provider.cancelCalls) == 1 && provider.cancelCalls[0] == 11 && a.local.SelfStatus.State == llmreply.StateIdle && a.statusBlocked {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	t.Fatalf("expected interrupt to cancel pending action immediately, cancelCalls=%v blocked=%v pending=%v snapshots=%#v", provider.cancelCalls, a.actionBlocked, a.pendingActionIDs, a.local.ActionSnapshots)
+	t.Fatalf("expected interrupt to request cancellation and move into interrupted idle state, cancelCalls=%v blocked=%v statusBlocked=%v pending=%v snapshots=%#v", provider.cancelCalls, a.blocked, a.statusBlocked, a.pendingActionIDs, a.local.ActionSnapshots)
 }
 
 func TestAgent_ActionProgress_StoresInstantSummaryIntoLocalContextEvents(t *testing.T) {
@@ -336,9 +336,9 @@ func TestAgent_ActionTimeout_StoredIntoLocalContext(t *testing.T) {
 	t.Fatalf("expected action_timeout event in local context, got %#v", a.local.FlattenActionEvents())
 }
 
-func TestAgent_ActionStartForTrackedAsync_BlocksNextLLMUntilFirstProgress(t *testing.T) {
+func TestAgent_ActionStartForTrackedAsync_DoesNotBlockNextLLMAfterReplyScriptSettles(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -377,11 +377,14 @@ func TestAgent_ActionStartForTrackedAsync_BlocksNextLLMUntilFirstProgress(t *tes
 	})}
 
 	time.Sleep(300 * time.Millisecond)
-	if calls := requester.Calls(); len(calls) != 1 {
-		t.Fatalf("llm requests before first action progress = %d, want 1", len(calls))
+	if calls := requester.Calls(); len(calls) < 2 {
+		t.Fatalf("llm requests before first action progress = %d, want at least 2 once reply-script wait is cleared", len(calls))
 	}
-	if !a.actionBlocked {
-		t.Fatal("expected tracked action start to block the agent")
+	if a.awaitingReplyScriptResult {
+		t.Fatal("expected tracked tool action start not to re-enter reply-script wait")
+	}
+	if a.blocked && !a.llmInFlight {
+		t.Fatalf("expected any remaining block after tracked tool action start to come only from the next llm request, blocked=%v llmInFlight=%v status=%+v", a.blocked, a.llmInFlight, a.local.SelfStatus)
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeActionProgress, Payload: event.MustMarshalPayload(event.ActionProgressPayload{
@@ -403,7 +406,7 @@ func TestAgent_ActionStartForTrackedAsync_BlocksNextLLMUntilFirstProgress(t *tes
 	select {
 	case <-requester.ch:
 	case <-time.After(1500 * time.Millisecond):
-		t.Fatal("expected second llm request after first action progress unblocked the agent")
+		t.Fatal("expected follow-up llm request after first action progress")
 	}
 }
 
@@ -604,7 +607,7 @@ func TestAgent_ActionProgress_RunningSnapshotStaysInCurrentAndOutOfHistory(t *te
 }
 
 func TestAgent_BuildLLMRequest_CompletedTerminalSnapshotMovesIntoActionEvents(t *testing.T) {
-	overview := &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.Status{}}
+	overview := &session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}
 	_ = overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 	provider := &detachedUpdateOverviewProvider{
 		staticOverviewProvider: staticOverviewProvider{overview: overview},
@@ -631,7 +634,7 @@ func TestAgent_BuildLLMRequest_CompletedTerminalSnapshotMovesIntoActionEvents(t 
 			},
 		},
 	}
-	a := NewAgentWithTools(1, 1, provider)
+	a := NewAgent(1, 1, provider)
 	a.local.ActionSnapshots = map[string]ActionSnapshot{
 		"terminal:7": {
 			ActionID:      7,

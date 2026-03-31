@@ -93,7 +93,7 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 	if len(order) != 3 {
 		t.Fatalf("len(SessionOrder)=%d want 3", len(order))
 	}
-	if order[0] != sid2 || order[1] != sid1 || order[2] != sid3 {
-		t.Fatalf("SessionOrder=%v want [%d %d %d]", order, sid2, sid1, sid3)
+	if order[0] != sid3 || order[1] != sid2 || order[2] != sid1 {
+		t.Fatalf("SessionOrder=%v want [%d %d %d]", order, sid3, sid2, sid1)
 	}
 }

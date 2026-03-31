@@ -7,16 +7,12 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
-	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
 
 func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	workerRendered := RenderAvailableActions(NewPermissionGroupsWorker(tReg))
+	workerRendered := RenderAvailableActions(NewPermissionGroupsWorker())
 	if !strings.Contains(workerRendered, "Use `durable` for long-lived memory that must survive later prompt compression") {
 		t.Fatalf("expected durable section to explain long-term memory purpose, got:\n%s", workerRendered)
 	}
@@ -60,7 +56,7 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 		t.Fatalf("worker should not render control docs, got:\n%s", workerRendered)
 	}
 
-	supervisorRendered := RenderAvailableActions(NewPermissionGroupsSupervisor(tReg))
+	supervisorRendered := RenderAvailableActions(NewPermissionGroupsSupervisor())
 	supervisorLower := strings.ToLower(supervisorRendered)
 	if !strings.Contains(supervisorRendered, "### session") || !strings.Contains(supervisorRendered, "session.add_child(") {
 		t.Fatalf("expected supervisor session docs in actions, got:\n%s", supervisorRendered)
@@ -86,7 +82,7 @@ func TestAgent_SessionOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Splittable: false})
 	requester := newRecordingLLMRequester(1)
-	a := NewAgentWithTools(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
+	a := NewAgent(1, 1, staticOverviewProvider{overview: &session.Overview{Graph: g}}, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -109,7 +105,7 @@ func TestAgent_SessionOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.
 }
 
 func TestRenderAvailableActions_HidesLibrariesWithoutPermission(t *testing.T) {
-	groups := NewPermissionGroupsWorker(nil)
+	groups := NewPermissionGroupsWorker()
 	groups.Deny(PermissionGroupSession)
 	groups.Deny(PermissionGroupDurable)
 	rendered := RenderAvailableActions(groups)
@@ -122,12 +118,7 @@ func TestRenderAvailableActions_HidesLibrariesWithoutPermission(t *testing.T) {
 }
 
 func TestDefaultPermissionGroups_Roles(t *testing.T) {
-	tReg := tool.NewRegistry()
-	_ = tReg.Register(tool.Filesystem{})
-	_ = tReg.Register(tool.NewWebForRuntime())
-	_ = tReg.Register(tool.Terminal{Manager: nil})
-
-	worker := NewPermissionGroupsWorker(tReg)
+	worker := NewPermissionGroupsWorker()
 	if !worker.Allows(PermissionGroupFS) || !worker.Allows(PermissionGroupCode) || !worker.Allows(PermissionGroupWeb) || !worker.Allows(PermissionGroupTerm) {
 		t.Fatalf("worker should include fs/code/web/term permissions")
 	}
@@ -135,7 +126,7 @@ func TestDefaultPermissionGroups_Roles(t *testing.T) {
 		t.Fatalf("worker should not include session/control permissions")
 	}
 
-	reviewer := NewPermissionGroupsReviewer(tReg)
+	reviewer := NewPermissionGroupsReviewer()
 	if !reviewer.Allows(PermissionGroupFS) || !reviewer.Allows(PermissionGroupWeb) || !reviewer.Allows(PermissionGroupTerm) {
 		t.Fatalf("reviewer should include fs/web/term permissions")
 	}
@@ -143,7 +134,7 @@ func TestDefaultPermissionGroups_Roles(t *testing.T) {
 		t.Fatalf("reviewer should not include code/session/control permissions")
 	}
 
-	supervisor := NewPermissionGroupsSupervisor(tReg)
+	supervisor := NewPermissionGroupsSupervisor()
 	if !supervisor.Allows(PermissionGroupFS) || !supervisor.Allows(PermissionGroupWeb) || !supervisor.Allows(PermissionGroupTerm) || !supervisor.Allows(PermissionGroupSession) || !supervisor.Allows(PermissionGroupControl) {
 		t.Fatalf("supervisor should include fs/web/term/session/control permissions")
 	}

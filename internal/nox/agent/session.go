@@ -6,6 +6,6 @@ import (
 )
 
 type SessionSnapshot struct {
-	Graph       *session.Graph                `json:"graph"`
-	AgentStates map[session.ID]llmreply.State `json:"agent_states"`
+	Graph       *session.Graph                     `json:"graph"`
+	AgentStates map[session.ID]llmreply.AgentState `json:"agent_states"`
 }

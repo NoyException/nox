@@ -14,7 +14,7 @@ import (
 
 func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -43,7 +43,7 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 
 func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -80,7 +80,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 
 func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -122,7 +122,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 func TestAgent_LLMResultReady_EmptyResponseDoesNotAdvanceTurnAndRetries(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -155,7 +155,7 @@ func TestAgent_LLMResultReady_EmptyResponseDoesNotAdvanceTurnAndRetries(t *testi
 
 func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -200,7 +200,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 
 func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -252,7 +252,7 @@ func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
 
 func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -325,7 +325,7 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 
 func TestAgent_ContinueWhileRunning_IsIgnored(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -354,11 +354,11 @@ func TestAgent_AbortedRecovery_DoesNotRedeliverEarlierPendingSay(t *testing.T) {
 	provider := &recordingOverviewProvider{
 		overview: &session.Overview{
 			Graph:         session.NewGraph(),
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgentWithTools(1, 1, provider, requester)
+	a := NewAgent(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -422,11 +422,11 @@ func TestAgent_ContinueBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T
 	provider := &recordingOverviewProvider{
 		overview: &session.Overview{
 			Graph:         session.NewGraph(),
-			AgentStatuses: map[session.ID]llmreply.Status{},
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		},
 	}
 	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
-	a := NewAgentWithTools(1, 1, provider, requester)
+	a := NewAgent(1, 1, provider, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -481,7 +481,7 @@ func TestAgent_ContinueBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T
 func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -505,12 +505,12 @@ func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *te
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY or CONTINUE to resume") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY or CONTINUE to resume") {
 		t.Fatalf("expected stop to block the next llm request after the current response, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 	if len(requester.Calls()) != 1 {
@@ -528,7 +528,7 @@ func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *te
 
 func TestAgent_Stop_ImmediatelyBlocksWhenNoLLMIsInFlight(t *testing.T) {
 	requester := newRecordingLLMRequester(4)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -538,12 +538,12 @@ func TestAgent_Stop_ImmediatelyBlocksWhenNoLLMIsInFlight(t *testing.T) {
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY or CONTINUE to resume") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY or CONTINUE to resume") {
 		t.Fatalf("expected stop without in-flight work to pause immediately, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 	if len(requester.Calls()) != 0 {
@@ -554,7 +554,7 @@ func TestAgent_Stop_ImmediatelyBlocksWhenNoLLMIsInFlight(t *testing.T) {
 func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -573,12 +573,12 @@ func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		if a.local.SelfStatus.State == llmreply.StateIdle && a.local.SelfStatus.Target == "interrupting: pause" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+	if a.local.SelfStatus.State != llmreply.StateIdle || a.local.SelfStatus.Target != "interrupting: pause" {
 		t.Fatalf("expected interrupt to leave agent idle-blocked, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 
@@ -596,7 +596,7 @@ func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" {
 		t.Fatalf("expected interrupted agent not to store discarded llm reply, got bundles=%#v", a.local.TurnBundles)
 	}
-	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+	if a.local.SelfStatus.State != llmreply.StateIdle || a.local.SelfStatus.Target != "interrupting: pause" {
 		t.Fatalf("late llm reply should not change interrupted status, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 }
@@ -604,7 +604,7 @@ func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -650,12 +650,12 @@ func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T)
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+		if a.local.SelfStatus.State == llmreply.StateIdle && strings.Contains(a.local.SelfStatus.Target, "waiting for SAY or CONTINUE to resume") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY or CONTINUE to resume") {
 		t.Fatalf("expected stop to block after the reply script completed, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 	if len(requester.Calls()) != 1 {
@@ -666,10 +666,121 @@ func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T)
 	}
 }
 
+func TestAgent_ReplyScriptWait_BlocksBetweenLLMReplyAndScriptCompletion(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	got := make(chan action.Action, 4)
+	a := NewAgent(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(act action.Action) {
+		got <- act
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	var call llmRequestCall
+	select {
+	case call = <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	replyText := reply("<working_memory>\nrun the script first, then decide the next llm step from its result.\n</working_memory>\n<status>\n<state>working</state>\n<summary>waiting on script result</summary>\n</status>\n<speech>script must finish before the next llm turn can start</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: call.req.RequestID,
+		Text:      replyText,
+	})}
+
+	select {
+	case emitted := <-got:
+		if emitted.Kind != action.KindScript || emitted.Script == nil {
+			t.Fatalf("expected emitted script action, got %+v", emitted)
+		}
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected accepted llm reply to emit a script")
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !a.llmInFlight && a.awaitingReplyScriptResult && a.blocked {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.llmInFlight || !a.awaitingReplyScriptResult || !a.blocked {
+		t.Fatalf("expected reply script wait to remain blocked after llm settled, got blocked=%v llmInFlight=%v awaitingReplyScriptResult=%v", a.blocked, a.llmInFlight, a.awaitingReplyScriptResult)
+	}
+	if a.isSafePointLocked() {
+		t.Fatal("expected waiting on reply script result not to count as safe point")
+	}
+	if len(requester.Calls()) != 1 {
+		t.Fatalf("expected no follow-up llm request before script completion, calls=%d", len(requester.Calls()))
+	}
+}
+
+func TestAgent_ReplyScriptWait_ClearsOnScriptActionEnd(t *testing.T) {
+	requester := newRecordingLLMRequester(8)
+	got := make(chan action.Action, 4)
+	a := NewAgent(1, 1, requester)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.Run(ctx, func(act action.Action) {
+		got <- act
+	})
+
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	var first llmRequestCall
+	select {
+	case first = <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	replyText := reply("<working_memory>\nrun the script and then continue with another llm turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>waiting on script end</summary>\n</status>\n<speech>script end should unblock the next llm turn</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
+		RequestID: first.req.RequestID,
+		Text:      replyText,
+	})}
+
+	select {
+	case <-got:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected accepted llm reply to emit a script")
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if a.awaitingReplyScriptResult {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.awaitingReplyScriptResult {
+		t.Fatal("expected reply script wait to become active before action end")
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeActionEnd, Payload: event.MustMarshalPayload(event.ActionEndPayload{
+		Kind:     string(action.KindScript),
+		ActionID: 1,
+		Name:     "starlark",
+		Status:   "completed",
+	})}
+
+	deadline = time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if !a.awaitingReplyScriptResult && len(requester.Calls()) >= 2 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected script action end to clear reply-script blocking and trigger next llm request, awaitingReplyScriptResult=%v blocked=%v calls=%d", a.awaitingReplyScriptResult, a.blocked, len(requester.Calls()))
+}
+
 func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t *testing.T) {
 	requester := newRecordingLLMRequester(8)
 	got := make(chan action.Action, 4)
-	a := NewAgentWithTools(1, 1, requester)
+	a := NewAgent(1, 1, requester)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -736,7 +847,7 @@ func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t 
 	})}
 
 	time.Sleep(150 * time.Millisecond)
-	if a.local.SelfStatus.State != llmreply.StateIdle || !strings.Contains(a.local.SelfStatus.Target, "waiting for SAY to resume") {
+	if a.local.SelfStatus.State != llmreply.StateIdle || a.local.SelfStatus.Target != "interrupting: pause" {
 		t.Fatalf("late script completion from discarded reply should not change interrupted status, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 	if strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" || strings.TrimSpace(a.local.TurnBundles[0].AssistantSpeech) != "" {

@@ -146,15 +146,19 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	}
 	if err != nil {
 		retryable := isRetryableLLMError(err)
-		from := ""
-		if t, ok := r.store.Graph.Get(sid); ok && t != nil {
-			from = string(t.Status)
-		}
-		if from != string(session.StatusAborted) {
-			_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
-				From: from,
-				To:   string(session.StatusAborted),
-			})
+		if !errors.Is(err, context.Canceled) {
+			from := ""
+			if t, ok := r.store.Graph.Get(sid); ok && t != nil {
+				from = string(t.Status)
+			}
+			if from != string(session.StatusAborted) &&
+				from != string(session.StatusStopping) &&
+				from != string(session.StatusInterrupting) {
+				_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
+					From: from,
+					To:   string(session.StatusAborted),
+				})
+			}
 		}
 		payload := event.LLMFailedPayload{
 			RequestID: requestID,
