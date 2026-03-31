@@ -43,13 +43,12 @@ func restoreRuntimeFromPersistence(ctx context.Context, rt *runtime.Runtime, log
 	if err != nil || !ok {
 		return false, err
 	}
-	s, err := rt.Replay(ctx, logPath)
+	s, err := rt.Restore(ctx, logPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, err
 	}
-	rt.ResumeLiveLLM()
 	return s != nil && len(s.Graph.Sessions) > 0, nil
 }

@@ -123,7 +123,7 @@ func TestRuntime_Replay_FallsBackToPerSessionLogsWithoutGlobalLog(t *testing.T) 
 	}
 }
 
-func TestRuntime_Replay_SaySessionRevivesLiveAgentForRestoredRunningSession(t *testing.T) {
+func TestRuntime_Restore_SaySessionRevivesLiveAgentForRestoredRunningSession(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -148,10 +148,9 @@ func TestRuntime_Replay_SaySessionRevivesLiveAgentForRestoredRunningSession(t *t
 		t.Fatal(err)
 	}
 	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
-	if _, err := rt2.Replay(ctx, logPath); err != nil {
+	if _, err := rt2.Restore(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
-	rt2.ResumeLiveLLM()
 
 	if got := rt2.RegisteredAgentCount(); got != 0 {
 		t.Fatalf("registered agents=%d want 0 before revival", got)
@@ -179,7 +178,7 @@ func TestRuntime_Replay_SaySessionRevivesLiveAgentForRestoredRunningSession(t *t
 	t.Fatal("expected restored running session to deliver SAY after reviving a live agent")
 }
 
-func TestRuntime_Replay_SaySessionSurvivesCallerContextCancellationAfterRevival(t *testing.T) {
+func TestRuntime_Restore_SaySessionSurvivesCallerContextCancellationAfterRevival(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -204,10 +203,9 @@ func TestRuntime_Replay_SaySessionSurvivesCallerContextCancellationAfterRevival(
 		t.Fatal(err)
 	}
 	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
-	if _, err := rt2.Replay(ctx, logPath); err != nil {
+	if _, err := rt2.Restore(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
-	rt2.ResumeLiveLLM()
 
 	sayCtx, cancel := context.WithCancel(context.Background())
 	if err := rt2.SaySession(sayCtx, sid, "first after restore"); err != nil {
@@ -245,7 +243,7 @@ func TestRuntime_Replay_SaySessionSurvivesCallerContextCancellationAfterRevival(
 	t.Fatal("expected restored session to keep delivering SAY after caller context cancellation")
 }
 
-func TestRuntime_Replay_ContinueSessionRevivesLiveAgentForRestoredAbortedSession(t *testing.T) {
+func TestRuntime_Restore_ContinueSessionRevivesLiveAgentForRestoredAbortedSession(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "events.jsonl")
@@ -273,10 +271,9 @@ func TestRuntime_Replay_ContinueSessionRevivesLiveAgentForRestoredAbortedSession
 		t.Fatal(err)
 	}
 	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
-	if _, err := rt2.Replay(ctx, logPath); err != nil {
+	if _, err := rt2.Restore(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
-	rt2.ResumeLiveLLM()
 
 	if err := rt2.ContinueSession(ctx, sid); err != nil {
 		t.Fatalf("ContinueSession: %v", err)
@@ -293,7 +290,7 @@ func TestRuntime_Replay_ContinueSessionRevivesLiveAgentForRestoredAbortedSession
 	}
 }
 
-func TestRuntime_Replay_RestoresPersistedSessionLLMConfig(t *testing.T) {
+func TestRuntime_Restore_RestoresPersistedSessionLLMConfig(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, ".nox", "events.jsonl")
@@ -334,7 +331,7 @@ func TestRuntime_Replay_RestoresPersistedSessionLLMConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
-	if _, err := rt2.Replay(ctx, logPath); err != nil {
+	if _, err := rt2.Restore(ctx, logPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -404,5 +401,97 @@ func TestRuntime_ForceExitAndReplay_DoNotClearPerSessionEventLog(t *testing.T) {
 	}
 	if after.Size() < before.Size() {
 		t.Fatalf("session events log shrank: before=%d after=%d", before.Size(), after.Size())
+	}
+}
+
+func TestRuntime_Replay_DoesNotFallBackToSnapshotOnlyState(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+
+	rt1, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt1.CreateWorkerSession(ctx, "snapshot-only", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
+		t.Fatal(err)
+	}
+
+	store := persist.NewSessionStoreFromLogPath(logPath)
+	if store == nil {
+		t.Fatal("expected session store")
+	}
+	records, err := store.ReadAllRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records {
+		sid := session.ID(record.SessionID)
+		eventsPath := store.SessionEventsPath(sid)
+		if eventsPath == "" {
+			continue
+		}
+		if err := os.Remove(eventsPath); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+
+	rt2, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
+
+	if _, err := rt2.Replay(ctx, logPath); !os.IsNotExist(err) {
+		t.Fatalf("Replay error=%v want %v", err, os.ErrNotExist)
+	}
+}
+
+func TestRuntime_Replay_InvalidEventLogDoesNotFallBackToSnapshot(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, ".nox", "events.jsonl")
+
+	rt1, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt1.CreateWorkerSession(ctx, "corrupted replay", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt1.ForceExit(context.Background(), "cleanup"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(logPath, []byte("{not-json}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rt2, err := newRuntimeWithConfigForTest(Config{
+		LogPath:       logPath,
+		WorkspaceRoot: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
+
+	if _, err := rt2.Replay(ctx, logPath); err == nil {
+		t.Fatal("expected Replay to fail on invalid event log")
 	}
 }

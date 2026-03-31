@@ -28,7 +28,7 @@ func removeFileEventually(t *testing.T, path string) {
 	t.Fatalf("remove %s: %v", path, lastErr)
 }
 
-func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testing.T) {
+func TestRuntime_RestoreSnapshotPreservesSessionOrderFromLatestUserInput(t *testing.T) {
 	ctx := context.Background()
 	logPath := filepath.Join(t.TempDir(), ".nox", "events.jsonl")
 
@@ -103,8 +103,8 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 	}
 	defer func() { _, _ = rt2.ForceExit(context.Background(), "cleanup") }()
 
-	if _, err := rt2.Replay(ctx, logPath); err != nil {
-		t.Fatalf("Replay: %v", err)
+	if _, err := rt2.Restore(ctx, logPath); err != nil {
+		t.Fatalf("Restore: %v", err)
 	}
 	if got := len(rt2.Snapshot().Graph.Sessions); got != 3 {
 		t.Fatalf("len(replayed sessions)=%d want 3", got)
@@ -118,10 +118,10 @@ func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t *testi
 	}
 }
 
-func TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput_StableAcrossRepeats(t *testing.T) {
+func TestRuntime_RestoreSnapshotPreservesSessionOrderFromLatestUserInput_StableAcrossRepeats(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		t.Run(fmt.Sprintf("iter_%02d", i), func(t *testing.T) {
-			TestRuntime_ReplaySnapshotPreservesSessionOrderFromLatestUserInput(t)
+			TestRuntime_RestoreSnapshotPreservesSessionOrderFromLatestUserInput(t)
 		})
 	}
 }
