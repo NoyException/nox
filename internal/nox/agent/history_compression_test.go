@@ -82,7 +82,7 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc)
+	msgs := buildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}

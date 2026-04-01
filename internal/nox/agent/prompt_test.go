@@ -77,7 +77,7 @@ func buildPromptFixtureRequest(t *testing.T) session.LLMRequest {
 
 func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	req := buildPromptFixtureRequest(t)
-	if len(req.Messages) != 10 {
+	if len(req.Messages) != 9 {
 		t.Fatalf("expected 10 messages, got %d: %#v", len(req.Messages), req.Messages)
 	}
 	if req.Messages[0].Role != "system" {
@@ -101,11 +101,8 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if strings.Contains(req.Messages[1].Content, "## Session Tree") || strings.Contains(req.Messages[1].Content, "## Return Format") {
 		t.Fatalf("policy message should exclude stable context and return format, got:\n%s", req.Messages[1].Content)
 	}
-	if req.Messages[2].Role != "developer" {
+	if req.Messages[2].Role != "assistant" {
 		t.Fatalf("message 2=%#v", req.Messages[2])
-	}
-	if !strings.Contains(req.Messages[2].Content, "## Session Tree") || strings.Contains(req.Messages[2].Content, "## Local Context") || strings.Contains(req.Messages[2].Content, "## Starlark Runtime") {
-		t.Fatalf("second developer message should contain only stable session context, got:\n%s", req.Messages[2].Content)
 	}
 	if !strings.Contains(req.Messages[1].Content, "### fs") || !strings.Contains(req.Messages[1].Content, "### web") || !strings.Contains(req.Messages[1].Content, "web.search(query: str, limit: int = 5, timeout: str = \"20s\") -> (results: list[dict], err: str)") || !strings.Contains(req.Messages[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
 		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", req.Messages[1].Content)
@@ -197,7 +194,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 		}},
 	}
 
-	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc)
+	msgs := buildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
 	foundCombined := false
 	for _, msg := range msgs {
 		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Update") {
@@ -226,7 +223,7 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc)
+	msgs := buildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
 	foundParseErrors := false
 	for _, msg := range msgs {
 		if msg.Role != "developer" {
@@ -505,7 +502,7 @@ func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHis
 		},
 	}
 
-	msgs := BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph()}, 1, lc)
+	msgs := buildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph()}, 1, lc, nil)
 	joined := ""
 	for _, msg := range msgs {
 		joined += "\n---\n" + msg.Role + "\n" + msg.Content
@@ -595,7 +592,7 @@ func TestBuildDeveloperStatusUpdatePrompt_RendersOnlyChangedPlan(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	rendered := BuildDeveloperStatusUpdatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
+	rendered := buildDeveloperStatusUpdatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
 		SessionTreePrompted: true,
 		StatusUpdates:       StatusUpdateState{Plan: true},
 		PlanState: PlanState{
@@ -604,12 +601,105 @@ func TestBuildDeveloperStatusUpdatePrompt_RendersOnlyChangedPlan(t *testing.T) {
 				{Step: "edit nonce validation", Status: "Pending"},
 			},
 		},
-	})
+	}, NewPermissionGroupsDefault())
 	if !strings.Contains(rendered, "# Plan Update") || !strings.Contains(rendered, "1. [InProgress] inspect auth flow") {
 		t.Fatalf("expected plan-only status update, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "# Session Tree Update") || strings.Contains(rendered, "# Durable Update") {
 		t.Fatalf("plan-only status update should not render unrelated sections, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperContextPrompt_HidesSessionTreeWithoutSessionPermission(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	groups := NewPermissionGroupsDefault()
+	groups.Deny(PermissionGroupSession)
+
+	rendered := buildDeveloperContextPrompt(&session.Overview{Graph: g}, 1, groups)
+	if strings.TrimSpace(rendered) != "" {
+		t.Fatalf("expected no session tree without session permission, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperContextPrompt_RendersSessionTreeWithSessionPermission(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+	_ = g.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "child", Parent: ptrSessionID(1)})
+
+	rendered := buildDeveloperContextPrompt(&session.Overview{Graph: g}, 1, NewPermissionGroupsSupervisor())
+	if !strings.Contains(rendered, "## Session Tree") || !strings.Contains(rendered, "**FOCUS**") {
+		t.Fatalf("expected session tree content with heading, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperStatusUpdatePrompt_HidesSessionTreeUpdateWithoutSessionPermission(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	groups := NewPermissionGroupsDefault()
+	groups.Deny(PermissionGroupSession)
+
+	rendered := buildDeveloperStatusUpdatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
+		SessionTreePrompted: true,
+		StatusUpdates:       StatusUpdateState{Sessions: true},
+	}, groups)
+	if strings.Contains(rendered, "Session Tree Update") {
+		t.Fatalf("expected no session tree update without session permission, got:\n%s", rendered)
+	}
+}
+
+func TestAgentBuildDeveloperContextPrompt_UsesAgentPermissionGroups(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+	_ = g.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "child", Parent: ptrSessionID(1)})
+
+	worker := &Agent{permissionGroups: NewPermissionGroupsWorker()}
+	if rendered := worker.buildDeveloperContextPrompt(&session.Overview{Graph: g}, 1); strings.TrimSpace(rendered) != "" {
+		t.Fatalf("expected worker context prompt to hide session tree, got:\n%s", rendered)
+	}
+
+	supervisor := &Agent{permissionGroups: NewPermissionGroupsSupervisor()}
+	rendered := supervisor.buildDeveloperContextPrompt(&session.Overview{Graph: g}, 1)
+	if !strings.Contains(rendered, "## Session Tree") || !strings.Contains(rendered, "**FOCUS**") {
+		t.Fatalf("expected supervisor context prompt to include session tree, got:\n%s", rendered)
+	}
+}
+
+func TestAgentBuildConversationHistoryMessages_UsesAgentPermissionGroups(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus", Children: []session.ID{2}})
+	_ = g.Add(&session.Session{ID: 2, Status: session.StatusPending, Summary: "child", Parent: ptrSessionID(1)})
+
+	lc := LocalContext{
+		CurrentTurn:         1,
+		SessionTreePrompted: true,
+		StatusUpdates:       StatusUpdateState{Sessions: true},
+		TurnBundles: []TurnBundle{{
+			Turn:           1,
+			AssistantReply: reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")"),
+		}},
+	}
+
+	worker := &Agent{permissionGroups: NewPermissionGroupsWorker()}
+	workerMsgs := worker.buildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc)
+	for _, msg := range workerMsgs {
+		if strings.Contains(msg.Content, "## Session Tree Update") {
+			t.Fatalf("expected worker history to hide session tree update, got:\n%s", msg.Content)
+		}
+	}
+
+	supervisor := &Agent{permissionGroups: NewPermissionGroupsSupervisor()}
+	supervisorMsgs := supervisor.buildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc)
+	foundSessionTreeUpdate := false
+	for _, msg := range supervisorMsgs {
+		if strings.Contains(msg.Content, "## Session Tree Update") {
+			foundSessionTreeUpdate = true
+		}
+	}
+	if !foundSessionTreeUpdate {
+		t.Fatalf("expected supervisor history to include session tree update, got %#v", supervisorMsgs)
 	}
 }
 
@@ -1342,7 +1432,7 @@ func TestRenderTurnHistoryUpdates_DurableDeltaShowsSemanticChanges(t *testing.T)
 		},
 	}
 
-	rendered := renderTurnHistoryUpdates(nil, 0, lc.TurnBundles[1], lc)
+	rendered := renderTurnHistoryUpdates(nil, 0, lc.TurnBundles[1], lc, nil)
 	if !strings.Contains(rendered, "# Script Output") {
 		t.Fatalf("expected script output header, got:\n%s", rendered)
 	}

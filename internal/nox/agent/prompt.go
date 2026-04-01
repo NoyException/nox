@@ -59,13 +59,21 @@ func BuildSystemPrompt(_ *session.Overview, _ session.ID, _ LocalContext, _ *Per
 	return b.String()
 }
 
-// BuildDeveloperContextPrompt constructs the stable developer context message.
-// It should describe stable session structure, but not volatile local history.
-func BuildDeveloperContextPrompt(overview *session.Overview, sid session.ID) string {
+func buildDeveloperContextPrompt(overview *session.Overview, sid session.ID, permissionGroups *PermissionGroups) string {
+	if !allowPermission(permissionGroups, PermissionGroupSession) {
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString("## Session Tree\n")
 	b.WriteString(RenderSessionTree(overview, sid))
 	return b.String()
+}
+
+func (a *Agent) buildDeveloperContextPrompt(overview *session.Overview, sid session.ID) string {
+	if a == nil {
+		return buildDeveloperContextPrompt(overview, sid, nil)
+	}
+	return buildDeveloperContextPrompt(overview, sid, a.permissionGroups)
 }
 
 func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
@@ -88,12 +96,12 @@ func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID
 	return strings.Join(sections, "\n\n")
 }
 
-func BuildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
+func buildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) string {
 	if !lc.SessionTreePrompted {
 		return ""
 	}
 	sections := make([]string, 0, 3)
-	if lc.StatusUpdates.Sessions {
+	if allowPermission(permissionGroups, PermissionGroupSession) && lc.StatusUpdates.Sessions {
 		if block := renderSessionsUpdate(overview, sid); block != "" {
 			sections = append(sections, block)
 		}
@@ -112,6 +120,19 @@ func BuildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID
 		return ""
 	}
 	return strings.Join(sections, "\n\n")
+}
+
+// BuildDeveloperStatusUpdatePromptForTesting exposes the shared renderer for
+// non-agent package tests that validate prompt content from raw overview data.
+func BuildDeveloperStatusUpdatePromptForTesting(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) string {
+	return buildDeveloperStatusUpdatePrompt(overview, sid, lc, permissionGroups)
+}
+
+func (a *Agent) buildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
+	if a == nil {
+		return buildDeveloperStatusUpdatePrompt(overview, sid, lc, nil)
+	}
+	return buildDeveloperStatusUpdatePrompt(overview, sid, lc, a.permissionGroups)
 }
 
 // BuildDeveloperPolicyPrompt constructs the early developer message that should
@@ -780,8 +801,8 @@ func renderPlanUpdate(state PlanState) string {
 	return "# Plan Update\n" + block
 }
 
-func BuildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext) []session.LLMMessage {
-	return buildHistoryMessagesFromBundles(overview, sid, lc)
+func buildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
+	return buildHistoryMessagesFromBundles(overview, sid, lc, permissionGroups)
 }
 
 func latestAssistantBundleTurn(bundles []TurnBundle) uint64 {
@@ -821,11 +842,11 @@ func renderTurnTranscript(bundle TurnBundle) (string, string) {
 	return "Assistant transcript: " + speech, "developer"
 }
 
-func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext) string {
+func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
 	parseErrorsBlock := renderTurnParseErrors(bundle.ParseErrors)
 	windows := renderScriptHistoryWindows(bundle.ActionEvents)
 	patches := summarizeTurnPatchUpdates(bundle.ActionEvents)
-	statusUpdates := renderTurnHistoryStatusUpdates(overview, sid, bundle, lc)
+	statusUpdates := renderTurnHistoryStatusUpdates(overview, sid, bundle, lc, permissionGroups)
 	if isPurePendingUserTurn(bundle) {
 		return ""
 	}
@@ -866,10 +887,10 @@ func isPurePendingUserTurn(bundle TurnBundle) bool {
 	return true
 }
 
-func renderTurnHistoryStatusUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext) string {
+func renderTurnHistoryStatusUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
 	sections := storedTurnHistoryStatusUpdates(bundle)
 	if bundle.Turn != 0 && bundle.Turn == lc.CurrentTurn {
-		if bundle.SessionsUpdate == "" && lc.StatusUpdates.Sessions {
+		if allowPermission(permissionGroups, PermissionGroupSession) && bundle.SessionsUpdate == "" && lc.StatusUpdates.Sessions {
 			if block := renderSessionTreeHistoryUpdate(overview, sid); block != "" {
 				sections = append(sections, block)
 			}
@@ -2023,7 +2044,7 @@ func durableLabel(id, kind string) string {
 }
 
 func renderTurnActionUpdates(bundle TurnBundle, lc LocalContext) string {
-	return renderTurnHistoryUpdates(nil, 0, bundle, lc)
+	return renderTurnHistoryUpdates(nil, 0, bundle, lc, nil)
 }
 
 func renderOverviewChildStatuses(overview *session.Overview, focus session.ID) string {

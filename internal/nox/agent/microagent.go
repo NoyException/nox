@@ -397,7 +397,7 @@ func (a *Agent) buildLLMRequest(ctx context.Context) session.LLMRequest {
 		}
 	}
 	captureCurrentTurnHistoryStatusUpdates(a.overview(), a.sessionID, &a.local)
-	history := BuildConversationHistoryMessages(a.overview(), a.sessionID, a.local)
+	history := a.buildConversationHistoryMessages(a.overview(), a.sessionID, a.local)
 	a.local.LLMParseErrors = nil
 	a.local.SessionTreePrompted = true
 	a.local.StatusUpdates = StatusUpdateState{}

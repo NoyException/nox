@@ -130,7 +130,7 @@ func estimatePromptTokenUsage(fixedMessages []session.LLMMessage, bundles []Turn
 		totalChars += len(msg.Role) + len(msg.Content)
 		totalMsgs++
 	}
-	for _, msg := range buildHistoryMessagesFromBundles(nil, 0, LocalContext{TurnBundles: bundles}) {
+	for _, msg := range buildHistoryMessagesFromBundles(nil, 0, LocalContext{TurnBundles: bundles}, nil) {
 		totalChars += len(msg.Role) + len(msg.Content)
 		totalMsgs++
 	}
@@ -139,7 +139,7 @@ func estimatePromptTokenUsage(fixedMessages []session.LLMMessage, bundles []Turn
 	return estimated
 }
 
-func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext) []session.LLMMessage {
+func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
 	if len(lc.TurnBundles) == 0 {
 		return nil
 	}
@@ -163,11 +163,18 @@ func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID,
 		}
 		historyLC := lc
 		historyLC.TurnBundles = sorted
-		if updates := renderTurnHistoryUpdates(overview, sid, bundle, historyLC); updates != "" {
+		if updates := renderTurnHistoryUpdates(overview, sid, bundle, historyLC, permissionGroups); updates != "" {
 			msgs = append(msgs, session.LLMMessage{Role: "developer", Content: updates})
 		}
 	}
 	return msgs
+}
+
+func (a *Agent) buildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext) []session.LLMMessage {
+	if a == nil {
+		return buildHistoryMessagesFromBundles(overview, sid, lc, nil)
+	}
+	return buildHistoryMessagesFromBundles(overview, sid, lc, a.permissionGroups)
 }
 
 func renderCompressedTurnBundle(bundle TurnBundle) string {
@@ -194,7 +201,7 @@ func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) 
 	a.refreshPendingActions(ctx)
 	sys := BuildSystemPrompt(a.overview(), a.sessionID, a.local, a.permissionGroups)
 	devPolicy := BuildDeveloperPolicyPrompt(a.permissionGroups)
-	devContext := BuildDeveloperContextPrompt(a.overview(), a.sessionID)
+	devContext := a.buildDeveloperContextPrompt(a.overview(), a.sessionID)
 	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.sessionID, a.local)
 	devReturn := BuildDeveloperReturnFormatPrompt(hasPendingUserMessages(a.local))
 	fixed := nonEmptyPromptMessages(
