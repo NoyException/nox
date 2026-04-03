@@ -11,6 +11,7 @@ import (
 	openaiapi "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/ssestream"
+	openairesponses "github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
 
 	"github.com/nox/internal/nox/llm"
@@ -34,7 +35,6 @@ type responsesRequest struct {
 	Temperature *float64             `json:"temperature,omitempty"`
 	TopP        *float64             `json:"top_p,omitempty"`
 	MaxTokens   int                  `json:"max_output_tokens,omitempty"`
-	Metadata    map[string]any       `json:"metadata,omitempty"`
 	Stream      bool                 `json:"stream,omitempty"`
 }
 
@@ -123,7 +123,9 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 
 func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
 	if c.protocol(req) == "responses" {
-		return nil, fmt.Errorf("openai: responses protocol does not support streaming in this runtime yet")
+		client := c.buildClient()
+		stream := client.Responses.NewStreaming(ctx, c.newResponsesParams(req), c.requestOptions(req)...)
+		return &responsesStream{stream: stream, provider: c.ProviderType(), requestID: req.ID, requestModel: req.Model}, nil
 	}
 	client := c.buildClient()
 	stream := client.Chat.Completions.NewStreaming(ctx, c.newParams(req), c.requestOptions(req)...)
@@ -209,7 +211,6 @@ func (c *Client) newResponsesRequest(req llm.Request) responsesRequest {
 		Model:     req.Model,
 		Input:     make([]responsesInputItem, 0, len(req.Messages)),
 		MaxTokens: req.MaxTokens,
-		Metadata:  req.Metadata,
 		Stream:    false,
 	}
 	payload.Temperature = floatPointer(req.Temperature)
@@ -230,6 +231,31 @@ func (c *Client) newResponsesRequest(req llm.Request) responsesRequest {
 		})
 	}
 	return payload
+}
+
+func (c *Client) newResponsesParams(req llm.Request) openairesponses.ResponseNewParams {
+	params := openairesponses.ResponseNewParams{
+		Model: shared.ResponsesModel(req.Model),
+		Input: openairesponses.ResponseNewParamsInputUnion{
+			OfInputItemList: make(openairesponses.ResponseInputParam, 0, len(req.Messages)),
+		},
+	}
+	params.Temperature = openaiapi.Float(req.Temperature)
+	if req.TopP != 0 {
+		params.TopP = openaiapi.Float(req.TopP)
+	}
+	if req.MaxTokens != 0 {
+		params.MaxOutputTokens = openaiapi.Int(int64(req.MaxTokens))
+	}
+	for _, msg := range req.Messages {
+		role := strings.ToLower(strings.TrimSpace(msg.Role))
+		if c != nil && c.MapRole != nil {
+			role = strings.ToLower(strings.TrimSpace(c.MapRole(role)))
+		}
+		params.Input.OfInputItemList = append(params.Input.OfInputItemList,
+			openairesponses.ResponseInputItemParamOfMessage(msg.Content, openairesponses.EasyInputMessageRole(role)))
+	}
+	return params
 }
 
 func floatPointer(v float64) *float64 { return &v }
@@ -358,4 +384,118 @@ func (s *chatCompletionStream) Close() error {
 	}
 	s.stream.Close()
 	return nil
+}
+
+type responsesStream struct {
+	stream       *ssestream.Stream[openairesponses.ResponseStreamEventUnion]
+	provider     llm.ProviderType
+	requestID    string
+	requestModel string
+	text         strings.Builder
+	final        llm.Response
+	hasFinal     bool
+}
+
+func (s *responsesStream) Recv(ctx context.Context) (llm.Delta, error) {
+	_ = ctx
+	if s == nil || s.stream == nil {
+		return llm.Delta{}, io.EOF
+	}
+	for s.stream.Next() {
+		ev := s.stream.Current()
+		switch ev.Type {
+		case "response.output_text.delta":
+			if ev.Delta == "" {
+				continue
+			}
+			s.text.WriteString(ev.Delta)
+			return llm.Delta{Text: ev.Delta}, nil
+		case "response.output_text.done":
+			if s.text.Len() == 0 && ev.Text != "" {
+				s.text.WriteString(ev.Text)
+			}
+		case "response.completed":
+			s.setFinalResponse(ev.AsResponseCompleted().Response)
+		case "response.incomplete":
+			s.setFinalResponse(ev.AsResponseIncomplete().Response)
+		case "response.failed":
+			resp := ev.AsResponseFailed().Response
+			s.setFinalResponse(resp)
+			reason := strings.TrimSpace(resp.Error.Message)
+			if reason == "" {
+				reason = "response.failed"
+			}
+			return llm.Delta{}, fmt.Errorf("openai: responses stream failed: %s", reason)
+		case "error":
+			errEvent := ev.AsError()
+			msg := strings.TrimSpace(errEvent.Message)
+			if code := strings.TrimSpace(errEvent.Code); code != "" {
+				if msg != "" {
+					msg = code + ": " + msg
+				} else {
+					msg = code
+				}
+			}
+			if msg == "" {
+				msg = "unknown stream error"
+			}
+			return llm.Delta{}, fmt.Errorf("openai: responses stream error: %s", msg)
+		}
+	}
+	if err := s.stream.Err(); err != nil {
+		return llm.Delta{}, err
+	}
+	return llm.Delta{}, io.EOF
+}
+
+func (s *responsesStream) Close() error {
+	if s == nil || s.stream == nil {
+		return nil
+	}
+	s.stream.Close()
+	return nil
+}
+
+func (s *responsesStream) FinalResponse() (llm.Response, bool) {
+	if s == nil {
+		return llm.Response{}, false
+	}
+	if !s.hasFinal {
+		if s.text.Len() == 0 {
+			return llm.Response{}, false
+		}
+		return llm.Response{
+			ID:       s.requestID,
+			Provider: s.provider,
+			Model:    strings.TrimSpace(s.requestModel),
+			Text:     s.text.String(),
+		}, true
+	}
+	if s.final.Text == "" && s.text.Len() > 0 {
+		s.final.Text = s.text.String()
+	}
+	return s.final, true
+}
+
+func (s *responsesStream) setFinalResponse(resp openairesponses.Response) {
+	s.final = llmResponseFromSDK(s.provider, s.requestID, s.requestModel, resp)
+	s.hasFinal = true
+}
+
+func llmResponseFromSDK(provider llm.ProviderType, requestID, requestModel string, resp openairesponses.Response) llm.Response {
+	raw := json.RawMessage(resp.RawJSON())
+	text := resp.OutputText()
+	return llm.Response{
+		ID:           firstNonEmpty(resp.ID, requestID),
+		Provider:     provider,
+		Model:        firstNonEmpty(string(resp.Model), requestModel),
+		Text:         text,
+		FinishReason: firstNonEmpty(strings.TrimSpace(resp.IncompleteDetails.Reason), strings.TrimSpace(string(resp.Status))),
+		Usage: llm.Usage{
+			PromptTokens: int(resp.Usage.InputTokens),
+			OutputTokens: int(resp.Usage.OutputTokens),
+			TotalTokens:  int(resp.Usage.TotalTokens),
+		},
+		Raw: raw,
+	}
 }

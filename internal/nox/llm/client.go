@@ -76,6 +76,12 @@ type Stream interface {
 	Close() error
 }
 
+// StreamFinalResponse optionally exposes the terminal response metadata collected
+// by a streaming client implementation.
+type StreamFinalResponse interface {
+	FinalResponse() (Response, bool)
+}
+
 type Client interface {
 	ProviderType() ProviderType
 	Complete(ctx context.Context, req Request) (Response, error)

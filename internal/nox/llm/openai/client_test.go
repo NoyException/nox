@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +98,7 @@ func TestComplete_ResponsesProtocolUsesResponsesEndpoint(t *testing.T) {
 		captured    struct {
 			Model           string `json:"model"`
 			MaxOutputTokens int    `json:"max_output_tokens"`
+			Metadata        any    `json:"metadata"`
 			Input           []struct {
 				Role    string `json:"role"`
 				Content []struct {
@@ -146,6 +149,9 @@ func TestComplete_ResponsesProtocolUsesResponsesEndpoint(t *testing.T) {
 	if captured.Model != "gpt-4.1-mini" || captured.MaxOutputTokens != 128 {
 		t.Fatalf("unexpected request payload: %#v", captured)
 	}
+	if captured.Metadata != nil {
+		t.Fatalf("responses request should omit metadata for gateway compatibility, got %#v", captured.Metadata)
+	}
 	if len(captured.Input) != 2 || captured.Input[0].Role != "developer" || captured.Input[1].Role != "user" {
 		t.Fatalf("unexpected input roles: %#v", captured.Input)
 	}
@@ -160,5 +166,96 @@ func TestComplete_ResponsesProtocolUsesResponsesEndpoint(t *testing.T) {
 	}
 	if resp.Usage.PromptTokens != 3 || resp.Usage.OutputTokens != 4 || resp.Usage.TotalTokens != 7 {
 		t.Fatalf("unexpected usage: %#v", resp.Usage)
+	}
+}
+
+func TestStream_ResponsesProtocolUsesResponsesStreamingEndpoint(t *testing.T) {
+	var (
+		requestPath string
+		requestBody map[string]any
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestPath = r.URL.Path
+		defer r.Body.Close()
+		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(strings.Join([]string{
+			"event: response.output_text.delta",
+			`data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"hello "}`,
+			"",
+			"event: response.output_text.delta",
+			`data: {"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"world"}`,
+			"",
+			"event: response.completed",
+			`data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_123","model":"gpt-5.4","status":"completed","output":[{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello world","annotations":[]}]}],"usage":{"input_tokens":3,"input_tokens_details":{"cached_tokens":0},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":5}}}`,
+			"",
+		}, "\n")))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	c := New("test-key")
+	c.BaseURL = srv.URL
+	c.HTTP = srv.Client()
+	c.Protocol = "responses"
+
+	stream, err := c.Stream(context.Background(), llm.Request{
+		ID:       "test-stream",
+		Model:    "gpt-5.4",
+		Protocol: "responses",
+		Messages: []llm.Message{
+			{Role: "developer", Content: "follow the runtime protocol"},
+			{Role: "user", Content: "hello"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	defer stream.Close()
+
+	delta1, err := stream.Recv(context.Background())
+	if err != nil {
+		t.Fatalf("Recv() first delta error = %v", err)
+	}
+	if delta1.Text != "hello " {
+		t.Fatalf("first delta = %q, want hello ", delta1.Text)
+	}
+
+	delta2, err := stream.Recv(context.Background())
+	if err != nil {
+		t.Fatalf("Recv() second delta error = %v", err)
+	}
+	if delta2.Text != "world" {
+		t.Fatalf("second delta = %q, want world", delta2.Text)
+	}
+
+	if _, err := stream.Recv(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("Recv() final error = %v, want EOF", err)
+	}
+
+	finaler, ok := stream.(llm.StreamFinalResponse)
+	if !ok {
+		t.Fatal("stream does not expose final response")
+	}
+	final, ok := finaler.FinalResponse()
+	if !ok {
+		t.Fatal("FinalResponse() = not available")
+	}
+	if final.ID == "" || final.Model != "gpt-5.4" || final.Text != "hello world" {
+		t.Fatalf("unexpected final response: %#v", final)
+	}
+	if requestPath != "/responses" {
+		t.Fatalf("path = %q, want /responses", requestPath)
+	}
+	if _, ok := requestBody["metadata"]; ok {
+		t.Fatalf("responses streaming request should omit metadata for gateway compatibility, got %#v", requestBody["metadata"])
+	}
+	if streamValue, ok := requestBody["stream"].(bool); !ok || !streamValue {
+		t.Fatalf("stream flag = %#v, want true", requestBody["stream"])
 	}
 }

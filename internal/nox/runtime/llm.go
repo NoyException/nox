@@ -337,19 +337,53 @@ func (r *Runtime) collectLLMStream(ctx context.Context, aid agent.AgentID, sid s
 			})
 			index++
 		case errors.Is(err, io.EOF):
-			model := strings.TrimSpace(req.Model)
-			if model == "" {
-				model = string(req.Provider)
+			if final, ok := finalLLMStreamResponse(stream, req, text.String()); ok {
+				return final, nil
 			}
-			return llm.Response{
-				ID:       req.ID,
-				Provider: req.Provider,
-				Model:    model,
-				Text:     text.String(),
-			}, nil
+			return defaultLLMStreamResponse(req, text.String()), nil
 		default:
 			return llm.Response{}, err
 		}
+	}
+}
+
+func finalLLMStreamResponse(stream llm.Stream, req llm.Request, fallbackText string) (llm.Response, bool) {
+	finalProvider, ok := stream.(llm.StreamFinalResponse)
+	if !ok {
+		return llm.Response{}, false
+	}
+	res, ok := finalProvider.FinalResponse()
+	if !ok {
+		return llm.Response{}, false
+	}
+	if strings.TrimSpace(res.ID) == "" {
+		res.ID = req.ID
+	}
+	if res.Provider == "" {
+		res.Provider = req.Provider
+	}
+	if strings.TrimSpace(res.Model) == "" {
+		res.Model = strings.TrimSpace(req.Model)
+		if res.Model == "" {
+			res.Model = string(req.Provider)
+		}
+	}
+	if res.Text == "" {
+		res.Text = fallbackText
+	}
+	return res, true
+}
+
+func defaultLLMStreamResponse(req llm.Request, text string) llm.Response {
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = string(req.Provider)
+	}
+	return llm.Response{
+		ID:       req.ID,
+		Provider: req.Provider,
+		Model:    model,
+		Text:     text,
 	}
 }
 
