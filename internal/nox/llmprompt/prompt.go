@@ -1,6 +1,7 @@
-package agent
+package llmprompt
 
 import (
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"sort"
@@ -15,6 +16,8 @@ import (
 
 const maxScriptHistoryWindowTokens = 10000
 
+const MaxScriptHistoryWindowTokens = maxScriptHistoryWindowTokens
+
 const (
 	scriptHistoryDefaultHeadCharsShort  = 48
 	scriptHistoryDefaultTailCharsShort  = 48
@@ -25,6 +28,54 @@ const (
 	scriptHistoryDefaultHeadCharsError  = 320
 	scriptHistoryDefaultTailCharsError  = 320
 )
+
+var exactExampleLLMReply = llmreply.LLMReply{
+	Status: llmreply.AgentStatus{
+		State:  llmreply.StateWorking,
+		Target: "implementing nonce validation in the login flow",
+		Speech: "I will read the current login handler to confirm the existing logic, ensure the nonce check is not already present, and then apply a patch if the expected context is found.",
+	},
+	Script: strings.Join([]string{
+		`chunks, err = fs.read(path="app/handler/auth.go", ranges=[(1, 80)])`,
+		`if err:`,
+		`    log.error("failed to read auth.go: " + err)`,
+		`else:`,
+		`    already_patched = False`,
+		`    saw_anchor = False`,
+		`    for chunk in chunks:`,
+		`        for _, text in chunk["lines"]:`,
+		`            if "token, err := issueSessionToken(user)" in text:`,
+		`                saw_anchor = True`,
+		`            if "req.Nonce == \"\"" in text:`,
+		`                already_patched = True`,
+		``,
+		`    if already_patched:`,
+		`        print("nonce check already present; skipping patch")`,
+		`    elif not saw_anchor:`,
+		`        log.error("expected anchor not found in auth.go; do not patch based on guesswork")`,
+		`    else:`,
+		`        results, err = code.apply_patch(content=r"""*** Begin Patch`,
+		`*** Update File: app/handler/auth.go`,
+		`@@`,
+		`-token, err := issueSessionToken(user)`,
+		`+if req.Nonce == \"\" {`,
+		`+    return errMissingNonce`,
+		`+}`,
+		`+`,
+		`+token, err := issueSessionToken(user)`,
+		`*** End Patch""")`,
+		`        if err:`,
+		`            log.error("apply_patch returned error: " + err)`,
+		`        applied_any = False`,
+		`        for path, path_exists, patch_err in results:`,
+		`            if patch_err == "":`,
+		`                applied_any = True`,
+		`            elif patch_err:`,
+		`                log.error("patch failed " + path + ": " + patch_err)`,
+		`        if err and not applied_any:`,
+		`            fail(err)`,
+	}, "\n"),
+}
 
 type scriptHistoryProfile string
 
@@ -59,7 +110,7 @@ func BuildSystemPrompt(_ *session.Overview, _ session.ID, _ LocalContext, _ *Per
 	return b.String()
 }
 
-func buildDeveloperContextPrompt(overview *session.Overview, sid session.ID, permissionGroups *PermissionGroups) string {
+func BuildDeveloperContextPrompt(overview *session.Overview, sid session.ID, permissionGroups *PermissionGroups) string {
 	if !allowPermission(permissionGroups, PermissionGroupSession) {
 		return ""
 	}
@@ -67,13 +118,6 @@ func buildDeveloperContextPrompt(overview *session.Overview, sid session.ID, per
 	b.WriteString("## Session Tree\n")
 	b.WriteString(RenderSessionTree(overview, sid))
 	return b.String()
-}
-
-func (a *Agent) buildDeveloperContextPrompt(overview *session.Overview, sid session.ID) string {
-	if a == nil {
-		return buildDeveloperContextPrompt(overview, sid, nil)
-	}
-	return buildDeveloperContextPrompt(overview, sid, a.permissionGroups)
 }
 
 func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
@@ -96,7 +140,7 @@ func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID
 	return strings.Join(sections, "\n\n")
 }
 
-func buildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) string {
+func BuildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) string {
 	if !lc.SessionTreePrompted {
 		return ""
 	}
@@ -120,19 +164,6 @@ func buildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID
 		return ""
 	}
 	return strings.Join(sections, "\n\n")
-}
-
-// BuildDeveloperStatusUpdatePromptForTesting exposes the shared renderer for
-// non-agent package tests that validate prompt content from raw overview data.
-func BuildDeveloperStatusUpdatePromptForTesting(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) string {
-	return buildDeveloperStatusUpdatePrompt(overview, sid, lc, permissionGroups)
-}
-
-func (a *Agent) buildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
-	if a == nil {
-		return buildDeveloperStatusUpdatePrompt(overview, sid, lc, nil)
-	}
-	return buildDeveloperStatusUpdatePrompt(overview, sid, lc, a.permissionGroups)
 }
 
 // BuildDeveloperPolicyPrompt constructs the early developer message that should
@@ -219,7 +250,45 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 
 // BuildDeveloperReturnFormatPrompt constructs the final developer message.
 // It should describe the required reply format and examples.
-func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
+func BuildDeveloperReturnFormatPrompt(replyProtocol llmreply.Protocol, hasNewUserMessage bool) (string, error) {
+	if !replyProtocol.IsValid() {
+		return "", fmt.Errorf("llmprompt: invalid reply protocol %q", replyProtocol)
+	}
+	switch replyProtocol {
+	case llmreply.ProtocolResponsesJSON:
+		return buildResponsesJSONReturnFormatPrompt(hasNewUserMessage), nil
+	case llmreply.ProtocolXMLReply:
+		return buildXMLReplyReturnFormatPrompt(hasNewUserMessage), nil
+	default:
+		return "", fmt.Errorf("llmprompt: invalid reply protocol %q", replyProtocol)
+	}
+}
+
+func buildResponsesJSONReturnFormatPrompt(hasNewUserMessage bool) string {
+	var b strings.Builder
+	b.WriteString("# Output\n")
+	b.WriteString("Return exactly one JSON object for this turn.\n")
+	b.WriteString("- Do not wrap the JSON object in tags, markdown fences, or extra commentary.\n")
+	b.WriteString("- Allowed top-level keys: `state`, `target`, `speak`, `script`.\n")
+	b.WriteString("- Required keys: `state`, `target`.\n")
+	b.WriteString("- Optional keys: `speak`, `script`.\n")
+	b.WriteString("- `state` must be one of `working`, `idle`, `finished`, or `request_decision`.\n")
+	b.WriteString("- `target` is required and must be a concise string.\n")
+	if hasNewUserMessage {
+		b.WriteString("- Because there is a new user message, you MUST include a non-empty `speak` string.\n")
+	} else {
+		b.WriteString("- If `state` is `idle`, `finished`, or `request_decision`, you MUST include a non-empty `speak` string.\n")
+		b.WriteString("- If `state` is `working`, `speak` is optional. Omit it only when there is no meaningful progress worth reporting.\n")
+	}
+	b.WriteString("- Only when `state` is `working`, you may include `script`; otherwise `script` must be omitted or empty.\n")
+	b.WriteString("- Output only the JSON object, with no extra commentary.\n")
+	b.WriteString("\n## Exact example\n")
+	b.WriteString(renderExactJSONReplyExample(exactExampleLLMReply))
+	b.WriteString("\n")
+	return b.String()
+}
+
+func buildXMLReplyReturnFormatPrompt(hasNewUserMessage bool) string {
 	var b strings.Builder
 	b.WriteString("# Output\n")
 	b.WriteString("You MUST output exactly one XML-like `<reply>` block. Do NOT output markdown fences or commentary outside the protocol.\n")
@@ -236,62 +305,54 @@ func BuildDeveloperReturnFormatPrompt(hasNewUserMessage bool) string {
 	b.WriteString("- Do NOT place a raw closing tag like `</reply>`, `</state>`, `</target>`, `</speak>`, or `</script>` alone on a line inside block content.\n")
 	b.WriteString("- If you must mention `</speak>` literally in user-facing text, write `` `</speak>` `` instead so it is not a standalone tag line.\n")
 	b.WriteString("\n## Exact example\n")
-	b.WriteString("<reply>\n")
-	b.WriteString("<state>\n")
-	b.WriteString("working\n")
-	b.WriteString("</state>\n")
-	b.WriteString("<target>\n")
-	b.WriteString("implementing nonce validation in the login flow\n")
-	b.WriteString("</target>\n")
-	b.WriteString("<speak>\n")
-	b.WriteString("I will read the current login handler to confirm the existing logic, ensure the nonce check is not already present, and then apply a patch if the expected context is found.\n")
-	b.WriteString("</speak>\n")
-	b.WriteString("<script lang=\"starlark\">\n")
-	b.WriteString("chunks, err = fs.read(path=\"app/handler/auth.go\", ranges=[(1, 80)])\n")
-	b.WriteString("if err:\n")
-	b.WriteString("    log.error(\"failed to read auth.go: \" + err)\n")
-	b.WriteString("else:\n")
-	b.WriteString("    already_patched = False\n")
-	b.WriteString("    saw_anchor = False\n")
-	b.WriteString("    for chunk in chunks:\n")
-	b.WriteString("        for _, text in chunk[\"lines\"]:\n")
-	b.WriteString("            if \"token, err := issueSessionToken(user)\" in text:\n")
-	b.WriteString("                saw_anchor = True\n")
-	b.WriteString("            if \"req.Nonce == \\\"\\\"\" in text:\n")
-	b.WriteString("                already_patched = True\n")
+	b.WriteString(renderExactXMLReplyExample(exactExampleLLMReply))
 	b.WriteString("\n")
-	b.WriteString("    if already_patched:\n")
-	b.WriteString("        print(\"nonce check already present; skipping patch\")\n")
-	b.WriteString("    elif not saw_anchor:\n")
-	b.WriteString("        log.error(\"expected anchor not found in auth.go; do not patch based on guesswork\")\n")
-	b.WriteString("    else:\n")
-	b.WriteString("        results, err = code.apply_patch(content=r\"\"\"*** Begin Patch\n")
-	b.WriteString("*** Update File: app/handler/auth.go\n")
-	b.WriteString("@@\n")
-	b.WriteString("-token, err := issueSessionToken(user)\n")
-	b.WriteString("+if req.Nonce == \\\"\\\" {\n")
-	b.WriteString("+    return errMissingNonce\n")
-	b.WriteString("+}\n")
-	b.WriteString("+\n")
-	b.WriteString("+token, err := issueSessionToken(user)\n")
-	b.WriteString("*** End Patch\"\"\")\n")
-	b.WriteString("        if err:\n")
-	b.WriteString("            log.error(\"apply_patch returned error: \" + err)\n")
-	b.WriteString("        applied_any = False\n")
-	b.WriteString("        for path, path_exists, patch_err in results:\n")
-	b.WriteString("            if patch_err == \"\":\n")
-	b.WriteString("                applied_any = True\n")
-	b.WriteString("            elif patch_err:\n")
-	b.WriteString("                log.error(\"patch failed \" + path + \": \" + patch_err)\n")
-	b.WriteString("        if err and not applied_any:\n")
-	b.WriteString("            fail(err)\n")
-	b.WriteString("</script>\n")
-	b.WriteString("</reply>\n")
-
 	return b.String()
 }
 
-func hasPendingUserMessages(lc LocalContext) bool {
+func renderExactJSONReplyExample(reply llmreply.LLMReply) string {
+	payload := struct {
+		State  string `json:"state"`
+		Target string `json:"target"`
+		Speak  string `json:"speak,omitempty"`
+		Script string `json:"script,omitempty"`
+	}{
+		State:  string(reply.Status.State),
+		Target: reply.Status.Target,
+		Speak:  reply.Status.Speech,
+		Script: reply.Script,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		panic(fmt.Sprintf("llmprompt: marshal exact JSON reply example: %v", err))
+	}
+	return string(data)
+}
+
+func renderExactXMLReplyExample(reply llmreply.LLMReply) string {
+	var b strings.Builder
+	b.WriteString("<reply>\n")
+	b.WriteString("<state>\n")
+	b.WriteString(string(reply.Status.State))
+	b.WriteString("\n</state>\n")
+	b.WriteString("<target>\n")
+	b.WriteString(reply.Status.Target)
+	b.WriteString("\n</target>\n")
+	if strings.TrimSpace(reply.Status.Speech) != "" {
+		b.WriteString("<speak>\n")
+		b.WriteString(reply.Status.Speech)
+		b.WriteString("\n</speak>\n")
+	}
+	if strings.TrimSpace(reply.Script) != "" {
+		b.WriteString("<script lang=\"starlark\">\n")
+		b.WriteString(reply.Script)
+		b.WriteString("\n</script>\n")
+	}
+	b.WriteString("</reply>")
+	return b.String()
+}
+
+func HasPendingUserMessages(lc LocalContext) bool {
 	for _, bundle := range sortedTurnBundles(lc.TurnBundles) {
 		if bundle.Turn <= lc.CurrentTurn {
 			continue
@@ -330,7 +391,7 @@ func pendingUserMessages(lc LocalContext) []string {
 	return out
 }
 
-func consumePendingUserMessages(lc *LocalContext) []string {
+func ConsumePendingUserMessages(lc *LocalContext) []string {
 	if lc == nil || len(lc.TurnBundles) == 0 {
 		return nil
 	}
@@ -801,8 +862,12 @@ func renderPlanUpdate(state PlanState) string {
 	return "# Plan Update\n" + block
 }
 
-func buildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
+func BuildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
 	return buildHistoryMessagesFromBundles(overview, sid, lc, permissionGroups)
+}
+
+func RenderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
+	return renderTurnHistoryUpdates(overview, sid, bundle, lc, permissionGroups)
 }
 
 func latestAssistantBundleTurn(bundles []TurnBundle) uint64 {
@@ -845,7 +910,7 @@ func renderTurnTranscript(bundle TurnBundle) (string, string) {
 func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
 	parseErrorsBlock := renderTurnParseErrors(bundle.ParseErrors)
 	windows := renderScriptHistoryWindows(bundle.ActionEvents)
-	patches := summarizeTurnPatchUpdates(bundle.ActionEvents)
+	patches := SummarizeTurnPatchUpdates(bundle.ActionEvents)
 	statusUpdates := renderTurnHistoryStatusUpdates(overview, sid, bundle, lc, permissionGroups)
 	if isPurePendingUserTurn(bundle) {
 		return ""
@@ -856,7 +921,7 @@ func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle
 
 	sections := make([]string, 0, 3)
 	sections = append(sections, renderTurnScriptOutputBlock(bundle.ActionEvents, windows))
-	if block := renderPatchUpdateBlock(patches); block != "" {
+	if block := RenderPatchUpdateBlock(patches); block != "" {
 		sections = append(sections, block)
 	}
 	if statusUpdates != "" {
@@ -973,7 +1038,7 @@ func renderTurnScriptOutputBlock(actionEvents []ActionEventEntry, windows []stri
 	return b.String()
 }
 
-func renderPatchUpdateBlock(patches []string) string {
+func RenderPatchUpdateBlock(patches []string) string {
 	if len(patches) == 0 {
 		return ""
 	}
@@ -990,7 +1055,7 @@ func renderPatchUpdateBlock(patches []string) string {
 	return b.String()
 }
 
-func captureCurrentTurnHistoryStatusUpdates(overview *session.Overview, sid session.ID, lc *LocalContext) {
+func CaptureCurrentTurnHistoryStatusUpdates(overview *session.Overview, sid session.ID, lc *LocalContext) {
 	if lc == nil || lc.CurrentTurn == 0 || !lc.SessionTreePrompted {
 		return
 	}
@@ -1095,7 +1160,7 @@ type applyPatchTurnDelta struct {
 	Failure string
 }
 
-func summarizeTurnPatchUpdates(items []ActionEventEntry) []string {
+func SummarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 	if len(items) == 0 {
 		return nil
 	}
@@ -1175,7 +1240,7 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 			errText := strings.TrimSpace(anyStringValue(item["err"]))
 			summaryErr := ""
 			if errText != "" {
-				summaryErr = applyPatchTurnFailureSummary(errText)
+				summaryErr = ApplyPatchTurnFailureSummary(errText)
 			}
 			out = append(out, applyPatchTurnResult{
 				Path:    strings.TrimSpace(anyStringValue(item["path"])),
@@ -1194,7 +1259,7 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 			errText := strings.TrimSpace(anyStringValue(m["err"]))
 			summaryErr := ""
 			if errText != "" {
-				summaryErr = applyPatchTurnFailureSummary(errText)
+				summaryErr = ApplyPatchTurnFailureSummary(errText)
 			}
 			out = append(out, applyPatchTurnResult{
 				Path:    strings.TrimSpace(anyStringValue(m["path"])),
@@ -1208,7 +1273,7 @@ func applyPatchTurnResultsFromAny(raw any) []applyPatchTurnResult {
 	}
 }
 
-func applyPatchTurnFailureSummary(errText string) string {
+func ApplyPatchTurnFailureSummary(errText string) string {
 	errText = oneLine(errText)
 	if errText == "" {
 		return "unknown error"
@@ -1827,6 +1892,10 @@ func renderDurableDeltasBlock(items []DurableDeltaEntry) string {
 	return b.String()
 }
 
+func RenderDurableDeltasBlock(items []DurableDeltaEntry) string {
+	return renderDurableDeltasBlock(items)
+}
+
 func durableStateBeforeTurn(lc LocalContext, turn uint64) DurableState {
 	state := DurableState{}
 	for _, bundle := range sortedTurnBundles(lc.TurnBundles) {
@@ -2045,6 +2114,10 @@ func durableLabel(id, kind string) string {
 
 func renderTurnActionUpdates(bundle TurnBundle, lc LocalContext) string {
 	return renderTurnHistoryUpdates(nil, 0, bundle, lc, nil)
+}
+
+func RenderTurnActionUpdates(bundle TurnBundle, lc LocalContext) string {
+	return renderTurnActionUpdates(bundle, lc)
 }
 
 func renderOverviewChildStatuses(overview *session.Overview, focus session.ID) string {

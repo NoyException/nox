@@ -180,6 +180,7 @@ const (
 	providerEditorSelect providerEditorField = iota
 	providerEditorName
 	providerEditorType
+	providerEditorProtocol
 	providerEditorModel
 	providerEditorBaseURL
 	providerEditorAPIKey
@@ -200,6 +201,8 @@ type providerEditorDialogState struct {
 	apiKey        *inputBuffer
 	types         []string
 	typeIndex     int
+	protocols     []string
+	protocolIndex int
 	errorText     string
 	invalidFields map[providerEditorField]bool
 	dropdownOpen  bool
@@ -1901,6 +1904,8 @@ func providerEditorFieldLabel(field providerEditorField) string {
 		return "Name"
 	case providerEditorType:
 		return "Type"
+	case providerEditorProtocol:
+		return "Protocol"
 	case providerEditorModel:
 		return "Model"
 	case providerEditorBaseURL:
@@ -1948,13 +1953,14 @@ func (a *App) applyProviderEditorValidationError(err *providerEditorValidationEr
 func (a *App) openProviderEditorDialog() {
 	providers, err := noxconfig.LoadUserProviders()
 	state := providerEditorDialogState{
-		open:    true,
-		field:   providerEditorSelect,
-		name:    newInputBuffer(),
-		model:   newInputBuffer(),
-		baseURL: newInputBuffer(),
-		apiKey:  newInputBuffer(),
-		types:   []string{"openai", "deepseek", "human", "mock"},
+		open:      true,
+		field:     providerEditorSelect,
+		name:      newInputBuffer(),
+		model:     newInputBuffer(),
+		baseURL:   newInputBuffer(),
+		apiKey:    newInputBuffer(),
+		types:     []string{"openai", "deepseek", "human", "mock"},
+		protocols: []string{string(noxconfig.ProviderProtocolChatCompletions), string(noxconfig.ProviderProtocolResponses)},
 	}
 	if err != nil {
 		state.errorText = err.Error()
@@ -2204,6 +2210,8 @@ func (a *App) openProviderEditorDropdown(field providerEditorField) {
 		a.providerEdit.dropdownIndex = a.providerEdit.selected + 1
 	case providerEditorType:
 		a.providerEdit.dropdownIndex = a.providerEdit.typeIndex
+	case providerEditorProtocol:
+		a.providerEdit.dropdownIndex = a.providerEdit.protocolIndex
 	default:
 		a.providerEdit.dropdownIndex = 0
 	}
@@ -2224,6 +2232,8 @@ func (a *App) currentProviderEditorDropdownOptions() []string {
 		return out
 	case providerEditorType:
 		return append([]string(nil), a.providerEdit.types...)
+	case providerEditorProtocol:
+		return append([]string(nil), a.providerEdit.protocols...)
 	default:
 		return nil
 	}
@@ -2249,6 +2259,12 @@ func (a *App) applyProviderEditorDropdownSelection() {
 			a.providerEdit.errorText = ""
 			a.clearProviderEditorValidationState()
 		}
+	case providerEditorProtocol:
+		if a.providerEdit.dropdownIndex >= 0 && a.providerEdit.dropdownIndex < len(a.providerEdit.protocols) {
+			a.providerEdit.protocolIndex = a.providerEdit.dropdownIndex
+			a.providerEdit.errorText = ""
+			a.clearProviderEditorValidationState()
+		}
 	}
 	a.providerEdit.dropdownOpen = false
 }
@@ -2269,9 +2285,16 @@ func (a *App) loadProviderEditorSelection() {
 	a.providerEdit.baseURL.SetPlainText(item.BaseURL)
 	a.providerEdit.apiKey.SetPlainText(item.APIKey)
 	a.providerEdit.typeIndex = 0
+	a.providerEdit.protocolIndex = 0
 	for i, typ := range a.providerEdit.types {
 		if strings.EqualFold(typ, item.Type) {
 			a.providerEdit.typeIndex = i
+			break
+		}
+	}
+	for i, protocol := range a.providerEdit.protocols {
+		if strings.EqualFold(protocol, string(item.Protocol)) {
+			a.providerEdit.protocolIndex = i
 			break
 		}
 	}
@@ -2298,6 +2321,9 @@ func (a *App) stashProviderEditorSelection() {
 	if a.providerEdit.typeIndex >= 0 && a.providerEdit.typeIndex < len(a.providerEdit.types) {
 		item.Type = a.providerEdit.types[a.providerEdit.typeIndex]
 	}
+	if a.providerEdit.protocolIndex >= 0 && a.providerEdit.protocolIndex < len(a.providerEdit.protocols) {
+		item.Protocol = noxconfig.ProviderProtocol(a.providerEdit.protocols[a.providerEdit.protocolIndex])
+	}
 	a.providerEdit.providers[a.providerEdit.selected] = item.Normalize()
 }
 
@@ -2307,6 +2333,8 @@ func (a *App) handleProviderEditorLeft() {
 		a.openProviderEditorDropdown(providerEditorSelect)
 	case providerEditorType:
 		a.openProviderEditorDropdown(providerEditorType)
+	case providerEditorProtocol:
+		a.openProviderEditorDropdown(providerEditorProtocol)
 	case providerEditorName:
 		before := a.providerEdit.name.Cursor()
 		a.providerEdit.name.SetCursor(a.providerEdit.name.MoveCursorLeft(before))
@@ -2334,6 +2362,8 @@ func (a *App) handleProviderEditorRight() {
 		a.openProviderEditorDropdown(providerEditorSelect)
 	case providerEditorType:
 		a.openProviderEditorDropdown(providerEditorType)
+	case providerEditorProtocol:
+		a.openProviderEditorDropdown(providerEditorProtocol)
 	case providerEditorName:
 		before := a.providerEdit.name.Cursor()
 		a.providerEdit.name.SetCursor(a.providerEdit.name.MoveCursorRight(before))
@@ -2357,7 +2387,7 @@ func (a *App) handleProviderEditorRight() {
 
 func (a *App) handleProviderEditorEnter() {
 	switch a.providerEdit.field {
-	case providerEditorSelect, providerEditorType:
+	case providerEditorSelect, providerEditorType, providerEditorProtocol:
 		a.openProviderEditorDropdown(a.providerEdit.field)
 	case providerEditorSave:
 		a.saveProviderEditorDialog()
@@ -2517,7 +2547,10 @@ func validateProviderEditorConfig(index int, item noxconfig.ProviderConfig) erro
 	}
 	missing := missingProviderEditorFields(item)
 	if len(missing) == 0 {
-		return nil
+		if _, err := item.Protocol.ReplyProtocol(); err == nil {
+			return nil
+		}
+		missing = []providerEditorField{providerEditorProtocol}
 	}
 	name := item.Name
 	if strings.TrimSpace(name) == "" {
@@ -2540,7 +2573,7 @@ func missingProviderEditorFields(item noxconfig.ProviderConfig) []providerEditor
 	if item == (noxconfig.ProviderConfig{}) {
 		return nil
 	}
-	fields := make([]providerEditorField, 0, 4)
+	fields := make([]providerEditorField, 0, 5)
 	if item.Name == "" {
 		fields = append(fields, providerEditorName)
 	}
@@ -3672,14 +3705,14 @@ func (a *App) drawCreateDialogDropdown(screen tcell.Screen, px, py, pw int) {
 }
 
 func (a *App) drawProviderEditorDialog(screen tcell.Screen, w, h int) {
-	if screen == nil || !a.providerEdit.open || w < 50 || h < 16 {
+	if screen == nil || !a.providerEdit.open || w < 50 || h < 18 {
 		return
 	}
 	pw := 88
 	if pw > w-4 {
 		pw = w - 4
 	}
-	ph := 18
+	ph := 20
 	if ph > h-4 {
 		ph = h - 4
 	}
@@ -3699,6 +3732,8 @@ func (a *App) drawProviderEditorDialog(screen tcell.Screen, w, h int) {
 	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorName, "Name", a.providerEditorText(a.providerEdit.name), a.providerEdit.field == providerEditorName)
 	row += 2
 	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorType, "Type", a.providerEditorTypeText(), a.providerEdit.field == providerEditorType)
+	row += 2
+	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorProtocol, "Protocol", a.providerEditorProtocolText(), a.providerEdit.field == providerEditorProtocol)
 	row += 2
 	a.drawProviderEditorDialogField(screen, contentX, row, contentW, providerEditorModel, "Model", a.providerEditorText(a.providerEdit.model), a.providerEdit.field == providerEditorModel)
 	row += 2
@@ -3751,6 +3786,13 @@ func (a *App) providerEditorTypeText() string {
 	return a.providerEdit.types[a.providerEdit.typeIndex] + " ▼"
 }
 
+func (a *App) providerEditorProtocolText() string {
+	if a.providerEdit.protocolIndex < 0 || a.providerEdit.protocolIndex >= len(a.providerEdit.protocols) {
+		return ""
+	}
+	return a.providerEdit.protocols[a.providerEdit.protocolIndex] + " ▼"
+}
+
 func (a *App) providerEditorText(buf *inputBuffer) string {
 	if buf == nil {
 		return ""
@@ -3767,6 +3809,9 @@ func (a *App) drawProviderEditorDropdown(screen tcell.Screen, px, py, pw int) {
 	y := py + 2
 	if a.providerEdit.dropdownField == providerEditorType {
 		y = py + 6
+	}
+	if a.providerEdit.dropdownField == providerEditorProtocol {
+		y = py + 8
 	}
 	boxH := len(options) + 2
 	if boxH > 8 {

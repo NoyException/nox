@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
@@ -82,7 +83,7 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		},
 	}
 
-	msgs := buildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
+	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}
@@ -195,14 +196,15 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 	}
 
 	req := a.buildLLMRequest(context.Background())
+	msgs := assemblePromptMessages(a.overview(), a.sessionID, req)
 	foundCompressed := false
-	for _, msg := range req.Messages {
+	for _, msg := range msgs {
 		if msg.Role == "developer" && strings.Contains(msg.Content, "## Compressed History 1") {
 			foundCompressed = true
 		}
 	}
 	if !foundCompressed {
-		t.Fatalf("expected prompt to include compressed history, got %#v", req.Messages)
+		t.Fatalf("expected prompt to include compressed history, got %#v", msgs)
 	}
 	if !a.local.TurnBundles[0].Compressed {
 		t.Fatalf("expected buildLLMRequest to persist compressed bundle, got %#v", a.local.TurnBundles[0])

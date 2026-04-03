@@ -28,7 +28,7 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 		if call.sid != 1 {
 			t.Fatalf("unexpected llm request routing: %+v", call)
 		}
-		if len(call.req.Messages) == 0 {
+		if len(assemblePromptMessages(&session.Overview{Graph: g}, call.sid, call.req)) == 0 {
 			t.Fatalf("expected llm request messages, got %+v", call.req)
 		}
 	case <-time.After(750 * time.Millisecond):
@@ -82,7 +82,7 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 		if call.sid != 1 {
 			t.Fatalf("unexpected llm request routing: %+v", call)
 		}
-		if len(call.req.Messages) == 0 {
+		if len(assemblePromptMessages(&session.Overview{Graph: g}, call.sid, call.req)) == 0 {
 			t.Fatalf("expected llm request messages, got %+v", call.req)
 		}
 	case <-time.After(750 * time.Millisecond):
@@ -130,10 +130,11 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 		t.Fatalf("expected stored turn bundle history after first reply, got %#v", a.local.TurnBundles)
 	}
 	req := a.buildLLMRequest(context.Background())
+	msgs := assemblePromptMessages(a.overview(), a.sessionID, req)
 
 	assistantIdx := -1
 	userIdx := -1
-	for i, msg := range req.Messages {
+	for i, msg := range msgs {
 		if msg.Role == "assistant" && strings.Contains(msg.Content, "first request handled") {
 			assistantIdx = i
 		}
@@ -142,9 +143,9 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 		}
 	}
 	if assistantIdx == -1 || userIdx == -1 {
-		t.Fatalf("expected next request to contain previous assistant reply and follow-up user say, got %#v", req.Messages)
+		t.Fatalf("expected next request to contain previous assistant reply and follow-up user say, got %#v", msgs)
 	}
 	if assistantIdx >= userIdx {
-		t.Fatalf("expected in-flight user say to appear after previous assistant reply, got assistantIdx=%d userIdx=%d messages=%#v", assistantIdx, userIdx, req.Messages)
+		t.Fatalf("expected in-flight user say to appear after previous assistant reply, got assistantIdx=%d userIdx=%d messages=%#v", assistantIdx, userIdx, msgs)
 	}
 }

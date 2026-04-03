@@ -1,10 +1,6 @@
-package agent
+package llmprompt
 
 import "strings"
-
-func allowPermission(permissionGroups *PermissionGroups, group PermissionGroup) bool {
-	return permissionGroups == nil || permissionGroups.Allows(group)
-}
 
 func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 	var b strings.Builder

@@ -11,6 +11,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 	"go.uber.org/zap"
@@ -194,6 +195,13 @@ func (a *Agent) ControlState() ControlState {
 	a.statusMu.RLock()
 	defer a.statusMu.RUnlock()
 	return a.controlState
+}
+
+func (a *Agent) llmReplyProtocol() llmreply.Protocol {
+	if a == nil {
+		return llmreply.ProtocolXMLReply
+	}
+	return llmreply.ProtocolXMLReply
 }
 
 func (a *Agent) TryParkNowForExit() bool {
@@ -386,41 +394,24 @@ func (a *Agent) persistSessionState() {
 }
 
 func (a *Agent) buildLLMRequest(ctx context.Context) session.LLMRequest {
-	sys, devPolicy, devContext, currentState, devReturn := a.compressHistoryForPrompt(ctx, 0)
+	reqPrompt := a.preparePromptRequest(ctx, 0)
 	if runtimeHasSayDelivery(a.runtime) {
 		if a.pendingContinueDelivery {
 			_ = a.runtime.EmitContinueDelivered(a.sessionID)
 			a.pendingContinueDelivery = false
 		}
-		for _, msg := range consumePendingUserMessages(&a.local) {
+		for _, msg := range llmprompt.ConsumePendingUserMessages(&a.local) {
 			_ = a.runtime.EmitSayDelivered(a.sessionID, msg)
 		}
 	}
-	captureCurrentTurnHistoryStatusUpdates(a.overview(), a.sessionID, &a.local)
-	history := a.buildConversationHistoryMessages(a.overview(), a.sessionID, a.local)
+	llmprompt.CaptureCurrentTurnHistoryStatusUpdates(a.overview(), a.sessionID, &a.local)
 	a.local.LLMParseErrors = nil
 	a.local.SessionTreePrompted = true
 	a.local.StatusUpdates = StatusUpdateState{}
 	a.lastLLMRequestUnix = time.Now().UnixMilli()
 
-	msgs := make([]session.LLMMessage, 0, 6+len(history))
-	if strings.TrimSpace(sys) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "system", Content: sys})
-	}
-	if strings.TrimSpace(devPolicy) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devPolicy})
-	}
-	if strings.TrimSpace(devContext) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devContext})
-	}
-	msgs = append(msgs, history...)
-	if strings.TrimSpace(currentState) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: currentState})
-	}
-	if strings.TrimSpace(devReturn) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devReturn})
-	}
-	return session.LLMRequest{Messages: msgs}
+	reqPrompt.LocalContext = cloneLocalContext(a.local)
+	return session.LLMRequest{Prompt: &reqPrompt}
 }
 
 func discardAllPendingUserMessages(lc *LocalContext) []string {
@@ -1454,9 +1445,13 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 			effects.persist = true
 			break
 		}
-		parsed := llmreply.ParseLLMReply(replyText)
+		replyProtocol := a.llmReplyProtocol()
+		parsed := p.Reply
+		if parsed == nil {
+			parsed = llmreply.ParseLLMReply(replyProtocol, replyText)
+		}
 		a.local.CurrentTurn++
-		acceptedReplyText, acceptedReplyErr := llmreply.AcceptedReplyText(replyText)
+		acceptedReplyText, acceptedReplyErr := llmreply.AcceptedReplyText(replyProtocol, replyText)
 		if acceptedReplyErr != nil {
 			acceptedReplyText = replyText
 		}
@@ -1489,7 +1484,7 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 		effects.publishStatus = true
 		effects.publishSpeech = parsed.Status.Speech
 		a.refreshPermissionGroups()
-		if (parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished) && hasPendingUserMessages(a.local) {
+		if (parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished) && llmprompt.HasPendingUserMessages(a.local) {
 			a.setAgentStatusLocked(llmreply.AgentStatus{
 				State:  llmreply.StateWorking,
 				Target: "continuing with pending user input",

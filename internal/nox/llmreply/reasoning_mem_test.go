@@ -6,7 +6,7 @@ import (
 )
 
 func TestParseLLMReply_InvalidState(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>\nblocked\n</state>\n<target>\nhello\n</target>\n<speak>\nneed help\n</speak>\n</reply>")
+	reply := ParseLLMReply(ProtocolXMLReply, "<reply>\n<state>\nblocked\n</state>\n<target>\nhello\n</target>\n<speak>\nneed help\n</speak>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "invalid status.state") {
 		t.Fatalf("expected invalid state error, got %#v", reply.ParseErrors)
 	}

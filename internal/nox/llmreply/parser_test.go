@@ -16,21 +16,21 @@ func TestParseLLMReply_ParsesWorkingReplyWithScript(t *testing.T) {
 }
 
 func TestParseLLMReply_RequiresSpeakForNonWorkingStates(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>\nidle\n</state>\n<target>\nwaiting for input\n</target>\n</reply>")
+	reply := ParseLLMReply(ProtocolXMLReply, "<reply>\n<state>\nidle\n</state>\n<target>\nwaiting for input\n</target>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "speak") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_RejectsScriptForNonWorkingStates(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting\n</speak>\n<script>\nprint(\"nope\")\n</script>\n</reply>")
+	reply := ParseLLMReply(ProtocolXMLReply, "<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting\n</speak>\n<script>\nprint(\"nope\")\n</script>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "script blocks") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_RejectsUnexpectedTrailingContent(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>\nworking\n</state>\n<target>\nok\n</target>\n<extra>nope</extra>\n</reply>")
+	reply := ParseLLMReply(ProtocolXMLReply, "<reply>\n<state>\nworking\n</state>\n<target>\nok\n</target>\n<extra>nope</extra>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "unexpected trailing content") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
@@ -94,21 +94,21 @@ func TestParseLLMReply_SpeakCloseTagMustStartAtColumnZero(t *testing.T) {
 }
 
 func TestParseLLMReply_RejectsLegacyFormat(t *testing.T) {
-	reply := ParseLLMReply("state: working\ntarget: reading\n[starlark_begin]\nprint(\"legacy\")")
+	reply := ParseLLMReply(ProtocolXMLReply, "state: working\ntarget: reading\n[starlark_begin]\nprint(\"legacy\")")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "<reply>") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestParseLLMReply_RejectsLegacyDynamicScriptTag(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target>\n<script_cd34>\nprint(\"legacy\")\n</script_cd34>\n</reply>")
+	reply := ParseLLMReply(ProtocolXMLReply, "<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target>\n<script_cd34>\nprint(\"legacy\")\n</script_cd34>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `<script>` opening tag") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
 }
 
 func TestAcceptedReplyText_TruncatesAtFirstClosingReply(t *testing.T) {
-	accepted, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nok\n</target>\n</reply>\n<reply>\nignored\n</reply>")
+	accepted, err := AcceptedReplyText(ProtocolXMLReply, "prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nok\n</target>\n</reply>\n<reply>\nignored\n</reply>")
 	if err != nil {
 		t.Fatalf("AcceptedReplyText: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestAcceptedReplyText_TruncatesAtFirstClosingReply(t *testing.T) {
 }
 
 func TestAcceptedReplyText_IgnoresLiteralReplyCloseTagInsideScript(t *testing.T) {
-	accepted, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nupdating parser\n</target>\n<script>\ntext = \"</reply>\"\nprint(text)\n</script>\n</reply>\ntail")
+	accepted, err := AcceptedReplyText(ProtocolXMLReply, "prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nupdating parser\n</target>\n<script>\ntext = \"</reply>\"\nprint(text)\n</script>\n</reply>\ntail")
 	if err != nil {
 		t.Fatalf("AcceptedReplyText: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestAcceptedReplyText_IgnoresLiteralReplyCloseTagInsideScript(t *testing.T)
 }
 
 func TestAcceptedReplyText_TruncatesAtConcatenatedReplyBoundary(t *testing.T) {
-	accepted, err := AcceptedReplyText("<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\none\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\ntwo\n</speak>\n</reply>")
+	accepted, err := AcceptedReplyText(ProtocolXMLReply, "<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\none\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\ntwo\n</speak>\n</reply>")
 	if err != nil {
 		t.Fatalf("AcceptedReplyText: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestAcceptedReplyText_TruncatesAtConcatenatedReplyBoundary(t *testing.T) {
 }
 
 func TestParseLLMReply_RejectsInlineStateTag(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>working</state>\n<target>\nreading\n</target>\n</reply>")
+	reply := ParseLLMReply(ProtocolXMLReply, "<reply>\n<state>working</state>\n<target>\nreading\n</target>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `<state>` opening tag") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
@@ -154,7 +154,7 @@ func TestParseLLMReply_RejectsInlineStateTag(t *testing.T) {
 }
 
 func TestParseLLMReply_RejectsInlineTargetClosingTag(t *testing.T) {
-	reply := ParseLLMReply("<reply>\n<state>\nworking\n</state>\n<target>\nreading</target>\n</reply>")
+	reply := ParseLLMReply(ProtocolXMLReply, "<reply>\n<state>\nworking\n</state>\n<target>\nreading</target>\n</reply>")
 	if len(reply.ParseErrors) == 0 || !strings.Contains(strings.Join(reply.ParseErrors, "\n"), "invalid `</target>` closing tag") {
 		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
 	}
@@ -164,15 +164,82 @@ func TestParseLLMReply_RejectsInlineTargetClosingTag(t *testing.T) {
 }
 
 func TestAcceptedReplyText_RejectsInlineReplyClosingTag(t *testing.T) {
-	_, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target></reply>\n")
+	_, err := AcceptedReplyText(ProtocolXMLReply, "prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target></reply>\n")
 	if err == nil || !strings.Contains(err.Error(), "invalid `</reply>` closing tag") {
 		t.Fatalf("err=%v", err)
 	}
 }
 
 func TestAcceptedReplyText_RejectsInlineReplyClosingTagWithSuffix(t *testing.T) {
-	_, err := AcceptedReplyText("prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target>\n</reply>123\n")
+	_, err := AcceptedReplyText(ProtocolXMLReply, "prefix\n<reply>\n<state>\nworking\n</state>\n<target>\nreading\n</target>\n</reply>123\n")
 	if err == nil || !strings.Contains(err.Error(), "invalid `</reply>` closing tag") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestParseLLMReply_ParsesStructuredJSONReply(t *testing.T) {
+	reply := ParseLLMReply(ProtocolResponsesJSON, `{
+  "state": "working",
+  "target": "inspect current file state",
+  "speak": "I am reading the file first.",
+  "script": "text = fs.read_text(\"go.mod\")\nprint(text)"
+}`)
+	if len(reply.ParseErrors) != 0 {
+		t.Fatalf("parse errors=%#v", reply.ParseErrors)
+	}
+	if reply.Status.State != StateWorking {
+		t.Fatalf("state=%q", reply.Status.State)
+	}
+	if reply.Status.Target != "inspect current file state" {
+		t.Fatalf("target=%q", reply.Status.Target)
+	}
+	if reply.Status.Speech != "I am reading the file first." {
+		t.Fatalf("speech=%q", reply.Status.Speech)
+	}
+	if reply.Script == "" {
+		t.Fatalf("expected script")
+	}
+}
+
+func TestAcceptedReplyText_AllowsStructuredJSONReply(t *testing.T) {
+	text := "{\"state\":\"idle\",\"target\":\"done\",\"speak\":\"all set\"}"
+	accepted, err := AcceptedReplyText(ProtocolResponsesJSON, text)
+	if err != nil {
+		t.Fatalf("AcceptedReplyText: %v", err)
+	}
+	if accepted != text {
+		t.Fatalf("accepted=%q want=%q", accepted, text)
+	}
+}
+
+func TestAcceptedReplyText_RejectsInvalidStructuredJSONReply(t *testing.T) {
+	_, err := AcceptedReplyText(ProtocolResponsesJSON, "{\"state\":\"idle\",\"target\":\"done\"}")
+	if err == nil || !strings.Contains(err.Error(), "speak") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestParseLLMReply_RejectsUnsupportedProtocol(t *testing.T) {
+	reply := ParseLLMReply(Protocol("unknown"), "<reply>\n<state>\nworking\n</state>\n<target>\nnoop\n</target>\n</reply>")
+	if len(reply.ParseErrors) == 0 || !strings.Contains(reply.ParseErrors[0], "unsupported llm reply protocol") {
+		t.Fatalf("parse_errors=%#v", reply.ParseErrors)
+	}
+}
+
+func TestParseProtocol_RejectsProviderProtocolAliases(t *testing.T) {
+	_, err := ParseProtocol("responses")
+	if err == nil || !strings.Contains(err.Error(), "invalid llm reply protocol") {
+		t.Fatalf("err=%v", err)
+	}
+	_, err = ParseProtocol("chat.completions")
+	if err == nil || !strings.Contains(err.Error(), "invalid llm reply protocol") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAcceptedReplyText_RejectsInvalidReplyProtocol(t *testing.T) {
+	_, err := AcceptedReplyText(Protocol("responses"), "{\"state\":\"idle\",\"target\":\"done\",\"speak\":\"all set\"}")
+	if err == nil || !strings.Contains(err.Error(), "unsupported llm reply protocol") {
 		t.Fatalf("err=%v", err)
 	}
 }

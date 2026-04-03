@@ -16,8 +16,22 @@ import (
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
+	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
+
+func promptRequestWithUserText(text string) session.LLMRequest {
+	return session.LLMRequest{
+		Prompt: &promptstate.Request{
+			LocalContext: promptstate.LocalContext{
+				TurnBundles: []promptstate.TurnBundle{{
+					Turn:         1,
+					UserMessages: []promptstate.TurnUserMessage{{Text: text}},
+				}},
+			},
+		},
+	}
+}
 
 func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 	client := &recordingLLMClient{
@@ -40,7 +54,7 @@ func TestRequestLLMAsync_UsesStreamingAndEmitsDeltas(t *testing.T) {
 
 	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-stream-1",
-		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
+		Prompt:    promptRequestWithUserText("hello").Prompt,
 	})
 
 	select {
@@ -128,7 +142,7 @@ func TestRequestLLMAsync_RetriesNetworkErrorAndEmitsSessionInfo(t *testing.T) {
 
 	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-retry-1",
-		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
+		Prompt:    promptRequestWithUserText("hello").Prompt,
 	})
 
 	select {
@@ -191,7 +205,7 @@ func TestRequestLLMAsync_RetriesDeadlineExceeded(t *testing.T) {
 
 	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-deadline-retry-1",
-		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
+		Prompt:    promptRequestWithUserText("hello").Prompt,
 	})
 
 	select {
@@ -251,7 +265,7 @@ func TestRequestLLMAsync_RetriesUnexpectedEndOfJSONInput(t *testing.T) {
 
 	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-json-retry-1",
-		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
+		Prompt:    promptRequestWithUserText("hello").Prompt,
 	})
 
 	select {
@@ -312,7 +326,7 @@ func TestRequestLLMAsync_503FinalFailureMarksSessionAborted(t *testing.T) {
 
 	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
 		RequestID: "req-503-final-1",
-		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
+		Prompt:    promptRequestWithUserText("hello").Prompt,
 	})
 
 	select {
@@ -410,7 +424,7 @@ func TestInterruptSession_CancelsInflightLLMRequestWithoutRetry(t *testing.T) {
 
 	if err := rt.RequestLLM(context.Background(), sid, session.LLMRequest{
 		RequestID: "req-interrupt-1",
-		Messages:  []session.LLMMessage{{Role: "user", Content: "hello"}},
+		Prompt:    promptRequestWithUserText("hello").Prompt,
 	}); err != nil {
 		t.Fatalf("RequestLLM: %v", err)
 	}

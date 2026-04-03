@@ -1841,14 +1841,14 @@ func analyzeLLMReplyAnomalies(text string) []string {
 	}
 
 	anomalies := make([]string, 0, 4)
-	accepted, err := llmreply.AcceptedReplyText(normalized)
+	accepted, err := llmreply.AcceptedReplyText(llmreply.ProtocolXMLReply, normalized)
 	if err != nil {
 		return []string{err.Error()}
 	}
 	if accepted != normalized {
 		anomalies = append(anomalies, "extra content outside the first <reply>...</reply> block was ignored")
 	}
-	parsed := llmreply.ParseLLMReply(accepted)
+	parsed := llmreply.ParseLLMReply(llmreply.ProtocolXMLReply, accepted)
 	for _, item := range parsed.ParseErrors {
 		item = normalizeReplyAnomaly(strings.TrimSpace(item))
 		if item == "" {

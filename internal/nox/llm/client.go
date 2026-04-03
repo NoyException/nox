@@ -38,6 +38,7 @@ type Request struct {
 	ID       string       `json:"id"`
 	Provider ProviderType `json:"provider"`
 	Model    string       `json:"model"`
+	Protocol string       `json:"protocol,omitempty"`
 	Stream   bool         `json:"stream"`
 	Messages []Message    `json:"messages"`
 

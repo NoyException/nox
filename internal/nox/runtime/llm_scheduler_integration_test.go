@@ -8,6 +8,7 @@ import (
 
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmprompt"
 )
 
 func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
@@ -38,7 +39,7 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		prompt := agent.BuildDeveloperStatusUpdatePromptForTesting(rt.Overview(), parentID, agent.LocalContext{
+		prompt := llmprompt.BuildDeveloperStatusUpdatePrompt(rt.Overview(), parentID, agent.LocalContext{
 			SessionTreePrompted: true,
 			StatusUpdates:       agent.StatusUpdateState{Sessions: true},
 		}, nil)
@@ -48,7 +49,7 @@ func TestRuntime_OverviewFeedsChildStatusIntoPromptWithoutPush(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	prompt := agent.BuildDeveloperStatusUpdatePromptForTesting(rt.Overview(), parentID, agent.LocalContext{
+	prompt := llmprompt.BuildDeveloperStatusUpdatePrompt(rt.Overview(), parentID, agent.LocalContext{
 		SessionTreePrompted: true,
 		StatusUpdates:       agent.StatusUpdateState{Sessions: true},
 	}, nil)

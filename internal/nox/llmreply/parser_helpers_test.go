@@ -30,7 +30,7 @@ func replyEnvelope(_ string, state, target, speech, _ string, _ string, script s
 
 func mustParseReply(t *testing.T, text string) *LLMReply {
 	t.Helper()
-	reply := ParseLLMReply(strings.TrimSpace(text))
+	reply := ParseLLMReply(ProtocolXMLReply, strings.TrimSpace(text))
 	if len(reply.ParseErrors) != 0 {
 		t.Fatalf("parse errors=%#v", reply.ParseErrors)
 	}

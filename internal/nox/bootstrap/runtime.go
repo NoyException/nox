@@ -172,6 +172,9 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 		switch strings.ToLower(strings.TrimSpace(providerCfg.Type)) {
 		case string(llm.ProviderTypeOpenAI):
 			openAIClient := openai.New(providerCfg.APIKey)
+			if providerCfg.Protocol != "" {
+				openAIClient.Protocol = string(providerCfg.Protocol)
+			}
 			if providerCfg.BaseURL != "" {
 				openAIClient.BaseURL = providerCfg.BaseURL
 			}
@@ -189,7 +192,7 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 		default:
 			return nil, fmt.Errorf("bootstrap: unsupported llm provider type %q for %q", providerCfg.Type, providerCfg.Name)
 		}
-		if err := reg.Register(providerCfg.Name, client); err != nil {
+		if err := reg.RegisterConfig(providerCfg, client); err != nil {
 			return nil, fmt.Errorf("bootstrap: register llm provider %q: %w", providerCfg.Name, err)
 		}
 	}

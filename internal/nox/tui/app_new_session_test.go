@@ -1243,12 +1243,14 @@ func TestSaveProviderEditorDialogPersistsToProvidersFile(t *testing.T) {
 		baseURL:   newInputBuffer(),
 		apiKey:    newInputBuffer(),
 		types:     []string{"openai", "deepseek", "human", "mock"},
+		protocols: []string{string(noxconfig.ProviderProtocolChatCompletions), string(noxconfig.ProviderProtocolResponses)},
 		typeIndex: 0,
 	}
 	app.providerEdit.name.SetPlainText("demo")
 	app.providerEdit.model.SetPlainText("gpt-test")
 	app.providerEdit.baseURL.SetPlainText("https://example.com")
 	app.providerEdit.apiKey.SetPlainText("secret")
+	app.providerEdit.protocolIndex = 1
 
 	app.saveProviderEditorDialog()
 
@@ -1259,7 +1261,7 @@ func TestSaveProviderEditorDialogPersistsToProvidersFile(t *testing.T) {
 	if len(providers) != 1 {
 		t.Fatalf("providers=%v", providers)
 	}
-	if providers[0].Name != "demo" || providers[0].Model != "gpt-test" || providers[0].BaseURL != "https://example.com" {
+	if providers[0].Name != "demo" || providers[0].Model != "gpt-test" || providers[0].BaseURL != "https://example.com" || providers[0].Protocol != noxconfig.ProviderProtocolResponses {
 		t.Fatalf("unexpected persisted provider: %+v", providers[0])
 	}
 }
@@ -1269,11 +1271,12 @@ func TestSaveProviderEditorDialogPersistsEditedExistingProvider(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{{
-		Name:    "demo",
-		Type:    "openai",
-		Model:   "gpt-old",
-		BaseURL: "https://old.example.com",
-		APIKey:  "old-secret",
+		Name:     "demo",
+		Type:     "openai",
+		Model:    "gpt-old",
+		Protocol: noxconfig.ProviderProtocolChatCompletions,
+		BaseURL:  "https://old.example.com",
+		APIKey:   "old-secret",
 	}}); err != nil {
 		t.Fatalf("SaveUserProviders seed: %v", err)
 	}
@@ -1284,6 +1287,7 @@ func TestSaveProviderEditorDialogPersistsEditedExistingProvider(t *testing.T) {
 	app.providerEdit.model.SetPlainText("gpt-new")
 	app.providerEdit.baseURL.SetPlainText("https://new.example.com")
 	app.providerEdit.apiKey.SetPlainText("new-secret")
+	app.providerEdit.protocolIndex = 1
 
 	app.saveProviderEditorDialog()
 
@@ -1294,7 +1298,7 @@ func TestSaveProviderEditorDialogPersistsEditedExistingProvider(t *testing.T) {
 	if len(providers) != 1 {
 		t.Fatalf("providers=%v", providers)
 	}
-	if got := providers[0]; got.Name != "demo-new" || got.Model != "gpt-new" || got.BaseURL != "https://new.example.com" || got.APIKey != "new-secret" {
+	if got := providers[0]; got.Name != "demo-new" || got.Model != "gpt-new" || got.Protocol != noxconfig.ProviderProtocolResponses || got.BaseURL != "https://new.example.com" || got.APIKey != "new-secret" {
 		t.Fatalf("unexpected persisted provider after edit: %+v", got)
 	}
 }
@@ -1390,6 +1394,7 @@ func TestSaveProviderEditorDialogSelectsInvalidProviderAndMarksMissingFields(t *
 		baseURL:   newInputBuffer(),
 		apiKey:    newInputBuffer(),
 		types:     []string{"openai", "deepseek", "human", "mock"},
+		protocols: []string{string(noxconfig.ProviderProtocolChatCompletions), string(noxconfig.ProviderProtocolResponses)},
 		typeIndex: 0,
 	}
 	app.loadProviderEditorSelection()
@@ -1418,6 +1423,50 @@ func TestValidateProviderEditorConfig_MockDoesNotRequireAPIKey(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("validateProviderEditorConfig: %v", err)
+	}
+}
+
+func TestOpenProviderEditorDialogLoadsPersistedProtocol(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{{
+		Name:     "demo",
+		Type:     "openai",
+		Model:    "gpt-test",
+		Protocol: noxconfig.ProviderProtocolResponses,
+		BaseURL:  "https://example.com",
+		APIKey:   "secret",
+	}}); err != nil {
+		t.Fatalf("SaveUserProviders seed: %v", err)
+	}
+
+	app := NewApp(nil, NewProjection(32, 32))
+	app.openProviderEditorDialog()
+
+	if got := app.providerEditorProtocolText(); !strings.Contains(got, string(noxconfig.ProviderProtocolResponses)) {
+		t.Fatalf("protocol text=%q", got)
+	}
+}
+
+func TestValidateProviderEditorConfig_RejectsInvalidProtocol(t *testing.T) {
+	err := validateProviderEditorConfig(0, noxconfig.ProviderConfig{
+		Name:     "demo",
+		Type:     "openai",
+		Model:    "gpt-test",
+		Protocol: noxconfig.ProviderProtocol("xml_reply"),
+		BaseURL:  "https://example.com",
+		APIKey:   "secret",
+	})
+	if err == nil {
+		t.Fatal("expected invalid protocol to fail")
+	}
+	vErr, ok := err.(*providerEditorValidationError)
+	if !ok {
+		t.Fatalf("err=%T %v", err, err)
+	}
+	if len(vErr.fields) != 1 || vErr.fields[0] != providerEditorProtocol {
+		t.Fatalf("fields=%v", vErr.fields)
 	}
 }
 

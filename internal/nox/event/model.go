@@ -321,8 +321,11 @@ type LLMFailedPayload struct {
 // LLMResultReadyPayload is delivered to the agent mailbox when a completion is ready.
 // This is an in-memory event for agent coordination; it may also be emitted to the log for debugging.
 type LLMResultReadyPayload struct {
-	RequestID string `json:"request_id"`
-	Text      string `json:"text"`
+	RequestID string             `json:"request_id"`
+	Provider  string             `json:"provider,omitempty"`
+	Model     string             `json:"model,omitempty"`
+	Text      string             `json:"text"`
+	Reply     *llmreply.LLMReply `json:"reply,omitempty"`
 }
 
 type AgentDiagnosticRequestedPayload struct {

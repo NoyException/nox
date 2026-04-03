@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -21,15 +22,66 @@ import (
 type Client struct {
 	APIKey    string
 	BaseURL   string
+	Protocol  string
 	HTTP      *http.Client
 	UserAgent string
 	MapRole   func(role string) string
+}
+
+type responsesRequest struct {
+	Model       string               `json:"model"`
+	Input       []responsesInputItem `json:"input"`
+	Temperature *float64             `json:"temperature,omitempty"`
+	TopP        *float64             `json:"top_p,omitempty"`
+	MaxTokens   int                  `json:"max_output_tokens,omitempty"`
+	Metadata    map[string]any       `json:"metadata,omitempty"`
+	Stream      bool                 `json:"stream,omitempty"`
+}
+
+type responsesInputItem struct {
+	Role    string                 `json:"role"`
+	Content []responsesContentItem `json:"content"`
+}
+
+type responsesContentItem struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type responsesResponse struct {
+	ID         string                    `json:"id"`
+	Model      string                    `json:"model"`
+	Output     []responsesOutputItem     `json:"output"`
+	Usage      responsesUsage            `json:"usage"`
+	Incomplete responsesIncompleteDetail `json:"incomplete_details"`
+}
+
+type responsesOutputItem struct {
+	Type    string                  `json:"type"`
+	Status  string                  `json:"status"`
+	Content []responsesContentBlock `json:"content"`
+}
+
+type responsesContentBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type responsesUsage struct {
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	TotalTokens  int `json:"total_tokens"`
+}
+
+type responsesIncompleteDetail struct {
+	Reason string `json:"reason"`
 }
 
 func New(apiKey string) *Client {
 	return &Client{
 		APIKey:    apiKey,
 		BaseURL:   "https://api.openai.com/v1",
+		Protocol:  "chat.completions",
 		HTTP:      http.DefaultClient,
 		UserAgent: "codex_cli_rs/0.77.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
 	}
@@ -38,6 +90,9 @@ func New(apiKey string) *Client {
 func (c *Client) ProviderType() llm.ProviderType { return llm.ProviderTypeOpenAI }
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if c.protocol(req) == "responses" {
+		return c.completeResponses(ctx, req)
+	}
 	client := c.buildClient()
 	resp, err := client.Chat.Completions.New(ctx, c.newParams(req), c.requestOptions(req)...)
 	if err != nil {
@@ -67,9 +122,147 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 }
 
 func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	if c.protocol(req) == "responses" {
+		return nil, fmt.Errorf("openai: responses protocol does not support streaming in this runtime yet")
+	}
 	client := c.buildClient()
 	stream := client.Chat.Completions.NewStreaming(ctx, c.newParams(req), c.requestOptions(req)...)
 	return &chatCompletionStream{stream: stream}, nil
+}
+
+func (c *Client) completeResponses(ctx context.Context, req llm.Request) (llm.Response, error) {
+	payload := c.newResponsesRequest(req)
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return llm.Response{}, fmt.Errorf("openai: marshal responses request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")+"/responses", strings.NewReader(string(body)))
+	if err != nil {
+		return llm.Response{}, fmt.Errorf("openai: build responses request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(c.APIKey) != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.APIKey))
+	}
+	if strings.TrimSpace(c.UserAgent) != "" {
+		httpReq.Header.Set("User-Agent", strings.TrimSpace(c.UserAgent))
+	}
+
+	httpClient := c.HTTP
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	if req.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(httpReq.Context(), req.Timeout)
+		defer cancel()
+		httpReq = httpReq.Clone(ctx)
+	}
+
+	httpResp, err := httpClient.Do(httpReq)
+	if err != nil {
+		return llm.Response{}, err
+	}
+	defer httpResp.Body.Close()
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		data, _ := io.ReadAll(httpResp.Body)
+		return llm.Response{}, fmt.Errorf("openai: responses request failed: status %d: %s", httpResp.StatusCode, strings.TrimSpace(string(data)))
+	}
+
+	data, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		return llm.Response{}, fmt.Errorf("openai: read responses body: %w", err)
+	}
+	var resp responsesResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return llm.Response{}, fmt.Errorf("openai: decode responses body: %w", err)
+	}
+
+	return llm.Response{
+		ID:           req.ID,
+		Provider:     c.ProviderType(),
+		Model:        firstNonEmpty(resp.Model, req.Model),
+		Text:         flattenResponsesText(resp.Output),
+		FinishReason: firstNonEmpty(resp.Incomplete.Reason, responsesFinishReason(resp.Output)),
+		Usage: llm.Usage{
+			PromptTokens: resp.Usage.InputTokens,
+			OutputTokens: resp.Usage.OutputTokens,
+			TotalTokens:  resp.Usage.TotalTokens,
+		},
+		Raw: json.RawMessage(data),
+	}, nil
+}
+
+func (c *Client) protocol(req llm.Request) string {
+	if strings.TrimSpace(req.Protocol) != "" {
+		return strings.ToLower(strings.TrimSpace(req.Protocol))
+	}
+	if c != nil && strings.TrimSpace(c.Protocol) != "" {
+		return strings.ToLower(strings.TrimSpace(c.Protocol))
+	}
+	return "chat.completions"
+}
+
+func (c *Client) newResponsesRequest(req llm.Request) responsesRequest {
+	payload := responsesRequest{
+		Model:     req.Model,
+		Input:     make([]responsesInputItem, 0, len(req.Messages)),
+		MaxTokens: req.MaxTokens,
+		Metadata:  req.Metadata,
+		Stream:    false,
+	}
+	payload.Temperature = floatPointer(req.Temperature)
+	if req.TopP != 0 {
+		payload.TopP = floatPointer(req.TopP)
+	}
+	for _, msg := range req.Messages {
+		role := strings.ToLower(strings.TrimSpace(msg.Role))
+		if c != nil && c.MapRole != nil {
+			role = strings.ToLower(strings.TrimSpace(c.MapRole(role)))
+		}
+		payload.Input = append(payload.Input, responsesInputItem{
+			Role: role,
+			Content: []responsesContentItem{{
+				Type: "input_text",
+				Text: msg.Content,
+			}},
+		})
+	}
+	return payload
+}
+
+func floatPointer(v float64) *float64 { return &v }
+
+func flattenResponsesText(items []responsesOutputItem) string {
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		for _, block := range item.Content {
+			if strings.TrimSpace(block.Text) == "" {
+				continue
+			}
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.Join(parts, "")
+}
+
+func responsesFinishReason(items []responsesOutputItem) string {
+	for _, item := range items {
+		if strings.TrimSpace(item.Status) != "" {
+			return item.Status
+		}
+	}
+	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func (c *Client) newParams(req llm.Request) openaiapi.ChatCompletionNewParams {

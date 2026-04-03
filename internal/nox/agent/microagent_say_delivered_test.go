@@ -9,6 +9,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
@@ -36,7 +37,7 @@ func TestAgent_SayDelivered_EmittedWhenPendingUserMessageEntersLLMRequest(t *tes
 
 	select {
 	case call := <-requester.ch:
-		if len(call.req.Messages) == 0 {
+		if len(assemblePromptMessages(provider.Overview(), call.sid, call.req)) == 0 {
 			t.Fatalf("expected llm request messages, got %+v", call.req)
 		}
 	case <-time.After(800 * time.Millisecond):
@@ -110,7 +111,7 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 	if !provider.hasDiscarded("pending first") || !provider.hasDiscarded("pending second") {
 		t.Fatalf("expected both pending messages discarded, got %#v", provider.delivered)
 	}
-	if hasPendingUserMessages(a.local) {
+	if llmprompt.HasPendingUserMessages(a.local) {
 		t.Fatalf("expected all pending user messages cleared, bundles=%#v", a.local.TurnBundles)
 	}
 }
@@ -232,7 +233,7 @@ func TestAgent_QueuedPendingSayRequestsPersistence(t *testing.T) {
 
 	deadline := time.Now().Add(400 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if provider.persistCount(1) > 0 && hasPendingUserMessages(a.local) {
+		if provider.persistCount(1) > 0 && llmprompt.HasPendingUserMessages(a.local) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

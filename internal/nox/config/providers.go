@@ -6,26 +6,59 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/nox/internal/nox/llmreply"
 )
 
 const providersFileRelativePath = ".nox/providers.toml"
 
 type ProviderConfig struct {
-	Name    string
-	Type    string
-	Model   string
-	BaseURL string
-	APIKey  string
+	Name     string
+	Type     string
+	Model    string
+	Protocol ProviderProtocol
+	BaseURL  string
+	APIKey   string
 }
+
+type ProviderProtocol string
+
+const (
+	ProviderProtocolChatCompletions ProviderProtocol = "chat.completions"
+	ProviderProtocolResponses       ProviderProtocol = "responses"
+)
 
 func (p ProviderConfig) Normalize() ProviderConfig {
 	out := p
 	out.Name = strings.TrimSpace(out.Name)
 	out.Type = strings.TrimSpace(out.Type)
 	out.Model = strings.TrimSpace(out.Model)
+	out.Protocol = p.Protocol.Normalize()
 	out.BaseURL = strings.TrimSpace(out.BaseURL)
 	out.APIKey = strings.TrimSpace(out.APIKey)
 	return out
+}
+
+func (p ProviderProtocol) Normalize() ProviderProtocol {
+	switch strings.ToLower(strings.TrimSpace(string(p))) {
+	case "", "chat.completions":
+		return ProviderProtocolChatCompletions
+	case "responses":
+		return ProviderProtocolResponses
+	default:
+		return ProviderProtocol(strings.TrimSpace(string(p)))
+	}
+}
+
+func (p ProviderProtocol) ReplyProtocol() (llmreply.Protocol, error) {
+	switch p.Normalize() {
+	case ProviderProtocolChatCompletions:
+		return llmreply.ProtocolXMLReply, nil
+	case ProviderProtocolResponses:
+		return llmreply.ProtocolResponsesJSON, nil
+	default:
+		return "", fmt.Errorf("invalid provider protocol %q", p)
+	}
 }
 
 func (p ProviderConfig) Validate() error {
@@ -38,6 +71,9 @@ func (p ProviderConfig) Validate() error {
 	}
 	if p.Model == "" && strings.ToLower(p.Type) != "human" {
 		return fmt.Errorf("provider %q model is required", p.Name)
+	}
+	if _, err := p.Protocol.ReplyProtocol(); err != nil {
+		return fmt.Errorf("provider %q protocol is invalid: %w", p.Name, err)
 	}
 	switch strings.ToLower(p.Type) {
 	case "mock", "human":
@@ -154,6 +190,8 @@ func ParseProvidersTOML(content string) ([]ProviderConfig, error) {
 			current.Type = unquoted
 		case "model":
 			current.Model = unquoted
+		case "protocol":
+			current.Protocol = ProviderProtocol(unquoted)
 		case "base_url":
 			current.BaseURL = unquoted
 		case "api_key":
@@ -199,6 +237,9 @@ func MarshalProvidersTOML(providers []ProviderConfig) (string, error) {
 		b.WriteString("\n")
 		b.WriteString("model = ")
 		b.WriteString(quoteProvidersTOMLString(item.Model))
+		b.WriteString("\n")
+		b.WriteString("protocol = ")
+		b.WriteString(quoteProvidersTOMLString(string(item.Protocol)))
 		b.WriteString("\n")
 		b.WriteString("base_url = ")
 		b.WriteString(quoteProvidersTOMLString(item.BaseURL))

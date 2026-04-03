@@ -89,3 +89,76 @@ func TestComplete_SendsExplicitZeroTemperature(t *testing.T) {
 		t.Fatalf("temperature = %#v, want explicit 0", captured.Temperature)
 	}
 }
+
+func TestComplete_ResponsesProtocolUsesResponsesEndpoint(t *testing.T) {
+	var (
+		requestPath string
+		captured    struct {
+			Model           string `json:"model"`
+			MaxOutputTokens int    `json:"max_output_tokens"`
+			Input           []struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"input"`
+		}
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestPath = r.URL.Path
+		defer r.Body.Close()
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"resp_test",
+			"model":"gpt-4.1-mini",
+			"output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"hello from responses"}]}],
+			"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}
+		}`))
+	}))
+	defer srv.Close()
+
+	c := New("test-key")
+	c.BaseURL = srv.URL
+	c.HTTP = srv.Client()
+	c.Protocol = "responses"
+
+	resp, err := c.Complete(context.Background(), llm.Request{
+		ID:        "test",
+		Model:     "gpt-4.1-mini",
+		Protocol:  "responses",
+		MaxTokens: 128,
+		Messages: []llm.Message{
+			{Role: "developer", Content: "follow the runtime protocol"},
+			{Role: "user", Content: "hello"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+	if requestPath != "/responses" {
+		t.Fatalf("path = %q, want /responses", requestPath)
+	}
+	if captured.Model != "gpt-4.1-mini" || captured.MaxOutputTokens != 128 {
+		t.Fatalf("unexpected request payload: %#v", captured)
+	}
+	if len(captured.Input) != 2 || captured.Input[0].Role != "developer" || captured.Input[1].Role != "user" {
+		t.Fatalf("unexpected input roles: %#v", captured.Input)
+	}
+	if len(captured.Input[1].Content) != 1 || captured.Input[1].Content[0].Type != "input_text" || captured.Input[1].Content[0].Text != "hello" {
+		t.Fatalf("unexpected input content: %#v", captured.Input)
+	}
+	if resp.Text != "hello from responses" {
+		t.Fatalf("text = %q, want hello from responses", resp.Text)
+	}
+	if resp.FinishReason != "completed" {
+		t.Fatalf("finish reason = %q, want completed", resp.FinishReason)
+	}
+	if resp.Usage.PromptTokens != 3 || resp.Usage.OutputTokens != 4 || resp.Usage.TotalTokens != 7 {
+		t.Fatalf("unexpected usage: %#v", resp.Usage)
+	}
+}

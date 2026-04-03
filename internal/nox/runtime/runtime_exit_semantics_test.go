@@ -24,9 +24,14 @@ type gatedLLMResult struct {
 	err      error
 }
 
+type observedLLMRequest struct {
+	RequestID string
+	Messages  []session.LLMMessage
+}
+
 type gatedLLMClient struct {
 	providerType llm.ProviderType
-	requests     chan session.LLMRequest
+	requests     chan observedLLMRequest
 	releases     chan gatedLLMResult
 	done         chan error
 
@@ -44,7 +49,7 @@ func (c *gatedLLMClient) Complete(ctx context.Context, req llm.Request) (llm.Res
 	c.mu.Unlock()
 
 	select {
-	case c.requests <- session.LLMRequest{
+	case c.requests <- observedLLMRequest{
 		RequestID: req.ID,
 		Messages:  cloneLLMMessages(req.Messages),
 	}:
@@ -97,14 +102,14 @@ func idleReply(target string, speak string) string {
 	return "<reply>\n<state>\nidle\n</state>\n<target>\n" + strings.TrimSpace(target) + "\n</target>\n<speak>\n" + strings.TrimSpace(speak) + "\n</speak>\n</reply>"
 }
 
-func waitForLLMCall(t *testing.T, ch <-chan session.LLMRequest, timeout time.Duration) session.LLMRequest {
+func waitForLLMCall(t *testing.T, ch <-chan observedLLMRequest, timeout time.Duration) observedLLMRequest {
 	t.Helper()
 	select {
 	case req := <-ch:
 		return req
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for llm request")
-		return session.LLMRequest{}
+		return observedLLMRequest{}
 	}
 }
 
@@ -190,7 +195,7 @@ func TestRuntime_ForceExit_ConvergesMixedSessionsWithinOneSecond(t *testing.T) {
 
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan session.LLMRequest, 8),
+		requests:     make(chan observedLLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}
@@ -307,7 +312,7 @@ func TestRuntime_StopSession_RetainsQueuedSayUntilExplicitResume(t *testing.T) {
 	dir := t.TempDir()
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan session.LLMRequest, 8),
+		requests:     make(chan observedLLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}
@@ -453,7 +458,7 @@ func TestRuntime_ForceExit_DiscardsQueuedSayAlreadyAtSafePoint(t *testing.T) {
 	dir := t.TempDir()
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan session.LLMRequest, 8),
+		requests:     make(chan observedLLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}
@@ -573,7 +578,7 @@ func TestRuntime_SafeExit_RollsBackParkedAgentsWhenBlocked(t *testing.T) {
 	dir := t.TempDir()
 	client := &gatedLLMClient{
 		providerType: llm.ProviderType("gated"),
-		requests:     make(chan session.LLMRequest, 8),
+		requests:     make(chan observedLLMRequest, 8),
 		releases:     make(chan gatedLLMResult, 8),
 		done:         make(chan error, 8),
 	}

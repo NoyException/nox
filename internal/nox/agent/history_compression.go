@@ -2,10 +2,11 @@ package agent
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/nox/internal/nox/llmprompt"
+	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -140,83 +141,41 @@ func estimatePromptTokenUsage(fixedMessages []session.LLMMessage, bundles []Turn
 }
 
 func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
-	if len(lc.TurnBundles) == 0 {
-		return nil
+	var promptPerms *promptstate.PermissionSnapshot
+	if permissionGroups != nil {
+		snapshot := promptPermissionSnapshot(permissionGroups)
+		promptPerms = &snapshot
 	}
-	sorted := sortedTurnBundles(lc.TurnBundles)
-	msgs := make([]session.LLMMessage, 0, len(sorted)*3)
-	for _, bundle := range sorted {
-		if bundle.Compressed {
-			if rendered := renderCompressedTurnBundle(bundle); rendered != "" {
-				msgs = append(msgs, session.LLMMessage{Role: "developer", Content: rendered})
-			}
-			continue
-		}
-		for _, userMsg := range bundle.UserMessages {
-			content := strings.TrimSpace(userMsg.Text)
-			if content != "" {
-				msgs = append(msgs, session.LLMMessage{Role: "user", Content: content})
-			}
-		}
-		if transcript, role := renderTurnTranscript(bundle); transcript != "" {
-			msgs = append(msgs, session.LLMMessage{Role: role, Content: transcript})
-		}
-		historyLC := lc
-		historyLC.TurnBundles = sorted
-		if updates := renderTurnHistoryUpdates(overview, sid, bundle, historyLC, permissionGroups); updates != "" {
-			msgs = append(msgs, session.LLMMessage{Role: "developer", Content: updates})
-		}
-	}
-	return msgs
-}
-
-func (a *Agent) buildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext) []session.LLMMessage {
-	if a == nil {
-		return buildHistoryMessagesFromBundles(overview, sid, lc, nil)
-	}
-	return buildHistoryMessagesFromBundles(overview, sid, lc, a.permissionGroups)
+	return llmprompt.BuildHistoryMessagesFromBundles(overview, sid, lc, promptPerms)
 }
 
 func renderCompressedTurnBundle(bundle TurnBundle) string {
-	sections := storedTurnHistoryStatusUpdates(bundle)
-	if len(sections) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "## Compressed History %d", bundle.Turn)
-	b.WriteString("\n\n")
-	b.WriteString(strings.Join(sections, "\n\n"))
-	return strings.TrimSpace(b.String())
+	return llmprompt.RenderCompressedTurnBundle(bundle)
 }
 
 func compressedTurnPatchUpdate(bundle TurnBundle) string {
 	if existing := strings.TrimSpace(bundle.PatchUpdate); existing != "" {
 		return existing
 	}
-	return renderPatchUpdateBlock(summarizeTurnPatchUpdates(bundle.ActionEvents))
+	return llmprompt.RenderPatchUpdateBlock(llmprompt.SummarizeTurnPatchUpdates(bundle.ActionEvents))
 }
 
-func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) (string, string, string, string, string) {
+func (a *Agent) preparePromptRequest(ctx context.Context, manualTarget int) promptstate.Request {
 	a.refreshPermissionGroups()
 	a.refreshPendingActions(ctx)
-	sys := BuildSystemPrompt(a.overview(), a.sessionID, a.local, a.permissionGroups)
-	devPolicy := BuildDeveloperPolicyPrompt(a.permissionGroups)
-	devContext := a.buildDeveloperContextPrompt(a.overview(), a.sessionID)
-	currentState := BuildDeveloperCurrentStatePrompt(a.overview(), a.sessionID, a.local)
-	devReturn := BuildDeveloperReturnFormatPrompt(hasPendingUserMessages(a.local))
-	fixed := nonEmptyPromptMessages(
-		session.LLMMessage{Role: "system", Content: sys},
-		session.LLMMessage{Role: "developer", Content: devPolicy},
-		session.LLMMessage{Role: "developer", Content: devContext},
-		session.LLMMessage{Role: "developer", Content: currentState},
-		session.LLMMessage{Role: "developer", Content: devReturn},
-	)
 	if manualTarget > 0 {
-		compressTurnBundleHistoryToTarget(&a.local, manualTarget, fixed...)
+		compressTurnBundleHistoryToTarget(&a.local, manualTarget)
 	} else {
-		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget(), fixed...)
+		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget())
 	}
-	return sys, devPolicy, devContext, currentState, devReturn
+	return promptstate.Request{
+		LocalContext: promptstate.CloneLocalContext(a.local),
+		Permissions:  promptPermissionSnapshot(a.permissionGroups),
+	}
+}
+
+func (a *Agent) compressHistoryForPrompt(ctx context.Context, manualTarget int) {
+	_ = a.preparePromptRequest(ctx, manualTarget)
 }
 
 func (a *Agent) historyCompressionTriggerBudget() int {

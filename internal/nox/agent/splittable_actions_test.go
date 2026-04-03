@@ -8,11 +8,12 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/session"
 )
 
 func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
-	workerRendered := RenderAvailableActions(NewPermissionGroupsWorker())
+	workerRendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(NewPermissionGroupsWorker()))
 	if !strings.Contains(workerRendered, "Use `durable` for long-lived memory that must survive later prompt compression") {
 		t.Fatalf("expected durable section to explain long-term memory purpose, got:\n%s", workerRendered)
 	}
@@ -56,7 +57,7 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 		t.Fatalf("worker should not render control docs, got:\n%s", workerRendered)
 	}
 
-	supervisorRendered := RenderAvailableActions(NewPermissionGroupsSupervisor())
+	supervisorRendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(NewPermissionGroupsSupervisor()))
 	supervisorLower := strings.ToLower(supervisorRendered)
 	if !strings.Contains(supervisorRendered, "### session") || !strings.Contains(supervisorRendered, "session.add_child(") {
 		t.Fatalf("expected supervisor session docs in actions, got:\n%s", supervisorRendered)
@@ -92,7 +93,7 @@ func TestAgent_SessionOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.
 
 	select {
 	case call := <-requester.ch:
-		if call.sid != 1 || len(call.req.Messages) == 0 {
+		if call.sid != 1 || len(assemblePromptMessages(a.overview(), call.sid, call.req)) == 0 {
 			t.Fatalf("expected llm request, got %+v", call)
 		}
 	case <-time.After(750 * time.Millisecond):
@@ -108,7 +109,7 @@ func TestRenderAvailableActions_HidesLibrariesWithoutPermission(t *testing.T) {
 	groups := NewPermissionGroupsWorker()
 	groups.Deny(PermissionGroupSession)
 	groups.Deny(PermissionGroupDurable)
-	rendered := RenderAvailableActions(groups)
+	rendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(groups))
 	if strings.Contains(rendered, "### session") || strings.Contains(rendered, "session.add_child(") {
 		t.Fatalf("did not expect session docs without session permission, got:\n%s", rendered)
 	}

@@ -24,7 +24,7 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 
 	select {
 	case call := <-requester.ch:
-		if call.sid != 1 || len(call.req.Messages) == 0 {
+		if call.sid != 1 || len(assemblePromptMessages(a.overview(), call.sid, call.req)) == 0 {
 			t.Fatalf("expected initial llm request, got %+v", call)
 		}
 	case <-time.After(800 * time.Millisecond):

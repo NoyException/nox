@@ -1,6 +1,7 @@
 package llmreply
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -22,9 +23,19 @@ type LLMReply struct {
 	ParseErrors []string `json:"parse_errors,omitempty"`
 }
 
-func ParseLLMReply(text string) *LLMReply {
-	var out LLMReply
+func ParseLLMReply(protocol Protocol, text string) *LLMReply {
+	switch protocol {
+	case ProtocolResponsesJSON:
+		return parseJSONLLMReply(text)
+	case ProtocolXMLReply:
+		return parseXMLLLMReply(text)
+	default:
+		return &LLMReply{ParseErrors: []string{fmt.Sprintf("status: unsupported llm reply protocol %q", protocol)}}
+	}
+}
 
+func parseXMLLLMReply(text string) *LLMReply {
+	var out LLMReply
 	body, err := extractReplyBody(text)
 	if err != nil {
 		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("status: %v", err))
@@ -90,14 +101,71 @@ func ParseLLMReply(text string) *LLMReply {
 	return &out
 }
 
+func parseJSONLLMReply(text string) *LLMReply {
+	text = normalizeReplyText(text)
+	var out LLMReply
+	if text == "" || !strings.HasPrefix(text, "{") {
+		out.ParseErrors = append(out.ParseErrors, "status: missing structured JSON reply body")
+		return &out
+	}
+
+	var raw struct {
+		State  string `json:"state"`
+		Target string `json:"target"`
+		Speak  string `json:"speak"`
+		Script string `json:"script"`
+	}
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("status: invalid structured JSON reply: %v", err))
+		return &out
+	}
+
+	state, err := ParseStatusState(strings.ToLower(strings.TrimSpace(raw.State)))
+	if err != nil {
+		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("status: invalid status.state %q", strings.TrimSpace(raw.State)))
+		return &out
+	}
+	target := normalizeReplyTarget(raw.Target)
+	if target == "" {
+		out.ParseErrors = append(out.ParseErrors, "status: status.target is required")
+		return &out
+	}
+
+	out.Status = AgentStatus{
+		State:  state,
+		Target: target,
+		Speech: normalizeReplySpeech(raw.Speak),
+	}
+	out.Script = strings.TrimSpace(raw.Script)
+
+	if out.Script != "" && out.Status.State != StateWorking {
+		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("script: %q replies must not include script blocks", out.Status.State))
+	}
+	if out.Status.State != StateWorking && out.Status.Speech == "" {
+		out.ParseErrors = append(out.ParseErrors, fmt.Sprintf("speak: speak block is required when state=%q", out.Status.State))
+	}
+	return &out
+}
+
 func normalizeReplyText(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	return strings.TrimSpace(text)
 }
 
-func AcceptedReplyText(text string) (string, error) {
+func AcceptedReplyText(protocol Protocol, text string) (string, error) {
 	text = normalizeReplyText(text)
+	switch protocol {
+	case ProtocolResponsesJSON:
+		structured := parseJSONLLMReply(text)
+		if len(structured.ParseErrors) > 0 {
+			return "", fmt.Errorf("%s", strings.Join(structured.ParseErrors, "; "))
+		}
+		return text, nil
+	case ProtocolXMLReply:
+	default:
+		return "", fmt.Errorf("unsupported llm reply protocol %q", protocol)
+	}
 	start, openLineEnd, ok := findStandaloneTagLine(text, replyOpenTag)
 	if !ok {
 		if containsTag(text, replyOpenTag) {
@@ -143,7 +211,7 @@ func splitReplyLines(text string) []string {
 }
 
 func extractReplyBody(text string) (string, error) {
-	accepted, err := AcceptedReplyText(text)
+	accepted, err := AcceptedReplyText(ProtocolXMLReply, text)
 	if err != nil {
 		return "", err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/promptstate"
 )
 
 type LLMMessage struct {
@@ -12,8 +13,8 @@ type LLMMessage struct {
 }
 
 type LLMRequest struct {
-	RequestID string       `json:"request_id,omitempty"`
-	Messages  []LLMMessage `json:"messages,omitempty"`
+	RequestID string               `json:"request_id,omitempty"`
+	Prompt    *promptstate.Request `json:"prompt,omitempty"`
 }
 
 type DetachedActionState struct {

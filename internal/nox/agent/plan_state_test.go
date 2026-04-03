@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmprompt"
 )
 
 func TestApplyPlanUpdateOutput_StoresPlanIntoLocalContext(t *testing.T) {
@@ -48,7 +49,7 @@ func TestCaptureCurrentTurnHistoryStatusUpdates_OmitsNetNoopPlanUpdate(t *testin
 	}
 
 	markPlanStatusUpdate(lc)
-	captureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
+	llmprompt.CaptureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
 
 	if got := lc.TurnBundles[1].PlanUpdate; got != "" {
 		t.Fatalf("PlanUpdate = %q, want empty", got)
@@ -71,7 +72,7 @@ func TestCaptureCurrentTurnHistoryStatusUpdates_PersistsFactualPlanChange(t *tes
 	}
 
 	markPlanStatusUpdate(lc)
-	captureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
+	llmprompt.CaptureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
 
 	if got := lc.TurnBundles[1].PlanUpdate; got == "" {
 		t.Fatal("expected PlanUpdate for factual plan change")

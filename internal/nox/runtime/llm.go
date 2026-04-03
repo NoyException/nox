@@ -15,6 +15,8 @@ import (
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
+	"github.com/nox/internal/nox/llmprompt"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -37,29 +39,11 @@ func (r *Runtime) RequestLLM(ctx context.Context, sid session.ID, req session.LL
 }
 
 func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid session.ID, req session.LLMRequest) {
-	// Messages are assembled by the agent loop directly from overviewProvider + LocalContext.
 	var (
-		msgs    []llm.Message
-		msgRaws []json.RawMessage
+		assembled []session.LLMMessage
+		msgs      []llm.Message
+		msgRaws   []json.RawMessage
 	)
-
-	if len(req.Messages) == 0 {
-		// Agent loop owns wake timing; if messages are empty we simply drop this attempt.
-		zap.L().Warn("LLM action has no messages; skip request", zap.Uint64("agent_id", uint64(aid)))
-		return
-	}
-
-	msgs = make([]llm.Message, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		if strings.TrimSpace(m.Role) == "" {
-			continue
-		}
-		msgs = append(msgs, llm.Message{Role: m.Role, Content: m.Content})
-	}
-	if len(msgs) == 0 {
-		// Agent loop owns wake timing; if messages are still empty we simply drop this attempt.
-		return
-	}
 
 	providerName, providerType, model := r.llmConfigForSession(sid)
 	requestID := strings.TrimSpace(req.RequestID)
@@ -78,7 +62,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	// Replay mode.
 	if r.replayNoLLM {
 		if rec, ok := r.llmReplay[requestID]; ok {
-			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Text: rec.Text})
+			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Provider: providerName, Model: model, Text: rec.Text})
 			return
 		}
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "replay: missing llm_responded"}
@@ -93,6 +77,48 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		return
 	}
 	providerType = client.ProviderType()
+	providerCfg, ok := r.llms.Info(providerName)
+	if !ok {
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "missing provider config: " + providerName}
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		return
+	}
+	replyProtocol, mapErr := providerCfg.Protocol.ReplyProtocol()
+	if mapErr != nil {
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: mapErr.Error()}
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		return
+	}
+
+	if req.Prompt == nil {
+		zap.L().Warn("LLM action has no prompt request; skip request", zap.Uint64("agent_id", uint64(aid)))
+		return
+	}
+	assembled, assembleErr := llmprompt.Assemble(r.Overview(), sid, *req.Prompt, replyProtocol)
+	if assembleErr != nil {
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: assembleErr.Error()}
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		return
+	}
+	if len(assembled) == 0 {
+		zap.L().Warn("LLM action has no messages; skip request", zap.Uint64("agent_id", uint64(aid)))
+		return
+	}
+	msgs = make([]llm.Message, 0, len(assembled))
+	for _, m := range assembled {
+		if strings.TrimSpace(m.Role) == "" {
+			continue
+		}
+		msgs = append(msgs, llm.Message{Role: m.Role, Content: m.Content})
+	}
+	if len(msgs) == 0 {
+		return
+	}
+	msgRaws = make([]json.RawMessage, 0, len(msgs))
+	for _, m := range msgs {
+		b, _ := json.Marshal(map[string]any{"role": m.Role, "content": m.Content})
+		msgRaws = append(msgRaws, b)
+	}
 
 	// Merge metadata from action + prompt system.
 	metadata := map[string]any{"session_id": uint64(sid), "agent_id": uint64(aid)}
@@ -175,7 +201,14 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		return
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &sid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
-	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Text: res.Text})
+	parsedReply := llmreply.ParseLLMReply(replyProtocol, strings.TrimSpace(strings.ReplaceAll(res.Text, "\r\n", "\n")))
+	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{
+		RequestID: requestID,
+		Provider:  providerName,
+		Model:     res.Model,
+		Text:      res.Text,
+		Reply:     parsedReply,
+	})
 }
 
 func (r *Runtime) registerLLMRequest(sid session.ID, requestID string, cancel context.CancelFunc) {

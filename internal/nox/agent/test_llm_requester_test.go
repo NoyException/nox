@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 
+	"github.com/nox/internal/nox/llmprompt"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -43,4 +45,15 @@ func (r *recordingLLMRequester) Calls() []llmRequestCall {
 	out := make([]llmRequestCall, len(r.calls))
 	copy(out, r.calls)
 	return out
+}
+
+func assemblePromptMessages(overview *session.Overview, sid session.ID, req session.LLMRequest) []session.LLMMessage {
+	if req.Prompt == nil {
+		return nil
+	}
+	msgs, err := llmprompt.Assemble(overview, sid, *req.Prompt, llmreply.ProtocolXMLReply)
+	if err != nil {
+		panic(err)
+	}
+	return msgs
 }

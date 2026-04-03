@@ -145,7 +145,11 @@ func TestAgent_ParkedAgent_IsNotResumedBySayUntilRuntimeUnparks(t *testing.T) {
 
 	select {
 	case call := <-requester.ch:
-		if got := strings.TrimSpace(call.req.Messages[len(call.req.Messages)-1].Content); got == "" {
+		msgs := assemblePromptMessages(a.overview(), call.sid, call.req)
+		if len(msgs) == 0 {
+			t.Fatalf("expected resumed llm request to include prompt messages, got %+v", call.req)
+		}
+		if got := strings.TrimSpace(msgs[len(msgs)-1].Content); got == "" {
 			t.Fatalf("expected resumed llm request to include prompt messages, got %+v", call.req)
 		}
 	case <-time.After(800 * time.Millisecond):
