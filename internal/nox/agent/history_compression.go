@@ -3,9 +3,9 @@ package agent
 import (
 	"context"
 	"sort"
-	"strings"
 
 	"github.com/nox/internal/nox/llmprompt"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
@@ -107,20 +107,19 @@ func turnBundleEligibleForCompression(bundle TurnBundle, latestAssistantTurn uin
 		return false
 	}
 	return len(bundle.UserMessages) > 0 ||
-		strings.TrimSpace(bundle.AssistantReply) != "" ||
-		strings.TrimSpace(bundle.AssistantSpeech) != "" ||
+		bundle.Reply != nil ||
 		len(bundle.ActionEvents) > 0
 }
 
 func compressTurnBundle(bundle TurnBundle) TurnBundle {
 	return TurnBundle{
-		Turn:           bundle.Turn,
-		PatchUpdate:    compressedTurnPatchUpdate(bundle),
-		SessionsUpdate: strings.TrimSpace(bundle.SessionsUpdate),
-		DurableUpdate:  strings.TrimSpace(bundle.DurableUpdate),
-		PlanUpdate:     strings.TrimSpace(bundle.PlanUpdate),
-		DurableDeltas:  cloneDurableDeltas(bundle.DurableDeltas),
-		Compressed:     true,
+		Turn:          bundle.Turn,
+		ScriptOutputs: cloneScriptOutputs(bundle.ScriptOutputs),
+		PatchDeltas:   compressedTurnPatchDeltas(bundle),
+		SessionDeltas: cloneSessionDeltas(bundle.SessionDeltas),
+		PlanDeltas:    clonePlanDeltas(bundle.PlanDeltas),
+		DurableDeltas: cloneDurableDeltas(bundle.DurableDeltas),
+		Compressed:    true,
 	}
 }
 
@@ -146,18 +145,18 @@ func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID,
 		snapshot := promptPermissionSnapshot(permissionGroups)
 		promptPerms = &snapshot
 	}
-	return llmprompt.BuildHistoryMessagesFromBundles(overview, sid, lc, promptPerms)
+	return llmprompt.BuildHistoryMessagesFromBundles(overview, sid, lc, llmreply.ProtocolXMLReply, promptPerms)
 }
 
 func renderCompressedTurnBundle(bundle TurnBundle) string {
 	return llmprompt.RenderCompressedTurnBundle(bundle)
 }
 
-func compressedTurnPatchUpdate(bundle TurnBundle) string {
-	if existing := strings.TrimSpace(bundle.PatchUpdate); existing != "" {
-		return existing
+func compressedTurnPatchDeltas(bundle TurnBundle) []PatchDeltaEntry {
+	if len(bundle.PatchDeltas) > 0 {
+		return clonePatchDeltas(bundle.PatchDeltas)
 	}
-	return llmprompt.RenderPatchUpdateBlock(llmprompt.SummarizeTurnPatchUpdates(bundle.ActionEvents))
+	return llmprompt.CollectTurnPatchDeltas(bundle.ActionEvents)
 }
 
 func (a *Agent) preparePromptRequest(ctx context.Context, manualTarget int) promptstate.Request {

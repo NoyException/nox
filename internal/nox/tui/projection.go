@@ -1840,15 +1840,16 @@ func analyzeLLMReplyAnomalies(text string) []string {
 		return []string{"empty LLM response"}
 	}
 
+	protocol := detectLLMReplyProtocol(normalized)
 	anomalies := make([]string, 0, 4)
-	accepted, err := llmreply.AcceptedReplyText(llmreply.ProtocolXMLReply, normalized)
+	accepted, err := llmreply.AcceptedReplyText(protocol, normalized)
 	if err != nil {
 		return []string{err.Error()}
 	}
-	if accepted != normalized {
+	if protocol == llmreply.ProtocolXMLReply && accepted != normalized {
 		anomalies = append(anomalies, "extra content outside the first <reply>...</reply> block was ignored")
 	}
-	parsed := llmreply.ParseLLMReply(llmreply.ProtocolXMLReply, accepted)
+	parsed := llmreply.ParseLLMReply(protocol, accepted)
 	for _, item := range parsed.ParseErrors {
 		item = normalizeReplyAnomaly(strings.TrimSpace(item))
 		if item == "" {
@@ -1857,6 +1858,14 @@ func analyzeLLMReplyAnomalies(text string) []string {
 		anomalies = append(anomalies, item)
 	}
 	return anomalies
+}
+
+func detectLLMReplyProtocol(text string) llmreply.Protocol {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "{") {
+		return llmreply.ProtocolResponsesJSON
+	}
+	return llmreply.ProtocolXMLReply
 }
 
 func normalizeReplyAnomaly(text string) string {

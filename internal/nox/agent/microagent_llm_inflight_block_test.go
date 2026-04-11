@@ -67,7 +67,7 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 	if len(calls) == 0 || strings.TrimSpace(calls[0].req.RequestID) == "" {
 		t.Fatalf("expected recorded llm request id, got %#v", calls)
 	}
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: calls[0].req.RequestID, Text: reply("<working_memory>\nuncertainty resolved; continue the planned delete now and verify the outcome next turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>resumed after llm response</summary>\n</status>\n<speech>the response removed the temporary uncertainty, so execution can continue immediately with the next planned step</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(calls[0].req.RequestID, reply("<working_memory>\nuncertainty resolved; continue the planned delete now and verify the outcome next turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>resumed after llm response</summary>\n</status>\n<speech>the response removed the temporary uncertainty, so execution can continue immediately with the next planned step</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")))}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.local.SelfStatus.Target == "resumed after llm response" && len(requester.Calls()) >= 2 {
@@ -97,19 +97,13 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 		t.Fatalf("expected non-empty request id, got %+v", call.req)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: "agent:1:session:1:req:999",
-		Text:      reply("<working_memory>\nwrong response\n</working_memory>\n<status>\n<state>working</state>\n<summary>wrong</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest("agent:1:session:1:req:999", reply("<working_memory>\nwrong response\n</working_memory>\n<status>\n<state>working</state>\n<summary>wrong</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")))}
 	time.Sleep(100 * time.Millisecond)
 	if !a.llmInFlight {
 		t.Fatalf("mismatched request id should be ignored, got llmInFlight=%v", a.llmInFlight)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      reply("<working_memory>\ncorrect response\n</working_memory>\n<status>\n<state>working</state>\n<summary>correct</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(call.req.RequestID, reply("<working_memory>\ncorrect response\n</working_memory>\n<status>\n<state>working</state>\n<summary>correct</summary>\n</status>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")))}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.local.SelfStatus.Target == "correct" && len(requester.Calls()) >= 2 {
@@ -136,15 +130,12 @@ func TestAgent_LLMResultReady_EmptyResponseDoesNotAdvanceTurnAndRetries(t *testi
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: first.req.RequestID,
-		Text:      " \n\t\r\n ",
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(first.req.RequestID, " \n\t\r\n "))}
 
 	deadline := time.Now().Add(800 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if len(requester.Calls()) >= 2 && a.local.CurrentTurn == 0 {
-			if a.local.SelfStatus.Target == "LLM returned empty response; retrying" && len(a.local.TurnBundles) == 1 && strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+			if a.local.SelfStatus.Target == "LLM returned empty response; retrying" && len(a.local.TurnBundles) == 1 && a.local.TurnBundles[0].Reply == nil {
 				return
 			}
 		}
@@ -169,7 +160,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{RequestID: first.req.RequestID, Text: reply("<working_memory>\nawait the parent choice; once it arrives, continue from the selected branch.\n</working_memory>\n<status>\n<state>request_decision</state>\n<summary>need parent choice</summary>\n</status>\n<speech>the next step depends on a parent decision between multiple valid paths, so the agent should block after the response</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(first.req.RequestID, reply("<working_memory>\nawait the parent choice; once it arrives, continue from the selected branch.\n</working_memory>\n<status>\n<state>request_decision</state>\n<summary>need parent choice</summary>\n</status>\n<speech>the next step depends on a parent decision between multiple valid paths, so the agent should block after the response</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")))}
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.statusBlocked && a.blocked {
@@ -498,10 +489,7 @@ func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *te
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      reply("<working_memory>\nfinish the current reasoning turn, then pause for user input before the next one.\n</working_memory>\n<status>\n<state>working</state>\n<summary>current step done</summary>\n</status>\n<speech>finished the current reasoning turn and should now stay paused</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(call.req.RequestID, reply("<working_memory>\nfinish the current reasoning turn, then pause for user input before the next one.\n</working_memory>\n<status>\n<state>working</state>\n<summary>current step done</summary>\n</status>\n<speech>finished the current reasoning turn and should now stay paused</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")))}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -516,7 +504,7 @@ func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *te
 	if len(requester.Calls()) != 1 {
 		t.Fatalf("expected stop to prevent follow-up llm request, calls=%d", len(requester.Calls()))
 	}
-	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+	if len(a.local.TurnBundles) != 1 || a.local.TurnBundles[0].Reply == nil {
 		t.Fatalf("expected stop to retain the accepted llm reply, got bundles=%#v", a.local.TurnBundles)
 	}
 	select {
@@ -582,10 +570,7 @@ func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 		t.Fatalf("expected interrupt to leave agent idle-blocked, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      reply("<working_memory>\nlate response should be discarded after interrupt.\n</working_memory>\n<status>\n<state>working</state>\n<summary>late reply</summary>\n</status>\n<speech>late reply should not land</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(call.req.RequestID, reply("<working_memory>\nlate response should be discarded after interrupt.\n</working_memory>\n<status>\n<state>working</state>\n<summary>late reply</summary>\n</status>\n<speech>late reply should not land</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")))}
 
 	time.Sleep(150 * time.Millisecond)
 	select {
@@ -593,7 +578,7 @@ func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 		t.Fatalf("expected interrupted agent to discard late llm reply without emitting script, got %+v", act)
 	default:
 	}
-	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" {
+	if len(a.local.TurnBundles) != 1 || a.local.TurnBundles[0].Reply != nil {
 		t.Fatalf("expected interrupted agent not to store discarded llm reply, got bundles=%#v", a.local.TurnBundles)
 	}
 	if a.local.SelfStatus.State != llmreply.StateIdle || a.local.SelfStatus.Target != "interrupting: pause" {
@@ -622,10 +607,7 @@ func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T)
 
 	a.Mailbox() <- event.Event{Type: event.TypeStopRequested, Payload: event.MustMarshalPayload(event.StopRequestedPayload{Reason: "pause"})}
 	replyText := reply("<working_memory>\nfinish this script and then pause before the next llm turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      replyText,
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(call.req.RequestID, replyText))}
 
 	var emitted action.Action
 	select {
@@ -661,7 +643,7 @@ func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T)
 	if len(requester.Calls()) != 1 {
 		t.Fatalf("expected stop to prevent the follow-up llm request after script completion, calls=%d", len(requester.Calls()))
 	}
-	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+	if len(a.local.TurnBundles) != 1 || a.local.TurnBundles[0].Reply == nil {
 		t.Fatalf("expected stop to keep the accepted reply after the script finished, got bundles=%#v", a.local.TurnBundles)
 	}
 }
@@ -686,10 +668,7 @@ func TestAgent_ReplyScriptWait_BlocksBetweenLLMReplyAndScriptCompletion(t *testi
 	}
 
 	replyText := reply("<working_memory>\nrun the script first, then decide the next llm step from its result.\n</working_memory>\n<status>\n<state>working</state>\n<summary>waiting on script result</summary>\n</status>\n<speech>script must finish before the next llm turn can start</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      replyText,
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(call.req.RequestID, replyText))}
 
 	select {
 	case emitted := <-got:
@@ -738,10 +717,7 @@ func TestAgent_ReplyScriptWait_ClearsOnScriptActionEnd(t *testing.T) {
 	}
 
 	replyText := reply("<working_memory>\nrun the script and then continue with another llm turn.\n</working_memory>\n<status>\n<state>working</state>\n<summary>waiting on script end</summary>\n</status>\n<speech>script end should unblock the next llm turn</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: first.req.RequestID,
-		Text:      replyText,
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(first.req.RequestID, replyText))}
 
 	select {
 	case <-got:
@@ -797,10 +773,7 @@ func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t 
 	}
 
 	replyText := reply("<working_memory>\nthis accepted reply should be rolled back on interrupt.\n</working_memory>\n<status>\n<state>working</state>\n<summary>accepted reply</summary>\n</status>\n<speech>accepted reply speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)")
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      replyText,
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(call.req.RequestID, replyText))}
 
 	var emitted action.Action
 	select {
@@ -814,24 +787,24 @@ func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t 
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.TurnBundles) == 1 && strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" {
+		if len(a.local.TurnBundles) == 1 && a.local.TurnBundles[0].Reply != nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(a.local.TurnBundles) != 1 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+	if len(a.local.TurnBundles) != 1 || a.local.TurnBundles[0].Reply == nil {
 		t.Fatalf("expected accepted reply to be stored before stop, got bundles=%#v", a.local.TurnBundles)
 	}
 
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if a.local.SelfStatus.State == llmreply.StateIdle && strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+		if a.local.SelfStatus.State == llmreply.StateIdle && a.local.TurnBundles[0].Reply == nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" || strings.TrimSpace(a.local.TurnBundles[0].AssistantSpeech) != "" {
+	if a.local.TurnBundles[0].Reply != nil {
 		t.Fatalf("expected interrupt to roll back stored assistant reply, got bundle=%#v", a.local.TurnBundles[0])
 	}
 
@@ -850,7 +823,7 @@ func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t 
 	if a.local.SelfStatus.State != llmreply.StateIdle || a.local.SelfStatus.Target != "interrupting: pause" {
 		t.Fatalf("late script completion from discarded reply should not change interrupted status, got state=%q target=%q", a.local.SelfStatus.State, a.local.SelfStatus.Target)
 	}
-	if strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" || strings.TrimSpace(a.local.TurnBundles[0].AssistantSpeech) != "" {
+	if a.local.TurnBundles[0].Reply != nil {
 		t.Fatalf("late script completion from discarded reply should not restore assistant reply, got bundle=%#v", a.local.TurnBundles[0])
 	}
 }

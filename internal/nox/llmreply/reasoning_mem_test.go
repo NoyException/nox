@@ -30,7 +30,7 @@ func TestReasoningMem_SkipsEmptyWorkingSpeech(t *testing.T) {
 			Target: "still executing the previous plan",
 			Speech: "",
 		},
-	}, replyEnvelope("", "working", "still executing the previous plan", "", "", "", ""), 1710000000, 1)
+	}, 1710000000, 1)
 	if len(mem.Entries) != 1 {
 		t.Fatalf("entries=%#v, want one preserved assistant reply", mem.Entries)
 	}
@@ -44,7 +44,7 @@ func TestReasoningMem_SkipsRepliesWithParseErrors(t *testing.T) {
 			Target: "mock response",
 		},
 		ParseErrors: []string{"status: some parse error"},
-	}, "<reply>\n<state>\nnope\n</state>\n</reply>", 1710000001, 1)
+	}, 1710000001, 1)
 	if len(mem.Entries) != 0 {
 		t.Fatalf("entries=%#v, want empty", mem.Entries)
 	}
@@ -57,9 +57,9 @@ func TestReasoningMem_SkipsRepliesWithOmittedContent(t *testing.T) {
 			State:  StateIdle,
 			Target: "waiting for input",
 		},
-	}, "", 1710000002, 1)
-	if len(mem.Entries) != 0 {
-		t.Fatalf("entries=%#v, want empty", mem.Entries)
+	}, 1710000002, 1)
+	if len(mem.Entries) != 1 {
+		t.Fatalf("entries=%#v, want one preserved structured reply", mem.Entries)
 	}
 }
 

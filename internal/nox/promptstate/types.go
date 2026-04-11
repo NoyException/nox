@@ -104,23 +104,79 @@ type ActionEventEntry struct {
 }
 
 type TurnBundle struct {
-	Turn            uint64              `json:"turn,omitempty"`
-	UserMessages    []TurnUserMessage   `json:"user_messages,omitempty"`
-	AssistantReply  string              `json:"assistant_reply,omitempty"`
-	AssistantSpeech string              `json:"assistant_speech,omitempty"`
-	ParseErrors     []string            `json:"parse_errors,omitempty"`
-	ActionEvents    []ActionEventEntry  `json:"action_events,omitempty"`
-	PatchUpdate     string              `json:"patch_update,omitempty"`
-	SessionsUpdate  string              `json:"sessions_update,omitempty"`
-	DurableUpdate   string              `json:"durable_update,omitempty"`
-	PlanUpdate      string              `json:"plan_update,omitempty"`
-	DurableDeltas   []DurableDeltaEntry `json:"durable_deltas,omitempty"`
-	Compressed      bool                `json:"compressed,omitempty"`
+	Turn          uint64              `json:"turn,omitempty"`
+	UserMessages  []TurnUserMessage   `json:"user_messages,omitempty"`
+	Reply         *llmreply.LLMReply  `json:"reply,omitempty"`
+	ActionEvents  []ActionEventEntry  `json:"action_events,omitempty"`
+	ScriptOutputs []ScriptOutputEntry `json:"script_outputs,omitempty"`
+	PatchDeltas   []PatchDeltaEntry   `json:"patch_deltas,omitempty"`
+	SessionDeltas []SessionDeltaEntry `json:"session_deltas,omitempty"`
+	PlanDeltas    []PlanDeltaEntry    `json:"plan_deltas,omitempty"`
+	DurableDeltas []DurableDeltaEntry `json:"durable_deltas,omitempty"`
+	Compressed    bool                `json:"compressed,omitempty"`
 }
 
 type TurnUserMessage struct {
 	Text      string `json:"text,omitempty"`
 	Delivered bool   `json:"delivered,omitempty"`
+}
+
+type ScriptOutputLogEntry struct {
+	Text      string `json:"text,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	HeadChars int    `json:"head_chars,omitempty"`
+	TailChars int    `json:"tail_chars,omitempty"`
+	DelayDrop bool   `json:"delay_drop,omitempty"`
+}
+
+type ScriptOutputEntry struct {
+	Turn     uint64                 `json:"turn,omitempty"`
+	Seq      uint64                 `json:"seq,omitempty"`
+	ActionID uint64                 `json:"action_id,omitempty"`
+	Status   string                 `json:"status,omitempty"`
+	Summary  string                 `json:"summary,omitempty"`
+	Display  string                 `json:"display,omitempty"`
+	Logs     []ScriptOutputLogEntry `json:"logs,omitempty"`
+}
+
+type PatchDeltaEntry struct {
+	Turn    uint64 `json:"turn,omitempty"`
+	Seq     uint64 `json:"seq,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Added   int    `json:"added,omitempty"`
+	Removed int    `json:"removed,omitempty"`
+	Deleted bool   `json:"deleted,omitempty"`
+	Failed  bool   `json:"failed,omitempty"`
+	Failure string `json:"failure,omitempty"`
+}
+
+type SessionTreeLineState struct {
+	SessionID uint64 `json:"session_id,omitempty"`
+	Depth     int    `json:"depth,omitempty"`
+	Visible   bool   `json:"visible,omitempty"`
+	Focus     bool   `json:"focus,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+}
+
+type ChildSessionStatusState struct {
+	SessionID uint64 `json:"session_id,omitempty"`
+	State     string `json:"state,omitempty"`
+	Target    string `json:"target,omitempty"`
+}
+
+type SessionDeltaEntry struct {
+	Turn             uint64                    `json:"turn,omitempty"`
+	Seq              uint64                    `json:"seq,omitempty"`
+	Tree             []SessionTreeLineState    `json:"tree,omitempty"`
+	ChildStatuses    []ChildSessionStatusState `json:"child_statuses,omitempty"`
+	ChildStatusKnown bool                      `json:"child_status_known,omitempty"`
+}
+
+type PlanDeltaEntry struct {
+	Turn  uint64          `json:"turn,omitempty"`
+	Seq   uint64          `json:"seq,omitempty"`
+	Items []PlanItemState `json:"items,omitempty"`
 }
 
 type DurableAssumptionState struct {
@@ -231,6 +287,52 @@ func CloneDurableDeltas(in []DurableDeltaEntry) []DurableDeltaEntry {
 	return out
 }
 
+func ClonePatchDeltas(in []PatchDeltaEntry) []PatchDeltaEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]PatchDeltaEntry, len(in))
+	copy(out, in)
+	return out
+}
+
+func CloneScriptOutputEntries(in []ScriptOutputEntry) []ScriptOutputEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]ScriptOutputEntry, len(in))
+	copy(out, in)
+	for i := range out {
+		out[i].Logs = append([]ScriptOutputLogEntry(nil), in[i].Logs...)
+	}
+	return out
+}
+
+func CloneSessionDeltas(in []SessionDeltaEntry) []SessionDeltaEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SessionDeltaEntry, len(in))
+	copy(out, in)
+	for i := range out {
+		out[i].Tree = append([]SessionTreeLineState(nil), in[i].Tree...)
+		out[i].ChildStatuses = append([]ChildSessionStatusState(nil), in[i].ChildStatuses...)
+	}
+	return out
+}
+
+func ClonePlanDeltas(in []PlanDeltaEntry) []PlanDeltaEntry {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]PlanDeltaEntry, len(in))
+	copy(out, in)
+	for i := range out {
+		out[i].Items = append([]PlanItemState(nil), in[i].Items...)
+	}
+	return out
+}
+
 func CloneTurnBundles(in []TurnBundle) []TurnBundle {
 	if len(in) == 0 {
 		return nil
@@ -239,11 +341,24 @@ func CloneTurnBundles(in []TurnBundle) []TurnBundle {
 	copy(out, in)
 	for i := range out {
 		out[i].UserMessages = append([]TurnUserMessage(nil), in[i].UserMessages...)
-		out[i].ParseErrors = append([]string(nil), in[i].ParseErrors...)
+		out[i].Reply = CloneLLMReply(in[i].Reply)
 		out[i].ActionEvents = CloneActionEvents(in[i].ActionEvents)
+		out[i].ScriptOutputs = CloneScriptOutputEntries(in[i].ScriptOutputs)
+		out[i].PatchDeltas = ClonePatchDeltas(in[i].PatchDeltas)
+		out[i].SessionDeltas = CloneSessionDeltas(in[i].SessionDeltas)
+		out[i].PlanDeltas = ClonePlanDeltas(in[i].PlanDeltas)
 		out[i].DurableDeltas = CloneDurableDeltas(in[i].DurableDeltas)
 	}
 	return out
+}
+
+func CloneLLMReply(in *llmreply.LLMReply) *llmreply.LLMReply {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.ParseErrors = append([]string(nil), in.ParseErrors...)
+	return &out
 }
 
 func CloneUint64Map(in map[uint64]uint64) map[uint64]uint64 {

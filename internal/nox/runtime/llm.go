@@ -59,17 +59,6 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		msgRaws = append(msgRaws, b)
 	}
 
-	// Replay mode.
-	if r.replayNoLLM {
-		if rec, ok := r.llmReplay[requestID]; ok {
-			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{RequestID: requestID, Provider: providerName, Model: model, Text: rec.Text})
-			return
-		}
-		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "replay: missing llm_responded"}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
-		return
-	}
-
 	client, ok := r.llms.Get(providerName)
 	if !ok {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "unknown provider: " + providerName}
@@ -86,6 +75,25 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	replyProtocol, mapErr := providerCfg.Protocol.ReplyProtocol()
 	if mapErr != nil {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: mapErr.Error()}
+		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		return
+	}
+
+	// Replay mode.
+	if r.replayNoLLM {
+		if rec, ok := r.llmReplay[requestID]; ok {
+			text := strings.TrimSpace(strings.ReplaceAll(rec.Text, "\r\n", "\n"))
+			parsedReply := llmreply.ParseLLMReply(replyProtocol, text)
+			_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{
+				RequestID: requestID,
+				Provider:  providerName,
+				Model:     model,
+				Text:      acceptedReplyText(replyProtocol, text, parsedReply),
+				Reply:     parsedReply,
+			})
+			return
+		}
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "replay: missing llm_responded"}
 		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
 		return
 	}
@@ -201,14 +209,30 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		return
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &sid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
-	parsedReply := llmreply.ParseLLMReply(replyProtocol, strings.TrimSpace(strings.ReplaceAll(res.Text, "\r\n", "\n")))
+	normalizedText := strings.TrimSpace(strings.ReplaceAll(res.Text, "\r\n", "\n"))
+	parsedReply := llmreply.ParseLLMReply(replyProtocol, normalizedText)
 	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{
 		RequestID: requestID,
 		Provider:  providerName,
 		Model:     res.Model,
-		Text:      res.Text,
+		Text:      acceptedReplyText(replyProtocol, normalizedText, parsedReply),
 		Reply:     parsedReply,
 	})
+}
+
+func acceptedReplyText(protocol llmreply.Protocol, text string, parsed *llmreply.LLMReply) string {
+	normalized := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+	if normalized == "" {
+		return ""
+	}
+	if parsed == nil || len(parsed.ParseErrors) > 0 {
+		return normalized
+	}
+	accepted, err := llmreply.AcceptedReplyText(protocol, normalized)
+	if err != nil {
+		return normalized
+	}
+	return accepted
 }
 
 func (r *Runtime) registerLLMRequest(sid session.ID, requestID string, cancel context.CancelFunc) {

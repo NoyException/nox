@@ -16,31 +16,27 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{
 			{
-				Turn:            1,
-				UserMessages:    []TurnUserMessage{{Text: "first user " + large}},
-				AssistantReply:  reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "one speech",
+				Turn:         1,
+				UserMessages: []TurnUserMessage{{Text: "first user " + large}},
+				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 				ActionEvents: []ActionEventEntry{
 					{ActionID: 1, Kind: string(action.KindFilesystem), EventKind: ActionEventKindResult, Summary: "filesystem.pin a.go lines 1-2"},
 				},
 			},
 			{
-				Turn:            2,
-				UserMessages:    []TurnUserMessage{{Text: "second user"}},
-				AssistantReply:  reply("<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "two speech",
+				Turn:         2,
+				UserMessages: []TurnUserMessage{{Text: "second user"}},
+				Reply:        parsedReply(reply("<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
-				Turn:            3,
-				UserMessages:    []TurnUserMessage{{Text: "third user"}},
-				AssistantReply:  reply("<working_memory>\nthree\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "three speech",
+				Turn:         3,
+				UserMessages: []TurnUserMessage{{Text: "third user"}},
+				Reply:        parsedReply(reply("<working_memory>\nthree\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
-				Turn:            4,
-				UserMessages:    []TurnUserMessage{{Text: "fourth user"}},
-				AssistantReply:  reply("<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "four speech",
+				Turn:         4,
+				UserMessages: []TurnUserMessage{{Text: "fourth user"}},
+				Reply:        parsedReply(reply("<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
 	}
@@ -50,7 +46,7 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 	if !lc.TurnBundles[0].Compressed {
 		t.Fatalf("expected oldest bundle to be compressed, got %#v", lc.TurnBundles[0])
 	}
-	if strings.TrimSpace(lc.TurnBundles[0].AssistantReply) != "" || len(lc.TurnBundles[0].ActionEvents) != 0 {
+	if lc.TurnBundles[0].Reply != nil || len(lc.TurnBundles[0].ActionEvents) != 0 {
 		t.Fatalf("compressed bundle should drop raw payloads, got %#v", lc.TurnBundles[0])
 	}
 	if lc.TurnBundles[3].Compressed {
@@ -63,32 +59,48 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 		CurrentTurn: 4,
 		TurnBundles: []TurnBundle{
 			{
-				Turn:          1,
-				Compressed:    true,
-				PatchUpdate:   "## Patch Update\n- app/handler/auth.go: +2 -1",
-				DurableUpdate: "## Durable Update\nAccepted Decisions:\n- DEC-1: keep old patch context",
+				Turn:       1,
+				Compressed: true,
+				PatchDeltas: []PatchDeltaEntry{{
+					Turn:    1,
+					Seq:     1,
+					Path:    "app/handler/auth.go",
+					Added:   2,
+					Removed: 1,
+				}},
+				DurableDeltas: []DurableDeltaEntry{{
+					Turn: 1,
+					Seq:  1,
+					Update: action.DurablePayload{
+						Method:     action.DurableMethodAcceptDecision,
+						DecisionID: "DEC-1",
+						Text:       "keep old patch context",
+						Basis:      "preserve durable context through compression",
+					},
+				}},
 			},
 			{
-				Turn:            3,
-				UserMessages:    []TurnUserMessage{{Text: "recent user"}},
-				AssistantReply:  reply("<working_memory>\nrecent\n</working_memory>\n<status>\n<state>working</state>\n<summary>recent</summary>\n</status>\n<speech>recent speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "recent speech",
+				Turn:         3,
+				UserMessages: []TurnUserMessage{{Text: "recent user"}},
+				Reply:        parsedReply(reply("<working_memory>\nrecent\n</working_memory>\n<status>\n<state>working</state>\n<summary>recent</summary>\n</status>\n<speech>recent speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
-				Turn:            4,
-				UserMessages:    []TurnUserMessage{{Text: "current user"}},
-				AssistantReply:  reply("<working_memory>\ncurrent\n</working_memory>\n<status>\n<state>idle</state>\n<summary>current</summary>\n</status>\n<speech>current speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "current speech",
+				Turn:         4,
+				UserMessages: []TurnUserMessage{{Text: "current user"}},
+				Reply:        parsedReply(reply("<working_memory>\ncurrent\n</working_memory>\n<status>\n<state>idle</state>\n<summary>current</summary>\n</status>\n<speech>current speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
 	}
 
-	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
+	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, llmreply.ProtocolXMLReply, nil)
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}
 	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History 1") || !strings.Contains(msgs[0].Content, "## Patch Update") || !strings.Contains(msgs[0].Content, "## Durable Update") {
 		t.Fatalf("expected compressed developer message first, got %#v", msgs)
+	}
+	if !strings.Contains(msgs[0].Content, "decision accepted") || !strings.Contains(msgs[0].Content, "decision DEC-1: (accepted) keep old patch context") {
+		t.Fatalf("expected compressed durable history to render from deltas, got %#v", msgs[0])
 	}
 	if strings.Contains(msgs[0].Content, "System facts:") || strings.Contains(msgs[0].Content, "old result") {
 		t.Fatalf("compressed history should now show only update blocks, got %#v", msgs[0])
@@ -130,16 +142,14 @@ func TestCompressTurnBundleHistory_AccountsForFixedPromptMessages(t *testing.T) 
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{
 			{
-				Turn:            1,
-				UserMessages:    []TurnUserMessage{{Text: "first user"}},
-				AssistantReply:  reply("<working_memory>\none\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "one speech",
+				Turn:         1,
+				UserMessages: []TurnUserMessage{{Text: "first user"}},
+				Reply:        parsedReply(reply("<working_memory>\none\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
-				Turn:            2,
-				UserMessages:    []TurnUserMessage{{Text: "second user"}},
-				AssistantReply:  reply("<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "two speech",
+				Turn:         2,
+				UserMessages: []TurnUserMessage{{Text: "second user"}},
+				Reply:        parsedReply(reply("<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
 	}
@@ -168,29 +178,31 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 		CurrentTurn: 4,
 		TurnBundles: []TurnBundle{
 			{
-				Turn:            1,
-				UserMessages:    []TurnUserMessage{{Text: "first user " + large}},
-				AssistantReply:  reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "one speech",
-				PatchUpdate:     "## Patch Update\n- app/handler/auth.go: +2 -1",
+				Turn:         1,
+				UserMessages: []TurnUserMessage{{Text: "first user " + large}},
+				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
+				PatchDeltas: []PatchDeltaEntry{{
+					Turn:    1,
+					Seq:     1,
+					Path:    "app/handler/auth.go",
+					Added:   2,
+					Removed: 1,
+				}},
 			},
 			{
-				Turn:            2,
-				UserMessages:    []TurnUserMessage{{Text: "second user " + large}},
-				AssistantReply:  reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "two speech",
+				Turn:         2,
+				UserMessages: []TurnUserMessage{{Text: "second user " + large}},
+				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
-				Turn:            3,
-				UserMessages:    []TurnUserMessage{{Text: "third user " + large}},
-				AssistantReply:  reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "three speech",
+				Turn:         3,
+				UserMessages: []TurnUserMessage{{Text: "third user " + large}},
+				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
-				Turn:            4,
-				UserMessages:    []TurnUserMessage{{Text: "fourth user"}},
-				AssistantReply:  reply("<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "four speech",
+				Turn:         4,
+				UserMessages: []TurnUserMessage{{Text: "fourth user"}},
+				Reply:        parsedReply(reply("<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
 	}

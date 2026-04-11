@@ -10,12 +10,19 @@ type ActionEventKind = promptstate.ActionEventKind
 type ActionEventEntry = promptstate.ActionEventEntry
 type TurnBundle = promptstate.TurnBundle
 type TurnUserMessage = promptstate.TurnUserMessage
+type ScriptOutputLogEntry = promptstate.ScriptOutputLogEntry
+type ScriptOutputEntry = promptstate.ScriptOutputEntry
 type DurableAssumptionState = promptstate.DurableAssumptionState
 type DurableDecisionState = promptstate.DurableDecisionState
 type DurableOpenThreadState = promptstate.DurableOpenThreadState
 type DurableState = promptstate.DurableState
 type PlanItemState = promptstate.PlanItemState
 type PlanState = promptstate.PlanState
+type PatchDeltaEntry = promptstate.PatchDeltaEntry
+type SessionTreeLineState = promptstate.SessionTreeLineState
+type ChildSessionStatusState = promptstate.ChildSessionStatusState
+type SessionDeltaEntry = promptstate.SessionDeltaEntry
+type PlanDeltaEntry = promptstate.PlanDeltaEntry
 type DurableDeltaEntry = promptstate.DurableDeltaEntry
 type StatusUpdateState = promptstate.StatusUpdateState
 type LocalContext = promptstate.LocalContext
@@ -46,6 +53,22 @@ func cloneUint64Map(in map[uint64]uint64) map[uint64]uint64 {
 
 func cloneDurableDeltas(in []DurableDeltaEntry) []DurableDeltaEntry {
 	return promptstate.CloneDurableDeltas(in)
+}
+
+func clonePatchDeltas(in []PatchDeltaEntry) []PatchDeltaEntry {
+	return promptstate.ClonePatchDeltas(in)
+}
+
+func cloneScriptOutputs(in []ScriptOutputEntry) []ScriptOutputEntry {
+	return promptstate.CloneScriptOutputEntries(in)
+}
+
+func cloneSessionDeltas(in []SessionDeltaEntry) []SessionDeltaEntry {
+	return promptstate.CloneSessionDeltas(in)
+}
+
+func clonePlanDeltas(in []PlanDeltaEntry) []PlanDeltaEntry {
+	return promptstate.ClonePlanDeltas(in)
 }
 
 func cloneDurableUpdatePayload(in action.DurablePayload) action.DurablePayload {

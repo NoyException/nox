@@ -93,11 +93,8 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending second"}),
 	}
 	a.Mailbox() <- event.Event{
-		Type: event.TypeLLMResultReady,
-		Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-			RequestID: calls[0].req.RequestID,
-			Text:      "<reply>\n<state>\nrequest_decision\n</state>\n<target>\nneed decision\n</target>\n<speak>\nneed user decision\n</speak>\n</reply>",
-		}),
+		Type:    event.TypeLLMResultReady,
+		Payload: event.MustMarshalPayload(readyPayloadRequest(calls[0].req.RequestID, "<reply>\n<state>\nrequest_decision\n</state>\n<target>\nneed decision\n</target>\n<speak>\nneed user decision\n</speak>\n</reply>")),
 	}
 
 	deadline := time.Now().Add(800 * time.Millisecond)

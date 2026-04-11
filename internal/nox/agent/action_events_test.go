@@ -62,3 +62,37 @@ func TestUpsertActionEvent_TerminalResultReusePIDMarksOlderResultStale(t *testin
 		t.Fatalf("new terminal result should stay fresh, got %#v", events[1])
 	}
 }
+
+func TestUpsertActionEvent_ScriptResultPersistsStructuredScriptOutput(t *testing.T) {
+	lc := &LocalContext{CurrentTurn: 2}
+
+	upsertActionEvent(lc, ActionEventEntry{
+		ActionID:  9,
+		Kind:      string(action.KindScript),
+		Name:      "starlark",
+		EventKind: ActionEventKindResult,
+		Status:    "completed",
+		Summary:   "starlark script completed with 2 log line(s)",
+		Display:   "fallback display",
+		Output: map[string]any{
+			"logs": []any{
+				map[string]any{"text": "first line", "profile": "short", "head_chars": 12, "tail_chars": 8},
+				map[string]any{"text": "second line", "profile": "error", "delay_drop": true},
+			},
+		},
+	})
+
+	if len(lc.TurnBundles) != 1 || len(lc.TurnBundles[0].ScriptOutputs) != 1 {
+		t.Fatalf("script outputs = %#v", lc.TurnBundles)
+	}
+	got := lc.TurnBundles[0].ScriptOutputs[0]
+	if got.ActionID != 9 || got.Turn != 2 || got.Status != "completed" {
+		t.Fatalf("unexpected script output header = %#v", got)
+	}
+	if len(got.Logs) != 2 || got.Logs[0].Text != "first line" || got.Logs[0].Profile != "short" {
+		t.Fatalf("unexpected script output logs = %#v", got.Logs)
+	}
+	if !got.Logs[1].DelayDrop || got.Logs[1].Profile != "error" {
+		t.Fatalf("unexpected structured log hints = %#v", got.Logs[1])
+	}
+}

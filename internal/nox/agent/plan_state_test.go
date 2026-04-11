@@ -43,7 +43,7 @@ func TestCaptureCurrentTurnHistoryStatusUpdates_OmitsNetNoopPlanUpdate(t *testin
 			},
 		},
 		TurnBundles: []TurnBundle{
-			{Turn: 1, PlanUpdate: "## Plan Update\n1. [Pending] inspect auth flow"},
+			{Turn: 1, PlanDeltas: []PlanDeltaEntry{{Turn: 1, Seq: 1, Items: []PlanItemState{{Step: "inspect auth flow", Status: "Pending"}}}}},
 			{Turn: 2},
 		},
 	}
@@ -51,8 +51,8 @@ func TestCaptureCurrentTurnHistoryStatusUpdates_OmitsNetNoopPlanUpdate(t *testin
 	markPlanStatusUpdate(lc)
 	llmprompt.CaptureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
 
-	if got := lc.TurnBundles[1].PlanUpdate; got != "" {
-		t.Fatalf("PlanUpdate = %q, want empty", got)
+	if got := lc.TurnBundles[1].PlanDeltas; len(got) != 0 {
+		t.Fatalf("PlanDeltas = %#v, want empty", got)
 	}
 }
 
@@ -66,7 +66,7 @@ func TestCaptureCurrentTurnHistoryStatusUpdates_PersistsFactualPlanChange(t *tes
 			},
 		},
 		TurnBundles: []TurnBundle{
-			{Turn: 1, PlanUpdate: "## Plan Update\n1. [Pending] inspect auth flow"},
+			{Turn: 1, PlanDeltas: []PlanDeltaEntry{{Turn: 1, Seq: 1, Items: []PlanItemState{{Step: "inspect auth flow", Status: "Pending"}}}}},
 			{Turn: 2},
 		},
 	}
@@ -74,9 +74,9 @@ func TestCaptureCurrentTurnHistoryStatusUpdates_PersistsFactualPlanChange(t *tes
 	markPlanStatusUpdate(lc)
 	llmprompt.CaptureCurrentTurnHistoryStatusUpdates(nil, 0, lc)
 
-	if got := lc.TurnBundles[1].PlanUpdate; got == "" {
-		t.Fatal("expected PlanUpdate for factual plan change")
-	} else if got != "## Plan Update\n1. [InProgress] inspect auth flow" {
-		t.Fatalf("PlanUpdate = %q", got)
+	if got := lc.TurnBundles[1].PlanDeltas; len(got) != 1 {
+		t.Fatalf("expected one PlanDelta, got %#v", got)
+	} else if len(got[0].Items) != 1 || got[0].Items[0].Step != "inspect auth flow" || got[0].Items[0].Status != "InProgress" {
+		t.Fatalf("PlanDeltas = %#v", got)
 	}
 }

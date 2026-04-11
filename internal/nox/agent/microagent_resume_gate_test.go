@@ -46,7 +46,7 @@ func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlockin
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular session update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)\ncode.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** End Patch\"\"\")")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload(reply("<working_memory>\napply the regular update, then wait for the patch permission.\n</working_memory>\n<status>\n<state>working</state>\n<summary>mixed actions</summary>\n</status>\n<speech>regular session update can complete now, while the file edit must wait for permission</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nsession.delete(session_id=1)\ncode.apply_patch(content=r\"\"\"*** Begin Patch\n*** Update File: foo.txt\n@@\n-old\n+new\n*** End Patch\"\"\")")))}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -86,7 +86,7 @@ func TestAgent_WorkingScriptImmediatelyResumesLLMWhenUnblocked(t *testing.T) {
 	}
 
 	start := time.Now()
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nkeep moving without waiting for supervisor input.\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue autonomous execution</summary>\n</status>\n<speech>the next direct step is already clear, so execution should continue immediately</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"step complete\")")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload(reply("<working_memory>\nkeep moving without waiting for supervisor input.\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue autonomous execution</summary>\n</status>\n<speech>the next direct step is already clear, so execution should continue immediately</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"step complete\")")))}
 
 	select {
 	case <-requester.ch:
@@ -116,7 +116,7 @@ func TestAgent_WorkingReplyWithoutScriptImmediatelyResumesLLM(t *testing.T) {
 	}
 
 	start := time.Now()
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{Text: reply("<working_memory>\nkeep moving with the next reasoning step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue autonomous execution</summary>\n</status>\n<speech>the next reasoning step is already clear, so continue immediately</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>")})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload(reply("<working_memory>\nkeep moving with the next reasoning step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue autonomous execution</summary>\n</status>\n<speech>the next reasoning step is already clear, so continue immediately</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>")))}
 
 	select {
 	case <-requester.ch:
@@ -149,10 +149,7 @@ func TestAgent_WorkingScriptFailureImmediatelyResumesLLM(t *testing.T) {
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: call.req.RequestID,
-		Text:      reply("<working_memory>\ntry the script, and if it fails keep reasoning immediately.\n</working_memory>\n<status>\n<state>working</state>\n<summary>keep moving</summary>\n</status>\n<speech>attempt the script, then continue reasoning if it fails</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"step\")"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(call.req.RequestID, reply("<working_memory>\ntry the script, and if it fails keep reasoning immediately.\n</working_memory>\n<status>\n<state>working</state>\n<summary>keep moving</summary>\n</status>\n<speech>attempt the script, then continue reasoning if it fails</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"step\")")))}
 
 	var emitted action.Action
 	select {

@@ -360,7 +360,7 @@ func HasPendingUserMessages(lc LocalContext) bool {
 		if len(bundle.UserMessages) == 0 {
 			continue
 		}
-		if strings.TrimSpace(bundle.AssistantReply) != "" {
+		if bundle.Reply != nil {
 			continue
 		}
 		return true
@@ -374,7 +374,7 @@ func pendingUserMessages(lc LocalContext) []string {
 		if bundle.Turn <= lc.CurrentTurn {
 			continue
 		}
-		if strings.TrimSpace(bundle.AssistantReply) != "" {
+		if bundle.Reply != nil {
 			continue
 		}
 		for _, userMsg := range bundle.UserMessages {
@@ -415,10 +415,20 @@ func ConsumePendingUserMessages(lc *LocalContext) []string {
 // RenderSessionTree returns a stable, readable tree view.
 // For now this is a best-effort renderer over the in-memory graph.
 func RenderSessionTree(g *session.Overview, focus session.ID) string {
-	if g == nil || g.Graph.Sessions == nil {
+	if g == nil || g.Graph == nil || g.Graph.Sessions == nil {
 		return "(no sessions)"
 	}
+	lines := sessionTreeLinesFromOverview(g, focus)
+	if len(lines) == 0 {
+		return "(no sessions)"
+	}
+	return renderSessionTreeFromLines(lines)
+}
 
+func sessionTreeLinesFromOverview(g *session.Overview, focus session.ID) []SessionTreeLineState {
+	if g == nil || g.Graph == nil || g.Graph.Sessions == nil {
+		return nil
+	}
 	// Find roots by parent pointer.
 	sessions := make([]*session.Session, 0, len(g.Graph.Sessions))
 	for _, t := range g.Graph.Sessions {
@@ -449,12 +459,11 @@ func RenderSessionTree(g *session.Overview, focus session.ID) string {
 		}
 	}
 	if allNoTree {
-		var fb strings.Builder
+		lines := make([]SessionTreeLineState, 0, len(sessions))
 		for _, t := range sessions {
-			fb.WriteString(renderSessionLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
-			fb.WriteString("\n")
+			lines = append(lines, sessionTreeLineFromSession(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
 		}
-		return strings.TrimRight(fb.String(), "\n")
+		return lines
 	}
 
 	isChild := map[session.ID]bool{}
@@ -477,12 +486,11 @@ func RenderSessionTree(g *session.Overview, focus session.ID) string {
 	}
 	if len(roots) == 0 {
 		// Fallback: render all sessions linearly.
-		var fb strings.Builder
+		lines := make([]SessionTreeLineState, 0, len(sessions))
 		for _, t := range sessions {
-			fb.WriteString(renderSessionLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
-			fb.WriteString("\n")
+			lines = append(lines, sessionTreeLineFromSession(t, focus, g.DisplayStatus(t.ID), visibleIDs, 0))
 		}
-		return strings.TrimRight(fb.String(), "\n")
+		return lines
 	}
 
 	childrenOf := map[session.ID][]*session.Session{}
@@ -497,11 +505,10 @@ func RenderSessionTree(g *session.Overview, focus session.ID) string {
 		childrenOf[id] = cs
 	}
 
-	var b strings.Builder
+	lines := make([]SessionTreeLineState, 0, len(sessions))
 	var walk func(t *session.Session, depth int)
 	walk = func(t *session.Session, depth int) {
-		b.WriteString(renderSessionLine(t, focus, g.DisplayStatus(t.ID), visibleIDs, depth))
-		b.WriteString("\n")
+		lines = append(lines, sessionTreeLineFromSession(t, focus, g.DisplayStatus(t.ID), visibleIDs, depth))
 		for _, c := range childrenOf[t.ID] {
 			walk(c, depth+1)
 		}
@@ -509,23 +516,56 @@ func RenderSessionTree(g *session.Overview, focus session.ID) string {
 	for _, r := range roots {
 		walk(r, 0)
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return lines
+}
+
+func renderSessionTreeFromLines(lines []SessionTreeLineState) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(renderSessionTreeLine(line))
+	}
+	return b.String()
+}
+
+func sessionTreeLineFromSession(t *session.Session, focus session.ID, status string, visibleIDs map[session.ID]bool, depth int) SessionTreeLineState {
+	if t == nil {
+		return SessionTreeLineState{}
+	}
+	return SessionTreeLineState{
+		SessionID: uint64(t.ID),
+		Depth:     depth,
+		Visible:   visibleIDs[t.ID],
+		Focus:     t.ID == focus,
+		Status:    oneLine(status),
+		Summary:   oneLine(t.Summary),
+	}
 }
 
 func renderSessionLine(t *session.Session, focus session.ID, status string, visibleIDs map[session.ID]bool, depth int) string {
-	if t == nil {
-		return ""
+	return renderSessionTreeLine(sessionTreeLineFromSession(t, focus, status, visibleIDs, depth))
+}
+
+func renderSessionTreeLine(line SessionTreeLineState) string {
+	depth := line.Depth
+	if depth < 0 {
+		depth = 0
 	}
 	indent := strings.Repeat("  ", depth)
 	mark := ""
-	if t.ID == focus {
+	if line.Focus {
 		mark = "**FOCUS** "
 	}
 	idText := "?"
-	if visibleIDs[t.ID] {
-		idText = fmt.Sprintf("%d", t.ID)
+	if line.Visible {
+		idText = fmt.Sprintf("%d", line.SessionID)
 	}
-	return fmt.Sprintf("%s- [%s] %s(%s) %s", indent, idText, mark, status, oneLine(t.Summary))
+	return fmt.Sprintf("%s- [%s] %s(%s) %s", indent, idText, mark, oneLine(line.Status), oneLine(line.Summary))
 }
 
 func oneLine(s string) string {
@@ -741,6 +781,87 @@ func renderSessionsUpdate(overview *session.Overview, focus session.ID) string {
 	return "# Session Tree Update\n" + block
 }
 
+func captureSessionDeltaEntry(overview *session.Overview, focus session.ID, turn, seq uint64) (SessionDeltaEntry, bool) {
+	entry := SessionDeltaEntry{
+		Turn:          turn,
+		Seq:           seq,
+		Tree:          sessionTreeLinesFromOverview(overview, focus),
+		ChildStatuses: childSessionStatusesFromOverview(overview, focus),
+	}
+	entry.ChildStatusKnown = sessionChildStatusKnown(overview, focus)
+	if len(entry.Tree) == 0 && !entry.ChildStatusKnown {
+		return SessionDeltaEntry{}, false
+	}
+	return entry, true
+}
+
+func childSessionStatusesFromOverview(overview *session.Overview, focus session.ID) []ChildSessionStatusState {
+	if overview == nil || overview.Graph == nil {
+		return nil
+	}
+	ft, ok := overview.Graph.Get(focus)
+	if !ok || ft == nil || len(ft.Children) == 0 {
+		return nil
+	}
+	childIDs := append([]session.ID(nil), ft.Children...)
+	sort.Slice(childIDs, func(i, j int) bool { return childIDs[i] < childIDs[j] })
+	out := make([]ChildSessionStatusState, 0, len(childIDs))
+	for _, cid := range childIDs {
+		ct, ok := overview.Graph.Get(cid)
+		if !ok || ct == nil {
+			continue
+		}
+		out = append(out, ChildSessionStatusState{
+			SessionID: uint64(cid),
+			State:     oneLine(overview.DisplayStatus(cid)),
+			Target:    oneLine(ct.Summary),
+		})
+	}
+	return out
+}
+
+func sessionChildStatusKnown(overview *session.Overview, focus session.ID) bool {
+	if overview == nil || overview.Graph == nil {
+		return false
+	}
+	_, ok := overview.Graph.Get(focus)
+	return ok
+}
+
+func renderSessionDeltaUpdate(entry SessionDeltaEntry) string {
+	sections := make([]string, 0, 2)
+	if block := strings.TrimSpace(renderSessionTreeFromLines(entry.Tree)); block != "" {
+		sections = append(sections, "### Session Tree Status\n"+block)
+	}
+	if block := renderChildStatusesFromSnapshot(entry.ChildStatuses, entry.ChildStatusKnown, "Current Child Status"); block != "" {
+		sections = append(sections, block)
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	return "## Session Tree Update\n" + strings.Join(sections, "\n\n")
+}
+
+func renderSessionDeltasUpdate(items []SessionDeltaEntry) string {
+	if len(items) == 0 {
+		return ""
+	}
+	sorted := cloneSessionDeltas(items)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Seq == sorted[j].Seq {
+			return sorted[i].Turn < sorted[j].Turn
+		}
+		return sorted[i].Seq < sorted[j].Seq
+	})
+	sections := make([]string, 0, len(sorted))
+	for _, item := range sorted {
+		if block := renderSessionDeltaUpdate(item); block != "" {
+			sections = append(sections, block)
+		}
+	}
+	return strings.Join(sections, "\n\n")
+}
+
 func renderCurrentDurableState(state DurableState) string {
 	var b strings.Builder
 	b.WriteString("# Current Durable State")
@@ -862,8 +983,64 @@ func renderPlanUpdate(state PlanState) string {
 	return "# Plan Update\n" + block
 }
 
-func BuildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
-	return buildHistoryMessagesFromBundles(overview, sid, lc, permissionGroups)
+func normalizedPlanItems(items []PlanItemState) []PlanItemState {
+	out := make([]PlanItemState, 0, len(items))
+	for _, item := range items {
+		step := strings.TrimSpace(item.Step)
+		status := strings.TrimSpace(item.Status)
+		note := strings.TrimSpace(item.Note)
+		if step == "" || status == "" {
+			continue
+		}
+		out = append(out, PlanItemState{Step: step, Status: status, Note: note})
+	}
+	return out
+}
+
+func planDeltaEqual(left, right *PlanDeltaEntry) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	leftItems := normalizedPlanItems(left.Items)
+	rightItems := normalizedPlanItems(right.Items)
+	if len(leftItems) != len(rightItems) {
+		return false
+	}
+	for i := range leftItems {
+		if leftItems[i] != rightItems[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func renderPlanDeltaUpdate(entry PlanDeltaEntry) string {
+	state := PlanState{Items: normalizedPlanItems(entry.Items)}
+	return renderHistoryStatusUpdateSection("## Plan Update", renderCurrentPlanState(state), "# Current Plan")
+}
+
+func renderPlanDeltasUpdate(items []PlanDeltaEntry) string {
+	if len(items) == 0 {
+		return ""
+	}
+	sorted := clonePlanDeltas(items)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Seq == sorted[j].Seq {
+			return sorted[i].Turn < sorted[j].Turn
+		}
+		return sorted[i].Seq < sorted[j].Seq
+	})
+	sections := make([]string, 0, len(sorted))
+	for _, item := range sorted {
+		if block := renderPlanDeltaUpdate(item); block != "" {
+			sections = append(sections, block)
+		}
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func BuildConversationHistoryMessages(overview *session.Overview, sid session.ID, lc LocalContext, replyProtocol llmreply.Protocol, permissionGroups *PermissionGroups) []session.LLMMessage {
+	return buildHistoryMessagesFromBundles(overview, sid, lc, replyProtocol, permissionGroups)
 }
 
 func RenderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
@@ -873,7 +1050,7 @@ func RenderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle
 func latestAssistantBundleTurn(bundles []TurnBundle) uint64 {
 	var latest uint64
 	for _, bundle := range bundles {
-		if strings.TrimSpace(bundle.AssistantReply) == "" {
+		if bundle.Reply == nil {
 			continue
 		}
 		if bundle.Turn > latest {
@@ -893,24 +1070,32 @@ func sortedTurnBundles(bundles []TurnBundle) []TurnBundle {
 	return out
 }
 
-func renderTurnTranscript(bundle TurnBundle) (string, string) {
+func renderTurnTranscript(bundle TurnBundle, replyProtocol llmreply.Protocol) (string, string) {
 	if bundle.Turn == 0 {
 		return "", ""
 	}
-	if content := strings.TrimSpace(bundle.AssistantReply); content != "" {
-		return content, "assistant"
+	if bundle.Reply != nil {
+		if len(bundle.Reply.ParseErrors) > 0 {
+			return "", ""
+		}
+		content, err := llmreply.RenderLLMReply(replyProtocol, bundle.Reply)
+		if err == nil && strings.TrimSpace(content) != "" {
+			return content, "assistant"
+		}
 	}
-	speech := oneLine(bundle.AssistantSpeech)
-	if speech == "" {
-		return "", ""
+	if bundle.Reply != nil {
+		speech := oneLine(bundle.Reply.Status.Speech)
+		if speech != "" {
+			return "Assistant transcript: " + speech, "developer"
+		}
 	}
-	return "Assistant transcript: " + speech, "developer"
+	return "", ""
 }
 
 func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
-	parseErrorsBlock := renderTurnParseErrors(bundle.ParseErrors)
-	windows := renderScriptHistoryWindows(bundle.ActionEvents)
-	patches := SummarizeTurnPatchUpdates(bundle.ActionEvents)
+	parseErrorsBlock := renderTurnParseErrors(turnBundleParseErrors(bundle))
+	windows := renderScriptOutputWindows(storedOrDerivedScriptOutputs(bundle))
+	patches := storedOrDerivedTurnPatchDeltas(bundle)
 	statusUpdates := renderTurnHistoryStatusUpdates(overview, sid, bundle, lc, permissionGroups)
 	if isPurePendingUserTurn(bundle) {
 		return ""
@@ -921,7 +1106,7 @@ func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle
 
 	sections := make([]string, 0, 3)
 	sections = append(sections, renderTurnScriptOutputBlock(bundle.ActionEvents, windows))
-	if block := RenderPatchUpdateBlock(patches); block != "" {
+	if block := renderPatchDeltasBlock(patches); block != "" {
 		sections = append(sections, block)
 	}
 	if statusUpdates != "" {
@@ -938,35 +1123,25 @@ func isPurePendingUserTurn(bundle TurnBundle) bool {
 	if len(bundle.UserMessages) == 0 {
 		return false
 	}
-	if strings.TrimSpace(bundle.AssistantReply) != "" || strings.TrimSpace(bundle.AssistantSpeech) != "" {
+	if bundle.Reply != nil {
 		return false
 	}
-	if len(bundle.ParseErrors) > 0 || len(bundle.ActionEvents) > 0 || len(bundle.DurableDeltas) > 0 {
+	if len(turnBundleParseErrors(bundle)) > 0 || len(bundle.ActionEvents) > 0 || len(bundle.ScriptOutputs) > 0 || len(bundle.PatchDeltas) > 0 || len(bundle.SessionDeltas) > 0 || len(bundle.PlanDeltas) > 0 || len(bundle.DurableDeltas) > 0 {
 		return false
-	}
-	for _, block := range []string{bundle.PatchUpdate, bundle.SessionsUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
-		if strings.TrimSpace(block) != "" {
-			return false
-		}
 	}
 	return true
 }
 
 func renderTurnHistoryStatusUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
-	sections := storedTurnHistoryStatusUpdates(bundle)
+	sections := storedTurnHistoryStatusUpdates(bundle, lc)
 	if bundle.Turn != 0 && bundle.Turn == lc.CurrentTurn {
-		if allowPermission(permissionGroups, PermissionGroupSession) && bundle.SessionsUpdate == "" && lc.StatusUpdates.Sessions {
-			if block := renderSessionTreeHistoryUpdate(overview, sid); block != "" {
+		if allowPermission(permissionGroups, PermissionGroupSession) && len(bundle.SessionDeltas) == 0 && lc.StatusUpdates.Sessions {
+			if block := renderSessionHistoryUpdate(overview, sid); block != "" {
 				sections = append(sections, block)
 			}
 		}
-		if bundle.DurableUpdate == "" && lc.StatusUpdates.Durable {
-			if block := renderDurableHistoryUpdate(lc.DurableState); block != "" {
-				sections = append(sections, block)
-			}
-		}
-		if bundle.PlanUpdate == "" && lc.StatusUpdates.Plan {
-			if block := renderPlanHistoryUpdate(lc.PlanState); block != "" {
+		if len(bundle.PlanDeltas) == 0 && lc.StatusUpdates.Plan {
+			if block := renderPlanDeltaUpdate(PlanDeltaEntry{Items: normalizedPlanItems(lc.PlanState.Items)}); block != "" {
 				sections = append(sections, block)
 			}
 		}
@@ -993,28 +1168,26 @@ func renderHistoryStatusUpdateSection(title, block, trimHeading string) string {
 	return title + "\n" + block
 }
 
-func renderSessionTreeHistoryUpdate(overview *session.Overview, sid session.ID) string {
-	block := strings.TrimSpace(renderSessionsUpdateBlock(overview, sid))
-	if block == "" {
+func renderSessionHistoryUpdate(overview *session.Overview, sid session.ID) string {
+	entry, ok := captureSessionDeltaEntry(overview, sid, 0, 0)
+	if !ok {
 		return ""
 	}
-	return "## Session Tree Update\n" + block
+	return renderSessionDeltaUpdate(entry)
 }
 
-func renderDurableHistoryUpdate(state DurableState) string {
-	return renderHistoryStatusUpdateSection("## Durable Update", renderCurrentDurableState(state), "# Current Durable State")
-}
-
-func renderPlanHistoryUpdate(state PlanState) string {
-	return renderHistoryStatusUpdateSection("## Plan Update", renderCurrentPlanState(state), "# Current Plan")
-}
-
-func storedTurnHistoryStatusUpdates(bundle TurnBundle) []string {
+func storedTurnHistoryStatusUpdates(bundle TurnBundle, lc LocalContext) []string {
 	sections := make([]string, 0, 4)
-	for _, block := range []string{bundle.PatchUpdate, bundle.SessionsUpdate, bundle.DurableUpdate, bundle.PlanUpdate} {
+	for _, block := range []string{
+		renderSessionDeltasUpdate(bundle.SessionDeltas),
+		renderPlanDeltasUpdate(bundle.PlanDeltas),
+	} {
 		if block = strings.TrimSpace(block); block != "" {
 			sections = append(sections, block)
 		}
+	}
+	if block := renderTurnDurableUpdate(bundle, lc); block != "" {
+		sections = append(sections, block)
 	}
 	return sections
 }
@@ -1064,24 +1237,31 @@ func CaptureCurrentTurnHistoryStatusUpdates(overview *session.Overview, sid sess
 		return
 	}
 	if lc.StatusUpdates.Sessions {
-		lc.TurnBundles[idx].SessionsUpdate = renderSessionTreeHistoryUpdate(overview, sid)
-	}
-	if lc.StatusUpdates.Durable {
-		lc.TurnBundles[idx].DurableUpdate = renderDurableHistoryUpdate(lc.DurableState)
+		if entry, ok := captureSessionDeltaEntry(overview, sid, lc.CurrentTurn, 0); ok {
+			entry.Seq = allocateHistorySeq(lc)
+			lc.TurnBundles[idx].SessionDeltas = []SessionDeltaEntry{entry}
+		} else {
+			lc.TurnBundles[idx].SessionDeltas = nil
+		}
 	}
 	if lc.StatusUpdates.Plan {
-		currentPlanUpdate := strings.TrimSpace(renderPlanHistoryUpdate(lc.PlanState))
-		lastStoredPlanUpdate := ""
+		currentPlanDelta := PlanDeltaEntry{
+			Turn:  lc.CurrentTurn,
+			Items: normalizedPlanItems(lc.PlanState.Items),
+		}
+		var lastStoredPlanDelta *PlanDeltaEntry
 		for i := idx - 1; i >= 0; i-- {
-			if block := strings.TrimSpace(lc.TurnBundles[i].PlanUpdate); block != "" {
-				lastStoredPlanUpdate = block
+			if len(lc.TurnBundles[i].PlanDeltas) > 0 {
+				last := lc.TurnBundles[i].PlanDeltas[len(lc.TurnBundles[i].PlanDeltas)-1]
+				lastStoredPlanDelta = &last
 				break
 			}
 		}
-		if currentPlanUpdate == lastStoredPlanUpdate {
-			lc.TurnBundles[idx].PlanUpdate = ""
+		if planDeltaEqual(lastStoredPlanDelta, &currentPlanDelta) {
+			lc.TurnBundles[idx].PlanDeltas = nil
 		} else {
-			lc.TurnBundles[idx].PlanUpdate = currentPlanUpdate
+			currentPlanDelta.Seq = allocateHistorySeq(lc)
+			lc.TurnBundles[idx].PlanDeltas = []PlanDeltaEntry{currentPlanDelta}
 		}
 	}
 }
@@ -1111,6 +1291,13 @@ func renderTurnParseErrors(items []string) string {
 	return b.String()
 }
 
+func turnBundleParseErrors(bundle TurnBundle) []string {
+	if bundle.Reply == nil {
+		return nil
+	}
+	return filterNonEmpty(bundle.Reply.ParseErrors)
+}
+
 func renderMostRecentDeliveredSpeech(lc LocalContext) string {
 	speech, turnsAgo := mostRecentDeliveredSpeech(lc)
 	if speech == "" || turnsAgo < 0 {
@@ -1133,7 +1320,10 @@ func mostRecentDeliveredSpeech(lc LocalContext) (string, int) {
 	}
 	bundles := sortedTurnBundles(lc.TurnBundles)
 	for i := len(bundles) - 1; i >= 0; i-- {
-		speech := strings.TrimSpace(bundles[i].AssistantSpeech)
+		speech := ""
+		if bundles[i].Reply != nil {
+			speech = strings.TrimSpace(bundles[i].Reply.Status.Speech)
+		}
 		if speech == "" {
 			continue
 		}
@@ -1151,16 +1341,19 @@ type applyPatchTurnResult struct {
 	Err     string
 }
 
-type applyPatchTurnDelta struct {
-	Path    string
-	Added   int
-	Removed int
-	Deleted bool
-	Failed  bool
-	Failure string
+func SummarizeTurnPatchUpdates(items []ActionEventEntry) []string {
+	deltas := CollectTurnPatchDeltas(items)
+	if len(deltas) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(deltas))
+	for _, item := range deltas {
+		out = append(out, renderPatchDeltaSummary(item))
+	}
+	return out
 }
 
-func SummarizeTurnPatchUpdates(items []ActionEventEntry) []string {
+func CollectTurnPatchDeltas(items []ActionEventEntry) []PatchDeltaEntry {
 	if len(items) == 0 {
 		return nil
 	}
@@ -1172,7 +1365,7 @@ func SummarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 		return events[i].Seq < events[j].Seq
 	})
 
-	var out []string
+	var out []PatchDeltaEntry
 	for _, item := range events {
 		if item.Stale || item.EventKind != ActionEventKindResult {
 			continue
@@ -1195,17 +1388,39 @@ func SummarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 					if strings.TrimSpace(delta.Path) != path {
 						continue
 					}
-					out = append(out, renderApplyPatchTurnDelta(path, delta))
+					delta.Turn = item.Turn
+					if delta.Seq == 0 {
+						delta.Seq = item.Seq
+					}
+					out = append(out, delta)
 					matched = true
 					break
 				}
 				if !matched {
-					out = append(out, path+": failed")
+					out = append(out, PatchDeltaEntry{
+						Turn:    item.Turn,
+						Seq:     item.Seq,
+						Path:    path,
+						Failed:  true,
+						Failure: "failed",
+					})
 				}
 			} else if result.Err != "" {
-				out = append(out, renderApplyPatchTurnFailure(path, result.Err))
+				out = append(out, PatchDeltaEntry{
+					Turn:    item.Turn,
+					Seq:     item.Seq,
+					Path:    path,
+					Failed:  true,
+					Failure: result.Err,
+				})
 			} else {
-				out = append(out, path+": failed")
+				out = append(out, PatchDeltaEntry{
+					Turn:    item.Turn,
+					Seq:     item.Seq,
+					Path:    path,
+					Failed:  true,
+					Failure: "failed",
+				})
 			}
 		}
 	}
@@ -1215,15 +1430,18 @@ func SummarizeTurnPatchUpdates(items []ActionEventEntry) []string {
 	return out
 }
 
-func renderApplyPatchTurnFailure(path, failure string) string {
-	failure = strings.TrimSpace(failure)
-	if failure == "" || strings.EqualFold(failure, "unknown error") {
-		return path + ": failed"
+func renderPatchDeltaSummary(delta PatchDeltaEntry) string {
+	path := strings.TrimSpace(delta.Path)
+	if path == "" {
+		path = "(unknown path)"
 	}
-	return fmt.Sprintf("%s: %s", path, failure)
-}
-
-func renderApplyPatchTurnDelta(path string, delta applyPatchTurnDelta) string {
+	if delta.Failed {
+		failure := strings.TrimSpace(delta.Failure)
+		if failure == "" || strings.EqualFold(failure, "unknown error") || strings.EqualFold(failure, "failed") {
+			return path + ": failed"
+		}
+		return fmt.Sprintf("%s: %s", path, failure)
+	}
 	switch {
 	case delta.Deleted && delta.Added == 0 && delta.Removed == 0:
 		return path + ": deleted file"
@@ -1357,7 +1575,7 @@ func ApplyPatchTurnFailureSummary(errText string) string {
 	return errText
 }
 
-func applyPatchTurnDeltasFromDiff(raw any) []applyPatchTurnDelta {
+func applyPatchTurnDeltasFromDiff(raw any) []PatchDeltaEntry {
 	diff, _ := raw.(string)
 	diff = strings.TrimSpace(diff)
 	if diff == "" {
@@ -1367,7 +1585,7 @@ func applyPatchTurnDeltasFromDiff(raw any) []applyPatchTurnDelta {
 	if err != nil {
 		return nil
 	}
-	out := make([]applyPatchTurnDelta, 0, len(doc.Ops))
+	out := make([]PatchDeltaEntry, 0, len(doc.Ops))
 	for _, op := range doc.Ops {
 		path := strings.TrimSpace(op.Path)
 		if moveTo := strings.TrimSpace(op.MoveTo); moveTo != "" {
@@ -1376,7 +1594,7 @@ func applyPatchTurnDeltasFromDiff(raw any) []applyPatchTurnDelta {
 		if path == "" {
 			continue
 		}
-		delta := applyPatchTurnDelta{Path: path}
+		delta := PatchDeltaEntry{Path: path}
 		switch op.Kind {
 		case tool.PatchOpAdd:
 			delta.Added += len(op.Add)
@@ -1399,6 +1617,41 @@ func applyPatchTurnDeltasFromDiff(raw any) []applyPatchTurnDelta {
 	return out
 }
 
+func storedOrDerivedTurnPatchDeltas(bundle TurnBundle) []PatchDeltaEntry {
+	if len(bundle.PatchDeltas) > 0 {
+		deltas := clonePatchDeltas(bundle.PatchDeltas)
+		sort.SliceStable(deltas, func(i, j int) bool {
+			if deltas[i].Seq == deltas[j].Seq {
+				return deltas[i].Path < deltas[j].Path
+			}
+			return deltas[i].Seq < deltas[j].Seq
+		})
+		return deltas
+	}
+	return CollectTurnPatchDeltas(bundle.ActionEvents)
+}
+
+func renderPatchDeltasBlock(items []PatchDeltaEntry) string {
+	if len(items) == 0 {
+		return ""
+	}
+	title := "## Patch Update"
+	if len(items) > 1 {
+		title = "## Patch Updates"
+	}
+	var b strings.Builder
+	b.WriteString(title)
+	for _, item := range items {
+		b.WriteString("\n- ")
+		b.WriteString(renderPatchDeltaSummary(item))
+	}
+	return b.String()
+}
+
+func RenderPatchDeltasBlock(items []PatchDeltaEntry) string {
+	return renderPatchDeltasBlock(items)
+}
+
 func anyStringValue(v any) string {
 	s, _ := v.(string)
 	return s
@@ -1409,31 +1662,70 @@ func anyBoolValue(v any) bool {
 	return b
 }
 
-func renderScriptHistoryWindows(items []ActionEventEntry) []string {
+func storedOrDerivedScriptOutputs(bundle TurnBundle) []ScriptOutputEntry {
+	if len(bundle.ScriptOutputs) > 0 {
+		items := cloneScriptOutputs(bundle.ScriptOutputs)
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].Seq == items[j].Seq {
+				return items[i].ActionID < items[j].ActionID
+			}
+			return items[i].Seq < items[j].Seq
+		})
+		return items
+	}
+	return collectScriptOutputsFromActionEvents(bundle.ActionEvents)
+}
+
+func collectScriptOutputsFromActionEvents(items []ActionEventEntry) []ScriptOutputEntry {
 	if len(items) == 0 {
 		return nil
 	}
-	scriptItems := make([]ActionEventEntry, 0, len(items))
+	scriptItems := make([]ScriptOutputEntry, 0, len(items))
 	for _, item := range items {
-		if strings.EqualFold(strings.TrimSpace(item.Kind), string(action.KindScript)) {
-			scriptItems = append(scriptItems, item)
+		if script, ok := scriptOutputFromActionEvent(item); ok {
+			scriptItems = append(scriptItems, script)
 		}
 	}
 	sort.SliceStable(scriptItems, func(i, j int) bool { return scriptItems[i].Seq < scriptItems[j].Seq })
-	out := make([]string, 0, len(scriptItems))
-	for _, item := range scriptItems {
-		if window := renderScriptHistoryWindow(item); window != "" {
+	return scriptItems
+}
+
+func scriptOutputFromActionEvent(item ActionEventEntry) (ScriptOutputEntry, bool) {
+	if item.EventKind != ActionEventKindResult {
+		return ScriptOutputEntry{}, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(item.Kind), string(action.KindScript)) {
+		return ScriptOutputEntry{}, false
+	}
+	return ScriptOutputEntry{
+		Turn:     item.Turn,
+		Seq:      item.Seq,
+		ActionID: item.ActionID,
+		Status:   strings.TrimSpace(item.Status),
+		Summary:  strings.TrimSpace(item.Summary),
+		Display:  strings.TrimSpace(item.Display),
+		Logs:     scriptOutputLogsFromAny(item.Output["logs"]),
+	}, true
+}
+
+func renderScriptOutputWindows(items []ScriptOutputEntry) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if window := renderScriptOutputWindow(item); window != "" {
 			out = append(out, window)
 		}
 	}
 	return out
 }
 
-func renderScriptHistoryWindow(item ActionEventEntry) string {
+func renderScriptOutputWindow(item ScriptOutputEntry) string {
 	summary := strings.TrimSpace(item.Summary)
 	status := strings.TrimSpace(item.Status)
 
-	entries := scriptHistoryEntriesFromAction(item)
+	entries := scriptHistoryEntriesFromStored(item)
 	display := strings.TrimSpace(item.Display)
 	seq := len(entries)
 	if len(entries) == 0 && display != "" {
@@ -1471,26 +1763,24 @@ func renderScriptHistoryWindow(item ActionEventEntry) string {
 }
 
 func scriptHistoryEntriesFromAction(item ActionEventEntry) []scriptHistoryEntry {
-	if len(item.Output) == 0 {
+	if script, ok := scriptOutputFromActionEvent(item); ok {
+		return scriptHistoryEntriesFromStored(script)
+	}
+	return nil
+}
+
+func scriptHistoryEntriesFromStored(item ScriptOutputEntry) []scriptHistoryEntry {
+	if len(item.Logs) == 0 {
 		return nil
 	}
-	rawEntries, ok := scriptHistoryRawLogEntries(item.Output["logs"])
-	if !ok {
-		return nil
-	}
-	out := make([]scriptHistoryEntry, 0, len(rawEntries))
-	for i, m := range rawEntries {
-		text, _ := m["text"].(string)
-		text = strings.TrimSpace(text)
+	out := make([]scriptHistoryEntry, 0, len(item.Logs))
+	for i, m := range item.Logs {
+		text := strings.TrimSpace(m.Text)
 		if text == "" {
 			continue
 		}
 		profile := scriptHistoryProfileMedium
-		profileText, _ := m["profile"].(string)
-		if strings.TrimSpace(profileText) == "" {
-			profileText, _ = m["importance"].(string)
-		}
-		switch strings.ToLower(strings.TrimSpace(profileText)) {
+		switch strings.ToLower(strings.TrimSpace(m.Profile)) {
 		case "low", "short":
 			profile = scriptHistoryProfileShort
 		case "high", "long":
@@ -1498,25 +1788,67 @@ func scriptHistoryEntriesFromAction(item ActionEventEntry) []scriptHistoryEntry 
 		case "error":
 			profile = scriptHistoryProfileError
 		}
-		headChars, ok := scriptHistoryIntValue(m["head_chars"])
-		if !ok {
-			headChars = scriptHistoryDefaultHeadCharsForProfile(profile)
-		}
-		tailChars, ok := scriptHistoryIntValue(m["tail_chars"])
-		if !ok {
-			tailChars = scriptHistoryDefaultTailCharsForProfile(profile)
-		}
-		delayDrop, _ := scriptHistoryBoolValue(m["delay_drop"])
+		headChars := m.HeadChars
+		tailChars := m.TailChars
 		out = append(out, scriptHistoryEntry{
 			Seq:       i + 1,
 			Text:      text,
 			Profile:   profile,
 			HeadChars: headChars,
 			TailChars: tailChars,
+			DelayDrop: m.DelayDrop,
+		})
+	}
+	return out
+}
+
+func scriptOutputLogsFromAny(raw any) []ScriptOutputLogEntry {
+	rawEntries, ok := scriptHistoryRawLogEntries(raw)
+	if !ok {
+		return nil
+	}
+	out := make([]ScriptOutputLogEntry, 0, len(rawEntries))
+	for _, m := range rawEntries {
+		text, _ := m["text"].(string)
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		profile, _ := m["profile"].(string)
+		if strings.TrimSpace(profile) == "" {
+			profile, _ = m["importance"].(string)
+		}
+		headChars, ok := scriptHistoryIntValue(m["head_chars"])
+		if !ok {
+			headChars = scriptHistoryDefaultHeadCharsForProfile(scriptHistoryProfileFromText(profile))
+		}
+		tailChars, ok := scriptHistoryIntValue(m["tail_chars"])
+		if !ok {
+			tailChars = scriptHistoryDefaultTailCharsForProfile(scriptHistoryProfileFromText(profile))
+		}
+		delayDrop, _ := scriptHistoryBoolValue(m["delay_drop"])
+		out = append(out, ScriptOutputLogEntry{
+			Text:      text,
+			Profile:   strings.TrimSpace(profile),
+			HeadChars: headChars,
+			TailChars: tailChars,
 			DelayDrop: delayDrop,
 		})
 	}
 	return out
+}
+
+func scriptHistoryProfileFromText(profile string) scriptHistoryProfile {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "low", "short":
+		return scriptHistoryProfileShort
+	case "high", "long":
+		return scriptHistoryProfileLong
+	case "error":
+		return scriptHistoryProfileError
+	default:
+		return scriptHistoryProfileMedium
+	}
 }
 
 func scriptHistoryIntValue(v any) (int, bool) {
@@ -1874,11 +2206,18 @@ func isPureScriptCompletionSummary(summary string) bool {
 }
 
 func renderDurableDeltasBlock(items []DurableDeltaEntry) string {
+	return renderDurableDeltasBlockFromState(items, nil)
+}
+
+func renderDurableDeltasBlockFromState(items []DurableDeltaEntry, before *DurableState) string {
 	if len(items) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	state := DurableState{}
+	if before != nil {
+		state = cloneDurableState(*before)
+	}
 	b.WriteString("Durable deltas:")
 	for _, item := range items {
 		b.WriteString("\n- ")
@@ -1894,6 +2233,22 @@ func renderDurableDeltasBlock(items []DurableDeltaEntry) string {
 
 func RenderDurableDeltasBlock(items []DurableDeltaEntry) string {
 	return renderDurableDeltasBlock(items)
+}
+
+func renderTurnDurableUpdate(bundle TurnBundle, lc LocalContext) string {
+	if len(bundle.DurableDeltas) == 0 {
+		return ""
+	}
+	deltas := append([]DurableDeltaEntry(nil), bundle.DurableDeltas...)
+	sort.SliceStable(deltas, func(i, j int) bool { return deltas[i].Seq < deltas[j].Seq })
+	before := durableStateBeforeTurn(lc, bundle.Turn)
+	body := renderDurableDeltasBlockFromState(deltas, &before)
+	body = strings.TrimSpace(strings.TrimPrefix(body, "Durable deltas:"))
+	body = strings.TrimLeft(body, "\n")
+	if body == "" {
+		return ""
+	}
+	return "## Durable Update\n" + body
 }
 
 func durableStateBeforeTurn(lc LocalContext, turn uint64) DurableState {
@@ -2125,34 +2480,26 @@ func renderOverviewChildStatuses(overview *session.Overview, focus session.ID) s
 }
 
 func renderOverviewChildStatusesWithTitle(overview *session.Overview, focus session.ID, title string) string {
-	if overview == nil || overview.Graph == nil {
+	return renderChildStatusesFromSnapshot(childSessionStatusesFromOverview(overview, focus), sessionChildStatusKnown(overview, focus), title)
+}
+
+func renderChildStatusesFromSnapshot(items []ChildSessionStatusState, known bool, title string) string {
+	if !known {
 		return ""
 	}
-	ft, ok := overview.Graph.Get(focus)
-	if !ok {
-		return ""
-	}
-	if len(ft.Children) == 0 {
+	if len(items) == 0 {
 		return "### " + title + "\n(no child sessions yet)"
 	}
-
-	childIDs := append([]session.ID(nil), ft.Children...)
-	sort.Slice(childIDs, func(i, j int) bool { return childIDs[i] < childIDs[j] })
-
 	var b strings.Builder
 	b.WriteString("### ")
 	b.WriteString(title)
-	for _, cid := range childIDs {
-		ct, ok := overview.Graph.Get(cid)
-		if !ok || ct == nil {
-			continue
-		}
-		parts := []string{fmt.Sprintf("state=`%s`", overview.DisplayStatus(cid))}
-		if target := oneLine(ct.Summary); target != "" {
+	for _, item := range items {
+		parts := []string{fmt.Sprintf("state=`%s`", oneLine(item.State))}
+		if target := oneLine(item.Target); target != "" {
 			parts = append(parts, fmt.Sprintf("target=%s", target))
 		}
 		b.WriteString("\n- session ")
-		b.WriteString(fmt.Sprintf("%d", cid))
+		b.WriteString(fmt.Sprintf("%d", item.SessionID))
 		b.WriteString(": ")
 		b.WriteString(strings.Join(parts, "; "))
 	}

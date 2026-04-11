@@ -7,6 +7,8 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -40,6 +42,7 @@ func upsertActionEvent(lc *LocalContext, entry ActionEventEntry) {
 	}
 	out = append(out, entry)
 	bundle.ActionEvents = out
+	upsertScriptOutput(bundle, entry)
 }
 
 func ensureTurnBundleIndex(lc *LocalContext, turn uint64) int {
@@ -79,7 +82,7 @@ func appendTurnUserMessage(lc *LocalContext, turn uint64, msg string) {
 	})
 }
 
-func storeAssistantReplyInTurnBundle(lc *LocalContext, turn uint64, acceptedReply, speech string) {
+func storeAssistantReplyInTurnBundle(lc *LocalContext, turn uint64, reply *llmreply.LLMReply) {
 	if lc == nil || turn == 0 {
 		return
 	}
@@ -87,30 +90,7 @@ func storeAssistantReplyInTurnBundle(lc *LocalContext, turn uint64, acceptedRepl
 	if idx < 0 {
 		return
 	}
-	lc.TurnBundles[idx].AssistantReply = strings.TrimSpace(acceptedReply)
-	lc.TurnBundles[idx].AssistantSpeech = strings.TrimSpace(speech)
-}
-
-func storeTurnParseErrors(lc *LocalContext, turn uint64, parseErrors []string) {
-	if lc == nil || turn == 0 {
-		return
-	}
-	idx := ensureTurnBundleIndex(lc, turn)
-	if idx < 0 {
-		return
-	}
-	lc.TurnBundles[idx].ParseErrors = append([]string(nil), filterNonEmpty(parseErrors)...)
-}
-
-func storeAssistantSpeechInTurnBundle(lc *LocalContext, turn uint64, speech string) {
-	if lc == nil || turn == 0 {
-		return
-	}
-	idx := ensureTurnBundleIndex(lc, turn)
-	if idx < 0 {
-		return
-	}
-	lc.TurnBundles[idx].AssistantSpeech = strings.TrimSpace(speech)
+	lc.TurnBundles[idx].Reply = promptstate.CloneLLMReply(reply)
 }
 
 func clearAssistantReplyInTurnBundle(lc *LocalContext, turn uint64) {
@@ -121,13 +101,165 @@ func clearAssistantReplyInTurnBundle(lc *LocalContext, turn uint64) {
 	if idx < 0 {
 		return
 	}
-	lc.TurnBundles[idx].AssistantReply = ""
-	lc.TurnBundles[idx].AssistantSpeech = ""
-	lc.TurnBundles[idx].ParseErrors = nil
-	lc.TurnBundles[idx].PatchUpdate = ""
-	lc.TurnBundles[idx].SessionsUpdate = ""
-	lc.TurnBundles[idx].DurableUpdate = ""
-	lc.TurnBundles[idx].PlanUpdate = ""
+	lc.TurnBundles[idx].Reply = nil
+	lc.TurnBundles[idx].ScriptOutputs = nil
+	lc.TurnBundles[idx].PatchDeltas = nil
+	lc.TurnBundles[idx].SessionDeltas = nil
+	lc.TurnBundles[idx].PlanDeltas = nil
+}
+
+func upsertScriptOutput(bundle *TurnBundle, entry ActionEventEntry) {
+	if bundle == nil {
+		return
+	}
+	script, ok := scriptOutputFromActionEvent(entry)
+	if !ok {
+		return
+	}
+	out := make([]ScriptOutputEntry, 0, len(bundle.ScriptOutputs)+1)
+	for _, existing := range bundle.ScriptOutputs {
+		if existing.ActionID == script.ActionID {
+			continue
+		}
+		out = append(out, existing)
+	}
+	out = append(out, script)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Seq == out[j].Seq {
+			return out[i].ActionID < out[j].ActionID
+		}
+		return out[i].Seq < out[j].Seq
+	})
+	bundle.ScriptOutputs = out
+}
+
+func scriptOutputFromActionEvent(entry ActionEventEntry) (ScriptOutputEntry, bool) {
+	if entry.EventKind != ActionEventKindResult {
+		return ScriptOutputEntry{}, false
+	}
+	if !strings.EqualFold(strings.TrimSpace(entry.Kind), string(action.KindScript)) {
+		return ScriptOutputEntry{}, false
+	}
+	return ScriptOutputEntry{
+		Turn:     entry.Turn,
+		Seq:      entry.Seq,
+		ActionID: entry.ActionID,
+		Status:   strings.TrimSpace(entry.Status),
+		Summary:  strings.TrimSpace(entry.Summary),
+		Display:  strings.TrimSpace(entry.Display),
+		Logs:     scriptOutputLogsFromActionOutput(entry.Output),
+	}, true
+}
+
+func scriptOutputLogsFromActionOutput(output map[string]any) []ScriptOutputLogEntry {
+	if len(output) == 0 {
+		return nil
+	}
+	rawEntries, ok := scriptOutputRawLogEntries(output["logs"])
+	if !ok {
+		return nil
+	}
+	out := make([]ScriptOutputLogEntry, 0, len(rawEntries))
+	for _, item := range rawEntries {
+		text, _ := item["text"].(string)
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		profile, _ := item["profile"].(string)
+		if strings.TrimSpace(profile) == "" {
+			profile, _ = item["importance"].(string)
+		}
+		headChars, ok := scriptOutputIntValue(item["head_chars"])
+		if !ok {
+			headChars = normalizedScriptOutputHeadChars(profile)
+		}
+		tailChars, ok := scriptOutputIntValue(item["tail_chars"])
+		if !ok {
+			tailChars = normalizedScriptOutputTailChars(profile)
+		}
+		delayDrop, _ := scriptOutputBoolValue(item["delay_drop"])
+		out = append(out, ScriptOutputLogEntry{
+			Text:      text,
+			Profile:   strings.TrimSpace(profile),
+			HeadChars: headChars,
+			TailChars: tailChars,
+			DelayDrop: delayDrop,
+		})
+	}
+	return out
+}
+
+func normalizedScriptOutputHeadChars(profile string) int {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "low", "short":
+		return 48
+	case "high", "long":
+		return 640
+	case "error":
+		return 320
+	default:
+		return 160
+	}
+}
+
+func normalizedScriptOutputTailChars(profile string) int {
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "low", "short":
+		return 48
+	case "high", "long":
+		return 640
+	case "error":
+		return 320
+	default:
+		return 160
+	}
+}
+
+func scriptOutputRawLogEntries(raw any) ([]map[string]any, bool) {
+	switch items := raw.(type) {
+	case []any:
+		out := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if ok {
+				out = append(out, m)
+			}
+		}
+		return out, len(out) > 0
+	case []map[string]any:
+		return items, len(items) > 0
+	default:
+		return nil, false
+	}
+}
+
+func scriptOutputIntValue(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case uint32:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func scriptOutputBoolValue(v any) (bool, bool) {
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	default:
+		return false, false
+	}
 }
 
 func allActionEvents(lc LocalContext) []ActionEventEntry {

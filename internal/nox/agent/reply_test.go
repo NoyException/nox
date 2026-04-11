@@ -1,6 +1,12 @@
 package agent
 
-import "strings"
+import (
+	"strings"
+	"testing"
+
+	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/llmreply"
+)
 
 func reply(body string) string {
 	state := legacyReplyBlock(body, "state")
@@ -51,4 +57,54 @@ func legacyReplyScript(body string) string {
 		return ""
 	}
 	return strings.TrimSpace(body[end+len("</cancel>"):])
+}
+
+func parsedReply(text string) *llmreply.LLMReply {
+	normalized := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	protocol := llmreply.ProtocolXMLReply
+	if strings.HasPrefix(normalized, "{") {
+		protocol = llmreply.ProtocolResponsesJSON
+	}
+	return llmreply.ParseLLMReply(protocol, normalized)
+}
+
+func readyPayload(text string) event.LLMResultReadyPayload {
+	normalized := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
+	parsed := parsedReply(text)
+	if parsed != nil && len(parsed.ParseErrors) == 0 {
+		protocol := llmreply.ProtocolXMLReply
+		if strings.HasPrefix(normalized, "{") {
+			protocol = llmreply.ProtocolResponsesJSON
+		}
+		if accepted, err := llmreply.AcceptedReplyText(protocol, normalized); err == nil {
+			normalized = accepted
+		}
+	}
+	return event.LLMResultReadyPayload{
+		Text:  normalized,
+		Reply: parsed,
+	}
+}
+
+func readyPayloadRequest(requestID, text string) event.LLMResultReadyPayload {
+	payload := readyPayload(text)
+	payload.RequestID = requestID
+	return payload
+}
+
+func spokenReply(speech string) *llmreply.LLMReply {
+	return &llmreply.LLMReply{
+		Status: llmreply.AgentStatus{
+			Speech: strings.TrimSpace(speech),
+		},
+	}
+}
+
+func renderReply(t testing.TB, protocol llmreply.Protocol, reply *llmreply.LLMReply) string {
+	t.Helper()
+	rendered, err := llmreply.RenderLLMReply(protocol, reply)
+	if err != nil {
+		t.Fatalf("RenderLLMReply: %v", err)
+	}
+	return rendered
 }

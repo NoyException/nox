@@ -111,6 +111,52 @@ func TestEventToCmdLogEntries_LLMResponded(t *testing.T) {
 	}
 }
 
+func TestEventToCmdLogEntries_LLMResponded_ResponsesJSONDoesNotMarkAbnormal(t *testing.T) {
+	proj := NewProjection(10, 10)
+	tid := uint64(3)
+	reqEvt := event.Event{
+		TS:        time.Unix(9, 0),
+		Type:      event.TypeLLMRequested,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRequestedPayload{
+			RequestID: "r-json",
+			Provider:  "saymycodetest",
+			Model:     "gpt-5.4",
+			Messages: []json.RawMessage{
+				json.RawMessage(`{"role":"developer","content":"return exactly one JSON object"}`),
+			},
+		}),
+	}
+	proj.Apply(reqEvt)
+	evt := event.Event{
+		TS:        time.Unix(10, 0),
+		Type:      event.TypeLLMResponded,
+		SessionID: &tid,
+		Payload: event.MustMarshalPayload(event.LLMRespondedPayload{
+			RequestID:   "r-json",
+			Provider:    "saymycodetest",
+			Model:       "gpt-5.4",
+			Text:        "{\n  \"state\": \"idle\",\n  \"target\": \"done\",\n  \"speak\": \"all set\"\n}",
+			TotalTokens: 21,
+		}),
+	}
+	proj.Apply(evt)
+
+	entries := proj.EventToCmdLogEntries(evt)
+	if got, want := len(entries), 1; got != want {
+		t.Fatalf("len=%d want=%d", got, want)
+	}
+	if strings.Contains(entries[0].Text, "abnormal") {
+		t.Fatalf("unexpected abnormal marker: %#v", entries[0])
+	}
+	if strings.Contains(entries[0].Detail, "reply_status: abnormal") {
+		t.Fatalf("unexpected abnormal detail: %q", entries[0].Detail)
+	}
+	if !strings.Contains(entries[0].Reply, `"state": "idle"`) {
+		t.Fatalf("reply=%q", entries[0].Reply)
+	}
+}
+
 func TestEventToCmdLogEntries_SessionInfo(t *testing.T) {
 	proj := NewProjection(10, 10)
 	tid := uint64(3)

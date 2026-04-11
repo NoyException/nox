@@ -108,9 +108,7 @@ func TestAgent_Run_EmitsActionsOutsideLocalLock(t *testing.T) {
 		emitted <- locked
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: reply("<working_memory>\nrun script\n</working_memory>\n<status>\n<state>working</state>\n<summary>emit script</summary>\n</status>\n<speech>\nstarting script\n</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"hello\")"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload(reply("<working_memory>\nrun script\n</working_memory>\n<status>\n<state>working</state>\n<summary>emit script</summary>\n</status>\n<speech>\nstarting script\n</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>\nprint(\"hello\")")))}
 
 	select {
 	case unlocked := <-emitted:

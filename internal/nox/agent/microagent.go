@@ -197,13 +197,6 @@ func (a *Agent) ControlState() ControlState {
 	return a.controlState
 }
 
-func (a *Agent) llmReplyProtocol() llmreply.Protocol {
-	if a == nil {
-		return llmreply.ProtocolXMLReply
-	}
-	return llmreply.ProtocolXMLReply
-}
-
 func (a *Agent) TryParkNowForExit() bool {
 	if a == nil {
 		return false
@@ -446,7 +439,7 @@ func discardUnansweredFutureTurnMessages(lc *LocalContext) []string {
 	var discarded []string
 	for i := range lc.TurnBundles {
 		bundle := &lc.TurnBundles[i]
-		if bundle.Turn <= lc.CurrentTurn || strings.TrimSpace(bundle.AssistantReply) != "" {
+		if bundle.Turn <= lc.CurrentTurn || bundle.Reply != nil {
 			continue
 		}
 		for _, msg := range bundle.UserMessages {
@@ -519,7 +512,7 @@ func (a *Agent) reasoningTurnForIncomingUserSay() uint64 {
 				break
 			}
 		}
-		if strings.TrimSpace(bundle.AssistantReply) == "" && hasUndelivered {
+		if bundle.Reply == nil && hasUndelivered {
 			return bundle.Turn
 		}
 		if bundle.Turn >= turn {
@@ -546,7 +539,7 @@ func nextPendingUserMessage(lc LocalContext) (string, bool) {
 		if bundle.Turn <= lc.CurrentTurn {
 			continue
 		}
-		if strings.TrimSpace(bundle.AssistantReply) != "" {
+		if bundle.Reply != nil {
 			continue
 		}
 		for _, msg := range bundle.UserMessages {
@@ -568,7 +561,7 @@ func discardNextPendingUserMessage(lc *LocalContext, want string) {
 		return
 	}
 	for i := range lc.TurnBundles {
-		if lc.TurnBundles[i].Turn <= lc.CurrentTurn || strings.TrimSpace(lc.TurnBundles[i].AssistantReply) != "" {
+		if lc.TurnBundles[i].Turn <= lc.CurrentTurn || lc.TurnBundles[i].Reply != nil {
 			continue
 		}
 		dst := lc.TurnBundles[i].UserMessages[:0]
@@ -1445,21 +1438,24 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 			effects.persist = true
 			break
 		}
-		replyProtocol := a.llmReplyProtocol()
 		parsed := p.Reply
-		if parsed == nil {
-			parsed = llmreply.ParseLLMReply(replyProtocol, replyText)
-		}
 		a.local.CurrentTurn++
-		acceptedReplyText, acceptedReplyErr := llmreply.AcceptedReplyText(replyProtocol, replyText)
-		if acceptedReplyErr != nil {
-			acceptedReplyText = replyText
+		if parsed == nil {
+			parseErrors := []string{"status: missing parsed LLM reply in llm_result_ready payload"}
+			storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, &llmreply.LLMReply{ParseErrors: append([]string(nil), parseErrors...)})
+			a.settleLLMWait(false)
+			a.local.LLMParseErrors = append([]string(nil), parseErrors...)
+			a.setStatusBlocked(false)
+			a.setAgentStatusLocked(llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"})
+			effects.publishStatus = true
+			effects.requestLLMResume = true
+			effects.persist = true
+			break
 		}
-		storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, acceptedReplyText, parsed.Status.Speech)
 		if len(parsed.ParseErrors) > 0 {
+			storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, parsed)
 			a.settleLLMWait(false)
 			a.local.LLMParseErrors = append([]string(nil), parsed.ParseErrors...)
-			storeTurnParseErrors(&a.local, a.local.CurrentTurn, parsed.ParseErrors)
 			a.setStatusBlocked(false)
 			a.setAgentStatusLocked(llmreply.AgentStatus{State: llmreply.StateWorking, Target: "LLM reply parse failed; retrying"})
 			effects.publishStatus = true
@@ -1469,7 +1465,7 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 		}
 
 		a.local.LLMParseErrors = nil
-		storeTurnParseErrors(&a.local, a.local.CurrentTurn, nil)
+		storeAssistantReplyInTurnBundle(&a.local, a.local.CurrentTurn, parsed)
 		statusBlocks := parsed.Status.State == llmreply.StateIdle || parsed.Status.State == llmreply.StateFinished || parsed.Status.State == llmreply.StateRequestDecision
 		if parsed.Status.State == llmreply.StateRequestDecision {
 			effects.discardedMessages = appendDiscardedMessages(effects.discardedMessages, discardAllPendingUserMessages(&a.local), "assistant requested user decision")

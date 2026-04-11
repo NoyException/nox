@@ -31,14 +31,12 @@ func buildPromptFixtureRequest(t *testing.T) session.LLMRequest {
 		ActionUpdatedTurns:  map[uint64]uint64{1: 2, 2: 2},
 		TurnBundles: []TurnBundle{
 			{
-				Turn:            1,
-				AssistantReply:  reply("<working_memory>\nolder turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older reply transcript</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")"),
-				AssistantSpeech: "older reply transcript",
+				Turn:  1,
+				Reply: parsedReply(reply("<working_memory>\nolder turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older reply transcript</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")")),
 			},
 			{
-				Turn:            2,
-				AssistantReply:  reply("<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>inspect current state first</summary>\n</status>\n<speech>I will inspect the current state first.</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nfs.read_text(path=\"go.mod\")"),
-				AssistantSpeech: "I will inspect the current state first.",
+				Turn:  2,
+				Reply: parsedReply(reply("<working_memory>\nremember the completed filesystem check and continue from the last planned validation step.\n</working_memory>\n<status>\n<state>working</state>\n<summary>inspect current state first</summary>\n</status>\n<speech>I will inspect the current state first.</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nfs.read_text(path=\"go.mod\")")),
 				ActionEvents: []ActionEventEntry{
 					{
 						ActionID:   2,
@@ -184,8 +182,8 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t *testing.T) {
 	lc := LocalContext{
 		TurnBundles: []TurnBundle{{
-			Turn:           1,
-			AssistantReply: "<reply>\n<state>\nworking\n</state>\n<target>\npatching auth\n</target>\n<script>\nprint(\"done\")\n</script>\n</reply>",
+			Turn:  1,
+			Reply: parsedReply("<reply>\n<state>\nworking\n</state>\n<target>\npatching auth\n</target>\n<script>\nprint(\"done\")\n</script>\n</reply>"),
 			ActionEvents: []ActionEventEntry{{
 				ActionID:  9,
 				Kind:      string(action.KindApplyPatch),
@@ -209,7 +207,7 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 		}},
 	}
 
-	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
+	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, llmreply.ProtocolXMLReply, nil)
 	foundCombined := false
 	for _, msg := range msgs {
 		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Update") {
@@ -228,17 +226,18 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 	lc := LocalContext{
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{{
-			Turn:           1,
-			AssistantReply: "<reply>\n<state>\nbroken\n</state>\n</reply>",
-			ParseErrors: []string{
-				"status: invalid status.state \"broken\"",
-				"status: missing `<target>` block",
+			Turn: 1,
+			Reply: &llmreply.LLMReply{
+				ParseErrors: []string{
+					"status: invalid status.state \"broken\"",
+					"status: missing `<target>` block",
+				},
 			},
 		},
 		},
 	}
 
-	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, nil)
+	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, llmreply.ProtocolXMLReply, nil)
 	foundParseErrors := false
 	for _, msg := range msgs {
 		if msg.Role != "developer" {
@@ -319,9 +318,19 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 			SessionTreePrompted: true,
 			TurnBundles: []TurnBundle{
 				{
-					Turn:           1,
-					UserMessages:   []TurnUserMessage{{Text: "continue"}},
-					AssistantReply: reply("<working_memory>\nkeep going\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")"),
+					Turn:         1,
+					UserMessages: []TurnUserMessage{{Text: "continue"}},
+					Reply:        parsedReply(reply("<working_memory>\nkeep going\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")")),
+					DurableDeltas: []DurableDeltaEntry{{
+						Turn: 1,
+						Seq:  1,
+						Update: action.DurablePayload{
+							Method:     action.DurableMethodAcceptDecision,
+							DecisionID: "DEC-1",
+							Text:       "keep history-local status updates",
+							Basis:      "prompt cache locality",
+						},
+					}},
 				},
 			},
 		},
@@ -330,13 +339,6 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
 		}),
 	}
-
-	a.local.DurableState = DurableState{
-		Decisions: []DurableDecisionState{
-			{ID: "DEC-1", Status: "accepted", Text: "keep history-local status updates", Basis: "prompt cache locality"},
-		},
-	}
-	a.local.StatusUpdates = StatusUpdateState{Durable: true}
 
 	req := a.buildLLMRequest(t.Context())
 	msgs := assemblePromptMessages(a.overview(), a.sessionID, req)
@@ -348,7 +350,7 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 		}
 		if strings.Contains(msg.Content, "## Durable Update") {
 			foundHistoryStatus = true
-			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "## Durable Update") || !strings.Contains(msg.Content, "Accepted Decisions:") {
+			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "## Durable Update") || !strings.Contains(msg.Content, "decision accepted") || !strings.Contains(msg.Content, "decision DEC-1: (accepted) keep history-local status updates") {
 				t.Fatalf("expected durable status update inside script-output history, got:\n%s", msg.Content)
 			}
 		}
@@ -374,8 +376,8 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 			CurrentTurn:         1,
 			SessionTreePrompted: true,
 			TurnBundles: []TurnBundle{{
-				Turn:           1,
-				AssistantReply: reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")"),
+				Turn:  1,
+				Reply: parsedReply(reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")")),
 			}},
 		},
 		runtime: staticRuntimeForOverview(&session.Overview{
@@ -384,12 +386,16 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 		}),
 	}
 
-	a.local.DurableState = DurableState{
-		Decisions: []DurableDecisionState{
-			{ID: "DEC-1", Status: "accepted", Text: "persist durable update history", Basis: "later requests still need this context"},
+	a.local.TurnBundles[0].DurableDeltas = []DurableDeltaEntry{{
+		Turn: 1,
+		Seq:  1,
+		Update: action.DurablePayload{
+			Method:     action.DurableMethodAcceptDecision,
+			DecisionID: "DEC-1",
+			Text:       "persist durable update history",
+			Basis:      "later requests still need this context",
 		},
-	}
-	a.local.StatusUpdates = StatusUpdateState{Durable: true}
+	}}
 
 	req1 := a.buildLLMRequest(t.Context())
 	msgs1 := assemblePromptMessages(a.overview(), a.sessionID, req1)
@@ -399,8 +405,8 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 
 	a.local.CurrentTurn = 2
 	a.local.TurnBundles = append(a.local.TurnBundles, TurnBundle{
-		Turn:           2,
-		AssistantReply: reply("<working_memory>\nturn two\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"two\")"),
+		Turn:  2,
+		Reply: parsedReply(reply("<working_memory>\nturn two\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"two\")")),
 	})
 	req2 := a.buildLLMRequest(t.Context())
 	msgs2 := assemblePromptMessages(a.overview(), a.sessionID, req2)
@@ -410,8 +416,8 @@ func TestBuildLLMRequest_PersistsOlderDurableUpdateHistoryAcrossLaterRequests(t 
 
 	a.local.CurrentTurn = 3
 	a.local.TurnBundles = append(a.local.TurnBundles, TurnBundle{
-		Turn:           3,
-		AssistantReply: reply("<working_memory>\nturn three\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"three\")"),
+		Turn:  3,
+		Reply: parsedReply(reply("<working_memory>\nturn three\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"three\")")),
 	})
 	req3 := a.buildLLMRequest(t.Context())
 	msgs3 := assemblePromptMessages(a.overview(), a.sessionID, req3)
@@ -520,7 +526,7 @@ func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T
 	if !llmprompt.HasPendingUserMessages(LocalContext{
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{
-			{Turn: 1, UserMessages: []TurnUserMessage{{Text: "older"}}, AssistantReply: "done"},
+			{Turn: 1, UserMessages: []TurnUserMessage{{Text: "older"}}, Reply: parsedReply(reply("<working_memory>\nolder\n</working_memory>\n<status>\n<state>idle</state>\n<summary>done</summary>\n</status>\n<speech>done</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
 			{Turn: 3, UserMessages: []TurnUserMessage{{Text: "new user input"}}},
 		},
 	}) {
@@ -530,8 +536,8 @@ func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T
 	if llmprompt.HasPendingUserMessages(LocalContext{
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{
-			{Turn: 2, UserMessages: []TurnUserMessage{{Text: "already handled in current turn"}}, AssistantReply: "done"},
-			{Turn: 3, UserMessages: []TurnUserMessage{{Text: "already answered"}}, AssistantReply: "reply"},
+			{Turn: 2, UserMessages: []TurnUserMessage{{Text: "already handled in current turn"}}, Reply: parsedReply(reply("<working_memory>\nhandled\n</working_memory>\n<status>\n<state>idle</state>\n<summary>done</summary>\n</status>\n<speech>done</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
+			{Turn: 3, UserMessages: []TurnUserMessage{{Text: "already answered"}}, Reply: parsedReply(reply("<working_memory>\nanswered\n</working_memory>\n<status>\n<state>idle</state>\n<summary>reply</summary>\n</status>\n<speech>reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
 		},
 	}) {
 		t.Fatal("did not expect answered turns to count as pending user messages")
@@ -543,8 +549,8 @@ func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHis
 		CurrentTurn: 1,
 		TurnBundles: []TurnBundle{
 			{
-				Turn:           1,
-				AssistantReply: reply("<working_memory>\nolder\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")"),
+				Turn:  1,
+				Reply: parsedReply(reply("<working_memory>\nolder\n</working_memory>\n<status>\n<state>working</state>\n<summary>older</summary>\n</status>\n<speech>older</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"older\")")),
 			},
 			{
 				Turn: 2,
@@ -556,7 +562,7 @@ func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHis
 		},
 	}
 
-	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph()}, 1, lc, nil)
+	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph()}, 1, lc, llmreply.ProtocolXMLReply, nil)
 	joined := ""
 	for _, msg := range msgs {
 		joined += "\n---\n" + msg.Role + "\n" + msg.Content
@@ -617,8 +623,8 @@ func TestBuildPromptMessages_AfterInitialSessionsPutsStatusUpdatesIntoHistory(t 
 			SessionTreePrompted: true,
 			StatusUpdates:       StatusUpdateState{Sessions: true},
 			TurnBundles: []TurnBundle{{
-				Turn:           1,
-				AssistantReply: reply("<working_memory>\nprevious turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")"),
+				Turn:  1,
+				Reply: parsedReply(reply("<working_memory>\nprevious turn\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")")),
 			}},
 		},
 		runtime: staticRuntimeForOverview(&session.Overview{
@@ -733,13 +739,13 @@ func TestAgentBuildConversationHistoryMessages_UsesAgentPermissionGroups(t *test
 		SessionTreePrompted: true,
 		StatusUpdates:       StatusUpdateState{Sessions: true},
 		TurnBundles: []TurnBundle{{
-			Turn:           1,
-			AssistantReply: reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")"),
+			Turn:  1,
+			Reply: parsedReply(reply("<working_memory>\nturn one\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"one\")")),
 		}},
 	}
 
 	worker := &Agent{permissionGroups: NewPermissionGroupsWorker()}
-	workerMsgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc, promptPermissionSnapshotPtr(worker.permissionGroups))
+	workerMsgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc, llmreply.ProtocolXMLReply, promptPermissionSnapshotPtr(worker.permissionGroups))
 	for _, msg := range workerMsgs {
 		if strings.Contains(msg.Content, "## Session Tree Update") {
 			t.Fatalf("expected worker history to hide session tree update, got:\n%s", msg.Content)
@@ -747,7 +753,7 @@ func TestAgentBuildConversationHistoryMessages_UsesAgentPermissionGroups(t *test
 	}
 
 	supervisor := &Agent{permissionGroups: NewPermissionGroupsSupervisor()}
-	supervisorMsgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc, promptPermissionSnapshotPtr(supervisor.permissionGroups))
+	supervisorMsgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc, llmreply.ProtocolXMLReply, promptPermissionSnapshotPtr(supervisor.permissionGroups))
 	foundSessionTreeUpdate := false
 	for _, msg := range supervisorMsgs {
 		if strings.Contains(msg.Content, "## Session Tree Update") {
@@ -796,8 +802,8 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 		ActionUpdatedTurns: map[uint64]uint64{1: 3, 7: 1},
 		TurnBundles: []TurnBundle{
 			{
-				Turn:            1,
-				AssistantSpeech: "older reply transcript",
+				Turn:  1,
+				Reply: spokenReply("older reply transcript"),
 				ActionEvents: []ActionEventEntry{
 					{
 						ActionID:   7,
@@ -814,9 +820,8 @@ func TestRenderLocalContext_MarkdownStyle(t *testing.T) {
 				},
 			},
 			{
-				Turn:            3,
-				AssistantReply:  reply("<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\n<state>idle</state>\n<summary>queued</summary>\n</status>\n<speech>waiting for parent reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-				AssistantSpeech: "waiting for parent reply",
+				Turn:  3,
+				Reply: parsedReply(reply("<working_memory>\ncurrent turn memory\n</working_memory>\n<status>\n<state>idle</state>\n<summary>queued</summary>\n</status>\n<speech>waiting for parent reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 				ActionEvents: []ActionEventEntry{
 					{
 						ActionID:   1,
@@ -1160,9 +1165,9 @@ func TestBuildDeveloperCurrentStatePrompt_RendersMostRecentDeliveredSpeechWithTu
 	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
 		CurrentTurn: 4,
 		TurnBundles: []TurnBundle{
-			{Turn: 1, AssistantSpeech: "first delivered speech"},
+			{Turn: 1, Reply: spokenReply("first delivered speech")},
 			{Turn: 2},
-			{Turn: 3, AssistantSpeech: "latest delivered speech"},
+			{Turn: 3, Reply: spokenReply("latest delivered speech")},
 		},
 	})
 	if !strings.Contains(rendered, "# Most Recent Delivered Speech (2 turns ago)") {
@@ -1183,9 +1188,9 @@ func TestBuildDeveloperCurrentStatePrompt_RendersLatestDeliveredSpeechAcrossSile
 	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{
 		CurrentTurn: 6,
 		TurnBundles: []TurnBundle{
-			{Turn: 1, AssistantSpeech: "old delivered speech"},
+			{Turn: 1, Reply: spokenReply("old delivered speech")},
 			{Turn: 2},
-			{Turn: 3, AssistantSpeech: "most recent delivered speech"},
+			{Turn: 3, Reply: spokenReply("most recent delivered speech")},
 			{Turn: 4},
 			{Turn: 5},
 		},
@@ -1229,6 +1234,42 @@ func TestRenderTurnActionUpdates_RendersScriptOutputWindowOnly(t *testing.T) {
 	}
 	if strings.Contains(rendered, "> ") || strings.Contains(rendered, "status=`") || strings.Contains(rendered, "starlark script completed") {
 		t.Fatalf("script history window should hide script metadata, got:\n%s", rendered)
+	}
+}
+
+func TestRenderTurnActionUpdates_UsesPersistedScriptOutputsBeforeActionEvents(t *testing.T) {
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
+				ActionID:   1,
+				Kind:       string(action.KindScript),
+				Name:       "starlark",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "old summary",
+				Display:    "old display",
+				Turn:       1,
+				Seq:        1,
+			}},
+			ScriptOutputs: []ScriptOutputEntry{{
+				Turn:     1,
+				Seq:      1,
+				ActionID: 1,
+				Status:   "errored",
+				Summary:  "compile error: persisted",
+				Display:  "print(\"persisted\")",
+			}},
+		}},
+	}
+
+	rendered := llmprompt.RenderTurnActionUpdates(lc.TurnBundles[0], lc)
+	if !strings.Contains(rendered, "print(\"persisted\")") || !strings.Contains(rendered, "compile error: persisted") {
+		t.Fatalf("expected persisted script output to drive history rendering, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "old display") || strings.Contains(rendered, "old summary") {
+		t.Fatalf("expected action-event fallback to stay unused when ScriptOutputs exist, got:\n%s", rendered)
 	}
 }
 
@@ -1492,8 +1533,17 @@ func TestRenderTurnHistoryUpdates_DurableDeltaShowsSemanticChanges(t *testing.T)
 	if !strings.Contains(rendered, "# Script Output") {
 		t.Fatalf("expected script output header, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "(empty)") {
-		t.Fatalf("durable deltas should no longer appear in developer history, got:\n%s", rendered)
+	if !strings.Contains(rendered, "(empty)") || !strings.Contains(rendered, "## Durable Update") {
+		t.Fatalf("expected durable update to render alongside script output, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "objective updated") || !strings.Contains(rendered, "objective: ship v1 -> ship v2") {
+		t.Fatalf("expected semantic objective delta rendering, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "assumption added") || !strings.Contains(rendered, "assumption A1: (new) API schema stays stable") {
+		t.Fatalf("expected semantic assumption-add rendering, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "assumption validated") || !strings.Contains(rendered, "assumption A1 status: active -> validated") {
+		t.Fatalf("expected semantic assumption-validation rendering, got:\n%s", rendered)
 	}
 }
 

@@ -365,15 +365,15 @@ func TestAgent_ActionStartForTrackedAsync_DoesNotBlockNextLLMAfterReplyScriptSet
 		t.Fatal("expected first llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: "agent:1:session:1:req:1",
-		Text: reply("" +
-			"<working_memory>\nlaunch terminal and wait for its first visible state.\n</working_memory>\n" +
-			"<status>\n<state>working</state>\n<summary>start terminal</summary>\n</status>\n" +
-			"<next_wake>0</next_wake>\n" +
-			"<cancel>none</cancel>\n" +
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(
+		"agent:1:session:1:req:1",
+		reply(""+
+			"<working_memory>\nlaunch terminal and wait for its first visible state.\n</working_memory>\n"+
+			"<status>\n<state>working</state>\n<summary>start terminal</summary>\n</status>\n"+
+			"<next_wake>0</next_wake>\n"+
+			"<cancel>none</cancel>\n"+
 			"term.run(content=\"echo ready\", terminal_type=\"powershell.exe\")"),
-	})}
+	))}
 
 	time.Sleep(300 * time.Millisecond)
 	if calls := requester.Calls(); len(calls) < 2 {
@@ -429,13 +429,13 @@ func disabledTestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *t
 	got := make(chan action.Action, 8)
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, got, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: reply("" +
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload(
+		reply("" +
 			"<working_memory>\n关键整理已完成；下一轮如果没有新输入则保持空闲，不必重新处理旧日志。\n</working_memory>\n" +
 			"<status>\n<state>idle</state>\n<summary>completed key cleanup</summary>\n</status>\n<speech>Completed key cleanup and confirmed only the latest logs need to remain for follow-up, so the old logs are removed and the agent is now waiting idle for the next input.</speech>\n" +
 			"<next_wake>1s</next_wake>\n" +
 			"<cancel>A1, A3</cancel>"),
-	})}
+	))}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -462,8 +462,8 @@ func disabledTestAgent_LLMResultReady_StopOnNonRunningIDsKeepsActionHistory(t *t
 				}
 			}
 			if kept1 && kept2 && kept3 && kept4 &&
-				strings.TrimSpace(bundle.AssistantReply) != "" &&
-				strings.TrimSpace(bundle.AssistantSpeech) != "" &&
+				bundle.Reply != nil &&
+				strings.TrimSpace(bundle.Reply.Status.Speech) != "" &&
 				a.local.CurrentTurn == 1 &&
 				len(a.local.ActionUpdatedTurns) == 4 &&
 				a.local.ActionUpdatedTurns[1] == 0 &&
@@ -487,22 +487,46 @@ func TestAgent_LLMResultReady_StoresAcceptedAssistantReply(t *testing.T) {
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: reply("<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>waiting after storing memory</summary>\n</status>\n<speech>waiting after the new filesystem result was incorporated</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload(reply("<working_memory>\nkeep the verified facts and continue from the new filesystem result next turn.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>waiting after storing memory</summary>\n</status>\n<speech>waiting after the new filesystem result was incorporated</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")))}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if len(a.local.TurnBundles) == 1 {
 			entry := a.local.TurnBundles[0]
-			if strings.Contains(entry.AssistantReply, "<state>\nidle\n</state>") &&
-				strings.Contains(entry.AssistantSpeech, "new filesystem result was incorporated") {
+			if entry.Reply != nil &&
+				entry.Reply.Status.State == llmreply.StateIdle &&
+				strings.Contains(entry.Reply.Status.Speech, "new filesystem result was incorporated") {
 				return
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("expected accepted assistant reply to be stored, got %#v", a.local.TurnBundles)
+}
+
+func TestAgent_LLMResultReady_StoresAcceptedAssistantReplyForResponsesJSON(t *testing.T) {
+	a := NewAgent(1, 1, nil, AgentOptions{})
+	a.lastLLMRequestUnix = 1710000200
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
+
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload("{\n  \"state\": \"idle\",\n  \"target\": \"waiting after storing memory\",\n  \"speak\": \"waiting after the new filesystem result was incorporated\"\n}"))}
+
+	deadline := time.Now().Add(750 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(a.local.TurnBundles) == 1 {
+			entry := a.local.TurnBundles[0]
+			if entry.Reply != nil &&
+				entry.Reply.Status.State == llmreply.StateIdle &&
+				strings.Contains(entry.Reply.Status.Speech, "new filesystem result was incorporated") {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected accepted assistant JSON reply to be stored, got %#v", a.local.TurnBundles)
 }
 
 func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t *testing.T) {
@@ -512,20 +536,19 @@ func TestAgent_LLMResultReady_StoresCanonicalAssistantReplyWithoutTrailingTail(t
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting\n</speak>\n</reply>\ntrailing tail should be dropped",
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload("<reply>\n<state>\nidle\n</state>\n<target>\nwaiting\n</target>\n<speak>\nwaiting\n</speak>\n</reply>\ntrailing tail should be dropped"))}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if len(a.local.TurnBundles) == 1 {
 			entry := a.local.TurnBundles[0]
-			if strings.TrimSpace(entry.AssistantReply) != "" {
-				if strings.Contains(entry.AssistantReply, "trailing tail") {
-					t.Fatalf("assistant reply kept trailing tail: %q", entry.AssistantReply)
+			if entry.Reply != nil {
+				rendered := renderReply(t, llmreply.ProtocolXMLReply, entry.Reply)
+				if strings.Contains(rendered, "trailing tail") {
+					t.Fatalf("assistant reply kept trailing tail: %q", rendered)
 				}
-				if !strings.HasSuffix(strings.TrimSpace(entry.AssistantReply), "</reply>") {
-					t.Fatalf("assistant reply=%q", entry.AssistantReply)
+				if !strings.HasSuffix(strings.TrimSpace(rendered), "</reply>") {
+					t.Fatalf("assistant reply=%q", rendered)
 				}
 				return
 			}
@@ -542,20 +565,19 @@ func TestAgent_LLMResultReady_StoresOnlyFirstReplyFromConcatenatedBoundary(t *te
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		Text: "<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\nfirst reply\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\nsecond reply\n</speak>\n</reply>",
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayload("<reply>\n<state>\nidle\n</state>\n<target>\nfirst\n</target>\n<speak>\nfirst reply\n</speak>\n</reply><reply>\n<state>\nidle\n</state>\n<target>\nsecond\n</target>\n<speak>\nsecond reply\n</speak>\n</reply>"))}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if len(a.local.TurnBundles) == 1 {
 			entry := a.local.TurnBundles[0]
-			if strings.TrimSpace(entry.AssistantReply) != "" {
-				if strings.Contains(entry.AssistantReply, "second reply") || strings.Contains(entry.AssistantReply, "<target>\nsecond\n</target>") {
-					t.Fatalf("assistant reply kept concatenated second reply: %q", entry.AssistantReply)
+			if entry.Reply != nil {
+				rendered := renderReply(t, llmreply.ProtocolXMLReply, entry.Reply)
+				if strings.Contains(rendered, "second reply") || strings.Contains(rendered, "<target>\nsecond\n</target>") {
+					t.Fatalf("assistant reply kept concatenated second reply: %q", rendered)
 				}
-				if !strings.Contains(entry.AssistantReply, "first reply") {
-					t.Fatalf("assistant reply=%q", entry.AssistantReply)
+				if !strings.Contains(rendered, "first reply") {
+					t.Fatalf("assistant reply=%q", rendered)
 				}
 				return
 			}

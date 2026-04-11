@@ -18,7 +18,7 @@ func sortedTurnBundles(bundles []TurnBundle) []TurnBundle {
 func latestAssistantBundleTurn(bundles []TurnBundle) uint64 {
 	var latest uint64
 	for _, bundle := range bundles {
-		if strings.TrimSpace(bundle.AssistantReply) == "" {
+		if bundle.Reply == nil {
 			continue
 		}
 		if bundle.Turn > latest {

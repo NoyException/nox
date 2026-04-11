@@ -14,15 +14,37 @@ type LocalContext = promptstate.LocalContext
 type TurnBundle = promptstate.TurnBundle
 type ActionEventEntry = promptstate.ActionEventEntry
 type TurnUserMessage = promptstate.TurnUserMessage
+type ScriptOutputLogEntry = promptstate.ScriptOutputLogEntry
+type ScriptOutputEntry = promptstate.ScriptOutputEntry
 type ActionEventKind = promptstate.ActionEventKind
 type DurableState = promptstate.DurableState
 type DurableAssumptionState = promptstate.DurableAssumptionState
 type DurableDecisionState = promptstate.DurableDecisionState
 type DurableOpenThreadState = promptstate.DurableOpenThreadState
 type DurableDeltaEntry = promptstate.DurableDeltaEntry
+type PlanItemState = promptstate.PlanItemState
 type PlanState = promptstate.PlanState
+type PatchDeltaEntry = promptstate.PatchDeltaEntry
+type SessionTreeLineState = promptstate.SessionTreeLineState
+type ChildSessionStatusState = promptstate.ChildSessionStatusState
+type SessionDeltaEntry = promptstate.SessionDeltaEntry
+type PlanDeltaEntry = promptstate.PlanDeltaEntry
 type PermissionGroups = promptstate.PermissionSnapshot
 type PermissionGroup = promptstate.PermissionGroup
+
+var cloneDurableState = promptstate.CloneDurableState
+var clonePlanDeltas = promptstate.ClonePlanDeltas
+var clonePatchDeltas = promptstate.ClonePatchDeltas
+var cloneSessionDeltas = promptstate.CloneSessionDeltas
+var cloneScriptOutputs = promptstate.CloneScriptOutputEntries
+
+func allocateHistorySeq(lc *LocalContext) uint64 {
+	if lc == nil {
+		return 0
+	}
+	lc.NextHistorySeq++
+	return lc.NextHistorySeq
+}
 
 const (
 	ActionEventKindResult  = promptstate.ActionEventKindResult
@@ -76,7 +98,7 @@ func durableStateEmpty(state DurableState) bool {
 		len(state.OpenThreads) == 0
 }
 
-func BuildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
+func BuildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext, replyProtocol llmreply.Protocol, permissionGroups *PermissionGroups) []session.LLMMessage {
 	if len(lc.TurnBundles) == 0 {
 		return nil
 	}
@@ -84,7 +106,7 @@ func BuildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID,
 	msgs := make([]session.LLMMessage, 0, len(sorted)*3)
 	for _, bundle := range sorted {
 		if bundle.Compressed {
-			if rendered := RenderCompressedTurnBundle(bundle); rendered != "" {
+			if rendered := RenderCompressedTurnBundleWithContext(bundle, lc); rendered != "" {
 				msgs = append(msgs, session.LLMMessage{Role: "developer", Content: rendered})
 			}
 			continue
@@ -95,7 +117,7 @@ func BuildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID,
 				msgs = append(msgs, session.LLMMessage{Role: "user", Content: content})
 			}
 		}
-		if transcript, role := renderTurnTranscript(bundle); transcript != "" {
+		if transcript, role := renderTurnTranscript(bundle, replyProtocol); transcript != "" {
 			msgs = append(msgs, session.LLMMessage{Role: role, Content: transcript})
 		}
 		historyLC := lc
@@ -107,8 +129,8 @@ func BuildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID,
 	return msgs
 }
 
-func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
-	return BuildHistoryMessagesFromBundles(overview, sid, lc, permissionGroups)
+func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext, replyProtocol llmreply.Protocol, permissionGroups *PermissionGroups) []session.LLMMessage {
+	return BuildHistoryMessagesFromBundles(overview, sid, lc, replyProtocol, permissionGroups)
 }
 
 func applyDurablePayloadToState(state *DurableState, payload action.DurablePayload) {
@@ -254,7 +276,15 @@ func renderCompressedTurnBundle(bundle TurnBundle) string {
 }
 
 func RenderCompressedTurnBundle(bundle TurnBundle) string {
-	sections := storedTurnHistoryStatusUpdates(bundle)
+	return RenderCompressedTurnBundleWithContext(bundle, LocalContext{TurnBundles: []TurnBundle{bundle}})
+}
+
+func RenderCompressedTurnBundleWithContext(bundle TurnBundle, lc LocalContext) string {
+	sections := make([]string, 0, 4)
+	if block := renderPatchDeltasBlock(storedOrDerivedTurnPatchDeltas(bundle)); block != "" {
+		sections = append(sections, block)
+	}
+	sections = append(sections, storedTurnHistoryStatusUpdates(bundle, lc)...)
 	if len(sections) == 0 {
 		return ""
 	}
@@ -277,7 +307,7 @@ func Assemble(overview *session.Overview, sid session.ID, req promptstate.Reques
 	if err != nil {
 		return nil, err
 	}
-	history := BuildConversationHistoryMessages(overview, sid, req.LocalContext, &req.Permissions)
+	history := BuildConversationHistoryMessages(overview, sid, req.LocalContext, replyProtocol, &req.Permissions)
 
 	msgs := make([]session.LLMMessage, 0, 6+len(history))
 	if strings.TrimSpace(sys) != "" {

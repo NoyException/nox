@@ -114,19 +114,16 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 		t.Fatalf("follow-up say during in-flight should not issue a second llm request yet, got %d calls", len(requester.Calls()))
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(event.LLMResultReadyPayload{
-		RequestID: first.req.RequestID,
-		Text:      reply("<working_memory>\ncontinue from the previous start message.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>processed first request</summary>\n</status>\n<speech>first request handled</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>"),
-	})}
+	a.Mailbox() <- event.Event{Type: event.TypeLLMResultReady, Payload: event.MustMarshalPayload(readyPayloadRequest(first.req.RequestID, reply("<working_memory>\ncontinue from the previous start message.\n</working_memory>\n<status>\n<state>idle</state>\n<summary>processed first request</summary>\n</status>\n<speech>first request handled</speech>\n<next_wake>0</next_wake>\n<cancel>none</cancel>")))}
 
 	deadline := time.Now().Add(750 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if len(a.local.TurnBundles) >= 2 && strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) != "" {
+		if len(a.local.TurnBundles) >= 2 && a.local.TurnBundles[0].Reply != nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(a.local.TurnBundles) < 2 || strings.TrimSpace(a.local.TurnBundles[0].AssistantReply) == "" {
+	if len(a.local.TurnBundles) < 2 || a.local.TurnBundles[0].Reply == nil {
 		t.Fatalf("expected stored turn bundle history after first reply, got %#v", a.local.TurnBundles)
 	}
 	req := a.buildLLMRequest(context.Background())
