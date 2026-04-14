@@ -30,12 +30,13 @@ type Client struct {
 }
 
 type responsesRequest struct {
-	Model       string               `json:"model"`
-	Input       []responsesInputItem `json:"input"`
-	Temperature *float64             `json:"temperature,omitempty"`
-	TopP        *float64             `json:"top_p,omitempty"`
-	MaxTokens   int                  `json:"max_output_tokens,omitempty"`
-	Stream      bool                 `json:"stream,omitempty"`
+	Model          string               `json:"model"`
+	Input          []responsesInputItem `json:"input"`
+	Temperature    *float64             `json:"temperature,omitempty"`
+	TopP           *float64             `json:"top_p,omitempty"`
+	MaxTokens      int                  `json:"max_output_tokens,omitempty"`
+	PromptCacheKey string               `json:"prompt_cache_key,omitempty"`
+	Stream         bool                 `json:"stream,omitempty"`
 }
 
 type responsesInputItem struct {
@@ -208,10 +209,11 @@ func (c *Client) protocol(req llm.Request) string {
 
 func (c *Client) newResponsesRequest(req llm.Request) responsesRequest {
 	payload := responsesRequest{
-		Model:     req.Model,
-		Input:     make([]responsesInputItem, 0, len(req.Messages)),
-		MaxTokens: req.MaxTokens,
-		Stream:    false,
+		Model:          req.Model,
+		Input:          make([]responsesInputItem, 0, len(req.Messages)),
+		MaxTokens:      req.MaxTokens,
+		PromptCacheKey: c.responsesPromptCacheKey(req),
+		Stream:         false,
 	}
 	payload.Temperature = floatPointer(req.Temperature)
 	if req.TopP != 0 {
@@ -240,6 +242,9 @@ func (c *Client) newResponsesParams(req llm.Request) openairesponses.ResponseNew
 			OfInputItemList: make(openairesponses.ResponseInputParam, 0, len(req.Messages)),
 		},
 	}
+	if promptCacheKey := c.responsesPromptCacheKey(req); promptCacheKey != "" {
+		params.PromptCacheKey = openaiapi.String(promptCacheKey)
+	}
 	params.Temperature = openaiapi.Float(req.Temperature)
 	if req.TopP != 0 {
 		params.TopP = openaiapi.Float(req.TopP)
@@ -256,6 +261,40 @@ func (c *Client) newResponsesParams(req llm.Request) openairesponses.ResponseNew
 			openairesponses.ResponseInputItemParamOfMessage(msg.Content, openairesponses.EasyInputMessageRole(role)))
 	}
 	return params
+}
+
+func (c *Client) responsesPromptCacheKey(req llm.Request) string {
+	if req.Metadata == nil {
+		return ""
+	}
+	if key := strings.TrimSpace(metadataString(req.Metadata, "prompt_cache_key")); key != "" {
+		return key
+	}
+	sessionID := strings.TrimSpace(metadataString(req.Metadata, "session_id"))
+	if sessionID == "" {
+		return ""
+	}
+	return "session:" + sessionID
+}
+
+func metadataString(metadata map[string]any, key string) string {
+	if metadata == nil {
+		return ""
+	}
+	value, ok := metadata[key]
+	if !ok || value == nil {
+		return ""
+	}
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case fmt.Stringer:
+		return strings.TrimSpace(v.String())
+	case json.Number:
+		return strings.TrimSpace(v.String())
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
 }
 
 func floatPointer(v float64) *float64 { return &v }

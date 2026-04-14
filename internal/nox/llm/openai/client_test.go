@@ -98,6 +98,7 @@ func TestComplete_ResponsesProtocolUsesResponsesEndpoint(t *testing.T) {
 		captured    struct {
 			Model           string `json:"model"`
 			MaxOutputTokens int    `json:"max_output_tokens"`
+			PromptCacheKey  string `json:"prompt_cache_key"`
 			Metadata        any    `json:"metadata"`
 			Input           []struct {
 				Role    string `json:"role"`
@@ -135,6 +136,9 @@ func TestComplete_ResponsesProtocolUsesResponsesEndpoint(t *testing.T) {
 		Model:     "gpt-4.1-mini",
 		Protocol:  "responses",
 		MaxTokens: 128,
+		Metadata: map[string]any{
+			"session_id": 42,
+		},
 		Messages: []llm.Message{
 			{Role: "developer", Content: "follow the runtime protocol"},
 			{Role: "user", Content: "hello"},
@@ -148,6 +152,9 @@ func TestComplete_ResponsesProtocolUsesResponsesEndpoint(t *testing.T) {
 	}
 	if captured.Model != "gpt-4.1-mini" || captured.MaxOutputTokens != 128 {
 		t.Fatalf("unexpected request payload: %#v", captured)
+	}
+	if captured.PromptCacheKey != "session:42" {
+		t.Fatalf("prompt_cache_key = %q, want session:42", captured.PromptCacheKey)
 	}
 	if captured.Metadata != nil {
 		t.Fatalf("responses request should omit metadata for gateway compatibility, got %#v", captured.Metadata)
@@ -208,6 +215,9 @@ func TestStream_ResponsesProtocolUsesResponsesStreamingEndpoint(t *testing.T) {
 		ID:       "test-stream",
 		Model:    "gpt-5.4",
 		Protocol: "responses",
+		Metadata: map[string]any{
+			"session_id": 99,
+		},
 		Messages: []llm.Message{
 			{Role: "developer", Content: "follow the runtime protocol"},
 			{Role: "user", Content: "hello"},
@@ -255,7 +265,23 @@ func TestStream_ResponsesProtocolUsesResponsesStreamingEndpoint(t *testing.T) {
 	if _, ok := requestBody["metadata"]; ok {
 		t.Fatalf("responses streaming request should omit metadata for gateway compatibility, got %#v", requestBody["metadata"])
 	}
+	if got, ok := requestBody["prompt_cache_key"].(string); !ok || got != "session:99" {
+		t.Fatalf("prompt_cache_key = %#v, want session:99", requestBody["prompt_cache_key"])
+	}
 	if streamValue, ok := requestBody["stream"].(bool); !ok || !streamValue {
 		t.Fatalf("stream flag = %#v, want true", requestBody["stream"])
+	}
+}
+
+func TestResponsesPromptCacheKey_PrefersExplicitMetadataKey(t *testing.T) {
+	c := New("test-key")
+	got := c.responsesPromptCacheKey(llm.Request{
+		Metadata: map[string]any{
+			"prompt_cache_key": "stable-user-7",
+			"session_id":       42,
+		},
+	})
+	if got != "stable-user-7" {
+		t.Fatalf("responsesPromptCacheKey() = %q, want stable-user-7", got)
 	}
 }
