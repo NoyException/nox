@@ -33,3 +33,24 @@ func TestApplyDurableUpdateOutput_MaterializesCurrentStateAndStoresDelta(t *test
 		t.Fatalf("durable deltas=%#v", lc.TurnBundles)
 	}
 }
+
+func TestApplyDurableUpdateOutput_MaterializesSpokenLanguage(t *testing.T) {
+	lc := &LocalContext{CurrentTurn: 2}
+	ok := applyDurableUpdateOutput(lc, 2, event.ActionProgressPayload{
+		Kind:    string(action.KindDurable),
+		Summary: "durable: spoken language set to Chinese",
+		Output: map[string]any{
+			"method":          "set_spoken_language",
+			"spoken_language": "Chinese",
+		},
+	})
+	if !ok {
+		t.Fatal("expected durable spoken language update to be applied")
+	}
+	if lc.DurableState.SpokenLanguage != "Chinese" {
+		t.Fatalf("spoken language=%q", lc.DurableState.SpokenLanguage)
+	}
+	if len(lc.TurnBundles) != 1 || len(lc.TurnBundles[0].DurableDeltas) != 1 {
+		t.Fatalf("durable deltas=%#v", lc.TurnBundles)
+	}
+}

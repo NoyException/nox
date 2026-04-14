@@ -106,6 +106,8 @@ func (s *scriptExecutor) durableBuiltin(method string, fields ...string) *starla
 			switch field {
 			case "objective":
 				payload.Objective = values[i]
+			case "spoken_language":
+				payload.SpokenLanguage = values[i]
 			case "text":
 				payload.Text = values[i]
 			case "assumption_id":
@@ -185,6 +187,24 @@ func (s *scriptExecutor) builtinControlInterrupt(_ *starlark.Thread, _ *starlark
 		return starlarkErrOnly(err)
 	}
 	outcome, err := s.executeActionNow(action.NewInterruptAction(targetSessionID, reason))
+	if err != nil {
+		return starlarkErrOnly(err)
+	}
+	return starlarkErrOnly(errStringAsError(outcome.errString()))
+}
+
+func (s *scriptExecutor) builtinDurableSpokenLanguage(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	var spokenLanguage string
+	if err := starlark.UnpackArgs("durable.spoken_language", args, kwargs, "spoken_language", &spokenLanguage); err != nil {
+		return nil, err
+	}
+	if err := s.consumeMethodQuota("durable.spoken_language"); err != nil {
+		return starlarkErrOnly(err)
+	}
+	outcome, err := s.executeActionNow(action.NewDurableAction(action.DurablePayload{
+		Method:         action.DurableMethodSetSpokenLanguage,
+		SpokenLanguage: spokenLanguage,
+	}))
 	if err != nil {
 		return starlarkErrOnly(err)
 	}

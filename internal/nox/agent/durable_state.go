@@ -60,6 +60,8 @@ func applyDurablePayloadToState(state *DurableState, payload action.DurablePaylo
 		return
 	}
 	switch payload.Method {
+	case action.DurableMethodSetSpokenLanguage:
+		state.SpokenLanguage = strings.TrimSpace(payload.SpokenLanguage)
 	case action.DurableMethodSetObjective:
 		state.Objective = strings.TrimSpace(payload.Objective)
 	case action.DurableMethodAddAssumption:
@@ -194,7 +196,8 @@ func removeOpenThread(state *DurableState, id string) {
 }
 
 func durableStateEmpty(state DurableState) bool {
-	return strings.TrimSpace(state.Objective) == "" &&
+	return strings.TrimSpace(state.SpokenLanguage) == "" &&
+		strings.TrimSpace(state.Objective) == "" &&
 		len(state.Assumptions) == 0 &&
 		len(state.Decisions) == 0 &&
 		len(state.OpenThreads) == 0
@@ -205,6 +208,8 @@ func durableDeltaSummary(delta DurableDeltaEntry) string {
 		return summary
 	}
 	switch delta.Update.Method {
+	case action.DurableMethodSetSpokenLanguage:
+		return "durable: spoken language updated"
 	case action.DurableMethodSetObjective:
 		return "durable: objective updated"
 	case action.DurableMethodAddAssumption:

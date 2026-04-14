@@ -227,10 +227,11 @@ type DurableOpenThreadState struct {
 }
 
 type DurableState struct {
-	Objective   string                   `json:"objective,omitempty"`
-	Assumptions []DurableAssumptionState `json:"assumptions,omitempty"`
-	Decisions   []DurableDecisionState   `json:"decisions,omitempty"`
-	OpenThreads []DurableOpenThreadState `json:"open_threads,omitempty"`
+	SpokenLanguage string                   `json:"spoken_language,omitempty"`
+	Objective      string                   `json:"objective,omitempty"`
+	Assumptions    []DurableAssumptionState `json:"assumptions,omitempty"`
+	Decisions      []DurableDecisionState   `json:"decisions,omitempty"`
+	OpenThreads    []DurableOpenThreadState `json:"open_threads,omitempty"`
 }
 
 type PlanItemState struct {

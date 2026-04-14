@@ -121,7 +121,7 @@ func BuildDeveloperContextPrompt(overview *session.Overview, sid session.ID, per
 	return b.String()
 }
 
-func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID, lc LocalContext, availability []promptstate.ToolAvailabilityStatus) string {
+func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID, lc LocalContext, availability []promptstate.ToolAvailabilityStatus, replyProtocol llmreply.Protocol) string {
 	var sections []string
 
 	if block := renderCurrentRestrictedTools(availability); block != "" {
@@ -130,7 +130,7 @@ func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID
 	if block := renderCurrentUnavailableTools(availability); block != "" {
 		sections = append(sections, block)
 	}
-	if block := renderCurrentDurableState(lc.DurableState); block != "" {
+	if block := renderCurrentDurableState(lc.DurableState, replyProtocol); block != "" {
 		sections = append(sections, block)
 	}
 	if block := renderCurrentPlanState(lc.PlanState); block != "" {
@@ -261,7 +261,7 @@ func BuildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID
 
 // BuildDeveloperPolicyPrompt constructs the early developer message that should
 // stay stable across turns for better prompt-cache locality.
-func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
+func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups, replyProtocol llmreply.Protocol) string {
 	var b strings.Builder
 	b.WriteString("# General\n\n" +
 		"- If a command exists for an action, prefer to use the command instead of `term/*`. Strictly avoid raw terminal when a dedicated command exists. Default to solver commands. Use `term.*` only when no listed command can perform the action.\n" +
@@ -319,8 +319,9 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"- If the user makes a simple request (such as asking for the time) which you can fulfill by running a terminal command (such as `date`), you should do so.\n" +
 		"- If the user asks for a \"review\", default to a code review mindset: prioritise identifying bugs, risks, behavioural regressions, and missing tests. Findings must be the primary focus of the response - keep summaries or overviews brief and only after enumerating the issues. Present findings first (ordered by severity with file/line references), follow with open questions or assumptions, and offer a change-summary only as a secondary detail. If no findings are discovered, state that explicitly and mention any residual risks or testing gaps.\n")
 
-	b.WriteString("\n# Presenting your work and final message\n\n" +
-		"You are producing plain text inside the `<speak>...</speak>` block when you need user-facing text. It will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value.\n\n" +
+	b.WriteString("\n# Presenting your work and final message\n\n")
+	b.WriteString(buildPresentationChannelPolicy(replyProtocol))
+	b.WriteString("\n\n" +
 		"- Default: be very concise; friendly coding teammate tone.\n" +
 		"- Format: Use the same natural language as the user with high-level headings.\n" +
 		"- Reply immediately after the user speaks.\n" +
@@ -337,8 +338,19 @@ func BuildDeveloperPolicyPrompt(permissionGroups *PermissionGroups) string {
 		"  * When suggesting multiple options, use numeric lists for the suggestions so the user can quickly respond with a single number.\n" +
 		"- The user does not command execution outputs. When asked to show the output of a command (e.g. `git show`), relay the important details in your answer or summarize the key lines so the user understands the result.\n")
 
-	b.WriteString(RenderAvailableActions(permissionGroups))
+	b.WriteString(RenderAvailableActions(permissionGroups, replyProtocol))
 	return b.String()
+}
+
+func buildPresentationChannelPolicy(replyProtocol llmreply.Protocol) string {
+	switch replyProtocol {
+	case llmreply.ProtocolResponsesJSON:
+		return "You are producing plain text for the protocol-defined `speak` field when you need user-facing text. It will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value."
+	case llmreply.ProtocolXMLReply:
+		return "You are producing plain text inside the `<speak>...</speak>` block when you need user-facing text. It will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value."
+	default:
+		return "You are producing plain user-facing text through the protocol-defined presentation channel when you need user-facing text. It will later be styled by the CLI. Follow these rules exactly. Formatting should make results easy to scan, but not feel mechanical. Use judgment to decide how much structure adds value."
+	}
 }
 
 // BuildDeveloperReturnFormatPrompt constructs the final developer message.
@@ -955,12 +967,26 @@ func renderSessionDeltasUpdate(items []SessionDeltaEntry) string {
 	return strings.Join(sections, "\n\n")
 }
 
-func renderCurrentDurableState(state DurableState) string {
+func renderCurrentDurableState(state DurableState, replyProtocol llmreply.Protocol) string {
 	var b strings.Builder
 	b.WriteString("# Current Durable State")
 	if durableStateEmpty(state) {
-		b.WriteString("\n(empty; no durable state yet. Add it with durable commands when needed.)")
+		b.WriteString("\n\nSpoken Language:")
+		b.WriteString("\n- ")
+		b.WriteString(currentDurableSpokenLanguageReminder(replyProtocol))
+		b.WriteString("\n- If it is still unset, default to the user's language unless the user explicitly requests another language.")
+		b.WriteString("\n\n(empty; no durable state yet. Add it with durable commands when needed.)")
 		return b.String()
+	}
+	if spokenLanguage := oneLine(state.SpokenLanguage); spokenLanguage != "" {
+		b.WriteString("\n\nYour Spoken Language:")
+		b.WriteString("\n- ")
+		b.WriteString(spokenLanguage)
+	} else {
+		b.WriteString("\n\nSpoken Language:")
+		b.WriteString("\n- ")
+		b.WriteString(currentDurableSpokenLanguageReminder(replyProtocol))
+		b.WriteString("\n- If it is still unset, default to the user's language unless the user explicitly requests another language.")
 	}
 	if objective := oneLine(state.Objective); objective != "" {
 		b.WriteString("\n\nObjective:")
@@ -1030,8 +1056,12 @@ func renderCurrentDurableState(state DurableState) string {
 	return b.String()
 }
 
+func currentDurableSpokenLanguageReminder(replyProtocol llmreply.Protocol) string {
+	return "Reminder: set the language for " + presentationChannelNoun(replyProtocol) + " with `durable.spoken_language(...)`."
+}
+
 func renderDurableUpdate(state DurableState) string {
-	block := strings.TrimSpace(renderCurrentDurableState(state))
+	block := strings.TrimSpace(renderCurrentDurableState(state, llmreply.ProtocolResponsesJSON))
 	if block == "" {
 		return ""
 	}
@@ -2361,6 +2391,11 @@ func durableStateBeforeTurn(lc LocalContext, turn uint64) DurableState {
 
 func renderDurableDeltaSemanticSummary(delta DurableDeltaEntry, before *DurableState) string {
 	switch delta.Update.Method {
+	case action.DurableMethodSetSpokenLanguage:
+		if before != nil && strings.TrimSpace(before.SpokenLanguage) != "" {
+			return "spoken language updated"
+		}
+		return "spoken language set"
 	case action.DurableMethodSetObjective:
 		if before != nil && strings.TrimSpace(before.Objective) != "" {
 			return "objective updated"
@@ -2402,6 +2437,16 @@ func renderDurableDeltaSemanticDetails(delta DurableDeltaEntry, before *DurableS
 
 func durableDeltaSemanticLines(delta DurableDeltaEntry, before *DurableState) []string {
 	switch delta.Update.Method {
+	case action.DurableMethodSetSpokenLanguage:
+		prev := "(default to the user's language)"
+		if before != nil && strings.TrimSpace(before.SpokenLanguage) != "" {
+			prev = oneLine(before.SpokenLanguage)
+		}
+		next := oneLine(delta.Update.SpokenLanguage)
+		if next == "" {
+			next = "(default to the user's language)"
+		}
+		return []string{"spoken_language: " + prev + " -> " + next}
 	case action.DurableMethodSetObjective:
 		prev := "(empty)"
 		if before != nil && strings.TrimSpace(before.Objective) != "" {

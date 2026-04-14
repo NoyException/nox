@@ -176,7 +176,7 @@ func starlarkQuotaGroupForMethod(name string) string {
 		return "edit"
 	case "session.add_child", "session.delete":
 		return "session_graph"
-	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
+	case "durable.spoken_language", "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return "durable_memory"
 	case "web.search", "web.fetch":
 		return "dangerous"
@@ -228,7 +228,7 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 		return agent.PermissionGroupWeb
 	case "session.add_child", "session.delete":
 		return agent.PermissionGroupSession
-	case "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
+	case "durable.spoken_language", "durable.set_objective", "durable.add_assumption", "durable.validate_assumption", "durable.invalidate_assumption", "durable.accept_decision", "durable.reject_decision", "durable.retract_decision", "durable.add_thread", "durable.resolve_thread", "durable.drop_thread":
 		return agent.PermissionGroupDurable
 	case "term.run", "term.exec", "term.write", "term.wait", "term.tail", "term.status", "term.cancel":
 		return agent.PermissionGroupTerm
@@ -758,6 +758,7 @@ func (s *scriptExecutor) sessionModule() starlark.StringDict {
 
 func (s *scriptExecutor) durableModule() starlark.StringDict {
 	return starlark.StringDict{
+		"spoken_language":       starlark.NewBuiltin("durable.spoken_language", s.builtinDurableSpokenLanguage),
 		"set_objective":         s.durableBuiltin("set_objective", "objective"),
 		"add_assumption":        s.durableBuiltin("add_assumption", "text"),
 		"validate_assumption":   s.durableBuiltin("validate_assumption", "assumption_id"),

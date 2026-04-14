@@ -1058,7 +1058,7 @@ func TestSummarizeTurnPatchUpdates_FallsBackToFailedForUnknownReason(t *testing.
 func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.T) {
 	groups := NewPermissionGroupsDefault()
 
-	actions := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(groups))
+	actions := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(groups), llmreply.ProtocolXMLReply)
 	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Script Rules") {
 		t.Fatalf("runtime docs should expose the current top-level sections, got:\n%s", actions)
 	}
@@ -1137,12 +1137,15 @@ func TestBuildDeveloperCurrentStatePrompt_ShowsEmptyDurableStateHint(t *testing.
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
+	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()), llmreply.ProtocolXMLReply)
 	if !strings.Contains(rendered, "# Current Durable State") {
 		t.Fatalf("expected current durable state section, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "no durable state yet") || !strings.Contains(rendered, "durable commands") {
 		t.Fatalf("expected empty durable state guidance, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Spoken Language:") || !strings.Contains(rendered, "set the language for `<speak>...</speak>` replies with `durable.spoken_language(...)`") || !strings.Contains(rendered, "default to the user's language unless the user explicitly requests another language") {
+		t.Fatalf("expected spoken language reminder in empty durable state, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "# Current Unavailable Tools") {
 		t.Fatalf("default permissions should not mark any Nox built-in library unavailable, got:\n%s", rendered)
@@ -1152,6 +1155,24 @@ func TestBuildDeveloperCurrentStatePrompt_ShowsEmptyDurableStateHint(t *testing.
 	}
 	if strings.Contains(rendered, "## Current Active State") || strings.Contains(rendered, "### Session Tree Guide") || strings.Contains(rendered, "### Current Child Status") {
 		t.Fatalf("expected current state prompt to only contain direct durable/plan blocks, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperCurrentStatePrompt_RendersPersistedSpokenLanguage(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	lc := LocalContext{}
+	lc.DurableState.SpokenLanguage = "Chinese"
+	if lc.DurableState.SpokenLanguage != "Chinese" {
+		t.Fatalf("setup lost spoken language: %#v", lc.DurableState)
+	}
+	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, lc, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()), llmreply.ProtocolXMLReply)
+	if !strings.Contains(rendered, "Spoken Language:") || !strings.Contains(rendered, "- Chinese") {
+		t.Fatalf("expected persisted spoken language, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "default to the user's language unless the user explicitly requests another language") {
+		t.Fatalf("did not expect reminder when spoken language is already persisted, got:\n%s", rendered)
 	}
 }
 
@@ -1166,7 +1187,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersPlanState(t *testing.T) {
 				{Step: "edit nonce validation", Status: "Pending"},
 			},
 		},
-	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
+	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()), llmreply.ProtocolXMLReply)
 	if !strings.Contains(rendered, "# Current Durable State") || !strings.Contains(rendered, "# Current Plan") || !strings.Contains(rendered, "1. [InProgress] inspect auth flow") || !strings.Contains(rendered, "2. [Pending] edit nonce validation") {
 		t.Fatalf("expected current plan rendering, got:\n%s", rendered)
 	}
@@ -1183,7 +1204,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersMostRecentDeliveredSpeechWithTu
 			{Turn: 2},
 			{Turn: 3, Reply: spokenReply("latest delivered speech")},
 		},
-	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
+	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()), llmreply.ProtocolXMLReply)
 	if !strings.Contains(rendered, "# Most Recent Delivered Speech (2 turns ago)") {
 		t.Fatalf("missing delivered speech heading, got:\n%s", rendered)
 	}
@@ -1208,7 +1229,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersLatestDeliveredSpeechAcrossSile
 			{Turn: 4},
 			{Turn: 5},
 		},
-	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
+	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()), llmreply.ProtocolXMLReply)
 	if !strings.Contains(rendered, "# Most Recent Delivered Speech (4 turns ago)") {
 		t.Fatalf("missing delivered speech heading with silent-turn distance, got:\n%s", rendered)
 	}
@@ -1229,7 +1250,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersUnavailableNoxBuiltInLibrariesF
 		{Name: "term", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeUnavailable, RuntimeSummary: "terminal host not ready"},
 		{Name: "math", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeAvailable},
 		{Name: "json", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeAvailable},
-	})
+	}, llmreply.ProtocolXMLReply)
 	if !strings.Contains(rendered, "# Current Unavailable Tools") {
 		fatal := "expected unavailable-tools block from fresh permissions, got:\n%s"
 		t.Fatalf(fatal, rendered)
@@ -1249,7 +1270,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersRestrictedToolsSeparatelyFromRu
 	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{}, []promptstate.ToolAvailabilityStatus{
 		{Name: "term", Permission: promptstate.ToolPermissionDenied, PermissionSummary: "not permitted in this session", Runtime: promptstate.ToolRuntimeUnavailable, RuntimeSummary: "terminal host not ready"},
 		{Name: "web.search", Tool: "web", Operation: "search", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeUnavailable, RuntimeSummary: "search endpoint unreachable"},
-	})
+	}, llmreply.ProtocolXMLReply)
 	if !strings.Contains(rendered, "# Current Restricted Tools") {
 		t.Fatalf("expected restricted-tools block, got:\n%s", rendered)
 	}

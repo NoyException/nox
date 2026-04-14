@@ -264,6 +264,7 @@ func (durableUpdateActionHandler) Handle(ctx context.Context, inv protocol.Invoc
 
 func normalizeDurablePayload(actionID uint64, payload action.DurablePayload) (action.DurablePayload, error) {
 	payload.Method = action.DurableMethod(strings.TrimSpace(string(payload.Method)))
+	payload.SpokenLanguage = strings.TrimSpace(payload.SpokenLanguage)
 	payload.Objective = strings.TrimSpace(payload.Objective)
 	payload.AssumptionID = strings.TrimSpace(payload.AssumptionID)
 	payload.DecisionID = strings.TrimSpace(payload.DecisionID)
@@ -273,6 +274,10 @@ func normalizeDurablePayload(actionID uint64, payload action.DurablePayload) (ac
 	payload.Reason = strings.TrimSpace(payload.Reason)
 	payload.Resolution = strings.TrimSpace(payload.Resolution)
 	switch payload.Method {
+	case action.DurableMethodSetSpokenLanguage:
+		if payload.SpokenLanguage == "" {
+			return action.DurablePayload{}, fmt.Errorf("set_spoken_language requires spoken_language")
+		}
 	case action.DurableMethodSetObjective:
 		if payload.Objective == "" {
 			return action.DurablePayload{}, fmt.Errorf("set_objective requires objective")
@@ -337,6 +342,8 @@ func durableOutputMap(payload action.DurablePayload) (map[string]any, error) {
 
 func summarizeDurable(payload action.DurablePayload) string {
 	switch payload.Method {
+	case action.DurableMethodSetSpokenLanguage:
+		return fmt.Sprintf("durable: spoken language set to %s", payload.SpokenLanguage)
 	case action.DurableMethodSetObjective:
 		return "durable: objective updated"
 	case action.DurableMethodAddAssumption:

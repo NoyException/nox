@@ -9,11 +9,12 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmprompt"
+	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
 
 func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
-	workerRendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(NewPermissionGroupsWorker()))
+	workerRendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(NewPermissionGroupsWorker()), llmreply.ProtocolXMLReply)
 	if !strings.Contains(workerRendered, "Use `durable` for long-lived memory that must survive later prompt compression") {
 		t.Fatalf("expected durable section to explain long-term memory purpose, got:\n%s", workerRendered)
 	}
@@ -25,6 +26,9 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 	}
 	if !strings.Contains(workerRendered, "durable.validate_assumption(assumption_id: str) -> err: str") || !strings.Contains(workerRendered, "durable.resolve_thread(thread_id: str, resolution: str) -> err: str") {
 		t.Fatalf("expected durable variants to be expanded explicitly, got:\n%s", workerRendered)
+	}
+	if !strings.Contains(workerRendered, "durable.spoken_language(spoken_language: str) -> err: str") {
+		t.Fatalf("expected durable spoken_language helper in docs, got:\n%s", workerRendered)
 	}
 	if !strings.Contains(workerRendered, "### quota") || !strings.Contains(workerRendered, "quota.limit(name: str) -> int | None") || !strings.Contains(workerRendered, "quota.groups() -> list[str]") {
 		t.Fatalf("expected quota inspection library docs, got:\n%s", workerRendered)
@@ -57,7 +61,7 @@ func TestRenderAvailableActions_IncludesAddChildAndPatchSchema(t *testing.T) {
 		t.Fatalf("worker should not render control docs, got:\n%s", workerRendered)
 	}
 
-	supervisorRendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(NewPermissionGroupsSupervisor()))
+	supervisorRendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(NewPermissionGroupsSupervisor()), llmreply.ProtocolXMLReply)
 	supervisorLower := strings.ToLower(supervisorRendered)
 	if !strings.Contains(supervisorRendered, "### session") || !strings.Contains(supervisorRendered, "session.add_child(") {
 		t.Fatalf("expected supervisor session docs in actions, got:\n%s", supervisorRendered)
@@ -109,7 +113,7 @@ func TestRenderAvailableActions_HidesLibrariesWithoutPermission(t *testing.T) {
 	groups := NewPermissionGroupsWorker()
 	groups.Deny(PermissionGroupSession)
 	groups.Deny(PermissionGroupDurable)
-	rendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(groups))
+	rendered := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(groups), llmreply.ProtocolXMLReply)
 	if strings.Contains(rendered, "### session") || strings.Contains(rendered, "session.add_child(") {
 		t.Fatalf("did not expect session docs without session permission, got:\n%s", rendered)
 	}

@@ -92,7 +92,8 @@ func ensureTurnBundleIndex(lc *LocalContext, turn uint64) int {
 }
 
 func durableStateEmpty(state DurableState) bool {
-	return strings.TrimSpace(state.Objective) == "" &&
+	return strings.TrimSpace(state.SpokenLanguage) == "" &&
+		strings.TrimSpace(state.Objective) == "" &&
 		len(state.Assumptions) == 0 &&
 		len(state.Decisions) == 0 &&
 		len(state.OpenThreads) == 0
@@ -138,6 +139,8 @@ func applyDurablePayloadToState(state *DurableState, payload action.DurablePaylo
 		return
 	}
 	switch payload.Method {
+	case action.DurableMethodSetSpokenLanguage:
+		state.SpokenLanguage = strings.TrimSpace(payload.SpokenLanguage)
 	case action.DurableMethodSetObjective:
 		state.Objective = strings.TrimSpace(payload.Objective)
 	case action.DurableMethodAddAssumption:
@@ -300,9 +303,9 @@ func Assemble(overview *session.Overview, sid session.ID, req promptstate.Reques
 		return nil, fmt.Errorf("llmprompt: invalid reply protocol %q", replyProtocol)
 	}
 	sys := BuildSystemPrompt(overview, sid, req.LocalContext, &req.Permissions)
-	devPolicy := BuildDeveloperPolicyPrompt(&req.Permissions)
+	devPolicy := BuildDeveloperPolicyPrompt(&req.Permissions, replyProtocol)
 	devContext := BuildDeveloperContextPrompt(overview, sid, &req.Permissions)
-	currentState := BuildDeveloperCurrentStatePrompt(overview, sid, req.LocalContext, req.ToolAvailability)
+	currentState := BuildDeveloperCurrentStatePrompt(overview, sid, req.LocalContext, req.ToolAvailability, replyProtocol)
 	devReturn, err := BuildDeveloperReturnFormatPrompt(replyProtocol, HasPendingUserMessages(req.LocalContext))
 	if err != nil {
 		return nil, err

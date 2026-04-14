@@ -1,8 +1,12 @@
 package llmprompt
 
-import "strings"
+import (
+	"strings"
 
-func RenderAvailableActions(permissionGroups *PermissionGroups) string {
+	"github.com/nox/internal/nox/llmreply"
+)
+
+func RenderAvailableActions(permissionGroups *PermissionGroups, replyProtocol llmreply.Protocol) string {
 	var b strings.Builder
 	b.WriteString("\n# Starlark Runtime\n")
 	b.WriteString("\n## Script Rules\n")
@@ -37,6 +41,9 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("\n### durable\n")
 		b.WriteString("Use `durable` for long-lived memory that must survive later prompt compression and stay visible as explicit state.\n")
 		b.WriteString("Record accepted decisions, important assumptions, and unresolved threads here instead of burying them in transient reply text.\n")
+		b.WriteString("- `durable.spoken_language(spoken_language: str) -> err: str`: persists the language you should use in ")
+		b.WriteString(presentationChannelNoun(replyProtocol))
+		b.WriteString(". Default to the user's language unless the user explicitly requests another language.\n")
 		b.WriteString("- `durable.set_objective(objective: str) -> err: str`: sets or replaces the current long-lived objective summary.\n")
 		b.WriteString("- `durable.add_assumption(text: str) -> (assumption_id: str, err: str)`: records a new durable assumption for later validation or invalidation.\n")
 		b.WriteString("- `durable.validate_assumption(assumption_id: str) -> err: str`: marks an existing assumption as validated.\n")
@@ -55,7 +62,9 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 		b.WriteString("Do not write a single-step plan. After finishing a subtask, update the plan. Do not stop at only producing a plan; keep executing real work.\n")
 		b.WriteString("Before ending the task, every plan item must be marked `Done`, `Blocked`, or `Cancelled`.\n")
 		b.WriteString("Avoid promising unexecuted refactors or tests inside plan steps; if they matter, add explicit `Next steps: ...` plan items instead of marking them as done.\n")
-		b.WriteString("When you want to show or update the plan, use only `plan.*`; do not spend your optional `<speak>...</speak>` block just restating the same plan.\n")
+		b.WriteString("When you want to show or update the plan, use only `plan.*`; do not spend your optional ")
+		b.WriteString(presentationChannelReference(replyProtocol))
+		b.WriteString(" just restating the same plan.\n")
 		b.WriteString("When you have to rework the plan, mark all items as `Cancelled` and then create again.\n")
 		b.WriteString("- `plan.create(items: list[str]) -> err: str`: creates a new plan. It succeeds only when there is no current plan or every existing plan item is already `Done`, `Blocked`, or `Cancelled`. New items start as `Pending`.\n")
 		b.WriteString("- `plan.update(step: int, status: str) -> err: str`: updates one existing plan item by its 1-based position. `status` must be `Pending`, `InProgress`, `Done`, `Blocked`, or `Cancelled`.\n")
@@ -212,4 +221,26 @@ func RenderAvailableActions(permissionGroups *PermissionGroups) string {
 	b.WriteString("            block = \"query \" + needle + \" | \" + path + \" | range \" + str(chunk[\"start_line\"]) + \"-\" + str(chunk[\"end_line\"]) + \"\\n\" + \"\\n\".join(parts)\n")
 	b.WriteString("            log.long(block)\n")
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func presentationChannelNoun(replyProtocol llmreply.Protocol) string {
+	switch replyProtocol {
+	case llmreply.ProtocolResponsesJSON:
+		return "`speak` replies"
+	case llmreply.ProtocolXMLReply:
+		return "`<speak>...</speak>` replies"
+	default:
+		return "the protocol-defined presentation channel"
+	}
+}
+
+func presentationChannelReference(replyProtocol llmreply.Protocol) string {
+	switch replyProtocol {
+	case llmreply.ProtocolResponsesJSON:
+		return "`speak` field"
+	case llmreply.ProtocolXMLReply:
+		return "`<speak>...</speak>` block"
+	default:
+		return "presentation channel"
+	}
 }

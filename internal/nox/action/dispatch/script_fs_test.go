@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,6 +160,27 @@ func TestPredeclaredFSIncludesContractedFSMethods(t *testing.T) {
 		if _, ok := module.Members[name]; !ok {
 			t.Fatalf("fs.%s missing from predeclared fs module", name)
 		}
+	}
+}
+
+func TestPredeclaredDurableIncludesSpokenLanguage(t *testing.T) {
+	exec := &scriptExecutor{}
+	dict := exec.predeclared()
+	durableValue, ok := dict["durable"]
+	if !ok {
+		t.Fatalf("predeclared durable missing")
+	}
+	module, ok := durableValue.(*starlarkstruct.Module)
+	if !ok {
+		t.Fatalf("durable module type = %T, want *starlarkstruct.Module", durableValue)
+	}
+	if _, ok := module.Members["spoken_language"]; !ok {
+		keys := make([]string, 0, len(module.Members))
+		for key := range module.Members {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		t.Fatalf("durable.spoken_language missing from predeclared durable module; members=%v", keys)
 	}
 }
 

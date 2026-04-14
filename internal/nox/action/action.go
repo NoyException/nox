@@ -193,6 +193,7 @@ type CodeMovePayload struct {
 type DurableMethod string
 
 const (
+	DurableMethodSetSpokenLanguage    DurableMethod = "set_spoken_language"
 	DurableMethodSetObjective         DurableMethod = "set_objective"
 	DurableMethodAddAssumption        DurableMethod = "add_assumption"
 	DurableMethodValidateAssumption   DurableMethod = "validate_assumption"
@@ -206,15 +207,16 @@ const (
 )
 
 type DurablePayload struct {
-	Method       DurableMethod `json:"method,omitempty"`
-	Objective    string        `json:"objective,omitempty"`
-	AssumptionID string        `json:"assumption_id,omitempty"`
-	DecisionID   string        `json:"decision_id,omitempty"`
-	ThreadID     string        `json:"thread_id,omitempty"`
-	Text         string        `json:"text,omitempty"`
-	Basis        string        `json:"basis,omitempty"`
-	Reason       string        `json:"reason,omitempty"`
-	Resolution   string        `json:"resolution,omitempty"`
+	Method         DurableMethod `json:"method,omitempty"`
+	SpokenLanguage string        `json:"spoken_language,omitempty"`
+	Objective      string        `json:"objective,omitempty"`
+	AssumptionID   string        `json:"assumption_id,omitempty"`
+	DecisionID     string        `json:"decision_id,omitempty"`
+	ThreadID       string        `json:"thread_id,omitempty"`
+	Text           string        `json:"text,omitempty"`
+	Basis          string        `json:"basis,omitempty"`
+	Reason         string        `json:"reason,omitempty"`
+	Resolution     string        `json:"resolution,omitempty"`
 }
 
 type Action struct {
