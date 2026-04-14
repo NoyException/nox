@@ -2,12 +2,17 @@ package agent
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -290,8 +295,14 @@ func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.
 	if strings.Contains(statusUpdate, "# Current Durable State") || strings.Contains(statusUpdate, "# Current Plan") {
 		t.Fatalf("status update should stay separate from current active state, got:\n%s", statusUpdate)
 	}
+	if strings.Contains(statusUpdate, "# Current Unavailable Tools") {
+		t.Fatalf("status update should stay separate from current unavailable-tools state, got:\n%s", statusUpdate)
+	}
 	if strings.Contains(currentState, "## Session Tree Update") || strings.Contains(currentState, "## Durable Update") || strings.Contains(currentState, "## Plan Update") || strings.Contains(currentState, "### Current Child Status") {
 		t.Fatalf("current active state should only render durable and plan state, got:\n%s", currentState)
+	}
+	if strings.Contains(currentState, "- math") || strings.Contains(currentState, "- json") {
+		t.Fatalf("math/json are built in and should never be marked unavailable, got:\n%s", currentState)
 	}
 	if strings.Contains(statusUpdate, "# Speech Delivered") || strings.Contains(statusUpdate, "# Most Recent Delivered Speech") {
 		t.Fatalf("speech receipt leaked into status update/history block:\n%s", statusUpdate)
@@ -1126,12 +1137,15 @@ func TestBuildDeveloperCurrentStatePrompt_ShowsEmptyDurableStateHint(t *testing.
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
 
-	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{})
+	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
 	if !strings.Contains(rendered, "# Current Durable State") {
 		t.Fatalf("expected current durable state section, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "no durable state yet") || !strings.Contains(rendered, "durable commands") {
 		t.Fatalf("expected empty durable state guidance, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "# Current Unavailable Tools") {
+		t.Fatalf("default permissions should not mark any Nox built-in library unavailable, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "### Running Work Snapshots") {
 		t.Fatalf("did not expect removed snapshot section, got:\n%s", rendered)
@@ -1152,7 +1166,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersPlanState(t *testing.T) {
 				{Step: "edit nonce validation", Status: "Pending"},
 			},
 		},
-	})
+	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
 	if !strings.Contains(rendered, "# Current Durable State") || !strings.Contains(rendered, "# Current Plan") || !strings.Contains(rendered, "1. [InProgress] inspect auth flow") || !strings.Contains(rendered, "2. [Pending] edit nonce validation") {
 		t.Fatalf("expected current plan rendering, got:\n%s", rendered)
 	}
@@ -1169,7 +1183,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersMostRecentDeliveredSpeechWithTu
 			{Turn: 2},
 			{Turn: 3, Reply: spokenReply("latest delivered speech")},
 		},
-	})
+	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
 	if !strings.Contains(rendered, "# Most Recent Delivered Speech (2 turns ago)") {
 		t.Fatalf("missing delivered speech heading, got:\n%s", rendered)
 	}
@@ -1194,7 +1208,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersLatestDeliveredSpeechAcrossSile
 			{Turn: 4},
 			{Turn: 5},
 		},
-	})
+	}, promptToolAvailabilitySnapshot(NewPermissionGroupsDefault()))
 	if !strings.Contains(rendered, "# Most Recent Delivered Speech (4 turns ago)") {
 		t.Fatalf("missing delivered speech heading with silent-turn distance, got:\n%s", rendered)
 	}
@@ -1203,6 +1217,218 @@ func TestBuildDeveloperCurrentStatePrompt_RendersLatestDeliveredSpeechAcrossSile
 	}
 	if strings.Contains(rendered, "old delivered speech") {
 		t.Fatalf("expected only the latest delivered speech across silent turns, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperCurrentStatePrompt_RendersUnavailableNoxBuiltInLibrariesFromSnapshot(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{}, []promptstate.ToolAvailabilityStatus{
+		{Name: "web.search", Tool: "web", Operation: "search", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeUnavailable, RuntimeSummary: "search endpoint unreachable"},
+		{Name: "term", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeUnavailable, RuntimeSummary: "terminal host not ready"},
+		{Name: "math", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeAvailable},
+		{Name: "json", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeAvailable},
+	})
+	if !strings.Contains(rendered, "# Current Unavailable Tools") {
+		fatal := "expected unavailable-tools block from fresh permissions, got:\n%s"
+		t.Fatalf(fatal, rendered)
+	}
+	if !strings.Contains(rendered, "- web.search: search endpoint unreachable") || !strings.Contains(rendered, "- term: terminal host not ready") {
+		t.Fatalf("expected denied built-in libraries to be listed, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "- math") || strings.Contains(rendered, "- json") {
+		t.Fatalf("math/json are default built-ins and must not be marked unavailable, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperCurrentStatePrompt_RendersRestrictedToolsSeparatelyFromRuntimeFailures(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{}, []promptstate.ToolAvailabilityStatus{
+		{Name: "term", Permission: promptstate.ToolPermissionDenied, PermissionSummary: "not permitted in this session", Runtime: promptstate.ToolRuntimeUnavailable, RuntimeSummary: "terminal host not ready"},
+		{Name: "web.search", Tool: "web", Operation: "search", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeUnavailable, RuntimeSummary: "search endpoint unreachable"},
+	})
+	if !strings.Contains(rendered, "# Current Restricted Tools") {
+		t.Fatalf("expected restricted-tools block, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "- term: not permitted in this session") {
+		t.Fatalf("expected denied tool to render as restricted, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "- term: terminal host not ready") {
+		t.Fatalf("expected denied tool to avoid duplicate runtime-unavailable rendering, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "# Current Unavailable Tools") || !strings.Contains(rendered, "- web.search: search endpoint unreachable") {
+		t.Fatalf("expected runtime-unavailable block to still render allowed tools, got:\n%s", rendered)
+	}
+}
+
+func TestPromptToolAvailabilitySnapshotFromRegistry_UsesWebSelfMaintainedAvailability(t *testing.T) {
+	groups := NewPermissionGroupsDefault()
+	groups.Allow(PermissionGroupWeb)
+
+	registry := tool.NewRegistry()
+	webTool := tool.Web{SearchURL: "://bad-url"}
+	if err := registry.Register(webTool); err != nil {
+		t.Fatalf("register web tool: %v", err)
+	}
+	_ = registry.Availability(t.Context())
+	got := promptToolAvailabilitySnapshotFromRegistry(t.Context(), groups, registry)
+	foundSearch := false
+	foundFetch := false
+	for _, item := range got {
+		switch item.Name {
+		case "web.search":
+			foundSearch = true
+			if item.Permission != promptstate.ToolPermissionAllowed {
+				t.Fatalf("expected allowed web permission for web.search, got %#v", item)
+			}
+			if item.Runtime != promptstate.ToolRuntimeUnavailable {
+				t.Fatalf("expected invalid web endpoint to mark web.search unavailable, got %#v", item)
+			}
+			if !strings.Contains(item.RuntimeSummary, "invalid search url") {
+				t.Fatalf("expected web search failure summary, got %#v", item)
+			}
+			if strings.TrimSpace(item.RefreshedAt) == "" {
+				t.Fatalf("expected refreshed timestamp, got %#v", item)
+			}
+		case "web.fetch":
+			foundFetch = true
+			if item.Runtime != promptstate.ToolRuntimeAvailable {
+				t.Fatalf("expected web.fetch to remain available, got %#v", item)
+			}
+		}
+	}
+	if !foundSearch || !foundFetch {
+		t.Fatalf("expected web.search and web.fetch availability entries, got %#v", got)
+	}
+}
+
+func TestPreparePromptRequest_UsesRuntimeToolRegistryAvailability(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	registry := tool.NewRegistry()
+	webTool := tool.Web{SearchURL: "://bad-url"}
+	if err := registry.Register(webTool); err != nil {
+		t.Fatalf("register web tool: %v", err)
+	}
+	_ = registry.Availability(t.Context())
+
+	a := &Agent{
+		sessionID:        1,
+		permissionGroups: NewPermissionGroupsDefault(),
+		local:            LocalContext{},
+		runtime:          newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{}}}, registry),
+	}
+
+	req := a.preparePromptRequest(t.Context(), 0)
+	foundSearch := false
+	foundFetch := false
+	for _, item := range req.ToolAvailability {
+		switch item.Name {
+		case "web.search":
+			foundSearch = true
+			if item.Permission != promptstate.ToolPermissionAllowed {
+				t.Fatalf("expected runtime registry web.search permission to stay allowed, got %#v", item)
+			}
+			if item.Runtime != promptstate.ToolRuntimeUnavailable {
+				t.Fatalf("expected runtime registry web.search availability failure, got %#v", item)
+			}
+			if !strings.Contains(item.RuntimeSummary, "invalid search url") {
+				t.Fatalf("expected runtime-backed web.search summary, got %#v", item)
+			}
+		case "web.fetch":
+			foundFetch = true
+			if item.Runtime != promptstate.ToolRuntimeAvailable {
+				t.Fatalf("expected runtime registry web.fetch availability, got %#v", item)
+			}
+		}
+	}
+	if !foundSearch || !foundFetch {
+		t.Fatalf("expected web.search and web.fetch availability in request, got %#v", req.ToolAvailability)
+	}
+}
+
+func TestPreparePromptRequest_UsesCachedRuntimeToolAvailabilityAfterRefresh(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	registry := tool.NewRegistry()
+	fetchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<html><body>fetch ok</body></html>`))
+	}))
+	defer fetchServer.Close()
+	webTool := tool.Web{SearchURL: "://bad-url", FetchProbeURL: fetchServer.URL}
+	if err := registry.Register(webTool); err != nil {
+		t.Fatalf("register web tool: %v", err)
+	}
+
+	a := &Agent{
+		sessionID:        1,
+		permissionGroups: NewPermissionGroupsDefault(),
+		local:            LocalContext{},
+		runtime:          newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{}}}, registry),
+	}
+
+	_ = registry.RefreshAvailabilitySnapshot(t.Context())
+	_ = a.preparePromptRequest(t.Context(), 0)
+	req := a.preparePromptRequest(t.Context(), 0)
+	foundSearch := false
+	foundFetch := false
+	for _, item := range req.ToolAvailability {
+		switch item.Name {
+		case "web.search":
+			foundSearch = true
+			if item.Runtime != promptstate.ToolRuntimeUnavailable {
+				t.Fatalf("expected preparePromptRequest to use cached refreshed web.search availability, got %#v", item)
+			}
+		case "web.fetch":
+			foundFetch = true
+			if item.Runtime != promptstate.ToolRuntimeAvailable {
+				t.Fatalf("expected preparePromptRequest to keep web.fetch available, got %#v", item)
+			}
+		}
+	}
+	if !foundSearch || !foundFetch {
+		t.Fatalf("expected web.search and web.fetch availability in request, got %#v", req.ToolAvailability)
+	}
+}
+
+func TestPreparePromptRequest_RefreshesRuntimeToolAvailabilityWithoutCache(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	registry := tool.NewRegistry()
+	registry.SetAvailabilityRefreshPolicy(time.Hour, time.Hour)
+	webTool := tool.Web{SearchURL: "://bad-url"}
+	if err := registry.Register(webTool); err != nil {
+		t.Fatalf("register web tool: %v", err)
+	}
+
+	a := &Agent{
+		sessionID:        1,
+		permissionGroups: NewPermissionGroupsDefault(),
+		local:            LocalContext{},
+		runtime:          newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{}}}, registry),
+	}
+
+	_ = registry.RefreshAvailabilitySnapshot(t.Context())
+	req := a.preparePromptRequest(t.Context(), 0)
+	foundSearch := false
+	for _, item := range req.ToolAvailability {
+		if item.Name != "web.search" {
+			continue
+		}
+		foundSearch = true
+		if item.Runtime != promptstate.ToolRuntimeUnavailable {
+			t.Fatalf("expected initial snapshot refresh to populate web.search failure, got %#v", item)
+		}
+	}
+	if !foundSearch {
+		t.Fatalf("expected web.search availability in request, got %#v", req.ToolAvailability)
 	}
 }
 

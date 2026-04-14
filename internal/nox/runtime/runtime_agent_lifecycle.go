@@ -115,6 +115,8 @@ func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agen
 	r.agents[aid] = cancel
 	r.mu.Unlock()
 
+	go a.Run(ctxA)
+
 	if _, err := r.emit(ctx, event.TypeAgentSpawned, "runtime", &sid, &aid, event.AgentSpawnedPayload{SessionID: uint64(sid)}); err != nil {
 		return 0, err
 	}
@@ -122,8 +124,6 @@ func (r *Runtime) spawnRecoveredAgent(ctx context.Context, sid session.ID) (agen
 	if err := r.UpdateAgentStatus(sid, initial.Status, initial.Blocked, initial.SafePoint); err != nil {
 		return 0, err
 	}
-
-	go a.Run(ctxA)
 
 	return aid, nil
 }

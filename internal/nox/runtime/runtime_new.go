@@ -120,5 +120,6 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 	}
 	rt.syncProviders = deps.SyncProviders
 	rt.actions = deps.ActionEngine
+	reg.ScheduleAvailabilityRefresh(rootCtx)
 	return rt, nil
 }

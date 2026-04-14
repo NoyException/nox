@@ -11,6 +11,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -120,9 +121,15 @@ func BuildDeveloperContextPrompt(overview *session.Overview, sid session.ID, per
 	return b.String()
 }
 
-func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID, lc LocalContext) string {
+func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID, lc LocalContext, availability []promptstate.ToolAvailabilityStatus) string {
 	var sections []string
 
+	if block := renderCurrentRestrictedTools(availability); block != "" {
+		sections = append(sections, block)
+	}
+	if block := renderCurrentUnavailableTools(availability); block != "" {
+		sections = append(sections, block)
+	}
 	if block := renderCurrentDurableState(lc.DurableState); block != "" {
 		sections = append(sections, block)
 	}
@@ -138,6 +145,92 @@ func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID
 		return ""
 	}
 	return strings.Join(sections, "\n\n")
+}
+
+func renderCurrentRestrictedTools(availability []promptstate.ToolAvailabilityStatus) string {
+	restricted := currentRestrictedNoxBuiltInLibraries(availability)
+	if len(restricted) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("# Current Restricted Tools")
+	b.WriteString("\nThese Nox built-in libraries are not permitted in this session:")
+	for _, item := range restricted {
+		b.WriteString("\n- ")
+		b.WriteString(toolAvailabilityDisplayName(item))
+		if summary := oneLine(item.PermissionSummary); summary != "" {
+			b.WriteString(": ")
+			b.WriteString(summary)
+		}
+	}
+	return b.String()
+}
+
+func renderCurrentUnavailableTools(availability []promptstate.ToolAvailabilityStatus) string {
+	unavailable := currentRuntimeUnavailableNoxBuiltInLibraries(availability)
+	if len(unavailable) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("# Current Unavailable Tools")
+	b.WriteString("\nThese Nox built-in libraries are currently unavailable in the runtime for this turn based on the latest refreshed tool availability state:")
+	for _, item := range unavailable {
+		b.WriteString("\n- ")
+		b.WriteString(toolAvailabilityDisplayName(item))
+		if summary := oneLine(item.RuntimeSummary); summary != "" {
+			b.WriteString(": ")
+			b.WriteString(summary)
+		}
+	}
+	return b.String()
+}
+
+func currentRestrictedNoxBuiltInLibraries(availability []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus {
+	out := make([]promptstate.ToolAvailabilityStatus, 0, len(availability))
+	for _, item := range availability {
+		if item.Permission != promptstate.ToolPermissionDenied {
+			continue
+		}
+		name := toolAvailabilityDisplayName(item)
+		if name == "" {
+			continue
+		}
+		item.Name = name
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func currentRuntimeUnavailableNoxBuiltInLibraries(availability []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus {
+	out := make([]promptstate.ToolAvailabilityStatus, 0, len(availability))
+	for _, item := range availability {
+		if item.Permission == promptstate.ToolPermissionDenied {
+			continue
+		}
+		if item.Runtime != promptstate.ToolRuntimeUnavailable {
+			continue
+		}
+		name := toolAvailabilityDisplayName(item)
+		if name == "" {
+			continue
+		}
+		item.Name = name
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func toolAvailabilityDisplayName(item promptstate.ToolAvailabilityStatus) string {
+	name := strings.TrimSpace(item.Name)
+	if name == "" {
+		name = strings.TrimSpace(item.Tool)
+		if op := strings.TrimSpace(item.Operation); op != "" {
+			name += "." + op
+		}
+	}
+	return name
 }
 
 func BuildDeveloperStatusUpdatePrompt(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) string {

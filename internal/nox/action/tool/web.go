@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"regexp"
@@ -19,12 +20,20 @@ import (
 )
 
 const (
-	defaultWebSearchURL         = "https://html.duckduckgo.com/html/"
-	defaultWebUserAgent         = "nox/0.1"
-	defaultWebSearchLimit       = 5
-	defaultWebFetchChars        = 12000
-	webMaxBodyBytes       int64 = 2 << 20
+	defaultWebSearchURL          = "https://html.duckduckgo.com/html/"
+	defaultWebUserAgent          = "nox/0.1"
+	defaultWebSearchLimit        = 5
+	defaultWebFetchChars         = 12000
+	webMaxBodyBytes        int64 = 2 << 20
+	webProbeBodyBytes      int64 = 4096
+	webProbeAttemptTimeout       = 1500 * time.Millisecond
 )
+
+var defaultWebFetchProbeURLs = []string{
+	"https://example.com/",
+	"https://example.org/",
+	"https://example.net/",
+}
 
 var (
 	webAnchorRegexp     = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a>`)
@@ -42,13 +51,63 @@ var (
 )
 
 type Web struct {
-	Client    *http.Client
-	SearchURL string
-	UserAgent string
+	Client        *http.Client
+	SearchURL     string
+	FetchProbeURL string
+	UserAgent     string
 }
 
 func NewWebForRuntime() Web {
 	return Web{}
+}
+
+func (w Web) Availability(ctx context.Context) []Availability {
+	searchURL := strings.TrimSpace(w.SearchURL)
+	if searchURL == "" {
+		searchURL = defaultWebSearchURL
+	}
+	checkedAt := time.Now().UTC()
+	probeCtx := ctx
+	if probeCtx == nil {
+		probeCtx = context.Background()
+	}
+	if _, ok := probeCtx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		probeCtx, cancel = context.WithTimeout(probeCtx, 5*time.Second)
+		defer cancel()
+	}
+	searchAvailable := true
+	searchSummary := "search endpoint reachable"
+	searchBaseURL, err := neturl.Parse(searchURL)
+	if err != nil {
+		searchAvailable = false
+		searchSummary = "invalid search url: " + err.Error()
+	} else if probeURL := strings.TrimSpace(searchBaseURL.String()); probeURL == "" {
+		searchAvailable = false
+		searchSummary = "empty search url"
+	} else if err := w.probeRequest(probeCtx, probeURL); err != nil {
+		searchAvailable = false
+		searchSummary = err.Error()
+	}
+
+	fetchAvailable := true
+	fetchSummary := "fetch endpoint reachable"
+	fetchProbeURLs := defaultWebFetchProbeURLs
+	if customProbe := strings.TrimSpace(w.FetchProbeURL); customProbe != "" {
+		fetchProbeURLs = []string{customProbe}
+	}
+	fetchAvailable = false
+	if err := w.probeAny(probeCtx, fetchProbeURLs); err == nil {
+		fetchAvailable = true
+		fetchSummary = "fetch endpoint reachable"
+	} else {
+		fetchSummary = err.Error()
+	}
+
+	return []Availability{
+		{Name: "web.search", Tool: "web", Operation: "search", Available: searchAvailable, Summary: searchSummary, CheckedAt: checkedAt.Format(time.RFC3339)},
+		{Name: "web.fetch", Tool: "web", Operation: "fetch", Available: fetchAvailable, Summary: fetchSummary, CheckedAt: checkedAt.Format(time.RFC3339)},
+	}
 }
 
 func (Web) Spec() Spec {
@@ -286,6 +345,67 @@ func (w Web) doRequest(ctx context.Context, rawURL string) ([]byte, *neturl.URL,
 	return body, resp.Request.URL, resp, nil
 }
 
+func (w Web) probeRequest(ctx context.Context, rawURL string) error {
+	if err := w.probeRequestWithMethod(ctx, rawURL, http.MethodHead); err == nil {
+		return nil
+	}
+	return w.probeRequestWithMethod(ctx, rawURL, http.MethodGet)
+}
+
+func (w Web) probeAny(ctx context.Context, candidates []string) error {
+	probeURLs := make([]string, 0, len(candidates))
+	lastErr := ""
+	for _, candidate := range candidates {
+		fetchBaseURL, err := neturl.Parse(strings.TrimSpace(candidate))
+		if err != nil {
+			lastErr = "invalid fetch probe url: " + err.Error()
+			continue
+		}
+		probeURL := strings.TrimSpace(fetchBaseURL.String())
+		if probeURL == "" {
+			lastErr = "empty fetch probe url"
+			continue
+		}
+		probeURLs = append(probeURLs, probeURL)
+	}
+	if len(probeURLs) == 0 {
+		if lastErr == "" {
+			lastErr = "empty fetch probe url"
+		}
+		return errors.New(lastErr)
+	}
+	if len(probeURLs) == 1 {
+		return w.probeRequest(ctx, probeURLs[0])
+	}
+
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make(chan error, len(probeURLs))
+	for _, probeURL := range probeURLs {
+		go func(rawURL string) {
+			err := w.probeRequest(probeCtx, rawURL)
+			if err == nil {
+				cancel()
+			}
+			results <- err
+		}(probeURL)
+	}
+
+	var finalErr error
+	for range probeURLs {
+		err := <-results
+		if err == nil {
+			return nil
+		}
+		finalErr = err
+	}
+	if finalErr != nil {
+		return finalErr
+	}
+	return errors.New("fetch probe failed")
+}
+
 func webTimeoutFromInput(input map[string]any) (time.Duration, bool) {
 	if input == nil {
 		return 0, false
@@ -317,6 +437,89 @@ func (w Web) httpClient() *http.Client {
 		return w.Client
 	}
 	return http.DefaultClient
+}
+
+func (w Web) probeHTTPClient() *http.Client {
+	base := w.httpClient()
+	clone := *base
+	if transport := cloneTransport(base.Transport); transport != nil {
+		transport.Proxy = http.ProxyFromEnvironment
+		transport.DialContext = (&net.Dialer{
+			Timeout:   3 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
+		transport.TLSHandshakeTimeout = 3 * time.Second
+		transport.ResponseHeaderTimeout = 4 * time.Second
+		transport.ExpectContinueTimeout = time.Second
+		clone.Transport = transport
+	}
+	if clone.CheckRedirect == nil {
+		clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
+	}
+	return &clone
+}
+
+func cloneTransport(base http.RoundTripper) *http.Transport {
+	if base == nil {
+		if t, ok := http.DefaultTransport.(*http.Transport); ok {
+			return t.Clone()
+		}
+		return nil
+	}
+	if t, ok := base.(*http.Transport); ok {
+		return t.Clone()
+	}
+	return nil
+}
+
+func (w Web) probeRequestWithMethod(ctx context.Context, rawURL, method string) error {
+	attemptCtx, cancel := withProbeAttemptTimeout(ctx, webProbeAttemptTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(attemptCtx, method, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", w.userAgent())
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	if method == http.MethodGet {
+		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", webProbeBodyBytes-1))
+	}
+
+	resp, err := w.probeHTTPClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if method == http.MethodGet {
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, webProbeBodyBytes)); err != nil {
+			return err
+		}
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("web request failed: %s", resp.Status)
+	}
+	return nil
+}
+
+func withProbeAttemptTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if timeout <= 0 {
+		return context.WithCancel(parent)
+	}
+	deadline := time.Now().Add(timeout)
+	if parentDeadline, ok := parent.Deadline(); ok && parentDeadline.Before(deadline) {
+		deadline = parentDeadline
+	}
+	return context.WithDeadline(parent, deadline)
 }
 
 func (w Web) userAgent() string {

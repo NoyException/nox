@@ -46,13 +46,17 @@ func (r *Runtime) saySession(ctx context.Context, sid session.ID, message string
 		}
 	}
 	r.markPendingResumeInput(sid)
-	if err := r.emitAndDeliver(ctx, aid, event.TypeSayRequested, "runtime", sid, pl); err != nil {
+	deliverCtx := ctx
+	if recordUserInput {
+		deliverCtx = context.Background()
+	}
+	if err := r.emitAndDeliver(deliverCtx, aid, event.TypeSayRequested, "runtime", sid, pl); err != nil {
 		r.settlePendingResumeInput(sid)
 		return err
 	}
 	if recordUserInput {
 		r.waitForPendingSaySnapshot(sid, message)
-		if err := r.markSessionUserInputAccepted(ctx, sid, "say"); err != nil {
+		if err := r.markSessionUserInputAccepted(context.Background(), sid, "say"); err != nil {
 			return err
 		}
 		return r.PersistSessionState(sid)
@@ -105,7 +109,7 @@ func (r *Runtime) continueSession(ctx context.Context, sid session.ID, recordUse
 		return err
 	}
 	if recordUserInput {
-		if err := r.markSessionUserInputAccepted(ctx, sid, "continue"); err != nil {
+		if err := r.markSessionUserInputAccepted(context.Background(), sid, "continue"); err != nil {
 			return err
 		}
 		return r.PersistSessionState(sid)
@@ -446,8 +450,5 @@ func (r *Runtime) CompressSession(ctx context.Context, sid session.ID, targetTok
 		Type:    event.TypeAgentCompressionRequested,
 		Payload: event.MustMarshalPayload(event.AgentCompressionRequestedPayload{RequestID: requestID, TargetTokens: targetTokens}),
 	})
-	if err := r.markSessionUserInputAccepted(ctx, sid, "compress"); err != nil {
-		return err
-	}
 	return r.PersistSessionState(sid)
 }

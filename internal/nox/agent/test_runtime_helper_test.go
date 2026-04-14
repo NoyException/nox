@@ -4,12 +4,14 @@ import (
 	"context"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
 )
 
 type testAgentRuntime struct {
 	overviewProvider          session.OverviewProvider
+	toolRegistry              *tool.Registry
 	requestLLMFunc            func(context.Context, session.ID, session.LLMRequest) error
 	emitActionFunc            func(context.Context, session.ID, action.Action) error
 	updateDetachedActionFunc  func(context.Context, uint64, map[string]any) (session.DetachedActionState, session.DetachedActionRender, error)
@@ -41,6 +43,9 @@ func newTestAgentRuntimeFromParts(args ...any) session.AgentRuntime {
 		}
 		if v, ok := arg.(session.OverviewProvider); ok {
 			rt.overviewProvider = v
+		}
+		if v, ok := arg.(*tool.Registry); ok {
+			rt.toolRegistry = v
 		}
 		if v, ok := arg.(session.AgentLLMRequester); ok {
 			rt.requestLLMFunc = v.RequestLLM
@@ -192,4 +197,11 @@ func (r *testAgentRuntime) DiagnosticProviderModel(sid session.ID) (string, stri
 		return r.diagnosticProviderFunc(sid)
 	}
 	return "", ""
+}
+
+func (r *testAgentRuntime) ToolRegistry() *tool.Registry {
+	if r == nil {
+		return nil
+	}
+	return r.toolRegistry
 }

@@ -86,6 +86,13 @@ type Runtime struct {
 	gateState        runtimeGateState
 }
 
+func (r *Runtime) ToolRegistry() *tool.Registry {
+	if r == nil {
+		return nil
+	}
+	return r.tools
+}
+
 type runtimeGateState uint8
 
 const (

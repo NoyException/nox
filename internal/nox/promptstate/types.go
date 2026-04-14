@@ -71,8 +71,35 @@ func (p PermissionSnapshot) List() []PermissionGroup {
 }
 
 type Request struct {
-	LocalContext LocalContext       `json:"local_context,omitempty"`
-	Permissions  PermissionSnapshot `json:"permissions,omitempty"`
+	LocalContext     LocalContext             `json:"local_context,omitempty"`
+	Permissions      PermissionSnapshot       `json:"permissions,omitempty"`
+	ToolAvailability []ToolAvailabilityStatus `json:"tool_availability,omitempty"`
+}
+
+type ToolPermissionState string
+
+const (
+	ToolPermissionAllowed ToolPermissionState = "allowed"
+	ToolPermissionDenied  ToolPermissionState = "denied"
+)
+
+type ToolRuntimeState string
+
+const (
+	ToolRuntimeUnknown     ToolRuntimeState = "unknown"
+	ToolRuntimeAvailable   ToolRuntimeState = "available"
+	ToolRuntimeUnavailable ToolRuntimeState = "unavailable"
+)
+
+type ToolAvailabilityStatus struct {
+	Name              string              `json:"name,omitempty"`
+	Tool              string              `json:"tool,omitempty"`
+	Operation         string              `json:"operation,omitempty"`
+	Permission        ToolPermissionState `json:"permission,omitempty"`
+	PermissionSummary string              `json:"permission_summary,omitempty"`
+	Runtime           ToolRuntimeState    `json:"runtime,omitempty"`
+	RuntimeSummary    string              `json:"runtime_summary,omitempty"`
+	RefreshedAt       string              `json:"refreshed_at,omitempty"`
 }
 
 type ActionPolicySnapshot struct {

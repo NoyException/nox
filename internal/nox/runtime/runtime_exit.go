@@ -176,17 +176,17 @@ func (r *Runtime) ForceExit(ctx context.Context, reason string) ([]session.ID, e
 		}
 		a.InterruptAndParkForExit(reason)
 		touched = append(touched, a)
-		if err := r.InterruptSessionWithoutUserInput(ctx, item.SessionID, reason); err != nil {
+		if err := r.InterruptSessionWithoutUserInput(context.Background(), item.SessionID, reason); err != nil {
 			rollback()
 			return nil, err
 		}
 		interrupted = append(interrupted, item.SessionID)
 	}
-	if err := r.waitForInterruptedExitParks(ctx, interrupted); err != nil {
+	if err := r.waitForInterruptedExitParks(context.Background(), interrupted); err != nil {
 		rollback()
 		return nil, err
 	}
-	blockers, err := r.tryExit(ctx, reason)
+	blockers, err := r.tryExit(context.Background(), reason)
 	if err != nil {
 		rollback()
 		return nil, err

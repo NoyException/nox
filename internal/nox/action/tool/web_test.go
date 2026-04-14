@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	neturl "net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -163,4 +164,214 @@ func TestWebSearchHonorsInputTimeout(t *testing.T) {
 	if elapsed >= 100*time.Millisecond {
 		t.Fatalf("expected timeout before handler completed, elapsed=%v", elapsed)
 	}
+}
+
+func TestWebAvailabilityChecksFetchReachabilitySeparately(t *testing.T) {
+	searchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer searchServer.Close()
+
+	fetchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "blocked", http.StatusBadGateway)
+	}))
+	defer fetchServer.Close()
+
+	web := Web{
+		Client:        searchServer.Client(),
+		SearchURL:     searchServer.URL,
+		FetchProbeURL: fetchServer.URL,
+		UserAgent:     "nox-test",
+	}
+
+	got := web.Availability(context.Background())
+	if len(got) != 2 {
+		t.Fatalf("availability len=%d, want 2", len(got))
+	}
+	byName := map[string]Availability{}
+	for _, item := range got {
+		byName[item.Name] = item
+	}
+	if !byName["web.search"].Available {
+		t.Fatalf("web.search = %+v, want available", byName["web.search"])
+	}
+	if byName["web.fetch"].Available {
+		t.Fatalf("web.fetch = %+v, want unavailable", byName["web.fetch"])
+	}
+	if !strings.Contains(strings.ToLower(byName["web.fetch"].Summary), "502") {
+		t.Fatalf("web.fetch summary=%q, want status detail", byName["web.fetch"].Summary)
+	}
+}
+
+func TestWebAvailabilityAcceptsAnyReachableDefaultFetchProbe(t *testing.T) {
+	searchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer searchServer.Close()
+
+	probe1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "blocked", http.StatusBadGateway)
+	}))
+	defer probe1.Close()
+
+	probe2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer probe2.Close()
+
+	original := append([]string(nil), defaultWebFetchProbeURLs...)
+	defaultWebFetchProbeURLs = []string{probe1.URL, probe2.URL}
+	defer func() { defaultWebFetchProbeURLs = original }()
+
+	web := Web{
+		Client:    searchServer.Client(),
+		SearchURL: searchServer.URL,
+		UserAgent: "nox-test",
+	}
+
+	got := web.Availability(context.Background())
+	byName := map[string]Availability{}
+	for _, item := range got {
+		byName[item.Name] = item
+	}
+	if !byName["web.fetch"].Available {
+		t.Fatalf("web.fetch = %+v, want available when any default probe succeeds", byName["web.fetch"])
+	}
+}
+
+func TestWebAvailabilityAcceptsReachableProbeAfterRedirectStyleFailure(t *testing.T) {
+	searchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer searchServer.Close()
+
+	probe1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(120 * time.Millisecond)
+		http.Error(w, context.DeadlineExceeded.Error(), http.StatusGatewayTimeout)
+	}))
+	defer probe1.Close()
+
+	finalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer finalServer.Close()
+
+	original := append([]string(nil), defaultWebFetchProbeURLs...)
+	defaultWebFetchProbeURLs = []string{probe1.URL, finalServer.URL}
+	defer func() { defaultWebFetchProbeURLs = original }()
+
+	web := Web{
+		Client:    searchServer.Client(),
+		SearchURL: searchServer.URL,
+		UserAgent: "nox-test",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	got := web.Availability(ctx)
+	byName := map[string]Availability{}
+	for _, item := range got {
+		byName[item.Name] = item
+	}
+	if !byName["web.fetch"].Available {
+		t.Fatalf("web.fetch = %+v, want available when later probe succeeds after deadline-like failure", byName["web.fetch"])
+	}
+}
+
+func TestWebAvailabilityProbeUsesHeadAndDoesNotRequireFullBody(t *testing.T) {
+	searchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer searchServer.Close()
+
+	probeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			t.Fatalf("method = %s, want HEAD", r.Method)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer probeServer.Close()
+
+	original := append([]string(nil), defaultWebFetchProbeURLs...)
+	defaultWebFetchProbeURLs = []string{probeServer.URL}
+	defer func() { defaultWebFetchProbeURLs = original }()
+
+	web := Web{Client: searchServer.Client(), SearchURL: searchServer.URL, UserAgent: "nox-test"}
+	got := web.Availability(context.Background())
+	byName := map[string]Availability{}
+	for _, item := range got {
+		byName[item.Name] = item
+	}
+	if !byName["web.fetch"].Available {
+		t.Fatalf("web.fetch = %+v, want available", byName["web.fetch"])
+	}
+}
+
+func TestWebAvailabilityProbesCandidatesInParallelAndCancelsAfterSuccess(t *testing.T) {
+	searchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer searchServer.Close()
+
+	slowStarted := make(chan struct{})
+	var slowCancelled atomic.Bool
+	slowServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-slowStarted:
+		default:
+			close(slowStarted)
+		}
+		select {
+		case <-r.Context().Done():
+			slowCancelled.Store(true)
+			return
+		case <-time.After(400 * time.Millisecond):
+			http.Error(w, "slow failure", http.StatusGatewayTimeout)
+		}
+	}))
+	defer slowServer.Close()
+
+	fastServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(80 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fastServer.Close()
+
+	original := append([]string(nil), defaultWebFetchProbeURLs...)
+	defaultWebFetchProbeURLs = []string{slowServer.URL, fastServer.URL}
+	defer func() { defaultWebFetchProbeURLs = original }()
+
+	web := Web{Client: searchServer.Client(), SearchURL: searchServer.URL, UserAgent: "nox-test"}
+
+	start := time.Now()
+	got := web.Availability(context.Background())
+	elapsed := time.Since(start)
+
+	byName := map[string]Availability{}
+	for _, item := range got {
+		byName[item.Name] = item
+	}
+	if !byName["web.fetch"].Available {
+		t.Fatalf("web.fetch = %+v, want available", byName["web.fetch"])
+	}
+	if elapsed >= 250*time.Millisecond {
+		t.Fatalf("Availability elapsed=%v, want slow probe not to block fast success", elapsed)
+	}
+
+	select {
+	case <-slowStarted:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("expected slow probe to start")
+	}
+
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if slowCancelled.Load() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("expected slow probe to be cancelled after another candidate succeeded")
 }

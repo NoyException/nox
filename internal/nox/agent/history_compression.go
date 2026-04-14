@@ -4,11 +4,16 @@ import (
 	"context"
 	"sort"
 
+	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
+
+type toolRegistryProvider interface {
+	ToolRegistry() *tool.Registry
+}
 
 const (
 	historyCompressionTriggerTokenBudget = 192000
@@ -167,9 +172,14 @@ func (a *Agent) preparePromptRequest(ctx context.Context, manualTarget int) prom
 	} else {
 		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget())
 	}
+	var registry *tool.Registry
+	if provider, ok := a.runtime.(toolRegistryProvider); ok {
+		registry = provider.ToolRegistry()
+	}
 	return promptstate.Request{
-		LocalContext: promptstate.CloneLocalContext(a.local),
-		Permissions:  promptPermissionSnapshot(a.permissionGroups),
+		LocalContext:     promptstate.CloneLocalContext(a.local),
+		Permissions:      promptPermissionSnapshot(a.permissionGroups),
+		ToolAvailability: promptToolAvailabilitySnapshotFromRegistry(ctx, a.permissionGroups, registry),
 	}
 }
 

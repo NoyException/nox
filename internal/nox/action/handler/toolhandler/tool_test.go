@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,14 @@ import (
 
 type delayedEmptyRenderTool struct {
 	startDelay time.Duration
+}
+
+type availabilityAwareTool struct {
+	name          string
+	startErr      error
+	startState    tool.State
+	availability  []tool.Availability
+	availabilityN atomic.Int32
 }
 
 func (d delayedEmptyRenderTool) Spec() tool.Spec {
@@ -65,6 +74,44 @@ func (d delayedEmptyRenderTool) Render(state tool.State) (action.Rendered, error
 		return action.Rendered{ActionID: state.ActionID, RenderKey: state.RenderKey, Summary: state.Summary, Display: ""}, nil
 	}
 	return action.Rendered{ActionID: state.ActionID, RenderKey: state.RenderKey, Summary: state.Summary, Display: "content:\ndone"}, nil
+}
+
+func (a *availabilityAwareTool) Spec() tool.Spec {
+	return tool.Spec{Name: a.name}
+}
+
+func (a *availabilityAwareTool) Start(_ context.Context, req tool.StartRequest) (tool.State, error) {
+	if a.startErr != nil {
+		return tool.State{}, a.startErr
+	}
+	state := protocol.CloneToolState(a.startState)
+	state.ActionID = req.ActionID
+	state.Name = req.Name
+	if state.RenderKey == "" {
+		state.RenderKey = req.Name + ":1"
+	}
+	return state, nil
+}
+
+func (a *availabilityAwareTool) Cancel(_ context.Context, state tool.State, _ tool.ControlRequest) (tool.State, error) {
+	return state, nil
+}
+
+func (a *availabilityAwareTool) Update(_ context.Context, state tool.State, _ tool.ControlRequest) (tool.State, error) {
+	return state, nil
+}
+
+func (a *availabilityAwareTool) Status(_ context.Context, state tool.State, _ tool.ControlRequest) (tool.State, error) {
+	return state, nil
+}
+
+func (a *availabilityAwareTool) Render(state tool.State) (action.Rendered, error) {
+	return action.Rendered{ActionID: state.ActionID, RenderKey: state.RenderKey, Summary: state.Summary}, nil
+}
+
+func (a *availabilityAwareTool) Availability(_ context.Context) []tool.Availability {
+	a.availabilityN.Add(1)
+	return append([]tool.Availability(nil), a.availability...)
 }
 
 func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
@@ -113,7 +160,7 @@ func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 		},
 	})
 
-	runDetachedToolStart(inv, delayedEmptyRenderTool{startDelay: 120 * time.Millisecond}, detachedStartRequest{
+	runDetachedToolStart(inv, nil, delayedEmptyRenderTool{startDelay: 120 * time.Millisecond}, detachedStartRequest{
 		ActionID: 1,
 		Name:     "filesystem",
 		Input:    map[string]any{"method": "pin"},
@@ -138,6 +185,83 @@ func TestAsyncStart_DoesNotEmitEmptyRunningSnapshot(t *testing.T) {
 	if progressCount == 0 {
 		t.Fatal("expected completed action_progress event")
 	}
+}
+
+func TestRunDetachedToolStart_FailedFinalStateRefreshesAvailability(t *testing.T) {
+	registry := tool.NewRegistry()
+	fake := &availabilityAwareTool{
+		name: "filesystem",
+		startState: tool.State{
+			Status:  tool.StatusErrored,
+			Summary: "filesystem unavailable",
+			Error:   "filesystem unavailable",
+		},
+		availability: []tool.Availability{
+			{Name: "filesystem", Tool: "filesystem", Available: false, Summary: "filesystem unavailable"},
+		},
+	}
+	if err := registry.Register(fake); err != nil {
+		t.Fatal(err)
+	}
+
+	inv := protocol.Invocation{
+		Events: protocol.EventSink{
+			Emit: func(_ context.Context, typ, actor string, sid *session.ID, agentID *agent.AgentID, payload any) (event.Event, error) {
+				return event.Event{Type: typ, Payload: event.MustMarshalPayload(payload)}, nil
+			},
+			DeliverAgent: func(_ agent.AgentID, evt event.Event) {},
+		},
+		DetachedActions: protocol.NewDetachedActionManager(),
+		AgentID:         1,
+		SessionID:       1,
+		ActionID:        1,
+		Action:          action.Action{Kind: action.KindFilesystem},
+		Spec: action.Spec{
+			Kind:          action.KindFilesystem,
+			ExecutionMode: action.ExecutionAsync,
+			Visibility:    action.VisibilityAttached,
+			ClosePolicy:   action.ClosePolicyManual,
+		},
+	}
+	inv.DetachedActions.Store(protocol.DetachedActionRecord{
+		ActionID:  1,
+		Kind:      action.KindFilesystem,
+		Spec:      inv.Spec,
+		SessionID: 1,
+		AgentID:   1,
+		Name:      "filesystem",
+		Tool:      fake,
+		StartedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		Timeout:   time.Second,
+		State: tool.State{
+			ActionID: 1,
+			Name:     "filesystem",
+			Status:   tool.StatusRunning,
+			Summary:  "starting filesystem",
+			Snapshot: map[string]any{"input": map[string]any{"method": "list"}},
+		},
+	})
+
+	runDetachedToolStart(inv, registry, fake, detachedStartRequest{
+		ActionID: 1,
+		Name:     "filesystem",
+		Input:    map[string]any{"method": "list"},
+	}, time.Second)
+
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		for _, item := range registry.AvailabilitySnapshot() {
+			if item.Name == "filesystem" && !item.Available {
+				if fake.availabilityN.Load() == 0 {
+					t.Fatal("expected failed final state to refresh availability")
+				}
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("expected failed detached tool to update cached availability")
 }
 
 func TestPatchPermissionRequestIncludesTargetPathsInReason(t *testing.T) {

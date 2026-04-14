@@ -302,7 +302,7 @@ func Assemble(overview *session.Overview, sid session.ID, req promptstate.Reques
 	sys := BuildSystemPrompt(overview, sid, req.LocalContext, &req.Permissions)
 	devPolicy := BuildDeveloperPolicyPrompt(&req.Permissions)
 	devContext := BuildDeveloperContextPrompt(overview, sid, &req.Permissions)
-	currentState := BuildDeveloperCurrentStatePrompt(overview, sid, req.LocalContext)
+	currentState := BuildDeveloperCurrentStatePrompt(overview, sid, req.LocalContext, req.ToolAvailability)
 	devReturn, err := BuildDeveloperReturnFormatPrompt(replyProtocol, HasPendingUserMessages(req.LocalContext))
 	if err != nil {
 		return nil, err
