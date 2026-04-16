@@ -96,7 +96,6 @@ type Agent struct {
 	discardReplyScriptTurn  uint64
 	pendingContinueDelivery bool
 	stopRequested           bool
-	stopReason              string
 	exitParkRequested       bool
 	exitParked              bool
 
@@ -247,10 +246,6 @@ func (a *Agent) InterruptAndParkForExit(reason string) {
 	a.pendingDescendantBlockers = map[session.ID]struct{}{}
 	a.settleLLMWait(false)
 	a.setStatusBlocked(true)
-	a.setAgentStatusLocked(llmreply.AgentStatus{
-		State:  llmreply.StateIdle,
-		Target: interruptReasonText(reason),
-	})
 	a.exitParked = a.exitParkReadyLocked()
 	a.recomputeControlStateLocked()
 	a.localMu.Unlock()
@@ -800,7 +795,7 @@ func (a *Agent) isSafePointLocked() bool {
 	if a == nil {
 		return false
 	}
-	return a.local.SelfStatus.State != llmreply.StateWorking
+	return !a.executionBlocked() && !a.llmResumeRequested && !a.pendingContinueDelivery
 }
 
 func (a *Agent) shouldResumeAfterUnblock(wasBlocked bool) bool {
@@ -868,7 +863,7 @@ func (a *Agent) recomputeControlStateLocked() ControlState {
 	state := ControlState{
 		Status:            status,
 		Blocked:           blocked,
-		SafePoint:         status.State != llmreply.StateWorking,
+		SafePoint:         a.isSafePointLocked(),
 		ExitParkRequested: a.exitParkRequested,
 		ExitParked:        a.exitParked,
 	}
@@ -894,49 +889,12 @@ func (a *Agent) requestLLMResume() {
 	}
 }
 
-func stopReasonText(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return "stopped; waiting for SAY or CONTINUE to resume"
-	}
-	return fmt.Sprintf("stopped: %s; waiting for SAY or CONTINUE to resume", reason)
-}
-
-func interruptReasonText(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return "interrupting"
-	}
-	return fmt.Sprintf("interrupting: %s", reason)
-}
-
-func interruptedWaitingReasonText(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return "interrupted; waiting for SAY or CONTINUE to resume"
-	}
-	return fmt.Sprintf("interrupted: %s; waiting for SAY or CONTINUE to resume", reason)
-}
-
-func stoppingReasonText(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return "stopping; waiting to reach a safe point"
-	}
-	return fmt.Sprintf("stopping: %s; waiting to reach a safe point", reason)
-}
-
 func (a *Agent) clearStopRequest() {
 	a.stopRequested = false
-	a.stopReason = ""
 }
 
-func (a *Agent) queueStop(reason string) {
+func (a *Agent) queueStop(_ string) {
 	a.stopRequested = true
-	a.stopReason = stopReasonText(reason)
-	if !a.isSafePointLocked() {
-		a.local.SelfStatus.Target = stoppingReasonText(reason)
-	}
 }
 
 func (a *Agent) applyPendingStopLocked() bool {
@@ -944,12 +902,10 @@ func (a *Agent) applyPendingStopLocked() bool {
 		return false
 	}
 	a.llmResumeRequested = false
+	a.pendingContinueDelivery = false
 	a.local.LLMParseErrors = nil
 	a.setStatusBlocked(true)
-	a.setAgentStatusLocked(llmreply.AgentStatus{
-		State:  llmreply.StateIdle,
-		Target: a.stopReason,
-	})
+	a.recomputeControlStateLocked()
 	return true
 }
 
@@ -1129,12 +1085,10 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 				break
 			}
 			a.clearStopRequest()
-			if a.statusBlocked {
-				a.local.SelfStatus.State = llmreply.StateWorking
-				if strings.TrimSpace(a.local.SelfStatus.Target) == "" {
-					a.local.SelfStatus.Target = "resuming after user input"
-				}
-			}
+			a.setAgentStatusLocked(llmreply.AgentStatus{
+				State:  llmreply.StateWorking,
+				Target: "resuming after user input",
+			})
 			a.setStatusBlocked(false)
 			effects.publishStatus = true
 			effects.requestLLMResume = true
@@ -1150,13 +1104,9 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 			effects.persist = true
 			break
 		}
-		if a.statusBlocked {
+		if a.statusBlocked && a.local.SelfStatus.State == llmreply.StateWorking {
 			a.clearStopRequest()
 			a.pendingContinueDelivery = true
-			a.local.SelfStatus.State = llmreply.StateWorking
-			if strings.TrimSpace(a.local.SelfStatus.Target) == "" {
-				a.local.SelfStatus.Target = "resuming after continue"
-			}
 			a.setStatusBlocked(false)
 			effects.publishStatus = true
 			effects.requestLLMResume = true
@@ -1208,10 +1158,6 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 			a.pendingDescendantBlockers = map[session.ID]struct{}{}
 			a.settleLLMWait(false)
 			a.setStatusBlocked(true)
-			a.setAgentStatusLocked(llmreply.AgentStatus{
-				State:  llmreply.StateIdle,
-				Target: interruptReasonText(p.Reason),
-			})
 			effects.publishStatus = true
 			effects.persist = true
 		}
@@ -1220,10 +1166,6 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 		var p event.InterruptRequestedPayload
 		if err := json.Unmarshal(e.Payload, &p); err == nil {
 			a.setStatusBlocked(true)
-			a.setAgentStatusLocked(llmreply.AgentStatus{
-				State:  llmreply.StateIdle,
-				Target: interruptedWaitingReasonText(p.Reason),
-			})
 			effects.publishStatus = true
 			effects.persist = true
 		}
@@ -1531,18 +1473,7 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 					a.activeLLMRequestID = ""
 				}
 			}
-			reason := strings.TrimSpace(p.Reason)
-			if reason == "" {
-				reason = "LLM request failed; waiting for SAY or CONTINUE to resume"
-			}
-			if p.Retryable || strings.Contains(strings.ToLower(reason), "deadline exceeded") || strings.Contains(strings.ToLower(reason), "timeout") {
-				reason = "LLM request timed out; waiting for SAY or CONTINUE to resume"
-			}
 			a.setStatusBlocked(true)
-			a.setAgentStatusLocked(llmreply.AgentStatus{
-				State:  llmreply.StateIdle,
-				Target: reason,
-			})
 			effects.publishStatus = true
 			effects.persist = true
 		}

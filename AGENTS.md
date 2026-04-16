@@ -193,6 +193,7 @@ aborted
 - `session.status` 只描述**任务级**生命周期，上述四种之外不再引入额外 session status
   - Session Tree 中当 `session.status == running` 时，会被 agent 状态覆盖显示
 - LLM 提供的 `working | idle | request_decision` 只能更新 agent 状态，**不能直接回写 `session.status` 或 `session.summary`**
+- session lifecycle 进入 `aborted` 时，agent semantic status 应被保留，不应被覆盖为额外的 `aborted` agent status
 
 ---
 
@@ -472,7 +473,7 @@ status_summary.target = 一句话说明
 
 这里同样强调：这是 **agent 级** blocked，而不是 session 级 blocked；session 是否 blocked 只能由任务/控制面事件决定。
 
-Prompt 协议也必须匹配这一约束：LLM 不能只返回下一步动作，还必须显式返回自身状态与一句话 target，供 agent/runtime 写入 `LocalContext.StatusState` 与 `LocalContext.StatusTarget`。
+Prompt 协议也必须匹配这一约束：LLM 不能只返回下一步动作，还必须显式返回自身状态与一句话 target，供 agent/runtime 写入 `LocalContext.StatusState` 与 `LocalContext.StatusTarget`。`aborted` 只属于 session lifecycle，不属于 agent semantic status。
 
 ### 6.1 Wake / Preempt 约定
 

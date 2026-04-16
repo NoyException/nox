@@ -250,7 +250,6 @@ func TestSessionStore_WriteSessionRecords_WritesGroupedContextJSON(t *testing.T)
 		AgentMeta: agent.PersistedMeta{
 			Blocked:       true,
 			StopRequested: true,
-			StopReason:    "paused",
 		},
 	}
 	if err := store.WriteSessionRecords([]SessionRecord{record}); err != nil {
@@ -285,7 +284,6 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 			Blocked:                  true,
 			StatusBlocked:            true,
 			StopRequested:            true,
-			StopReason:               "paused",
 			PendingApprovalActionIDs: []uint64{9, 11},
 		},
 	}
@@ -305,7 +303,7 @@ func TestSessionStore_ReadSessionRecord_ReadsContextFile(t *testing.T) {
 	if got.LLMConfig != want.LLMConfig {
 		t.Fatalf("ReadSessionRecord() llm_config = %+v, want %+v", got.LLMConfig, want.LLMConfig)
 	}
-	if got.AgentMeta.StopReason != want.AgentMeta.StopReason || len(got.AgentMeta.PendingApprovalActionIDs) != len(want.AgentMeta.PendingApprovalActionIDs) {
+	if got.AgentMeta.StopRequested != want.AgentMeta.StopRequested || len(got.AgentMeta.PendingApprovalActionIDs) != len(want.AgentMeta.PendingApprovalActionIDs) {
 		t.Fatalf("ReadSessionRecord() agent_meta = %+v, want %+v", got.AgentMeta, want.AgentMeta)
 	}
 }

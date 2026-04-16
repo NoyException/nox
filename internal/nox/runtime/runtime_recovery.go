@@ -86,9 +86,6 @@ func buildReplayState(eventsPath string) (recoveredRuntimeState, error) {
 					rec.AgentStatuses[sid] = p.Status
 					rec.AgentSafePoints[sid] = p.SafePoint
 				}
-			case event.TypeAgentExit, event.TypeSessionStatusChanged:
-				delete(rec.AgentStatuses, sid)
-				delete(rec.AgentSafePoints, sid)
 			}
 		}
 		if runtimeShouldTouchSessionOrder(e) {
@@ -124,7 +121,6 @@ func (r *Runtime) installRecoveredState(rec recoveredRuntimeState) {
 	r.llmReplay = rec.LLMReplay
 	r.agentStatuses = rec.AgentStatuses
 	r.agentSafePoints = make(map[session.ID]bool, len(rec.AgentSafePoints))
-	r.pendingResumeInputs = map[session.ID]int{}
 	for sid, safePoint := range rec.AgentSafePoints {
 		r.agentSafePoints[sid] = safePoint
 	}

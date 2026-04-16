@@ -404,6 +404,78 @@ func TestRequestLLMAsync_503FinalFailureMarksSessionAborted(t *testing.T) {
 	}
 }
 
+func TestRequestLLMAsync_UnknownProviderMarksSessionAborted(t *testing.T) {
+	client := &recordingLLMClient{providerType: llm.ProviderType("streamtest")}
+	rt, logPath := newStreamRuntimeForTest(t, client, false)
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "unknown provider failure session", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	rt.mu.Lock()
+	rt.sessionProviders[tid] = sessionLLMConfig{
+		ProviderName: "missing-provider",
+		Model:        "stream-model",
+	}
+	rt.mu.Unlock()
+
+	aid := agent.AgentID(45)
+	mailbox := make(chan event.Event, 8)
+	rt.RegisterAgentMailbox(aid, mailbox)
+
+	rt.requestLLMAsync(context.Background(), aid, tid, session.LLMRequest{
+		RequestID: "req-unknown-provider-1",
+		Prompt:    promptRequestWithUserText("hello").Prompt,
+	})
+
+	select {
+	case msg := <-mailbox:
+		if msg.Type != event.TypeLLMFailed {
+			t.Fatalf("mailbox event = %s, want %s", msg.Type, event.TypeLLMFailed)
+		}
+		var payload event.LLMFailedPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal llm_failed: %v", err)
+		}
+		if !strings.Contains(payload.Reason, "unknown provider") {
+			t.Fatalf("llm_failed reason = %q, want unknown provider", payload.Reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for llm_failed")
+	}
+
+	st, ok := rt.SessionByID(tid)
+	if !ok {
+		t.Fatal("missing session")
+	}
+	if st.Status != session.StatusAborted {
+		t.Fatalf("session status = %s, want %s", st.Status, session.StatusAborted)
+	}
+
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	sawAborted := false
+	for _, evt := range evts {
+		if evt.Type != event.TypeSessionStatusChanged {
+			continue
+		}
+		var payload event.SessionStatusChangedPayload
+		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
+			t.Fatalf("unmarshal session_status_changed: %v", err)
+		}
+		if payload.To == string(session.StatusAborted) {
+			sawAborted = true
+			break
+		}
+	}
+	if !sawAborted {
+		t.Fatal("expected session_status_changed to aborted after unknown provider failure")
+	}
+}
+
 func TestInterruptSession_CancelsInflightLLMRequestWithoutRetry(t *testing.T) {
 	client := &blockingLLMClient{
 		providerType: llm.ProviderType("streamtest"),

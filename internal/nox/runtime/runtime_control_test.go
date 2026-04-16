@@ -339,7 +339,7 @@ func TestRuntime_InterruptSession_CancelsPendingApprovalRequests(t *testing.T) {
 	}
 }
 
-func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing.T) {
+func TestRuntime_ContinueDelivered_IsNotEmittedByLifecycleOnlyContinue(t *testing.T) {
 	ctx := context.Background()
 
 	f, err := os.CreateTemp("", "nox-events-*.jsonl")
@@ -373,7 +373,7 @@ func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing
 	}
 
 	var evts []event.Event
-	deadline := time.Now().Add(750 * time.Millisecond)
+	deadline := time.Now().Add(300 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		evts, err = event.ReadFile(logPath)
 		if err != nil {
@@ -381,12 +381,12 @@ func TestRuntime_ContinueDelivered_IsDeferredUntilAgentConsumesResume(t *testing
 		}
 		for _, e := range evts {
 			if e.Type == event.TypeContinueDelivered {
-				return
+				t.Fatalf("unexpected ContinueDelivered from lifecycle-only continue: %+v", e)
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected ContinueDelivered after agent consumption, got events=%v", evts)
+	_ = evts
 }
 
 func TestRuntime_SubscribeControlEvents_ReceivesSessionCreated(t *testing.T) {

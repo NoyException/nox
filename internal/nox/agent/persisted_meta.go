@@ -12,7 +12,6 @@ type PersistedMeta struct {
 	ApprovalBlocked           bool         `json:"approval_blocked,omitempty"`
 	AwaitingReplyScriptResult bool         `json:"awaiting_reply_script_result,omitempty"`
 	StopRequested             bool         `json:"stop_requested,omitempty"`
-	StopReason                string       `json:"stop_reason,omitempty"`
 	PendingContinueDelivery   bool         `json:"pending_continue_delivery,omitempty"`
 	LLMResumeRequested        bool         `json:"llm_resume_requested,omitempty"`
 	LastLLMRequestUnix        int64        `json:"last_llm_request_unix,omitempty"`
@@ -33,7 +32,6 @@ func (a *Agent) PersistedMetaSnapshot() PersistedMeta {
 		ApprovalBlocked:           a.approvalBlocked,
 		AwaitingReplyScriptResult: a.awaitingReplyScriptResult,
 		StopRequested:             a.stopRequested,
-		StopReason:                a.stopReason,
 		PendingContinueDelivery:   a.pendingContinueDelivery,
 		LLMResumeRequested:        a.llmResumeRequested,
 		LastLLMRequestUnix:        a.lastLLMRequestUnix,
@@ -66,7 +64,6 @@ func (a *Agent) RestorePersistedMeta(meta PersistedMeta) {
 	// is stale by definition and must not survive replay.
 	a.awaitingReplyScriptResult = false
 	a.stopRequested = meta.StopRequested
-	a.stopReason = meta.StopReason
 	a.pendingContinueDelivery = meta.PendingContinueDelivery
 	a.llmResumeRequested = meta.LLMResumeRequested
 	a.lastLLMRequestUnix = meta.LastLLMRequestUnix

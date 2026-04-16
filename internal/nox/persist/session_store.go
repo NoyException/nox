@@ -128,7 +128,6 @@ func persistedMetaEmpty(meta agent.PersistedMeta) bool {
 		!meta.ApprovalBlocked &&
 		!meta.AwaitingReplyScriptResult &&
 		!meta.StopRequested &&
-		strings.TrimSpace(meta.StopReason) == "" &&
 		!meta.PendingContinueDelivery &&
 		!meta.LLMResumeRequested &&
 		meta.LastLLMRequestUnix == 0 &&

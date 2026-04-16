@@ -47,14 +47,13 @@ type Runtime struct {
 	nextSID session.ID
 	nextAID agent.AgentID
 
-	agents              map[agent.AgentID]context.CancelFunc
-	agentObjs           map[agent.AgentID]agent.MicroAgent
-	agentStatuses       map[session.ID]llmreply.AgentStatus
-	agentSafePoints     map[session.ID]bool
-	stopReasons         map[session.ID]string
-	interruptReasons    map[session.ID]string
-	pendingResumeInputs map[session.ID]int
-	runningAgents       int
+	agents           map[agent.AgentID]context.CancelFunc
+	agentObjs        map[agent.AgentID]agent.MicroAgent
+	agentStatuses    map[session.ID]llmreply.AgentStatus
+	agentSafePoints  map[session.ID]bool
+	stopReasons      map[session.ID]string
+	interruptReasons map[session.ID]string
+	runningAgents    int
 
 	llms               *llm.Registry
 	syncProviders      func() (*llm.Registry, error)
@@ -138,19 +137,18 @@ type sessionLLMConfig struct {
 }
 
 type runtimeSessionSnapshot struct {
-	SessionID             session.ID
-	AgentID               agent.AgentID
-	Lifecycle             session.Status
-	Status                llmreply.AgentStatus
-	HasAgentBinding       bool
-	HasLiveAgent          bool
-	AgentBlocked          bool
-	AgentExitParked       bool
-	AgentSafePoint        bool
-	HasPendingApproval    bool
-	HasPendingResumeInput bool
-	StopRequested         bool
-	InterruptRequested    bool
+	SessionID          session.ID
+	AgentID            agent.AgentID
+	Lifecycle          session.Status
+	Status             llmreply.AgentStatus
+	HasAgentBinding    bool
+	HasLiveAgent       bool
+	AgentBlocked       bool
+	AgentExitParked    bool
+	AgentSafePoint     bool
+	HasPendingApproval bool
+	StopRequested      bool
+	InterruptRequested bool
 }
 
 func runtimeControlTransitionReady(status session.Status, requested bool, agentSafePoint bool, hasPendingApproval bool) bool {
@@ -200,9 +198,6 @@ func (s runtimeSessionSnapshot) exitBlockReason() string {
 	if s.HasPendingApproval {
 		return "session still has pending approval work"
 	}
-	if s.HasPendingResumeInput {
-		return "session still has queued input that could resume later"
-	}
 	if reason := strings.TrimSpace(s.Status.Target); reason != "" {
 		return reason
 	}
@@ -217,7 +212,7 @@ func (s runtimeSessionSnapshot) canTryParkNow() bool {
 	case session.StatusStopping, session.StatusInterrupting:
 		return false
 	}
-	if s.HasPendingApproval || s.HasPendingResumeInput || !s.AgentSafePoint {
+	if s.HasPendingApproval || !s.AgentSafePoint {
 		return false
 	}
 	switch s.Status.State {
@@ -265,13 +260,12 @@ func (r *Runtime) collectRuntimeSessionSnapshots() []runtimeSessionSnapshot {
 			continue
 		}
 		item := runtimeSessionSnapshot{
-			SessionID:             sid,
-			Lifecycle:             sess.Status,
-			Status:                r.agentStatuses[sid],
-			StopRequested:         r.stopReasons[sid] != "",
-			InterruptRequested:    r.interruptReasons[sid] != "",
-			HasPendingResumeInput: r.pendingResumeInputs[sid] > 0,
-			AgentSafePoint:        true,
+			SessionID:          sid,
+			Lifecycle:          sess.Status,
+			Status:             r.agentStatuses[sid],
+			StopRequested:      r.stopReasons[sid] != "",
+			InterruptRequested: r.interruptReasons[sid] != "",
+			AgentSafePoint:     true,
 		}
 		if sess.Parent != nil {
 			parents[sid] = *sess.Parent
@@ -798,47 +792,6 @@ func (r *Runtime) clearAgentStatus(sid session.ID) {
 	delete(r.agentSafePoints, sid)
 	delete(r.stopReasons, sid)
 	delete(r.interruptReasons, sid)
-	delete(r.pendingResumeInputs, sid)
-	r.mu.Unlock()
-}
-
-func (r *Runtime) markPendingResumeInput(sid session.ID) {
-	if r == nil || sid == 0 {
-		return
-	}
-	r.mu.Lock()
-	if r.pendingResumeInputs == nil {
-		r.pendingResumeInputs = map[session.ID]int{}
-	}
-	r.pendingResumeInputs[sid]++
-	r.mu.Unlock()
-}
-
-func (r *Runtime) settlePendingResumeInput(sid session.ID) {
-	if r == nil || sid == 0 {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.pendingResumeInputs == nil {
-		return
-	}
-	switch n := r.pendingResumeInputs[sid]; {
-	case n <= 1:
-		delete(r.pendingResumeInputs, sid)
-	default:
-		r.pendingResumeInputs[sid] = n - 1
-	}
-}
-
-func (r *Runtime) clearPendingResumeInputs(sid session.ID) {
-	if r == nil || sid == 0 {
-		return
-	}
-	r.mu.Lock()
-	if r.pendingResumeInputs != nil {
-		delete(r.pendingResumeInputs, sid)
-	}
 	r.mu.Unlock()
 }
 

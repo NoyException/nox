@@ -45,13 +45,11 @@ func (r *Runtime) saySession(ctx context.Context, sid session.ID, message string
 			return err
 		}
 	}
-	r.markPendingResumeInput(sid)
 	deliverCtx := ctx
 	if recordUserInput {
 		deliverCtx = context.Background()
 	}
 	if err := r.emitAndDeliver(deliverCtx, aid, event.TypeSayRequested, "runtime", sid, pl); err != nil {
-		r.settlePendingResumeInput(sid)
 		return err
 	}
 	if recordUserInput {
@@ -84,7 +82,7 @@ func (r *Runtime) continueSession(ctx context.Context, sid session.ID, recordUse
 	}
 	if s, ok := r.store.Graph.Get(sid); !ok {
 		return fmt.Errorf("session %d not found", sid)
-	} else if s != nil && s.Status == session.StatusRunning {
+	} else if s == nil || s.Status != session.StatusAborted {
 		return nil
 	}
 
@@ -103,9 +101,7 @@ func (r *Runtime) continueSession(ctx context.Context, sid session.ID, recordUse
 			return err
 		}
 	}
-	r.markPendingResumeInput(sid)
 	if err := r.emitAndDeliver(ctx, aid, event.TypeContinueRequested, "runtime", sid, pl); err != nil {
-		r.settlePendingResumeInput(sid)
 		return err
 	}
 	if recordUserInput {
@@ -161,7 +157,6 @@ func (r *Runtime) EmitSayDelivered(sid session.ID, message string) error {
 	if r == nil {
 		return nil
 	}
-	r.settlePendingResumeInput(sid)
 	pl := event.SayRequestedPayload{TargetSessionID: uint64(sid), Message: message}
 	var aid agent.AgentID
 	r.mu.Lock()
@@ -177,7 +172,6 @@ func (r *Runtime) EmitSayDiscarded(sid session.ID, message string, reason string
 	if r == nil {
 		return nil
 	}
-	r.settlePendingResumeInput(sid)
 	pl := event.SayDiscardedPayload{
 		TargetSessionID: uint64(sid),
 		Message:         message,
@@ -197,7 +191,6 @@ func (r *Runtime) EmitContinueDelivered(sid session.ID) error {
 	if r == nil {
 		return nil
 	}
-	r.settlePendingResumeInput(sid)
 	pl := event.ContinueRequestedPayload{TargetSessionID: uint64(sid)}
 	var aid agent.AgentID
 	r.mu.Lock()
@@ -313,9 +306,6 @@ func (r *Runtime) interruptSession(ctx context.Context, sid session.ID, reason s
 		r.interruptReasons = map[session.ID]string{}
 	}
 	r.interruptReasons[sid] = reason
-	if r.pendingResumeInputs != nil {
-		delete(r.pendingResumeInputs, sid)
-	}
 	r.mu.Unlock()
 
 	cancelReason := controlRejectReason("session interrupted", reason)
@@ -413,7 +403,6 @@ func (r *Runtime) formatSessionDiagnostic(snapshot runtimeSessionSnapshot) strin
 		fmt.Sprintf("safe_point: %t", snapshot.AgentSafePoint),
 		fmt.Sprintf("exit_parked: %t", snapshot.AgentExitParked),
 		fmt.Sprintf("pending_approval: %t", snapshot.HasPendingApproval),
-		fmt.Sprintf("pending_resume_input: %t", snapshot.HasPendingResumeInput),
 	}
 	if target := strings.TrimSpace(snapshot.Status.Target); target != "" {
 		lines = append(lines, "target: "+target)

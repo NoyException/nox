@@ -191,18 +191,14 @@ func TestAgent_InterruptRequested_DoesNotAdvertiseResume(t *testing.T) {
 	defer cancel()
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
+	before := a.Status()
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.blocked && a.statusBlocked {
-			target := a.Status().Target
-			if target == "" || target == "Agent initialized and idle" {
-				time.Sleep(10 * time.Millisecond)
-				continue
-			}
-			if target != "interrupting: pause" {
-				t.Fatalf("interrupt target = %q, want interrupting: pause", target)
+			if got := a.Status(); got != before {
+				t.Fatalf("interrupt should preserve semantic status, got %+v want %+v", got, before)
 			}
 			return
 		}
@@ -211,7 +207,7 @@ func TestAgent_InterruptRequested_DoesNotAdvertiseResume(t *testing.T) {
 	t.Fatal("expected interrupt to block agent at a safepoint")
 }
 
-func TestAgent_InterruptApplied_AdvertisesResumeAfterConvergence(t *testing.T) {
+func TestAgent_InterruptApplied_PreservesSemanticStatusAfterConvergence(t *testing.T) {
 	g := session.NewGraph()
 	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
 	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(staticOverviewProvider{overview: &session.Overview{Graph: g}}), AgentOptions{})
@@ -219,16 +215,16 @@ func TestAgent_InterruptApplied_AdvertisesResumeAfterConvergence(t *testing.T) {
 	defer cancel()
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
+	before := a.Status()
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 	a.Mailbox() <- event.Event{Type: event.TypeInterruptApplied, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
 
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		target := a.Status().Target
-		if target == "interrupted: pause; waiting for SAY or CONTINUE to resume" {
+		if got := a.Status(); got == before && a.blocked && a.statusBlocked {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("interrupt_applied target = %q", a.Status().Target)
+	t.Fatalf("interrupt_applied should preserve semantic status, got %+v want %+v", a.Status(), before)
 }

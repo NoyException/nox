@@ -97,7 +97,6 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		agentSafePoints:                      map[session.ID]bool{},
 		stopReasons:                          map[session.ID]string{},
 		interruptReasons:                     map[session.ID]string{},
-		pendingResumeInputs:                  map[session.ID]int{},
 		nextSID:                              1,
 		nextAID:                              1,
 		llms:                                 llmReg,

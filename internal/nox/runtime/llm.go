@@ -62,20 +62,20 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	client, ok := r.llms.Get(providerName)
 	if !ok {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "unknown provider: " + providerName}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		r.emitTerminalLLMFailure(ctx, aid, sid, payload)
 		return
 	}
 	providerType = client.ProviderType()
 	providerCfg, ok := r.llms.Info(providerName)
 	if !ok {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "missing provider config: " + providerName}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		r.emitTerminalLLMFailure(ctx, aid, sid, payload)
 		return
 	}
 	replyProtocol, mapErr := providerCfg.Protocol.ReplyProtocol()
 	if mapErr != nil {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: mapErr.Error()}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		r.emitTerminalLLMFailure(ctx, aid, sid, payload)
 		return
 	}
 
@@ -94,7 +94,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 			return
 		}
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: "replay: missing llm_responded"}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		r.emitTerminalLLMFailure(ctx, aid, sid, payload)
 		return
 	}
 
@@ -105,7 +105,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	assembled, assembleErr := llmprompt.Assemble(r.Overview(), sid, *req.Prompt, replyProtocol)
 	if assembleErr != nil {
 		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: assembleErr.Error()}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		r.emitTerminalLLMFailure(ctx, aid, sid, payload)
 		return
 	}
 	if len(assembled) == 0 {
@@ -184,20 +184,6 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	}
 	if err != nil {
 		retryable := isRetryableLLMError(err)
-		if !errors.Is(err, context.Canceled) {
-			from := ""
-			if t, ok := r.store.Graph.Get(sid); ok && t != nil {
-				from = string(t.Status)
-			}
-			if from != string(session.StatusAborted) &&
-				from != string(session.StatusStopping) &&
-				from != string(session.StatusInterrupting) {
-				_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
-					From: from,
-					To:   string(session.StatusAborted),
-				})
-			}
-		}
 		payload := event.LLMFailedPayload{
 			RequestID: requestID,
 			Provider:  providerName,
@@ -205,7 +191,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 			Reason:    err.Error(),
 			Retryable: retryable,
 		}
-		_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+		r.emitTerminalLLMFailure(ctx, aid, sid, payload)
 		return
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &sid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
@@ -217,6 +203,33 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		Model:     res.Model,
 		Text:      acceptedReplyText(replyProtocol, normalizedText, parsedReply),
 		Reply:     parsedReply,
+	})
+}
+
+func (r *Runtime) emitTerminalLLMFailure(ctx context.Context, aid agent.AgentID, sid session.ID, payload event.LLMFailedPayload) {
+	if r == nil {
+		return
+	}
+	r.abortSessionForLLMFailure(ctx, aid, sid)
+	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMFailed, "runtime", sid, payload)
+}
+
+func (r *Runtime) abortSessionForLLMFailure(ctx context.Context, aid agent.AgentID, sid session.ID) {
+	if r == nil || errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	from := ""
+	if t, ok := r.store.Graph.Get(sid); ok && t != nil {
+		from = string(t.Status)
+	}
+	if from == string(session.StatusAborted) ||
+		from == string(session.StatusStopping) ||
+		from == string(session.StatusInterrupting) {
+		return
+	}
+	_, _ = r.emit(ctx, event.TypeSessionStatusChanged, "runtime", &sid, &aid, event.SessionStatusChangedPayload{
+		From: from,
+		To:   string(session.StatusAborted),
 	})
 }
 

@@ -309,8 +309,8 @@ func TestRuntime_ForceExit_ConvergesWorkingAgentsAndRunningSessions(t *testing.T
 	if !ok {
 		t.Fatal("expected agent status after ForceExit")
 	}
-	if gotStatus.State != llmreply.StateIdle {
-		t.Fatalf("agent status=%s want %s", gotStatus.State, llmreply.StateIdle)
+	if gotStatus.State != llmreply.StateIdle || gotStatus.Target != "Agent initialized and idle" {
+		t.Fatalf("agent status=%+v want idle/initialized", gotStatus)
 	}
 	sess, ok := rt.SessionByID(sid)
 	if !ok {
@@ -432,11 +432,8 @@ func TestRuntime_ForceExit_InterruptsUntilSafe(t *testing.T) {
 	if !ok {
 		t.Fatal("expected agent status after forced exit preparation")
 	}
-	if gotStatus.State != llmreply.StateIdle {
-		t.Fatalf("agent status=%s want %s", gotStatus.State, llmreply.StateIdle)
-	}
-	if !strings.Contains(gotStatus.Target, "forced shutdown") {
-		t.Fatalf("agent target=%q", gotStatus.Target)
+	if gotStatus.State != llmreply.StateIdle || gotStatus.Target != "Agent initialized and idle" {
+		t.Fatalf("agent status=%+v want idle/initialized", gotStatus)
 	}
 	sess, ok := rt.SessionByID(sid)
 	if !ok {
