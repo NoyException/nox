@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ type createSessionCaptureController struct {
 	roleCh     chan session.Role
 	providerCh chan string
 	modelCh    chan string
+	setSIDCh   chan session.ID
 }
 
 type managedExitCaptureController struct {
@@ -180,6 +182,18 @@ func (c *createSessionCaptureController) CreateSession(ctx context.Context, summ
 	c.modelCh <- model
 	return 42, nil
 }
+func (c *createSessionCaptureController) SetSessionProvider(ctx context.Context, sid session.ID, providerName string, model string) error {
+	if c.setSIDCh != nil {
+		c.setSIDCh <- sid
+	}
+	if c.providerCh != nil {
+		c.providerCh <- providerName
+	}
+	if c.modelCh != nil {
+		c.modelCh <- model
+	}
+	return nil
+}
 func (c *createSessionCaptureController) SyncProviders() error { return nil }
 func (c *createSessionCaptureController) SafeExit(ctx context.Context, reason string) ([]session.ID, error) {
 	return nil, nil
@@ -217,6 +231,9 @@ func (c *managedExitCaptureController) ContinueSession(ctx context.Context, sid 
 }
 func (c *managedExitCaptureController) CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error) {
 	return 0, nil
+}
+func (c *managedExitCaptureController) SetSessionProvider(ctx context.Context, sid session.ID, providerName string, model string) error {
+	return nil
 }
 func (c *managedExitCaptureController) SyncProviders() error { return nil }
 func (c *managedExitCaptureController) SafeExit(ctx context.Context, reason string) ([]session.ID, error) {
@@ -1170,6 +1187,46 @@ func TestSubmitCreateSessionDialog_UsesSelectedRoleAndProvider(t *testing.T) {
 	}
 }
 
+func TestInvokeCommand_ProviderUsesAvailableProviderModel(t *testing.T) {
+	defer func() {
+		_ = noxconfig.SaveUserProviders(nil)
+	}()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.MkdirAll(filepath.Join(home, ".nox"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := noxconfig.SaveUserProviders([]noxconfig.ProviderConfig{{
+		Name:  "demo",
+		Type:  "mock",
+		Model: "gpt-x",
+	}}); err != nil {
+		t.Fatalf("SaveUserProviders: %v", err)
+	}
+
+	ctrl := &createSessionCaptureController{
+		providerCh: make(chan string, 1),
+		modelCh:    make(chan string, 1),
+		setSIDCh:   make(chan session.ID, 1),
+	}
+	app := NewApp(ctrl, NewProjection(32, 32))
+
+	if errText := app.invokeCommand(context.Background(), Command{Kind: CmdPROVIDER, SID: 7, ProviderName: "demo"}); errText != "" {
+		t.Fatalf("invokeCommand err=%q", errText)
+	}
+	if sid := <-ctrl.setSIDCh; sid != 7 {
+		t.Fatalf("sid=%d want 7", sid)
+	}
+	if provider := <-ctrl.providerCh; provider != "demo" {
+		t.Fatalf("provider=%q want demo", provider)
+	}
+	if model := <-ctrl.modelCh; model != "gpt-x" {
+		t.Fatalf("model=%q want gpt-x", model)
+	}
+}
+
 func TestCreateDialogProviderDropdownStartsWithEdit(t *testing.T) {
 	app := NewApp(nil, NewProjection(32, 32))
 	app.createDialog = createSessionDialogState{
@@ -1645,7 +1702,8 @@ func TestExitCommandUsesManagedSafeExitPath(t *testing.T) {
 }
 
 func TestExitForceCommandUsesManagedForceExitPath(t *testing.T) {
-	ctrl := &managedExitCaptureController{}
+	block := make(chan struct{})
+	ctrl := &managedExitCaptureController{forceBlock: block}
 	app := NewApp(ctrl, NewProjection(32, 32))
 	app.focus = focusInput
 	app.inputBuf.SetPlainText("/exit force")
@@ -1657,6 +1715,7 @@ func TestExitForceCommandUsesManagedForceExitPath(t *testing.T) {
 	if app.closing.Load() {
 		t.Fatal("expected app to remain open while managed force-exit is running")
 	}
+	close(block)
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) && (len(ctrl.forceReasons) == 0 || !app.closing.Load()) {
 		time.Sleep(10 * time.Millisecond)

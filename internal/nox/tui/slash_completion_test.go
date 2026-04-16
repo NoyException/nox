@@ -30,6 +30,10 @@ func (c *slashCompletionControllerStub) CreateSession(ctx context.Context, summa
 	return 0, nil
 }
 
+func (c *slashCompletionControllerStub) SetSessionProvider(ctx context.Context, sid session.ID, providerName string, model string) error {
+	return nil
+}
+
 func (c *slashCompletionControllerStub) SyncProviders() error {
 	return nil
 }
@@ -131,6 +135,84 @@ func TestBuildSlashCompletion_HidesAfterTrailingSpace(t *testing.T) {
 	}
 }
 
+func TestBuildSlashCompletion_ShowsExitArgumentAfterTrailingSpace(t *testing.T) {
+	state := buildSlashCompletion("/exit ", len([]rune("/exit ")))
+	if !state.visible {
+		t.Fatal("expected argument completion to be visible")
+	}
+	if len(state.items) != 1 {
+		t.Fatalf("items=%d want 1", len(state.items))
+	}
+	if got := state.items[0].display; got != "force" {
+		t.Fatalf("completion=%q want force", got)
+	}
+	if state.replaceStart != len([]rune("/exit ")) {
+		t.Fatalf("replaceStart=%d want %d", state.replaceStart, len([]rune("/exit ")))
+	}
+	if state.replaceEnd != len([]rune("/exit ")) {
+		t.Fatalf("replaceEnd=%d want %d", state.replaceEnd, len([]rune("/exit ")))
+	}
+}
+
+func TestBuildSlashCompletion_FiltersExitArgumentPrefix(t *testing.T) {
+	state := buildSlashCompletion("/exit fo", len([]rune("/exit fo")))
+	if !state.visible {
+		t.Fatal("expected argument completion to be visible")
+	}
+	if len(state.items) != 1 {
+		t.Fatalf("items=%d want 1", len(state.items))
+	}
+	if got := state.items[0].display; got != "force" {
+		t.Fatalf("completion=%q want force", got)
+	}
+}
+
+func TestBuildSlashCompletion_HidesForUnknownSecondArgument(t *testing.T) {
+	state := buildSlashCompletion("/exit nope", len([]rune("/exit nope")))
+	if state.visible {
+		t.Fatalf("expected completion to hide for unknown argument, got %+v", state)
+	}
+}
+
+func TestBuildSlashCompletion_ShowsDeleteArgumentAfterTrailingSpace(t *testing.T) {
+	state := buildSlashCompletion("/delete ", len([]rune("/delete ")))
+	if !state.visible {
+		t.Fatal("expected argument completion to be visible")
+	}
+	if len(state.items) != 1 {
+		t.Fatalf("items=%d want 1", len(state.items))
+	}
+	if got := state.items[0].display; got != "recursive" {
+		t.Fatalf("completion=%q want recursive", got)
+	}
+}
+
+func TestBuildSlashCompletion_FiltersDeleteArgumentPrefix(t *testing.T) {
+	state := buildSlashCompletion("/delete rec", len([]rune("/delete rec")))
+	if !state.visible {
+		t.Fatal("expected argument completion to be visible")
+	}
+	if len(state.items) != 1 {
+		t.Fatalf("items=%d want 1", len(state.items))
+	}
+	if got := state.items[0].display; got != "recursive" {
+		t.Fatalf("completion=%q want recursive", got)
+	}
+}
+
+func TestBuildSlashCompletion_UsesDynamicProviderArgumentList(t *testing.T) {
+	state := buildSlashCompletionWithContext("/provider d", len([]rune("/provider d")), slashCompletionContext{providerNames: []string{"openai", "deepseek", "deepseek", "  ", "anthropic"}})
+	if !state.visible {
+		t.Fatal("expected dynamic provider completion to be visible")
+	}
+	if len(state.items) != 1 {
+		t.Fatalf("items=%d want 1", len(state.items))
+	}
+	if got := state.items[0].display; got != "deepseek" {
+		t.Fatalf("completion=%q want deepseek", got)
+	}
+}
+
 func TestInputTabCyclesSlashCompletions(t *testing.T) {
 	app := NewApp(nil, NewProjection(32, 32))
 	app.focus = focusInput
@@ -139,8 +221,8 @@ func TestInputTabCyclesSlashCompletions(t *testing.T) {
 	app.refreshSlashCompletion()
 
 	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
-	if got := app.inputBuf.VisibleText(); got != "/approve " {
-		t.Fatalf("after first tab input=%q want /approve ", got)
+	if got := app.inputBuf.VisibleText(); got != "/approve" {
+		t.Fatalf("after first tab input=%q want /approve", got)
 	}
 	if app.focus != focusInput {
 		t.Fatalf("focus=%v want focusInput", app.focus)
@@ -155,6 +237,45 @@ func TestInputTabCyclesSlashCompletions(t *testing.T) {
 	}
 }
 
+func TestInputTabAcceptsExitArgumentCompletion(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("/exit ")
+	app.inputBuf.SetCursor(len([]rune("/exit ")))
+	app.refreshSlashCompletion()
+
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
+	if got := app.inputBuf.VisibleText(); got != "/exit force" {
+		t.Fatalf("after tab input=%q want /exit force", got)
+	}
+}
+
+func TestInputTabAcceptsDeleteArgumentCompletion(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("/delete ")
+	app.inputBuf.SetCursor(len([]rune("/delete ")))
+	app.refreshSlashCompletion()
+
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
+	if got := app.inputBuf.VisibleText(); got != "/delete recursive" {
+		t.Fatalf("after tab input=%q want /delete recursive", got)
+	}
+}
+
+func TestInputTabSecondArgumentCompletionPreservesCommandPrefix(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.focus = focusInput
+	app.inputBuf.SetPlainText("/exit fo")
+	app.inputBuf.SetCursor(len([]rune("/exit fo")))
+	app.refreshSlashCompletion()
+
+	app.handleKey(context.Background(), tcell.NewEventKey(tcell.KeyTAB, "", tcell.ModNone))
+	if got := app.inputBuf.VisibleText(); got != "/exit force" {
+		t.Fatalf("after tab input=%q want /exit force", got)
+	}
+}
+
 func TestInputEnterAcceptsSlashCompletionBeforeSubmitting(t *testing.T) {
 	ctrl := &slashCompletionControllerStub{stopCh: make(chan string, 1)}
 	app := NewApp(ctrl, NewProjection(32, 32))
@@ -165,8 +286,8 @@ func TestInputEnterAcceptsSlashCompletionBeforeSubmitting(t *testing.T) {
 	app.refreshSlashCompletion()
 
 	app.handleInputKey(context.Background(), tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone))
-	if got := app.inputBuf.VisibleText(); got != "/stop " {
-		t.Fatalf("after first enter input=%q want /stop ", got)
+	if got := app.inputBuf.VisibleText(); got != "/stop" {
+		t.Fatalf("after first enter input=%q want /stop", got)
 	}
 
 	select {

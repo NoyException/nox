@@ -20,6 +20,7 @@ const (
 	CmdCHECK     CommandKind = "CHECK"
 	CmdCOMPRESS  CommandKind = "COMPRESS"
 	CmdDELETE    CommandKind = "DELETE"
+	CmdPROVIDER  CommandKind = "PROVIDER"
 
 	// Local-only commands (handled by the TUI itself).
 	CmdHELP CommandKind = "HELP"
@@ -34,6 +35,7 @@ type Command struct {
 	TargetTokens int
 	Recursive    bool
 	Force        bool
+	ProviderName string
 }
 
 func ParseCommandInContext(input string, defaultSessionID session.ID) (Command, error) {
@@ -128,6 +130,13 @@ func parseCommandUsingSelectedSession(kind CommandKind, parts []string, defaultS
 	case CmdAPPROVE, CmdREJECT:
 		cmd.Text = strings.TrimSpace(joinedRest)
 		return cmd, nil
+	case CmdPROVIDER:
+		name := strings.TrimSpace(rest)
+		if name == "" {
+			return Command{}, fmt.Errorf("PROVIDER requires a provider name")
+		}
+		cmd.ProviderName = name
+		return cmd, nil
 	default:
 		return Command{}, fmt.Errorf("unknown command: %s", kind)
 	}
@@ -158,7 +167,7 @@ func ParseCommand(input string) (Command, error) {
 			return Command{Kind: CmdHELP}, nil
 		case "exit", "quit":
 			return Command{Kind: CmdEXIT}, nil
-		case "continue", "stop", "interrupt", "check", "compress", "delete", "approve", "reject", "say":
+		case "continue", "stop", "interrupt", "check", "compress", "delete", "approve", "reject", "provider", "say":
 			return Command{}, fmt.Errorf("this command requires a selected session or /to <sid> run <cmd>")
 		default:
 			return Command{}, fmt.Errorf("unknown command: %s", in)

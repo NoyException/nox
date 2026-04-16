@@ -1802,6 +1802,17 @@ func (a *App) invokeCommand(ctx context.Context, cmd Command) string {
 		if err := a.ctrl.DeleteSession(ctx, cmd.SID, cmd.Recursive); err != nil {
 			return err.Error()
 		}
+	case CmdPROVIDER:
+		model := ""
+		for _, provider := range a.availableProviderChoices() {
+			if strings.EqualFold(strings.TrimSpace(provider.ProviderName), strings.TrimSpace(cmd.ProviderName)) {
+				model = strings.TrimSpace(provider.Model)
+				break
+			}
+		}
+		if err := a.ctrl.SetSessionProvider(ctx, cmd.SID, cmd.ProviderName, model); err != nil {
+			return err.Error()
+		}
 	case CmdAPPROVE:
 		if err := a.ctrl.ApproveUserTool(ctx, cmd.SID, cmd.ActionID, cmd.Text); err != nil {
 			return err.Error()

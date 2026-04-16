@@ -178,6 +178,22 @@ func TestParseCommandInContext_DeleteRecursiveUsesSelectedSession(t *testing.T) 
 	}
 }
 
+func TestParseCommandInContext_ProviderUsesSelectedSession(t *testing.T) {
+	cmd, err := ParseCommandInContext("/provider demo", 7)
+	if err != nil {
+		t.Fatalf("ParseCommandInContext(/provider demo) error: %v", err)
+	}
+	if cmd.Kind != CmdPROVIDER {
+		t.Fatalf("kind=%s want %s", cmd.Kind, CmdPROVIDER)
+	}
+	if cmd.SID != 7 {
+		t.Fatalf("sessionID=%d want 7", cmd.SID)
+	}
+	if cmd.ProviderName != "demo" {
+		t.Fatalf("provider=%q want demo", cmd.ProviderName)
+	}
+}
+
 func TestParseCommandInContext_ToRunTargetsAnotherSession(t *testing.T) {
 	cmd, err := ParseCommandInContext("/to 42 run /continue", 7)
 	if err != nil {

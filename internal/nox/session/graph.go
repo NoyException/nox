@@ -47,6 +47,8 @@ type Patch struct {
 	Deps        *[]ID     `json:"deps,omitempty"`
 	Scope       *Scope    `json:"scope,omitempty"`
 	Splittable  *bool     `json:"splittable,omitempty"`
+	Provider    *string   `json:"provider,omitempty"`
+	Model       *string   `json:"model,omitempty"`
 	AppendNotes []string  `json:"append_notes,omitempty"`
 }
 
@@ -78,6 +80,12 @@ func (g *Graph) PatchSession(id ID, p Patch) error {
 	}
 	if p.Splittable != nil {
 		t.Splittable = *p.Splittable
+	}
+	if p.Provider != nil {
+		t.Provider = *p.Provider
+	}
+	if p.Model != nil {
+		t.Model = *p.Model
 	}
 	if len(p.AppendNotes) > 0 {
 		t.Notes = append(t.Notes, p.AppendNotes...)

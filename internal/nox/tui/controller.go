@@ -14,6 +14,7 @@ type Controller interface {
 	SaySession(ctx context.Context, sid session.ID, message string) error
 	ContinueSession(ctx context.Context, sid session.ID) error
 	CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error)
+	SetSessionProvider(ctx context.Context, sid session.ID, providerName string, model string) error
 	SyncProviders() error
 	StopSession(ctx context.Context, sid session.ID, reason string) error
 	InterruptSession(ctx context.Context, sid session.ID, reason string) error
