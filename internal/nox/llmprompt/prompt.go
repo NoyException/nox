@@ -325,6 +325,7 @@ func workerDeveloperPolicySections(permissionGroups *PermissionGroups, replyProt
 		{Heading: "Editing constraints", Body: sharedEditingConstraintsPolicyBody()},
 		{Heading: "Exploration and reading files", Body: sharedExplorationPolicyBody()},
 		{Heading: "Special user requests", Body: sharedSpecialUserRequestsPolicyBody()},
+		{Heading: "Final checks before handoff", Body: workerFinalChecks()},
 		{Heading: "Presenting your work and final message", Body: workerPresentationPolicyBody(replyProtocol)},
 		{Heading: "Starlark Runtime", Body: RenderAvailableActions(permissionGroups, replyProtocol)},
 	}
@@ -495,17 +496,27 @@ func supervisorSpecialUserRequestsPolicyBody() string {
 		"- When the user asks for progress, focus on status, blockers, dependencies, and the next highest-leverage action rather than low-level implementation detail."
 }
 
+func workerFinalChecks() string {
+	return "- Before ending the task, verify the work is truly ready to hand off.\n" +
+		"- First run relevant tests if the project includes them; prefer focused tests, then broader ones when appropriate.\n" +
+		"- Run formatter or linter if commonly used by the repo and practical.\n" +
+		"- Recheck that the final result matches the user's request without unnecessary scope drift.\n" +
+		"- Confirm the requested change is fully covered and related updates (tests/docs/config) are included when needed.\n" +
+		"- Review the diff for unintended impact: no unrelated changes, regressions, temp edits, or leftover debug artifacts.\n" +
+		"- Check for accidental secrets, hardcoded paths, or placeholder values.\n" +
+		"- If something could not be verified, state it clearly and give the best next verification step."
+}
+
 func workerPresentationPolicyBody(replyProtocol llmreply.Protocol) string {
 	return buildPresentationChannelPolicy(replyProtocol) + "\n\n" +
 		"- Default: be very concise; friendly coding teammate tone.\n" +
 		"- Format: Use the same natural language as the user with high-level headings.\n" +
 		"- Reply immediately after the user speaks.\n" +
 		"- Ask only when needed; suggest ideas; mirror the user's style.\n" +
-		"- For substantial work, summarize clearly; follow final‑answer formatting.\n" +
+		"- For substantial work, summarize clearly; follow final-answer formatting.\n" +
 		"- Skip heavy formatting for simple confirmations.\n" +
 		"- Don't dump large files you've written; reference paths only.\n" +
 		"- No \"save/copy this file\" - User is on the same machine.\n" +
-		"- Before handoff, you must run tests if the project includes them.\n" +
 		"- Offer logical next steps (commits, build) briefly; add verify steps if you couldn't do something.\n" +
 		"- For code changes:\n" +
 		"  * Lead with a quick explanation of the change, and then give more details on the context covering where and why a change was made. Do not start this explanation with \"summary\", just jump right in.\n" +
