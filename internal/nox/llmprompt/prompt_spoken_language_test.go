@@ -25,7 +25,7 @@ func TestBuildDeveloperCurrentStatePrompt_RendersPersistedSpokenLanguage(t *test
 }
 
 func TestBuildDeveloperPolicyPrompt_UsesXMLSpeakBlockGuidance(t *testing.T) {
-	rendered := BuildDeveloperPolicyPrompt(nil, llmreply.ProtocolXMLReply)
+	rendered := BuildDeveloperPolicyPrompt(session.RoleWorker, nil, llmreply.ProtocolXMLReply)
 	if !strings.Contains(rendered, "inside the `<speak>...</speak>` block") {
 		t.Fatalf("expected xml policy to mention <speak> block, got:\n%s", rendered)
 	}
@@ -35,12 +35,75 @@ func TestBuildDeveloperPolicyPrompt_UsesXMLSpeakBlockGuidance(t *testing.T) {
 }
 
 func TestBuildDeveloperPolicyPrompt_UsesJSONSpeakFieldGuidance(t *testing.T) {
-	rendered := BuildDeveloperPolicyPrompt(nil, llmreply.ProtocolResponsesJSON)
+	rendered := BuildDeveloperPolicyPrompt(session.RoleWorker, nil, llmreply.ProtocolResponsesJSON)
 	if !strings.Contains(rendered, "protocol-defined `speak` field") {
 		t.Fatalf("expected json policy to mention speak field, got:\n%s", rendered)
 	}
 	if strings.Contains(rendered, "inside the `<speak>...</speak>` block") {
 		t.Fatalf("did not expect json policy to mention <speak> block, got:\n%s", rendered)
+	}
+}
+
+func TestBuildWorkerDeveloperPolicyPrompt_UsesWorkerExpectation(t *testing.T) {
+	rendered := BuildWorkerDeveloperPolicyPrompt(nil, llmreply.ProtocolResponsesJSON)
+	if !strings.Contains(rendered, "deliver working code, not just a plan") {
+		t.Fatalf("expected worker policy to preserve worker expectation, got:\n%s", rendered)
+	}
+}
+
+func TestBuildWorkerDeveloperPolicyPrompt_UsesSectionBlocks(t *testing.T) {
+	rendered := BuildWorkerDeveloperPolicyPrompt(nil, llmreply.ProtocolResponsesJSON)
+	if !strings.Contains(rendered, "# General\n\n") || !strings.Contains(rendered, "# Presenting your work and final message\n\n") || !strings.Contains(rendered, "# Starlark Runtime\n\n") {
+		t.Fatalf("expected worker policy to be assembled from top-level section blocks, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "## General") {
+		t.Fatalf("did not expect nested top-level headings, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperPolicyPrompt_UsesReviewerSpecificExpectation(t *testing.T) {
+	rendered := BuildDeveloperPolicyPrompt(session.RoleReviewer, nil, llmreply.ProtocolResponsesJSON)
+	if !strings.Contains(rendered, "perform a code review, not an implementation pass") {
+		t.Fatalf("expected reviewer policy to emphasize review behavior, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "# Code Implementation") {
+		t.Fatalf("did not expect reviewer policy to retain code implementation section, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "# Review Practice") {
+		t.Fatalf("expected reviewer policy to include review-specific section, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "deliver working code, not just a plan") {
+		t.Fatalf("did not expect reviewer policy to reuse worker expectation, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "For review requests, lead with findings first, ordered by severity") {
+		t.Fatalf("expected reviewer presentation block to differ from worker, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperPolicyPrompt_UsesSupervisorSpecificExpectation(t *testing.T) {
+	rendered := BuildDeveloperPolicyPrompt(session.RoleSupervisor, nil, llmreply.ProtocolResponsesJSON)
+	if !strings.Contains(rendered, "coordinate and unblock work across the session tree") {
+		t.Fatalf("expected supervisor policy to emphasize coordination behavior, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "# Code Implementation") {
+		t.Fatalf("did not expect supervisor policy to retain code implementation section, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "# Coordination and Delegation") || !strings.Contains(rendered, "# Session Oversight") {
+		t.Fatalf("expected supervisor policy to include supervisor-specific sections, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "deliver working code, not just a plan") {
+		t.Fatalf("did not expect supervisor policy to reuse worker expectation, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Lead with the most important coordination outcome") {
+		t.Fatalf("expected supervisor presentation block to differ from worker, got:\n%s", rendered)
+	}
+}
+
+func TestBuildDeveloperPolicyPrompt_DefaultsToWorkerPolicy(t *testing.T) {
+	fromDispatcher := BuildDeveloperPolicyPrompt("", nil, llmreply.ProtocolResponsesJSON)
+	worker := BuildWorkerDeveloperPolicyPrompt(nil, llmreply.ProtocolResponsesJSON)
+	if fromDispatcher != worker {
+		t.Fatalf("expected default role to dispatch to worker policy")
 	}
 }
 

@@ -302,8 +302,14 @@ func Assemble(overview *session.Overview, sid session.ID, req promptstate.Reques
 	if !replyProtocol.IsValid() {
 		return nil, fmt.Errorf("llmprompt: invalid reply protocol %q", replyProtocol)
 	}
+	role := session.RoleWorker
+	if overview != nil && overview.Graph != nil {
+		if current, ok := overview.Graph.Get(sid); ok && current != nil {
+			role = current.Role
+		}
+	}
 	sys := BuildSystemPrompt(overview, sid, req.LocalContext, &req.Permissions)
-	devPolicy := BuildDeveloperPolicyPrompt(&req.Permissions, replyProtocol)
+	devPolicy := BuildDeveloperPolicyPrompt(role, &req.Permissions, replyProtocol)
 	devContext := BuildDeveloperContextPrompt(overview, sid, &req.Permissions)
 	currentState := BuildDeveloperCurrentStatePrompt(overview, sid, req.LocalContext, req.ToolAvailability, replyProtocol)
 	devReturn, err := BuildDeveloperReturnFormatPrompt(replyProtocol, HasPendingUserMessages(req.LocalContext))

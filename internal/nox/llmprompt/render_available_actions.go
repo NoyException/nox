@@ -8,7 +8,6 @@ import (
 
 func RenderAvailableActions(permissionGroups *PermissionGroups, replyProtocol llmreply.Protocol) string {
 	var b strings.Builder
-	b.WriteString("\n# Starlark Runtime\n")
 	b.WriteString("\n## Script Rules\n")
 	b.WriteString("- Methods that may fail return zero or more normal values followed by `err: str` as the last return value. `err == \"\"` means success; a non-empty `err` means that call failed.\n")
 	b.WriteString("- If a failed call is severe and should stop the script, call `fail(err)` yourself. Otherwise, branch on `err` and continue deliberately.\n")
