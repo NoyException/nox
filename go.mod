@@ -4,7 +4,7 @@ go 1.25.8
 
 require (
 	github.com/gdamore/tcell/v3 v3.1.2
-	github.com/openai/openai-go/v3 v3.26.0
+	github.com/openai/openai-go/v3 v3.35.0
 	go.starlark.net v0.0.0-20260210143700-b62fd896b91b
 	go.uber.org/zap v1.27.0
 	golang.org/x/text v0.33.0

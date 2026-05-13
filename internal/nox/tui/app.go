@@ -244,6 +244,7 @@ type App struct {
 	proj   *Projection
 	cmdlog *CmdLog
 
+	cmdlogMu   sync.Mutex
 	runtimeLog *runtimeLogBuffer
 	crash      *crashLogger
 	closing    atomic.Bool
@@ -1183,6 +1184,12 @@ func styleForInputSegment(seg inputRenderSegment) tcell.Style {
 }
 
 func (a *App) renderLogView(width int) []logRenderLine {
+	a.cmdlogMu.Lock()
+	defer a.cmdlogMu.Unlock()
+	return a.renderLogViewLocked(width)
+}
+
+func (a *App) renderLogViewLocked(width int) []logRenderLine {
 	entries := a.logEntriesForSelection()
 	view := make([]logRenderLine, 0, len(entries)*2)
 	for idx, entry := range entries {
@@ -1632,11 +1639,14 @@ func (a *App) snapshotSessionsSorted() []*session.Session {
 }
 
 func (a *App) appendCmdLog(e CmdLogEntry) {
-	atTail := a.isLogAtTail()
 	e = a.sanitizeCmdLogEntryForDisplay(e)
+	a.cmdlogMu.Lock()
+	defer a.cmdlogMu.Unlock()
+	prevViewLen := len(a.renderLogViewLocked(a.currentLogWidth()))
+	atTail := a.isLogAtTailForTotal(prevViewLen)
 	a.cmdlog.AppendTracked(e)
 	if a.focus != focusLog || atTail {
-		a.moveLogCursorToEnd()
+		a.moveLogCursorToEndLocked()
 	}
 }
 
@@ -3321,15 +3331,23 @@ func (a *App) inputRenderLineCount(width int) int {
 
 func (a *App) currentLogLinesAndHeight() ([]string, int) {
 	layout := a.currentLayout()
-	width := layout.rightW - 2
-	if width < 1 {
-		width = 1
-	}
 	height := layout.logBoxH - 2
 	if height < 1 {
 		height = 1
 	}
-	return a.renderLogLines(width), height
+	return a.renderLogLines(a.logWidthFromLayout(layout)), height
+}
+
+func (a *App) currentLogWidth() int {
+	return a.logWidthFromLayout(a.currentLayout())
+}
+
+func (a *App) logWidthFromLayout(layout appLayout) int {
+	width := layout.rightW - 2
+	if width < 1 {
+		width = 1
+	}
+	return width
 }
 
 func (a *App) drawPreview(screen tcell.Screen, w, h int) {
@@ -3444,14 +3462,25 @@ func (a *App) clampLogViewport(totalLines, height int) {
 }
 
 func (a *App) moveLogCursorToEnd() {
-	lines, height := a.currentLogLinesAndHeight()
-	if len(lines) == 0 {
+	a.cmdlogMu.Lock()
+	defer a.cmdlogMu.Unlock()
+	a.moveLogCursorToEndLocked()
+}
+
+func (a *App) moveLogCursorToEndLocked() {
+	layout := a.currentLayout()
+	height := layout.logBoxH - 2
+	if height < 1 {
+		height = 1
+	}
+	totalLines := len(a.renderLogViewLocked(a.logWidthFromLayout(layout)))
+	if totalLines == 0 {
 		a.logCursor = 0
 		a.logViewStart = 0
 		return
 	}
-	a.logCursor = len(lines) - 1
-	a.logViewStart = len(lines) - height
+	a.logCursor = totalLines - 1
+	a.logViewStart = totalLines - height
 	if a.logViewStart < 0 {
 		a.logViewStart = 0
 	}
@@ -3472,10 +3501,14 @@ func (a *App) resetLogViewport() {
 
 func (a *App) isLogAtTail() bool {
 	lines, _ := a.currentLogLinesAndHeight()
-	if len(lines) == 0 {
+	return a.isLogAtTailForTotal(len(lines))
+}
+
+func (a *App) isLogAtTailForTotal(totalLines int) bool {
+	if totalLines == 0 {
 		return true
 	}
-	return a.logCursor >= len(lines)-1
+	return a.logCursor >= totalLines-1
 }
 
 func (a *App) currentLogEntry() (CmdLogEntry, bool) {

@@ -450,10 +450,10 @@ func TestHandleAction_ScriptQuotaLibraryReportsCurrentUsage(t *testing.T) {
 			display = p.Display
 		}
 	}
-	if !strings.Contains(display, "term-run 3 0 3") {
+	if !strings.Contains(display, "term-run 4 0 4") {
 		t.Fatalf("expected method quota snapshot in display, got %q", display)
 	}
-	if !strings.Contains(display, "dangerous-group 3 0 3") {
+	if !strings.Contains(display, "dangerous-group 4 0 4") {
 		t.Fatalf("expected group quota snapshot in display, got %q", display)
 	}
 	if !strings.Contains(display, "code-before 8 0 8") || !strings.Contains(display, "code-after 8 1 7") {
@@ -637,7 +637,7 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 		t.Fatalf("SpawnAgent: %v", err)
 	}
 
-	script := "pid1, err1 = term.run(\"powershell.exe\", content=\"Write-Output first\")\nprint(\"term-1\", pid1, err1)\nerr2 = term.write(pid=pid1, content=\"Write-Output second\")\nprint(\"term-2\", err2)\npid2, err3 = term.run(\"powershell.exe\", content=\"Write-Output third\")\nprint(\"term-3\", pid2, err3)\npid3, err4 = term.run(\"powershell.exe\", content=\"Write-Output fourth\")\nprint(\"term-4\", pid3, err4)"
+	script := "pid1, err1 = term.run(\"powershell.exe\", content=\"Write-Output first\")\nprint(\"term-1\", pid1, err1)\nerr2 = term.write(pid=pid1, content=\"Write-Output second\")\nprint(\"term-2\", err2)\npid2, err3 = term.run(\"powershell.exe\", content=\"Write-Output third\")\nprint(\"term-3\", pid2, err3)\npid3, err4 = term.run(\"powershell.exe\", content=\"Write-Output fourth\")\nprint(\"term-4\", pid3, err4)\npid4, err5 = term.run(\"powershell.exe\", content=\"Write-Output fifth\")\nprint(\"term-5\", pid4, err5)"
 	scriptDone := make(chan error, 1)
 	go func() {
 		scriptDone <- rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script))
@@ -649,7 +649,7 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 		t.Fatalf("expected script to remain blocked before approval, got %v", err)
 	case <-time.After(150 * time.Millisecond):
 	}
-	for len(approvedActionIDs) < 3 {
+	for len(approvedActionIDs) < 4 {
 		var approvalActionID uint64
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
@@ -715,17 +715,17 @@ func TestHandleAction_ScriptTermQuotaDropsQueuedTerminalCommands(t *testing.T) {
 			scriptDisplay = p.Display
 		}
 	}
-	if approvalRequests != 3 {
-		t.Fatalf("expected exactly three approval requests, got %d", approvalRequests)
+	if approvalRequests != 4 {
+		t.Fatalf("expected exactly four approval requests, got %d", approvalRequests)
 	}
 	if !strings.Contains(scriptDisplay, "term.run created terminal_type=powershell.exe pid=") {
 		t.Fatalf("expected term.run to log terminal type and pid into script output, got %q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "term-2\n") || !strings.Contains(scriptDisplay, "term-3 ") {
+	if !strings.Contains(scriptDisplay, "term-2\n") || !strings.Contains(scriptDisplay, "term-3 ") || !strings.Contains(scriptDisplay, "term-4 ") {
 		t.Fatalf("expected dangerous calls within quota to succeed after approval, got %q", scriptDisplay)
 	}
-	if !strings.Contains(scriptDisplay, "term-4 0 term.run: quota exceeded for dangerous (3 call(s) per script)") {
-		t.Fatalf("expected the fourth dangerous call to exceed quota, got %q", scriptDisplay)
+	if !strings.Contains(scriptDisplay, "term-5 0 term.run: quota exceeded for dangerous (4 call(s) per script)") {
+		t.Fatalf("expected the fifth dangerous call to exceed quota, got %q", scriptDisplay)
 	}
 }
 

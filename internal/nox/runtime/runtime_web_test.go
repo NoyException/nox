@@ -91,10 +91,10 @@ func TestHandleAction_ScriptWebMethodsUseDangerousQuota(t *testing.T) {
 			display = p.Display
 		}
 	}
-	if !strings.Contains(display, "search 1 1 2") {
+	if !strings.Contains(display, "search 1 1 3") {
 		t.Fatalf("expected dangerous quota after web.search, got %q", display)
 	}
-	if !strings.Contains(display, "fetch Fetched Example 2 1") {
+	if !strings.Contains(display, "fetch Fetched Example 2 2") {
 		t.Fatalf("expected dangerous quota after web.fetch, got %q", display)
 	}
 }

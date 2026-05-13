@@ -374,6 +374,26 @@ func newApprovalBlockedApp(t *testing.T) (*App, *runtimepkg.Runtime, session.ID,
 	return app, rt, sid, logPath
 }
 
+func waitForAppRunReady(t *testing.T, app *App, rt *runtimepkg.Runtime, sid session.ID, wantScreen tcell.Screen, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		screenReady := false
+		if app != nil {
+			app.screenMu.RLock()
+			screenReady = app.screen == wantScreen
+			app.screenMu.RUnlock()
+		}
+		if screenReady && rt != nil && sid != 0 &&
+			rt.SessionEventSubscriptionCount(sid) > 0 &&
+			rt.ControlEventSubscriptionCount() > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("app.Run did not finish initializing live subscriptions")
+}
+
 func TestAppRebuildSessionRows_IncludesCreateRow(t *testing.T) {
 	graph := session.NewGraph()
 	if err := graph.Add(&session.Session{
@@ -892,6 +912,41 @@ func TestInputUpFocusesLogTailAndLogDownReturnsToInput(t *testing.T) {
 	app.handleLogKey(tcell.NewEventKey(tcell.KeyDown, "", tcell.ModNone))
 	if app.focus != focusInput {
 		t.Fatalf("expected focusInput after pressing down on log tail, got %v", app.focus)
+	}
+}
+
+func TestAppendCmdLogKeepsInputFocusedViewAtTail(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.selectedSession = 7
+	app.focus = focusInput
+	for _, text := range []string{"one", "two", "three"} {
+		app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 7, Text: text})
+	}
+
+	lines, height := app.currentLogLinesAndHeight()
+	app.clampLogViewport(len(lines), height)
+	if app.logCursor != len(lines)-1 {
+		t.Fatalf("cursor=%d want tail %d", app.logCursor, len(lines)-1)
+	}
+	if got, want := app.logViewStart, max(len(lines)-height, 0); got != want {
+		t.Fatalf("logViewStart=%d want tail start %d", got, want)
+	}
+}
+
+func TestAppendCmdLogPreservesScrolledLogFocus(t *testing.T) {
+	app := NewApp(nil, NewProjection(32, 32))
+	app.selectedSession = 7
+	for _, text := range []string{"one", "two", "three"} {
+		app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 7, Text: text})
+	}
+	app.focusLogTail()
+	app.handleLogKey(tcell.NewEventKey(tcell.KeyUp, "", tcell.ModNone))
+	scrolledCursor := app.logCursor
+
+	app.appendCmdLog(CmdLogEntry{Kind: CmdLogRuntime, SID: 7, Text: "four"})
+
+	if app.logCursor != scrolledCursor {
+		t.Fatalf("cursor=%d want preserved %d", app.logCursor, scrolledCursor)
 	}
 }
 
@@ -1920,6 +1975,7 @@ func TestRunExitCommandWithRealRuntimePendingApprovalStaysResponsive(t *testing.
 		runDone <- app.Run(ctx, logPath)
 	}()
 
+	waitForAppRunReady(t, app, rt, sid, screen, 2*time.Second)
 	screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)
 
 	deadline := time.Now().Add(time.Second)
@@ -1975,6 +2031,7 @@ func TestRunExitForceCommandWithRealRuntimePendingApprovalCompletes(t *testing.T
 		runDone <- app.Run(context.Background(), logPath)
 	}()
 
+	waitForAppRunReady(t, app, rt, sid, screen, 2*time.Second)
 	screen.EventQ() <- tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone)
 
 	select {
