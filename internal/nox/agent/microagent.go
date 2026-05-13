@@ -437,13 +437,18 @@ func discardUnansweredFutureTurnMessages(lc *LocalContext) []string {
 		if bundle.Turn <= lc.CurrentTurn || bundle.Reply != nil {
 			continue
 		}
+		kept := bundle.UserMessages[:0]
 		for _, msg := range bundle.UserMessages {
+			if msg.Delivered {
+				kept = append(kept, msg)
+				continue
+			}
 			text := strings.TrimSpace(msg.Summary())
 			if text != "" {
 				discarded = append(discarded, text)
 			}
 		}
-		bundle.UserMessages = nil
+		bundle.UserMessages = kept
 	}
 	return discarded
 }

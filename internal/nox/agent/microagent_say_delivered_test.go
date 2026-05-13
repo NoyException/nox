@@ -114,6 +114,70 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 	}
 }
 
+func TestAgent_Interrupt_DoesNotDiscardDeliveredFutureTurnSay(t *testing.T) {
+	requester := newRecordingLLMRequester(4)
+	provider := &recordingOverviewProvider{
+		overview: &session.Overview{
+			Graph:         session.NewGraph(),
+			AgentStatuses: map[session.ID]llmreply.AgentStatus{},
+		},
+	}
+	_ = provider.overview.Graph.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "t"})
+
+	a := NewAgent(1, 1, newTestAgentRuntimeFromParts(provider, requester), AgentOptions{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go a.RunWithEmit(ctx, func(action.Action) {})
+
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeSayRequested,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("first")}}),
+	}
+	var firstCall llmRequestCall
+	select {
+	case firstCall = <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected initial llm request")
+	}
+
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeSayRequested,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("next turn")}}),
+	}
+	a.Mailbox() <- event.Event{
+		Type:    event.TypeLLMResultReady,
+		Payload: event.MustMarshalPayload(readyPayloadRequest(firstCall.req.RequestID, "<reply>\n<state>\nworking\n</state>\n<target>\ncontinue\n</target>\n</reply>")),
+	}
+
+	select {
+	case <-requester.ch:
+	case <-time.After(800 * time.Millisecond):
+		t.Fatal("expected second llm request for queued say")
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if provider.hasDelivered("next turn") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !provider.hasDelivered("next turn") {
+		t.Fatalf("expected queued say delivered to second request, got %#v", provider.delivered)
+	}
+
+	a.Mailbox() <- event.Event{Type: event.TypeInterruptRequested, Payload: event.MustMarshalPayload(event.InterruptRequestedPayload{Reason: "pause"})}
+	time.Sleep(150 * time.Millisecond)
+
+	if provider.hasDiscarded("next turn") {
+		t.Fatalf("delivered future-turn say should not be discarded on interrupt, got %#v", provider.delivered)
+	}
+	if provider.deliveredCount("next turn") != 1 {
+		t.Fatalf("expected exactly one delivered event for next turn, got %#v", provider.delivered)
+	}
+}
+
 type recordingOverviewProvider struct {
 	overview  *session.Overview
 	delivered []string
