@@ -250,6 +250,8 @@ func (r *Runtime) DeleteSession(ctx context.Context, sid session.ID, allowChildr
 		r.clearAgentStatus(deleteID)
 		r.mu.Lock()
 		delete(r.sessionProviders, deleteID)
+		delete(r.materializedPromptCache, deleteID)
+		delete(r.promptUsageLedger, deleteID)
 		r.mu.Unlock()
 	}
 	_, err = r.emit(ctx, event.TypeSessionDeleted, "runtime", &sid, nil, event.SessionDeletedPayload{
@@ -261,6 +263,11 @@ func (r *Runtime) DeleteSession(ctx context.Context, sid session.ID, allowChildr
 	}
 	if r.pers != nil {
 		if err := r.pers.DeleteSessionData(deleteIDs); err != nil {
+			return err
+		}
+	}
+	if r.media != nil {
+		if err := r.media.DeleteSessionAssets(sessionIDsToUint64(deleteIDs)); err != nil {
 			return err
 		}
 	}

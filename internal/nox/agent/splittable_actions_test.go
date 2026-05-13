@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
@@ -93,7 +94,7 @@ func TestAgent_SessionOverviewHidesPatchAndAddChildWhenNotSplittable(t *testing.
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("continue")}})}
 
 	select {
 	case call := <-requester.ch:

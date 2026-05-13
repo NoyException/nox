@@ -8,6 +8,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
@@ -32,7 +33,7 @@ func TestAgent_SayDelivered_EmittedWhenPendingUserMessageEntersLLMRequest(t *tes
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
-		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "hello pending"}),
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("hello pending")}}),
 	}
 
 	select {
@@ -72,7 +73,7 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
-		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"}),
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("first")}}),
 	}
 	select {
 	case <-requester.ch:
@@ -86,11 +87,11 @@ func TestAgent_RequestDecisionDiscardsAllPendingSayMessages(t *testing.T) {
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
-		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending first"}),
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("pending first")}}),
 	}
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
-		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending second"}),
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("pending second")}}),
 	}
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeLLMResultReady,
@@ -215,7 +216,7 @@ func TestAgent_QueuedPendingSayRequestsPersistence(t *testing.T) {
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
-		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"}),
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("first")}}),
 	}
 	select {
 	case <-requester.ch:
@@ -225,7 +226,7 @@ func TestAgent_QueuedPendingSayRequestsPersistence(t *testing.T) {
 
 	a.Mailbox() <- event.Event{
 		Type:    event.TypeSayRequested,
-		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "queued while inflight"}),
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("queued while inflight")}}),
 	}
 
 	deadline := time.Now().Add(400 * time.Millisecond)

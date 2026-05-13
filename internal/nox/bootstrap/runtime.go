@@ -11,6 +11,7 @@ import (
 	"github.com/nox/internal/nox/llm/human"
 	llmmock "github.com/nox/internal/nox/llm/mock"
 	"github.com/nox/internal/nox/llm/openai"
+	"github.com/nox/internal/nox/media"
 	"github.com/nox/internal/nox/runtime"
 	"github.com/nox/internal/nox/session"
 )
@@ -91,7 +92,7 @@ func NewRuntime(cfg noxconfig.Runtime) (*runtime.Runtime, error) {
 	return builder.Build()
 }
 
-func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
+func NewDefaultLLMRegistry(globalCfg noxconfig.Global, mediaStore *media.Store) (*llm.Registry, error) {
 	reg := llm.NewRegistry()
 	if err := reg.Register("mock", llmmock.New([]string{
 		"<reply>\n" +
@@ -147,6 +148,7 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 
 	defaults := globalCfg.Normalize()
 	if client := openai.New(defaults.Providers.OpenAI.APIKey); client != nil {
+		client.SetAssetStore(mediaStore)
 		if defaults.Providers.OpenAI.BaseURL != "" {
 			client.BaseURL = defaults.Providers.OpenAI.BaseURL
 		}
@@ -155,6 +157,7 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 		}
 	}
 	if client := deepseek.New(defaults.Providers.DeepSeek.APIKey); client != nil {
+		client.SetAssetStore(mediaStore)
 		if defaults.Providers.DeepSeek.BaseURL != "" {
 			client.SetBaseURL(defaults.Providers.DeepSeek.BaseURL)
 		}
@@ -172,6 +175,7 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 		switch strings.ToLower(strings.TrimSpace(providerCfg.Type)) {
 		case string(llm.ProviderTypeOpenAI):
 			openAIClient := openai.New(providerCfg.APIKey)
+			openAIClient.SetAssetStore(mediaStore)
 			if providerCfg.Protocol != "" {
 				openAIClient.Protocol = string(providerCfg.Protocol)
 			}
@@ -181,6 +185,7 @@ func NewDefaultLLMRegistry(globalCfg noxconfig.Global) (*llm.Registry, error) {
 			client = openAIClient
 		case string(llm.ProviderTypeDeepSeek):
 			deepSeekClient := deepseek.New(providerCfg.APIKey)
+			deepSeekClient.SetAssetStore(mediaStore)
 			if providerCfg.BaseURL != "" {
 				deepSeekClient.SetBaseURL(providerCfg.BaseURL)
 			}

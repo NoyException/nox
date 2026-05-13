@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/llmreply"
 )
 
@@ -88,6 +89,7 @@ type ToolRuntimeState string
 const (
 	ToolRuntimeUnknown     ToolRuntimeState = "unknown"
 	ToolRuntimeAvailable   ToolRuntimeState = "available"
+	ToolRuntimeDegraded    ToolRuntimeState = "degraded"
 	ToolRuntimeUnavailable ToolRuntimeState = "unavailable"
 )
 
@@ -144,8 +146,21 @@ type TurnBundle struct {
 }
 
 type TurnUserMessage struct {
-	Text      string `json:"text,omitempty"`
-	Delivered bool   `json:"delivered,omitempty"`
+	MessageID string         `json:"message_id,omitempty"`
+	Parts     []content.Part `json:"parts,omitempty"`
+	Delivered bool           `json:"delivered,omitempty"`
+}
+
+func (m TurnUserMessage) HasContent() bool {
+	return content.HasUsableParts(m.Parts)
+}
+
+func (m TurnUserMessage) PlainText() string {
+	return content.PartsPlainText(m.Parts)
+}
+
+func (m TurnUserMessage) Summary() string {
+	return content.PartsSummary(m.Parts)
 }
 
 type ScriptOutputLogEntry struct {
@@ -164,6 +179,7 @@ type ScriptOutputEntry struct {
 	Summary  string                 `json:"summary,omitempty"`
 	Display  string                 `json:"display,omitempty"`
 	Logs     []ScriptOutputLogEntry `json:"logs,omitempty"`
+	Parts    []content.Part         `json:"parts,omitempty"`
 }
 
 type PatchDeltaEntry struct {
@@ -332,6 +348,7 @@ func CloneScriptOutputEntries(in []ScriptOutputEntry) []ScriptOutputEntry {
 	copy(out, in)
 	for i := range out {
 		out[i].Logs = append([]ScriptOutputLogEntry(nil), in[i].Logs...)
+		out[i].Parts = content.CloneParts(in[i].Parts)
 	}
 	return out
 }
@@ -369,6 +386,9 @@ func CloneTurnBundles(in []TurnBundle) []TurnBundle {
 	copy(out, in)
 	for i := range out {
 		out[i].UserMessages = append([]TurnUserMessage(nil), in[i].UserMessages...)
+		for j := range out[i].UserMessages {
+			out[i].UserMessages[j].Parts = content.CloneParts(in[i].UserMessages[j].Parts)
+		}
 		out[i].Reply = CloneLLMReply(in[i].Reply)
 		out[i].ActionEvents = CloneActionEvents(in[i].ActionEvents)
 		out[i].ScriptOutputs = CloneScriptOutputEntries(in[i].ScriptOutputs)

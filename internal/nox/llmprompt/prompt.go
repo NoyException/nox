@@ -10,6 +10,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
@@ -145,6 +146,9 @@ func BuildDeveloperCurrentStatePrompt(overview *session.Overview, sid session.ID
 	if block := renderCurrentUnavailableTools(availability); block != "" {
 		sections = append(sections, block)
 	}
+	if block := renderCurrentDegradedTools(availability); block != "" {
+		sections = append(sections, block)
+	}
 	if block := renderCurrentDurableState(lc.DurableState, replyProtocol); block != "" {
 		sections = append(sections, block)
 	}
@@ -200,6 +204,25 @@ func renderCurrentUnavailableTools(availability []promptstate.ToolAvailabilitySt
 	return b.String()
 }
 
+func renderCurrentDegradedTools(availability []promptstate.ToolAvailabilityStatus) string {
+	degraded := currentRuntimeDegradedNoxBuiltInLibraries(availability)
+	if len(degraded) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("# Current Degraded Tools")
+	b.WriteString("\nThese Nox inputs or built-in libraries are currently degraded for this turn based on the latest runtime media semantics:")
+	for _, item := range degraded {
+		b.WriteString("\n- ")
+		b.WriteString(toolAvailabilityDisplayName(item))
+		if summary := oneLine(item.RuntimeSummary); summary != "" {
+			b.WriteString(": ")
+			b.WriteString(summary)
+		}
+	}
+	return b.String()
+}
+
 func currentRestrictedNoxBuiltInLibraries(availability []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus {
 	out := make([]promptstate.ToolAvailabilityStatus, 0, len(availability))
 	for _, item := range availability {
@@ -224,6 +247,26 @@ func currentRuntimeUnavailableNoxBuiltInLibraries(availability []promptstate.Too
 			continue
 		}
 		if item.Runtime != promptstate.ToolRuntimeUnavailable {
+			continue
+		}
+		name := toolAvailabilityDisplayName(item)
+		if name == "" {
+			continue
+		}
+		item.Name = name
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func currentRuntimeDegradedNoxBuiltInLibraries(availability []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus {
+	out := make([]promptstate.ToolAvailabilityStatus, 0, len(availability))
+	for _, item := range availability {
+		if item.Permission == promptstate.ToolPermissionDenied {
+			continue
+		}
+		if item.Runtime != promptstate.ToolRuntimeDegraded {
 			continue
 		}
 		name := toolAvailabilityDisplayName(item)
@@ -692,7 +735,7 @@ func pendingUserMessages(lc LocalContext) []string {
 			if userMsg.Delivered {
 				continue
 			}
-			msg := strings.TrimSpace(userMsg.Text)
+			msg := strings.TrimSpace(userMsg.Summary())
 			if msg == "" {
 				continue
 			}
@@ -712,7 +755,7 @@ func ConsumePendingUserMessages(lc *LocalContext) []string {
 			if lc.TurnBundles[i].UserMessages[j].Delivered {
 				continue
 			}
-			msg := strings.TrimSpace(lc.TurnBundles[i].UserMessages[j].Text)
+			msg := strings.TrimSpace(lc.TurnBundles[i].UserMessages[j].Summary())
 			lc.TurnBundles[i].UserMessages[j].Delivered = true
 			if msg == "" {
 				continue
@@ -1421,31 +1464,41 @@ func renderTurnTranscript(bundle TurnBundle, replyProtocol llmreply.Protocol) (s
 	return "", ""
 }
 
-func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
+func renderTurnHistoryUpdateParts(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) []content.Part {
 	parseErrorsBlock := renderTurnParseErrors(turnBundleParseErrors(bundle))
-	windows := renderScriptOutputWindows(storedOrDerivedScriptOutputs(bundle))
+	scriptOutputs := storedOrDerivedScriptOutputs(bundle)
 	patches := storedOrDerivedTurnPatchDeltas(bundle)
 	statusUpdates := renderTurnHistoryStatusUpdates(overview, sid, bundle, lc, permissionGroups)
 	if isPurePendingUserTurn(bundle) {
-		return ""
+		return nil
 	}
-	if parseErrorsBlock != "" && len(windows) == 0 && len(patches) == 0 && statusUpdates == "" {
-		return parseErrorsBlock
+	if parseErrorsBlock != "" && len(scriptOutputs) == 0 && len(patches) == 0 && statusUpdates == "" {
+		return []content.Part{content.TextPart(parseErrorsBlock)}
 	}
 
-	sections := make([]string, 0, 3)
-	sections = append(sections, renderTurnScriptOutputBlock(bundle.ActionEvents, windows))
-	if block := renderPatchDeltasBlock(patches); block != "" {
-		sections = append(sections, block)
-	}
-	if statusUpdates != "" {
-		sections = append(sections, statusUpdates)
+	parts := make([]content.Part, 0, 4)
+	appendTextHistoryPart := func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		parts = append(parts, content.TextPart(text))
 	}
 
 	if parseErrorsBlock != "" {
-		return parseErrorsBlock + "\n\n" + strings.Join(sections, "\n\n")
+		appendTextHistoryPart(parseErrorsBlock)
 	}
-	return strings.Join(sections, "\n\n")
+	parts = append(parts, renderTurnScriptOutputParts(bundle.ActionEvents, scriptOutputs)...)
+	appendTextHistoryPart(renderPatchDeltasBlock(patches))
+	appendTextHistoryPart(statusUpdates)
+	if !content.HasUsableParts(parts) {
+		return nil
+	}
+	return parts
+}
+
+func renderTurnHistoryUpdates(overview *session.Overview, sid session.ID, bundle TurnBundle, lc LocalContext, permissionGroups *PermissionGroups) string {
+	return strings.TrimSpace(content.PartsSummary(renderTurnHistoryUpdateParts(overview, sid, bundle, lc, permissionGroups)))
 }
 
 func isPurePendingUserTurn(bundle TurnBundle) bool {
@@ -1538,6 +1591,43 @@ func renderTurnScriptOutputBlock(actionEvents []ActionEventEntry, windows []stri
 		b.WriteString("\n```")
 	}
 	return b.String()
+}
+
+func renderTurnScriptOutputParts(actionEvents []ActionEventEntry, items []ScriptOutputEntry) []content.Part {
+	title := "# Script Output"
+	if hasScriptCompileError(actionEvents) {
+		title = "# Script Compile Error"
+	}
+	if len(items) == 0 {
+		return []content.Part{content.TextPart(title + "\n(empty)")}
+	}
+
+	parts := make([]content.Part, 0, len(items)*2+1)
+	headerAdded := false
+	for _, item := range items {
+		window := strings.TrimSpace(renderScriptOutputWindow(item))
+		extraParts := content.CloneParts(item.Parts)
+		switch {
+		case !headerAdded && window != "":
+			parts = append(parts, content.TextPart(title+"\n```text\n"+window+"\n```"))
+			headerAdded = true
+		case !headerAdded && content.HasUsableParts(extraParts):
+			parts = append(parts, content.TextPart(title+"\n(attached non-text artifacts below)"))
+			headerAdded = true
+		case !headerAdded:
+			parts = append(parts, content.TextPart(title+"\n(empty)"))
+			headerAdded = true
+		case window != "":
+			parts = append(parts, content.TextPart("```text\n"+window+"\n```"))
+		}
+		if content.HasUsableParts(extraParts) {
+			parts = append(parts, extraParts...)
+		}
+	}
+	if !headerAdded {
+		parts = append(parts, content.TextPart(title+"\n(empty)"))
+	}
+	return parts
 }
 
 func RenderPatchUpdateBlock(patches []string) string {
@@ -2034,6 +2124,7 @@ func scriptOutputFromActionEvent(item ActionEventEntry) (ScriptOutputEntry, bool
 		Summary:  strings.TrimSpace(item.Summary),
 		Display:  strings.TrimSpace(item.Display),
 		Logs:     scriptOutputLogsFromAny(item.Output["logs"]),
+		Parts:    scriptOutputPartsFromAny(item.Output["parts"]),
 	}, true
 }
 
@@ -2250,6 +2341,24 @@ func scriptHistoryRawLogEntries(raw any) ([]map[string]any, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func scriptOutputPartsFromAny(raw any) []content.Part {
+	if raw == nil {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var parts []content.Part
+	if err := json.Unmarshal(data, &parts); err != nil {
+		return nil
+	}
+	if !content.HasUsableParts(parts) {
+		return nil
+	}
+	return content.CloneParts(parts)
 }
 
 func truncateScriptHistoryWindow(entries []scriptHistoryEntry) string {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/llm"
 )
 
@@ -176,9 +177,53 @@ func renderPrompt(req llm.Request) string {
 	}
 	b.WriteString("\nmessages:\n")
 	for i, msg := range req.Messages {
-		fmt.Fprintf(&b, "[%d] %s\n%s\n\n", i+1, strings.ToUpper(strings.TrimSpace(msg.Role)), msg.Content)
+		fmt.Fprintf(&b, "[%d] %s\n%s\n\n", i+1, strings.ToUpper(strings.TrimSpace(msg.Role)), renderHumanMessage(msg))
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func renderHumanMessage(msg llm.Message) string {
+	if !content.HasUsableParts(msg.Parts) {
+		return ""
+	}
+	textSegments := make([]string, 0, len(msg.Parts))
+	attachmentSegments := make([]string, 0, len(msg.Parts))
+	for _, part := range msg.Parts {
+		switch part.Type {
+		case content.PartTypeImage:
+			if segment := strings.TrimSpace(renderHumanAttachmentMarker("IMAGE", part)); segment != "" {
+				attachmentSegments = append(attachmentSegments, segment)
+			}
+		case content.PartTypeFile:
+			if segment := strings.TrimSpace(renderHumanAttachmentMarker("FILE", part)); segment != "" {
+				attachmentSegments = append(attachmentSegments, segment)
+			}
+		default:
+			if segment := strings.TrimSpace(part.Text); segment != "" {
+				textSegments = append(textSegments, part.Text)
+			}
+		}
+	}
+	sections := make([]string, 0, 2)
+	if len(attachmentSegments) > 0 {
+		sections = append(sections, strings.Join(attachmentSegments, "\n"))
+	}
+	if len(textSegments) > 0 {
+		sections = append(sections, strings.Join(textSegments, ""))
+	}
+	return strings.TrimSpace(strings.Join(sections, "\n\n"))
+}
+
+func renderHumanAttachmentMarker(kind string, part content.Part) string {
+	name := strings.TrimSpace(part.Name)
+	if name == "" {
+		name = "unnamed"
+	}
+	mimeType := strings.TrimSpace(part.MIMEType)
+	if strings.TrimSpace(part.Detail) != "" {
+		return fmt.Sprintf("<<NOX_ATTACHED_%s name=%q mime=%q detail=%q>>", kind, name, mimeType, strings.TrimSpace(part.Detail))
+	}
+	return fmt.Sprintf("<<NOX_ATTACHED_%s name=%q mime=%q>>", kind, name, mimeType)
 }
 
 func normalizeDialogNewlines(s string) string {

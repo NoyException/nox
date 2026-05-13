@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -12,6 +13,9 @@ type Controller interface {
 	SafeExit(ctx context.Context, reason string) ([]session.ID, error)
 	ForceExit(ctx context.Context, reason string) ([]session.ID, error)
 	SaySession(ctx context.Context, sid session.ID, message string) error
+	SaySessionParts(ctx context.Context, sid session.ID, parts []content.Part) error
+	ImportSessionAttachment(ctx context.Context, sid session.ID, path string) (content.Part, string, error)
+	DiscardSessionAttachment(ctx context.Context, sid session.ID, refName string) error
 	ContinueSession(ctx context.Context, sid session.ID) error
 	CreateSession(ctx context.Context, summary string, role session.Role, providerName string, model string) (session.ID, error)
 	SetSessionProvider(ctx context.Context, sid session.ID, providerName string, model string) error

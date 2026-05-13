@@ -84,6 +84,13 @@ func TestRenderLogView_PreservesTaggedAgentMarkdown(t *testing.T) {
 	}
 }
 
+func TestRenderTaggedTextLine_RendersEscapedBracketLiteral(t *testing.T) {
+	line := renderTaggedTextLine(tuiEscape("请看 [file:spec.pdf] 然后继续"), 80, tcell.StyleDefault)
+	if got := joinStyledGlyphs(line); got != "请看 [file:spec.pdf] 然后继续" {
+		t.Fatalf("text=%q", got)
+	}
+}
+
 func glyphStyleAtText(line []styledGlyph, text string) tcell.Style {
 	for _, glyph := range line {
 		if glyph.text == text {

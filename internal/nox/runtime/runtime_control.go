@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
@@ -25,10 +26,31 @@ func (r *Runtime) SaySessionWithoutUserInput(ctx context.Context, sid session.ID
 }
 
 func (r *Runtime) saySession(ctx context.Context, sid session.ID, message string, recordUserInput bool) error {
-	if strings.TrimSpace(message) == "" {
+	return r.saySessionParts(ctx, sid, []content.Part{content.TextPart(message)}, recordUserInput)
+}
+
+func (r *Runtime) SaySessionParts(ctx context.Context, sid session.ID, parts []content.Part) error {
+	release, err := r.beginExternalMutation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return r.saySessionParts(ctx, sid, parts, true)
+}
+
+func (r *Runtime) SaySessionPartsWithoutUserInput(ctx context.Context, sid session.ID, parts []content.Part) error {
+	return r.saySessionParts(ctx, sid, parts, false)
+}
+
+func (r *Runtime) saySessionParts(ctx context.Context, sid session.ID, parts []content.Part, recordUserInput bool) error {
+	if !content.HasUsableParts(parts) {
 		return fmt.Errorf("say message is empty")
 	}
-	pl := event.SayRequestedPayload{TargetSessionID: uint64(sid), Message: message}
+	pl := event.SayRequestedPayload{
+		TargetSessionID: uint64(sid),
+		MessageID:       nextSayMessageID(sid),
+		Parts:           content.CloneParts(parts),
+	}
 
 	aid, err := r.ensureLiveAgentForSession(ctx, sid)
 	if err != nil {
@@ -49,11 +71,13 @@ func (r *Runtime) saySession(ctx context.Context, sid session.ID, message string
 	if recordUserInput {
 		deliverCtx = context.Background()
 	}
+	r.trackPendingSay(sid, pl)
 	if err := r.emitAndDeliver(deliverCtx, aid, event.TypeSayRequested, "runtime", sid, pl); err != nil {
+		r.untrackPendingSay(sid, pl.MessageID)
 		return err
 	}
 	if recordUserInput {
-		r.waitForPendingSaySnapshot(sid, message)
+		r.waitForPendingSaySnapshot(sid, pl.MessageID, content.PartsSummary(parts))
 		if err := r.markSessionUserInputAccepted(context.Background(), sid, "say"); err != nil {
 			return err
 		}
@@ -113,9 +137,10 @@ func (r *Runtime) continueSession(ctx context.Context, sid session.ID, recordUse
 	return nil
 }
 
-func (r *Runtime) waitForPendingSaySnapshot(sid session.ID, message string) {
-	message = strings.TrimSpace(message)
-	if r == nil || sid == 0 || message == "" {
+func (r *Runtime) waitForPendingSaySnapshot(sid session.ID, messageID string, summary string) {
+	messageID = strings.TrimSpace(messageID)
+	summary = strings.TrimSpace(summary)
+	if r == nil || sid == 0 || (messageID == "" && summary == "") {
 		return
 	}
 	deadline := time.Now().Add(50 * time.Millisecond)
@@ -126,7 +151,7 @@ func (r *Runtime) waitForPendingSaySnapshot(sid session.ID, message string) {
 		r.mu.Unlock()
 		if ok && hasAgent {
 			if a, ok := agentObj.(*agent.Agent); ok {
-				if runtimeLocalContextHasPendingUserMessage(a.LocalContextSnapshot(), message) {
+				if runtimeLocalContextHasPendingUserMessage(a.LocalContextSnapshot(), messageID, summary) {
 					return
 				}
 			}
@@ -138,14 +163,21 @@ func (r *Runtime) waitForPendingSaySnapshot(sid session.ID, message string) {
 	}
 }
 
-func runtimeLocalContextHasPendingUserMessage(local agent.LocalContext, want string) bool {
-	want = strings.TrimSpace(want)
-	if want == "" {
+func runtimeLocalContextHasPendingUserMessage(local agent.LocalContext, messageID string, summary string) bool {
+	messageID = strings.TrimSpace(messageID)
+	summary = strings.TrimSpace(summary)
+	if messageID == "" && summary == "" {
 		return false
 	}
 	for _, bundle := range local.TurnBundles {
 		for _, msg := range bundle.UserMessages {
-			if strings.TrimSpace(msg.Text) == want && !msg.Delivered {
+			if msg.Delivered {
+				continue
+			}
+			if messageID != "" && strings.TrimSpace(msg.MessageID) == messageID {
+				return true
+			}
+			if messageID == "" && summary != "" && strings.TrimSpace(msg.Summary()) == summary {
 				return true
 			}
 		}
@@ -157,7 +189,7 @@ func (r *Runtime) EmitSayDelivered(sid session.ID, message string) error {
 	if r == nil {
 		return nil
 	}
-	pl := event.SayRequestedPayload{TargetSessionID: uint64(sid), Message: message}
+	pl := r.resolvePendingSayForEmit(sid, message)
 	var aid agent.AgentID
 	r.mu.Lock()
 	if r.store != nil {
@@ -172,9 +204,11 @@ func (r *Runtime) EmitSayDiscarded(sid session.ID, message string, reason string
 	if r == nil {
 		return nil
 	}
+	resolved := r.resolvePendingSayForEmit(sid, message)
 	pl := event.SayDiscardedPayload{
-		TargetSessionID: uint64(sid),
-		Message:         message,
+		TargetSessionID: resolved.TargetSessionID,
+		MessageID:       resolved.MessageID,
+		Parts:           content.CloneParts(resolved.Parts),
 		Reason:          reason,
 	}
 	var aid agent.AgentID
@@ -185,6 +219,73 @@ func (r *Runtime) EmitSayDiscarded(sid session.ID, message string, reason string
 	r.mu.Unlock()
 	_, err := r.emit(context.Background(), event.TypeSayDiscarded, "runtime", &sid, &aid, pl)
 	return err
+}
+
+func nextSayMessageID(sid session.ID) string {
+	return fmt.Sprintf("say:%d:%d", sid, time.Now().UnixNano())
+}
+
+func (r *Runtime) trackPendingSay(sid session.ID, payload event.SayRequestedPayload) {
+	if r == nil || sid == 0 {
+		return
+	}
+	payload.MessageID = strings.TrimSpace(payload.MessageID)
+	payload.Parts = content.CloneParts(payload.Parts)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pendingSays == nil {
+		r.pendingSays = map[session.ID][]event.SayRequestedPayload{}
+	}
+	r.pendingSays[sid] = append(r.pendingSays[sid], payload)
+}
+
+func (r *Runtime) untrackPendingSay(sid session.ID, messageID string) {
+	if r == nil || sid == 0 || strings.TrimSpace(messageID) == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	items := r.pendingSays[sid]
+	for i, item := range items {
+		if strings.TrimSpace(item.MessageID) != strings.TrimSpace(messageID) {
+			continue
+		}
+		items = append(items[:i], items[i+1:]...)
+		if len(items) == 0 {
+			delete(r.pendingSays, sid)
+		} else {
+			r.pendingSays[sid] = items
+		}
+		return
+	}
+}
+
+func (r *Runtime) resolvePendingSayForEmit(sid session.ID, message string) event.SayRequestedPayload {
+	fallback := event.SayRequestedPayload{
+		TargetSessionID: uint64(sid),
+		Parts:           []content.Part{content.TextPart(message)},
+	}
+	if r == nil || sid == 0 {
+		return fallback
+	}
+	want := strings.TrimSpace(message)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	items := r.pendingSays[sid]
+	for i, item := range items {
+		if want != "" && strings.TrimSpace(content.PartsSummary(item.Parts)) != want {
+			continue
+		}
+		items = append(items[:i], items[i+1:]...)
+		if len(items) == 0 {
+			delete(r.pendingSays, sid)
+		} else {
+			r.pendingSays[sid] = items
+		}
+		item.Parts = content.CloneParts(item.Parts)
+		return item
+	}
+	return fallback
 }
 
 func (r *Runtime) EmitContinueDelivered(sid session.ID) error {

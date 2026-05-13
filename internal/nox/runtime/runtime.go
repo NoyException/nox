@@ -18,6 +18,7 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/media"
 	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/session"
 	"github.com/nox/internal/nox/state"
@@ -41,6 +42,7 @@ type Runtime struct {
 	state       *state.Backend
 	tools       *tool.Registry
 	toolCleanup func()
+	media       *media.Store
 	agentConfig noxconfig.Agent
 
 	actions protocol.Engine
@@ -51,18 +53,21 @@ type Runtime struct {
 	agentObjs        map[agent.AgentID]agent.MicroAgent
 	agentStatuses    map[session.ID]llmreply.AgentStatus
 	agentSafePoints  map[session.ID]bool
+	pendingSays      map[session.ID][]event.SayRequestedPayload
 	stopReasons      map[session.ID]string
 	interruptReasons map[session.ID]string
 	runningAgents    int
 
-	llms               *llm.Registry
-	syncProviders      func() (*llm.Registry, error)
-	llmDefaultProvName string
-	llmDefaultProvType llm.ProviderType
-	llmDefaultModel    string
-	llmStream          bool
-	sessionProviders   map[session.ID]sessionLLMConfig
-	sessionLastInputAt map[session.ID]time.Time
+	llms                    *llm.Registry
+	syncProviders           func() (*llm.Registry, error)
+	llmDefaultProvName      string
+	llmDefaultProvType      llm.ProviderType
+	llmDefaultModel         string
+	llmStream               bool
+	sessionProviders        map[session.ID]sessionLLMConfig
+	sessionLastInputAt      map[session.ID]time.Time
+	materializedPromptCache map[session.ID]map[string]materializedPromptCacheEntry
+	promptUsageLedger       map[session.ID]map[string][]promptUsageSample
 
 	historyCompressionTriggerTokenBudget int
 	historyCompressionTargetTokenBudget  int
@@ -90,6 +95,13 @@ func (r *Runtime) ToolRegistry() *tool.Registry {
 		return nil
 	}
 	return r.tools
+}
+
+func (r *Runtime) MediaStore() *media.Store {
+	if r == nil {
+		return nil
+	}
+	return r.media
 }
 
 type runtimeGateState uint8

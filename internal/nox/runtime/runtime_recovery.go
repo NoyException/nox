@@ -27,6 +27,7 @@ type recoveredRuntimeState struct {
 	AgentSafePoints    map[session.ID]bool
 	SessionProviders   map[session.ID]sessionLLMConfig
 	SessionLastInputAt map[session.ID]time.Time
+	PromptUsageLedger  map[session.ID]map[string][]promptUsageSample
 	ReplayMode         bool
 }
 
@@ -62,8 +63,10 @@ func buildReplayState(eventsPath string) (recoveredRuntimeState, error) {
 		AgentStatuses:      map[session.ID]llmreply.AgentStatus{},
 		AgentSafePoints:    map[session.ID]bool{},
 		SessionLastInputAt: map[session.ID]time.Time{},
+		PromptUsageLedger:  map[session.ID]map[string][]promptUsageSample{},
 		ReplayMode:         true,
 	}
+	pendingPromptRequests := map[string]observedPromptRequest{}
 	for _, e := range evts {
 		if err := rec.Store.Apply(e); err != nil {
 			return recoveredRuntimeState{}, err
@@ -71,10 +74,31 @@ func buildReplayState(eventsPath string) (recoveredRuntimeState, error) {
 		if e.Seq > rec.LastSeq {
 			rec.LastSeq = e.Seq
 		}
+		if e.Type == event.TypeLLMRequested {
+			var p event.LLMRequestedPayload
+			if err := json.Unmarshal(e.Payload, &p); err == nil {
+				sid := runtimeEventSessionID(e)
+				if sid != 0 && strings.TrimSpace(p.RequestID) != "" {
+					pendingPromptRequests[strings.TrimSpace(p.RequestID)] = observedPromptRequest{
+						SessionID:          sid,
+						MaterializationKey: strings.TrimSpace(p.MaterializationKey),
+						Messages:           decodeRecordedLLMMessages(p.Messages),
+					}
+				}
+			}
+		}
 		if e.Type == event.TypeLLMResponded {
 			var p event.LLMRespondedPayload
 			if err := json.Unmarshal(e.Payload, &p); err == nil && p.RequestID != "" {
 				rec.LLMReplay[p.RequestID] = p
+				recordObservedPromptUsage(rec.PromptUsageLedger, pendingPromptRequests[strings.TrimSpace(p.RequestID)], p.PromptTokens)
+				delete(pendingPromptRequests, strings.TrimSpace(p.RequestID))
+			}
+		}
+		if e.Type == event.TypeLLMFailed {
+			var p event.LLMFailedPayload
+			if err := json.Unmarshal(e.Payload, &p); err == nil && strings.TrimSpace(p.RequestID) != "" {
+				delete(pendingPromptRequests, strings.TrimSpace(p.RequestID))
 			}
 		}
 		if e.SessionID != nil {
@@ -100,6 +124,7 @@ func buildReplayState(eventsPath string) (recoveredRuntimeState, error) {
 			if err := json.Unmarshal(e.Payload, &pl); err == nil {
 				for _, sid := range runtimeSessionDeleteIDsFromPayload(e.SessionID, pl) {
 					delete(rec.SessionLastInputAt, sid)
+					delete(rec.PromptUsageLedger, sid)
 				}
 			}
 		}
@@ -129,6 +154,7 @@ func (r *Runtime) installRecoveredState(rec recoveredRuntimeState) {
 	for sid, ts := range rec.SessionLastInputAt {
 		r.sessionLastInputAt[sid] = ts
 	}
+	r.promptUsageLedger = clonePromptUsageLedger(rec.PromptUsageLedger)
 }
 
 func restoreSessionSnapshot(logPath string) (recoveredRuntimeState, error) {
@@ -151,6 +177,7 @@ func restoreSessionSnapshot(logPath string) (recoveredRuntimeState, error) {
 		AgentSafePoints:    map[session.ID]bool{},
 		SessionProviders:   map[session.ID]sessionLLMConfig{},
 		SessionLastInputAt: map[session.ID]time.Time{},
+		PromptUsageLedger:  map[session.ID]map[string][]promptUsageSample{},
 		ReplayMode:         false,
 	}
 	sessionsByID := make(map[session.ID]*session.Session, len(records))
@@ -257,6 +284,17 @@ func restoreSessionSnapshot(logPath string) (recoveredRuntimeState, error) {
 	}
 	if len(rec.Store.Graph.Sessions) == 0 {
 		return recoveredRuntimeState{}, os.ErrNotExist
+	}
+	if pers != nil {
+		events, err := pers.ReadAllEvents()
+		if err == nil {
+			rec.PromptUsageLedger = buildPromptUsageLedgerFromEvents(events)
+			for sid := range rec.PromptUsageLedger {
+				if _, ok := rec.Store.Graph.Get(sid); !ok {
+					delete(rec.PromptUsageLedger, sid)
+				}
+			}
+		}
 	}
 	return rec, nil
 }

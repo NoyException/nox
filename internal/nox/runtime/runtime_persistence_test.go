@@ -144,7 +144,7 @@ func recordHasPendingUserMessage(record persist.SessionRecord, want string) bool
 	}
 	for _, bundle := range record.LocalContext.TurnBundles {
 		for _, msg := range bundle.UserMessages {
-			if strings.TrimSpace(msg.Text) == want && !msg.Delivered {
+			if strings.TrimSpace(msg.Summary()) == want && !msg.Delivered {
 				return true
 			}
 		}

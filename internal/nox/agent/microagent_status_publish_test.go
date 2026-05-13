@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
@@ -131,7 +132,7 @@ func TestAgent_ParkedAgent_IsNotResumedBySayUntilRuntimeUnparks(t *testing.T) {
 	defer cancel()
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "resume work"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("resume work")}})}
 
 	select {
 	case call := <-requester.ch:
@@ -147,7 +148,7 @@ func TestAgent_ParkedAgent_IsNotResumedBySayUntilRuntimeUnparks(t *testing.T) {
 		if len(msgs) == 0 {
 			t.Fatalf("expected resumed llm request to include prompt messages, got %+v", call.req)
 		}
-		if got := strings.TrimSpace(msgs[len(msgs)-1].Content); got == "" {
+		if got := strings.TrimSpace(msgs[len(msgs)-1].PlainText()); got == "" {
 			t.Fatalf("expected resumed llm request to include prompt messages, got %+v", call.req)
 		}
 	case <-time.After(800 * time.Millisecond):

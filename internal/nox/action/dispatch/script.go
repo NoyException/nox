@@ -10,6 +10,7 @@ import (
 	"github.com/nox/internal/nox/action/protocol"
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	starlarkjson "go.starlark.net/lib/json"
 	starlarkmath "go.starlark.net/lib/math"
@@ -40,6 +41,7 @@ type scriptExecutor struct {
 	inv          protocol.Invocation
 	ctx          context.Context
 	logs         []scriptLogEntry
+	parts        []content.Part
 	methodCounts map[string]int
 	plan         scriptPlanState
 	permissions  *agent.PermissionGroups
@@ -86,10 +88,7 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 	if err := exec.run(ctx, inv.Action.Script.Source); err != nil {
 		summary := exec.failureText(inv.Action.Script.Source, err)
 		display := strings.TrimSpace(exec.logsDisplay())
-		output := map[string]any{
-			"language": "starlark",
-			"logs":     exec.logsOutput(),
-		}
+		output := exec.outputMap()
 		if plan := exec.plan.outputMap(); len(plan) > 0 {
 			output["plan"] = plan
 		}
@@ -113,14 +112,16 @@ func (e *DefaultEngine) executeScript(ctx context.Context, inv protocol.Invocati
 	}
 
 	summary := "starlark script completed"
-	if len(exec.logs) > 0 {
+	switch {
+	case len(exec.logs) > 0 && len(exec.nonTextParts()) > 0:
+		summary = fmt.Sprintf("starlark script completed with %d log line(s) and %d attached artifact(s)", len(exec.logs), len(exec.nonTextParts()))
+	case len(exec.logs) > 0:
 		summary = fmt.Sprintf("starlark script completed with %d log line(s)", len(exec.logs))
+	case len(exec.nonTextParts()) > 0:
+		summary = fmt.Sprintf("starlark script completed with %d attached artifact(s)", len(exec.nonTextParts()))
 	}
 	display := strings.TrimSpace(exec.logsDisplay())
-	output := map[string]any{
-		"language": "starlark",
-		"logs":     exec.logsOutput(),
-	}
+	output := exec.outputMap()
 	if plan := exec.plan.outputMap(); len(plan) > 0 {
 		output["plan"] = plan
 	}
@@ -218,7 +219,9 @@ func starlarkPermissionGroupForMethod(name string) agent.PermissionGroup {
 		return agent.PermissionGroupMatcher
 	case "plan.create", "plan.update":
 		return agent.PermissionGroupPlan
-	case "log.print", "log.short", "log.medium", "log.long", "log.error":
+	case "asset.import_image", "asset.import_pdf", "asset.list", "asset.remove":
+		return agent.PermissionGroupFS
+	case "log.print", "log.short", "log.medium", "log.long", "log.error", "log.attach":
 		return agent.PermissionGroupLog
 	case "quota.limit", "quota.used", "quota.remaining", "quota.methods", "quota.groups":
 		return agent.PermissionGroupQuota
@@ -583,6 +586,7 @@ func (s *scriptExecutor) predeclared() starlark.StringDict {
 	}
 	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupFS) {
 		out["fs"] = &starlarkstruct.Module{Name: "fs", Members: s.fsModule()}
+		out["asset"] = &starlarkstruct.Module{Name: "asset", Members: s.assetModule()}
 	}
 	if s.permissions == nil || s.permissions.Allows(agent.PermissionGroupMatcher) {
 		out["matcher"] = &starlarkstruct.Module{Name: "matcher", Members: s.matchModule()}

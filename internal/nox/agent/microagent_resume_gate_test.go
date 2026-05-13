@@ -8,6 +8,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	toolstatus "github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
@@ -39,7 +40,7 @@ func TestAgent_WorkingScriptResumeDoesNotBeatQueuedActionEventsOrApprovalBlockin
 		})}
 	}))
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -78,7 +79,7 @@ func TestAgent_WorkingScriptImmediatelyResumesLLMWhenUnblocked(t *testing.T) {
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -108,7 +109,7 @@ func TestAgent_WorkingReplyWithoutScriptImmediatelyResumesLLM(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -141,7 +142,7 @@ func TestAgent_WorkingScriptFailureImmediatelyResumesLLM(t *testing.T) {
 		emittedActions <- act
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var call llmRequestCall
 	select {
 	case call = <-requester.ch:

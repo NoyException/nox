@@ -8,6 +8,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
@@ -356,7 +357,7 @@ func TestAgent_ActionStartForTrackedAsync_DoesNotBlockNextLLMAfterReplyScriptSet
 	}))
 
 	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{
-		Message: "start working",
+		Parts: []content.Part{content.TextPart("start working")},
 	})}
 
 	select {

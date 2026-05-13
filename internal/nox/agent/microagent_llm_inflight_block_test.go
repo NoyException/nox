@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
@@ -20,7 +21,7 @@ func TestAgent_LLMInFlight_BlocksUntilLLMResponse(t *testing.T) {
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("continue")}})}
 
 	select {
 	case call := <-requester.ch:
@@ -49,14 +50,14 @@ func TestAgent_LLMInFlight_IsOnlyClearedByLLMResponse(t *testing.T) {
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
 		t.Fatal("expected initial llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("continue")}})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalGranted, Payload: event.MustMarshalPayload(event.UserApprovalGrantedPayload{ActionID: 1, Tool: "terminal", Reason: "approved"})}
 	time.Sleep(100 * time.Millisecond)
 	if !a.llmInFlight || !a.blocked {
@@ -86,7 +87,7 @@ func TestAgent_LLMResultReady_IgnoresMismatchedRequestID(t *testing.T) {
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var call llmRequestCall
 	select {
 	case call = <-requester.ch:
@@ -122,7 +123,7 @@ func TestAgent_LLMResultReady_EmptyResponseDoesNotAdvanceTurnAndRetries(t *testi
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var first llmRequestCall
 	select {
 	case first = <-requester.ch:
@@ -152,7 +153,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 
 	go a.RunWithEmit(ctx, autoCompleteReplyScripts(t, a, nil, nil))
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var first llmRequestCall
 	select {
 	case first = <-requester.ch:
@@ -172,7 +173,7 @@ func TestAgent_LLMInFlight_StacksWithOtherBlockingSources(t *testing.T) {
 		t.Fatalf("expected status blocking after llm response, got blocked=%v statusBlocked=%v", a.blocked, a.statusBlocked)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("continue")}})}
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if a.llmInFlight {
@@ -197,7 +198,7 @@ func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -225,7 +226,7 @@ func TestAgent_LLMFailed_TimeoutAbortsAndEmptySayRecovers(t *testing.T) {
 	}
 
 	before := len(a.local.TurnBundles)
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: ""})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("")}})}
 
 	deadline = time.Now().Add(800 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -250,7 +251,7 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("first")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -277,9 +278,9 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 		t.Fatalf("expected timeout to leave agent blocked without mutating semantic status, got blocked=%v llmInFlight=%v status=%+v want=%+v", a.blocked, a.llmInFlight, a.local.SelfStatus, beforeFailure)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending first"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("pending first")}})}
 	a.Mailbox() <- event.Event{Type: event.TypeContinueRequested, Payload: event.MustMarshalPayload(event.ContinueRequestedPayload{})}
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "pending second"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("pending second")}})}
 
 	deadline = time.Now().Add(800 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -292,7 +293,7 @@ func TestAgent_QueuedUserMessagesStayFIFOAfterTimeoutRecovery(t *testing.T) {
 	var got []string
 	for _, bundle := range a.local.TurnBundles {
 		for _, msg := range bundle.UserMessages {
-			got = append(got, msg.Text)
+			got = append(got, msg.Summary())
 		}
 	}
 	want := []string{"first", "pending first", "pending second"}
@@ -324,7 +325,7 @@ func TestAgent_ContinueWhileRunning_IsIgnored(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("first")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -357,7 +358,7 @@ func TestAgent_AbortedRecovery_DoesNotRedeliverEarlierPendingSay(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("first")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -387,7 +388,7 @@ func TestAgent_AbortedRecovery_DoesNotRedeliverEarlierPendingSay(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "second"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("second")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -425,7 +426,7 @@ func TestAgent_InputBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "first"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("first")}})}
 	select {
 	case <-requester.ch:
 	case <-time.After(800 * time.Millisecond):
@@ -450,10 +451,10 @@ func TestAgent_InputBlockedRecovery_AlsoDeliversQueuedPendingSay(t *testing.T) {
 	a.localMu.Lock()
 	a.local.TurnBundles = append(a.local.TurnBundles, TurnBundle{
 		Turn:         a.local.CurrentTurn + 1,
-		UserMessages: []TurnUserMessage{{Text: "second"}},
+		UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("second")}}},
 	})
 	a.localMu.Unlock()
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "resume"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("resume")}})}
 
 	select {
 	case <-requester.ch:
@@ -482,7 +483,7 @@ func TestAgent_Stop_AllowsInflightLLMResponseAndBlocksNextAutomaticRequest(t *te
 		got <- act
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var call llmRequestCall
 	select {
 	case call = <-requester.ch:
@@ -552,7 +553,7 @@ func TestAgent_Interrupt_DiscardsMatchingInflightLLMResponse(t *testing.T) {
 		got <- act
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var call llmRequestCall
 	select {
 	case call = <-requester.ch:
@@ -600,7 +601,7 @@ func TestAgent_Stop_BlocksFollowUpAfterCurrentReplyScriptCompletes(t *testing.T)
 		got <- act
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var call llmRequestCall
 	select {
 	case call = <-requester.ch:
@@ -662,7 +663,7 @@ func TestAgent_ReplyScriptWait_BlocksBetweenLLMReplyAndScriptCompletion(t *testi
 		got <- act
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var call llmRequestCall
 	select {
 	case call = <-requester.ch:
@@ -711,7 +712,7 @@ func TestAgent_ReplyScriptWait_ClearsOnScriptActionEnd(t *testing.T) {
 		got <- act
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var first llmRequestCall
 	select {
 	case first = <-requester.ch:
@@ -767,7 +768,7 @@ func TestAgent_Interrupt_RollsBackAcceptedReplyAndIgnoresLateScriptCompletion(t 
 		got <- act
 	})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var call llmRequestCall
 	select {
 	case call = <-requester.ch:

@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,6 +362,111 @@ func TestRuntime_DeleteSession_RemovesPersistedSessionData(t *testing.T) {
 	}
 }
 
+func TestRuntime_DeleteSession_RemovesOwnedAssetFilesWhenUnreferenced(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	rt, err := newRuntimeForTest(filepath.Join(dir, ".nox", "events.jsonl"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	sid, err := rt.CreateWorkerSession(ctx, "asset owner", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	store := rt.MediaStore()
+	if store == nil {
+		t.Fatal("expected media store")
+	}
+	meta, err := store.ImportBytes("pixel.png", mustDecodeBase64AddChild(t, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII="))
+	if err != nil {
+		t.Fatalf("ImportBytes: %v", err)
+	}
+	if _, err := store.RegisterSessionAsset(uint64(sid), "pixel", meta, "pixel.png"); err != nil {
+		t.Fatalf("RegisterSessionAsset: %v", err)
+	}
+
+	assetPath := filepath.Join(store.Root(), meta.ID)
+	metaPath := filepath.Join(store.Root(), meta.ID+".json")
+	manifestPath := filepath.Join(store.Root(), "sessions", "1.json")
+	if _, err := os.Stat(assetPath); err != nil {
+		t.Fatalf("expected asset blob before delete: %v", err)
+	}
+	if _, err := os.Stat(manifestPath); err != nil {
+		t.Fatalf("expected asset manifest before delete: %v", err)
+	}
+
+	if err := rt.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if _, err := os.Stat(assetPath); !os.IsNotExist(err) {
+		t.Fatalf("asset blob still exists after delete, err=%v", err)
+	}
+	if _, err := os.Stat(metaPath); !os.IsNotExist(err) {
+		t.Fatalf("asset meta still exists after delete, err=%v", err)
+	}
+	if _, err := os.Stat(manifestPath); !os.IsNotExist(err) {
+		t.Fatalf("asset manifest still exists after delete, err=%v", err)
+	}
+}
+
+func TestRuntime_DeleteSession_KeepsSharedBlobUntilLastSessionIsDeleted(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	rt, err := newRuntimeForTest(filepath.Join(dir, ".nox", "events.jsonl"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	sid1, err := rt.CreateWorkerSession(ctx, "asset owner 1", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession sid1: %v", err)
+	}
+	sid2, err := rt.CreateWorkerSession(ctx, "asset owner 2", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession sid2: %v", err)
+	}
+	store := rt.MediaStore()
+	if store == nil {
+		t.Fatal("expected media store")
+	}
+	data := mustDecodeBase64AddChild(t, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII=")
+	meta, err := store.ImportBytes("pixel.png", data)
+	if err != nil {
+		t.Fatalf("ImportBytes: %v", err)
+	}
+	if _, err := store.RegisterSessionAsset(uint64(sid1), "pixel1", meta, "pixel.png"); err != nil {
+		t.Fatalf("RegisterSessionAsset sid1: %v", err)
+	}
+	if _, err := store.RegisterSessionAsset(uint64(sid2), "pixel2", meta, "pixel.png"); err != nil {
+		t.Fatalf("RegisterSessionAsset sid2: %v", err)
+	}
+	assetPath := filepath.Join(store.Root(), meta.ID)
+
+	if err := rt.DeleteSession(ctx, sid1); err != nil {
+		t.Fatalf("DeleteSession sid1: %v", err)
+	}
+	if _, err := os.Stat(assetPath); err != nil {
+		t.Fatalf("shared asset blob should remain after first delete: %v", err)
+	}
+	entries, err := store.ListSessionAssets(uint64(sid2))
+	if err != nil {
+		t.Fatalf("ListSessionAssets sid2: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "pixel2" {
+		t.Fatalf("sid2 assets = %#v", entries)
+	}
+
+	if err := rt.DeleteSession(ctx, sid2); err != nil {
+		t.Fatalf("DeleteSession sid2: %v", err)
+	}
+	if _, err := os.Stat(assetPath); !os.IsNotExist(err) {
+		t.Fatalf("shared asset blob still exists after last delete, err=%v", err)
+	}
+}
+
 func containsAll(s string, want ...string) bool {
 	for _, item := range want {
 		if !strings.Contains(s, item) {
@@ -368,4 +474,13 @@ func containsAll(s string, want ...string) bool {
 		}
 	}
 	return true
+}
+
+func mustDecodeBase64AddChild(t *testing.T, text string) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		t.Fatalf("DecodeString: %v", err)
+	}
+	return data
 }

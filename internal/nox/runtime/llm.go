@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nox/internal/nox/agent"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmprompt"
@@ -40,9 +41,12 @@ func (r *Runtime) RequestLLM(ctx context.Context, sid session.ID, req session.LL
 
 func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid session.ID, req session.LLMRequest) {
 	var (
-		assembled []session.LLMMessage
-		msgs      []llm.Message
-		msgRaws   []json.RawMessage
+		assembled        []session.LLMMessage
+		canonicalMsgs    []session.LLMMessage
+		materialized     llm.MaterializationResult
+		msgs             []llm.Message
+		msgRaws          []json.RawMessage
+		canonicalMsgRaws []json.RawMessage
 	)
 
 	providerName, providerType, model := r.llmConfigForSession(sid)
@@ -51,13 +55,6 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		requestID = fmt.Sprintf("%d:%d:%d", sid, aid, time.Now().UnixNano())
 	}
 	defer r.unregisterLLMRequest(sid, requestID)
-
-	// Convert to audit-friendly raws.
-	msgRaws = make([]json.RawMessage, 0, len(msgs))
-	for _, m := range msgs {
-		b, _ := json.Marshal(map[string]any{"role": m.Role, "content": m.Content})
-		msgRaws = append(msgRaws, b)
-	}
 
 	client, ok := r.llms.Get(providerName)
 	if !ok {
@@ -114,18 +111,36 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	}
 	msgs = make([]llm.Message, 0, len(assembled))
 	for _, m := range assembled {
-		if strings.TrimSpace(m.Role) == "" {
+		if !m.HasUsableContent() {
 			continue
 		}
-		msgs = append(msgs, llm.Message{Role: m.Role, Content: m.Content})
+		canonicalMsgs = append(canonicalMsgs, session.LLMMessage{
+			Role:  strings.TrimSpace(m.Role),
+			Parts: content.CloneParts(m.Parts),
+		})
 	}
+	if len(canonicalMsgs) == 0 {
+		return
+	}
+	materialized, assembleErr = r.MaterializePromptForSession(sid, canonicalMsgs)
+	if assembleErr != nil {
+		payload := event.LLMFailedPayload{RequestID: requestID, Provider: providerName, Model: model, Reason: assembleErr.Error()}
+		r.emitTerminalLLMFailure(ctx, aid, sid, payload)
+		return
+	}
+	msgs = append(msgs, materialized.EffectiveMessages...)
 	if len(msgs) == 0 {
 		return
 	}
 	msgRaws = make([]json.RawMessage, 0, len(msgs))
 	for _, m := range msgs {
-		b, _ := json.Marshal(map[string]any{"role": m.Role, "content": m.Content})
+		b, _ := json.Marshal(m)
 		msgRaws = append(msgRaws, b)
+	}
+	canonicalMsgRaws = make([]json.RawMessage, 0, len(canonicalMsgs))
+	for _, m := range canonicalMsgs {
+		b, _ := json.Marshal(m)
+		canonicalMsgRaws = append(canonicalMsgRaws, b)
 	}
 
 	// Merge metadata from action + prompt system.
@@ -140,12 +155,15 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 	useStream := r.llmStream
 
 	_, _ = r.emit(ctx, event.TypeLLMRequested, "runtime", &sid, &aid, event.LLMRequestedPayload{
-		RequestID: requestID,
-		Provider:  providerName,
-		Model:     model,
-		Stream:    useStream,
-		Messages:  msgRaws,
-		Metadata:  metadata,
+		RequestID:          requestID,
+		Provider:           providerName,
+		Model:              model,
+		Stream:             useStream,
+		Messages:           msgRaws,
+		CanonicalMessages:  canonicalMsgRaws,
+		MaterializationKey: materialized.Key.CacheKey(),
+		Transforms:         cloneMaterializationTransforms(materialized.Transforms),
+		Metadata:           metadata,
 	})
 
 	llmReq := llm.Request{
@@ -195,6 +213,7 @@ func (r *Runtime) requestLLMAsync(ctx context.Context, aid agent.AgentID, sid se
 		return
 	}
 	_, _ = r.emit(ctx, event.TypeLLMResponded, "runtime", &sid, &aid, event.LLMRespondedPayload{RequestID: requestID, Provider: providerName, Model: res.Model, Text: res.Text, FinishReason: res.FinishReason, PromptTokens: res.Usage.PromptTokens, OutputTokens: res.Usage.OutputTokens, TotalTokens: res.Usage.TotalTokens, Raw: res.Raw})
+	r.recordPromptUsageSample(sid, materialized.Key.CacheKey(), msgs, res.Usage.PromptTokens)
 	normalizedText := strings.TrimSpace(strings.ReplaceAll(res.Text, "\r\n", "\n"))
 	parsedReply := llmreply.ParseLLMReply(replyProtocol, normalizedText)
 	_ = r.emitAndDeliver(ctx, aid, event.TypeLLMResultReady, "runtime", sid, event.LLMResultReadyPayload{

@@ -26,13 +26,14 @@ func RenderAvailableActions(permissionGroups *PermissionGroups, replyProtocol ll
 
 	if allowPermission(permissionGroups, PermissionGroupLog) {
 		b.WriteString("\n### log\n")
-		b.WriteString("Use `log` to attach truncation hints to script output. Output compression keeps full logs first, then compacts newer logs by omitting their middle according to these hints, and only drops whole newer logs if that still is not enough.\n")
+		b.WriteString("Use `log` to attach truncation hints to script output and to inject already imported non-text artifacts into `# Script Output`. Output compression keeps full logs first, then compacts newer logs by omitting their middle according to these hints, and only drops whole newer logs if that still is not enough.\n")
 		b.WriteString("`print(...)` is redirected to `log.print(...)` with the same defaults as `log.medium(...)`.\n")
 		b.WriteString("- `log.print(text: str, head: int = 160, tail: int = 160, delay_drop: bool = False)`: appends script output with explicit head/tail keep hints and an optional flag that delays whole-entry dropping until after non-delayed logs are dropped.\n")
 		b.WriteString("- `log.short(text: str, head: int = 48, tail: int = 48)`: use for terse one-line progress or disposable noise.\n")
 		b.WriteString("- `log.medium(text: str, head: int = 160, tail: int = 160)`: use for normal progress lines and short summaries.\n")
 		b.WriteString("- `log.long(text: str, head: int = 640, tail: int = 640)`: use for file excerpts, diffs, or larger context blocks that should keep a wider head and tail.\n")
 		b.WriteString("- `log.error(text: str, head: int = 320, tail: int = 320)`: use for errors; it still allows middle omission, but whole-entry dropping is delayed until non-error logs are gone.\n")
+		b.WriteString("- `log.attach(name: str, detail: str = \"auto\") -> err: str`: appends an already imported image or PDF from the current session's named assets into this script step's non-text output so the next turn can consume it. For images, `detail` maps to the image detail hint.\n")
 		b.WriteString("Quick pick: use `log.short(...)` for brief status, `log.medium(...)` for ordinary progress, `log.long(...)` for file content or multi-line context, and `log.error(...)` for failures or blockers.\n")
 	}
 
@@ -95,6 +96,17 @@ func RenderAvailableActions(permissionGroups *PermissionGroups, replyProtocol ll
 		b.WriteString("- Need content matches across files: `fs.grep(...)`, then `fs.read(...)` for nearby windows.\n")
 		b.WriteString("- Need direct per-match context inside one known file: `fs.match_context(...)`.\n")
 		b.WriteString("- Need exact slices from one known file: `fs.stat(...)` if needed, then `fs.read(...)`.\n")
+
+		b.WriteString("\n### asset\n")
+		b.WriteString("Use `asset` when you want to make a workspace PDF or image directly viewable in the conversation, instead of only reading it as plain text or command output.\n")
+		b.WriteString("Think of imported assets as session references: import the file once with a stable `name`, then use `log.attach(name=...)` whenever you want to directly look at that PDF or image.\n")
+		b.WriteString("- `asset.import_image(path: str, name: str) -> (meta: dict, err: str)`: imports one workspace image into your session references under the chosen `name`, so you can later inspect it with `log.attach(...)`. Returns metadata including `name`, `kind`, `mime_type`, `original_name`, `size_bytes`, `width`, `height`, and `page_count`.\n")
+		b.WriteString("- `asset.import_pdf(path: str, name: str) -> (meta: dict, err: str)`: imports one workspace PDF into your session references under the chosen `name`, so you can later inspect it with `log.attach(...)`. Returns the same metadata shape. `page_count` is populated when available.\n")
+		b.WriteString("- `asset.list() -> list[dict]`: shows which session references you can currently refer to by `name`.\n")
+		b.WriteString("- `asset.remove(name: str) -> err: str`: removes one session reference name when you no longer need it.\n")
+		b.WriteString("Quick pick:\n")
+		b.WriteString("- Need to directly look at a PDF: `asset.import_pdf(...)` -> `log.attach(...)`.\n")
+		b.WriteString("- Need to directly inspect an image: `asset.import_image(...)` -> `log.attach(...)`.\n")
 	}
 
 	if allowPermission(permissionGroups, PermissionGroupWeb) {
@@ -118,7 +130,7 @@ func RenderAvailableActions(permissionGroups *PermissionGroups, replyProtocol ll
 		b.WriteString("- `code.transcode(path: str, encoding: str) -> (changed: bool, err: str)`: rewrites the file using one of the supported encodings without changing its decoded text content. Available encodings: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16le-bom`, `utf-16be`, `utf-16be-bom`, `gbk`.\n")
 		b.WriteString("Quick pick:\n")
 		b.WriteString("- Common patch workflow: read the full area you plan to edit -> `code.apply_patch(...)` -> if `err == \"\"`, continue or run tests; if `err != \"\"`, inspect per-file patch errors and immediately use `fs.match_context(...)` or `fs.read(...)` on the failed file paths before retrying.\n")
-		b.WriteString("- If patching the same file fails twice consecutively, stop retrying and re-read the relevant content range using `fs.read(...)` until sufficient context is gathered.")
+		b.WriteString("- If patching the same file fails twice consecutively, stop retrying and re-read the relevant content range using `fs.read(...)` until sufficient context is gathered.\n")
 	}
 
 	if allowPermission(permissionGroups, PermissionGroupSession) {

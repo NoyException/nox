@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/promptstate"
@@ -64,12 +66,11 @@ func ensureTurnBundleIndex(lc *LocalContext, turn uint64) int {
 	return -1
 }
 
-func appendTurnUserMessage(lc *LocalContext, turn uint64, msg string) {
+func appendTurnUserMessage(lc *LocalContext, turn uint64, messageID string, parts []content.Part) {
 	if lc == nil || turn == 0 {
 		return
 	}
-	msg = strings.TrimSpace(msg)
-	if msg == "" {
+	if !content.HasUsableParts(parts) {
 		return
 	}
 	idx := ensureTurnBundleIndex(lc, turn)
@@ -77,7 +78,8 @@ func appendTurnUserMessage(lc *LocalContext, turn uint64, msg string) {
 		return
 	}
 	lc.TurnBundles[idx].UserMessages = append(lc.TurnBundles[idx].UserMessages, TurnUserMessage{
-		Text:      msg,
+		MessageID: strings.TrimSpace(messageID),
+		Parts:     content.CloneParts(parts),
 		Delivered: false,
 	})
 }
@@ -148,6 +150,7 @@ func scriptOutputFromActionEvent(entry ActionEventEntry) (ScriptOutputEntry, boo
 		Summary:  strings.TrimSpace(entry.Summary),
 		Display:  strings.TrimSpace(entry.Display),
 		Logs:     scriptOutputLogsFromActionOutput(entry.Output),
+		Parts:    scriptOutputPartsFromActionOutput(entry.Output),
 	}, true
 }
 
@@ -260,6 +263,28 @@ func scriptOutputBoolValue(v any) (bool, bool) {
 	default:
 		return false, false
 	}
+}
+
+func scriptOutputPartsFromActionOutput(output map[string]any) []content.Part {
+	if len(output) == 0 {
+		return nil
+	}
+	raw, ok := output["parts"]
+	if !ok || raw == nil {
+		return nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var parts []content.Part
+	if err := json.Unmarshal(data, &parts); err != nil {
+		return nil
+	}
+	if !content.HasUsableParts(parts) {
+		return nil
+	}
+	return content.CloneParts(parts)
 }
 
 func allActionEvents(lc LocalContext) []ActionEventEntry {

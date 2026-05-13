@@ -933,7 +933,7 @@ func TestFormatCmdLogEntryLines_EscapesBracketText(t *testing.T) {
 	if strings.Contains(joined, "[ok]") {
 		t.Fatalf("joined=%q should escape bracket tags", joined)
 	}
-	if !strings.Contains(joined, "[ok[]") {
+	if !strings.Contains(joined, "[[]ok[]") {
 		t.Fatalf("joined=%q should contain escaped brackets", joined)
 	}
 }

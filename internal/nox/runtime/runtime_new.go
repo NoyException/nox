@@ -14,6 +14,7 @@ import (
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/media"
 	"github.com/nox/internal/nox/persist"
 	"github.com/nox/internal/nox/session"
 	"github.com/nox/internal/nox/state"
@@ -28,6 +29,7 @@ type Deps struct {
 	ActionEngine  protocol.Engine
 	ToolRegistry  *tool.Registry
 	ToolCleanup   func()
+	MediaStore    *media.Store
 	LLMRegistry   *llm.Registry
 	SyncProviders func() (*llm.Registry, error)
 }
@@ -90,11 +92,13 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		state:                                state.New(w, memStore, pers),
 		tools:                                reg,
 		toolCleanup:                          toolCleanup,
+		media:                                deps.MediaStore,
 		agentConfig:                          agentCfg,
 		agents:                               map[agent.AgentID]context.CancelFunc{},
 		agentObjs:                            map[agent.AgentID]agent.MicroAgent{},
 		agentStatuses:                        map[session.ID]llmreply.AgentStatus{},
 		agentSafePoints:                      map[session.ID]bool{},
+		pendingSays:                          map[session.ID][]event.SayRequestedPayload{},
 		stopReasons:                          map[session.ID]string{},
 		interruptReasons:                     map[session.ID]string{},
 		nextSID:                              1,
@@ -106,6 +110,8 @@ func NewWithConfig(cfg Config, deps Deps) (*Runtime, error) {
 		llmStream:                            defStream,
 		sessionProviders:                     map[session.ID]sessionLLMConfig{},
 		sessionLastInputAt:                   map[session.ID]time.Time{},
+		materializedPromptCache:              map[session.ID]map[string]materializedPromptCacheEntry{},
+		promptUsageLedger:                    map[session.ID]map[string][]promptUsageSample{},
 		historyCompressionTriggerTokenBudget: compressionTriggerBudget,
 		historyCompressionTargetTokenBudget:  compressionTargetBudget,
 		replayNoLLM:                          false,

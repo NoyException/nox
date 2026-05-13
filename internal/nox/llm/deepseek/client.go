@@ -6,6 +6,7 @@ import (
 
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llm/openai"
+	"github.com/nox/internal/nox/media"
 )
 
 // Client implements llm.Client for DeepSeek.
@@ -32,7 +33,21 @@ func (c *Client) SetBaseURL(u string) {
 	c.inner.BaseURL = u
 }
 
+func (c *Client) SetAssetStore(store *media.Store) {
+	if c == nil || c.inner == nil {
+		return
+	}
+	c.inner.SetAssetStore(store)
+}
+
 func (c *Client) ProviderType() llm.ProviderType { return llm.ProviderTypeDeepSeek }
+
+func (c *Client) MediaCapabilities(req llm.Request) llm.MediaCapabilities {
+	_ = req
+	// DeepSeek is wired through the OpenAI-compatible client for text requests,
+	// but nox does not currently assume media/file compatibility here.
+	return llm.MediaCapabilities{}
+}
 
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	// Ensure provider identity.

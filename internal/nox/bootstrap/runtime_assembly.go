@@ -4,6 +4,7 @@ import (
 	"github.com/nox/internal/nox/action/dispatch"
 	noxconfig "github.com/nox/internal/nox/config"
 	"github.com/nox/internal/nox/llm"
+	"github.com/nox/internal/nox/media"
 	"github.com/nox/internal/nox/runtime"
 )
 
@@ -21,7 +22,8 @@ func PrepareRuntimeConfig(cfg noxconfig.Runtime) (noxconfig.Runtime, error) {
 func AssembleRuntimeDeps(cfg noxconfig.Runtime) (runtime.Deps, func(), error) {
 	tools := dispatch.NewDefaultToolBundle(cfg.Global)
 	cleanup := tools.Cleanup
-	llmRegistry, err := NewDefaultLLMRegistry(cfg.Global)
+	mediaStore := media.NewStore(cfg.Agent.WorkspaceRoot)
+	llmRegistry, err := NewDefaultLLMRegistry(cfg.Global, mediaStore)
 	if err != nil {
 		if cleanup != nil {
 			cleanup()
@@ -31,9 +33,10 @@ func AssembleRuntimeDeps(cfg noxconfig.Runtime) (runtime.Deps, func(), error) {
 	deps := runtime.Deps{
 		ToolRegistry: tools.Registry,
 		ToolCleanup:  tools.Cleanup,
+		MediaStore:   mediaStore,
 		LLMRegistry:  llmRegistry,
 		SyncProviders: func() (*llm.Registry, error) {
-			return NewDefaultLLMRegistry(cfg.Global)
+			return NewDefaultLLMRegistry(cfg.Global, mediaStore)
 		},
 	}
 	return deps, cleanup, nil

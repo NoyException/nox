@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/llm"
 )
 
@@ -34,8 +35,8 @@ func TestCompleteSubmit(t *testing.T) {
 		Model:    "gpt-4o-mini",
 		Timeout:  5 * time.Second,
 		Messages: []llm.Message{
-			{Role: "system", Content: "system prompt"},
-			{Role: "user", Content: "user prompt"},
+			content.NewTextMessage("system", "system prompt"),
+			content.NewTextMessage("user", "user prompt"),
 		},
 		Metadata: map[string]any{"session_id": 7},
 	})
@@ -74,8 +75,8 @@ func TestRenderPromptIncludesMessages(t *testing.T) {
 		Provider: llm.ProviderTypeHuman,
 		Model:    "demo-model",
 		Messages: []llm.Message{
-			{Role: "system", Content: "first"},
-			{Role: "user", Content: "second"},
+			content.NewTextMessage("system", "first"),
+			content.NewTextMessage("user", "second"),
 		},
 	})
 	if want := "[1] SYSTEM"; !strings.Contains(text, want) {
@@ -86,6 +87,52 @@ func TestRenderPromptIncludesMessages(t *testing.T) {
 	}
 	if want := "temperature: 0"; !strings.Contains(text, want) {
 		t.Fatalf("rendered prompt missing %q: %s", want, text)
+	}
+}
+
+func TestRenderPromptIncludesScriptAttachmentNotes(t *testing.T) {
+	text := renderPrompt(llm.Request{
+		ID:       "req-4",
+		Provider: llm.ProviderTypeHuman,
+		Model:    "demo-model",
+		Messages: []llm.Message{
+			{
+				Role: "developer",
+				Parts: []content.Part{
+					content.TextPart("# Script Output\nAttached PDF: spec.pdf"),
+					content.FilePart("asset-spec", "application/pdf", "spec.pdf"),
+				},
+			},
+		},
+	})
+	if want := "Attached PDF: spec.pdf"; !strings.Contains(text, want) {
+		t.Fatalf("rendered prompt missing %q: %s", want, text)
+	}
+	if want := `<<NOX_ATTACHED_FILE name="spec.pdf" mime="application/pdf">>`; !strings.Contains(text, want) {
+		t.Fatalf("rendered prompt missing attachment marker %q: %s", want, text)
+	}
+	if strings.Index(text, `<<NOX_ATTACHED_FILE name="spec.pdf" mime="application/pdf">>`) > strings.Index(text, "Attached PDF: spec.pdf") {
+		t.Fatalf("expected attachment marker before script output text: %s", text)
+	}
+}
+
+func TestRenderPromptUsesDistinctAttachmentMarkerForImages(t *testing.T) {
+	text := renderPrompt(llm.Request{
+		ID:       "req-5",
+		Provider: llm.ProviderTypeHuman,
+		Model:    "demo-model",
+		Messages: []llm.Message{
+			{
+				Role: "user",
+				Parts: []content.Part{
+					content.TextPart("please inspect"),
+					content.ImagePart("asset-image", "image/png", "low", "chart.png"),
+				},
+			},
+		},
+	})
+	if want := `<<NOX_ATTACHED_IMAGE name="chart.png" mime="image/png" detail="low">>`; !strings.Contains(text, want) {
+		t.Fatalf("rendered prompt missing image attachment marker %q: %s", want, text)
 	}
 }
 

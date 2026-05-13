@@ -10,6 +10,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/promptstate"
@@ -58,7 +59,7 @@ func buildPromptFixtureRequest(t *testing.T) session.LLMRequest {
 			},
 			{
 				Turn:         3,
-				UserMessages: []TurnUserMessage{{Text: "please continue"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("please continue")}}},
 			},
 		},
 		NextHistorySeq: 1,
@@ -101,56 +102,56 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if msgs[0].Role != "system" {
 		t.Fatalf("message 0 role=%q", msgs[0].Role)
 	}
-	if !strings.Contains(msgs[0].Content, "Environment:") || strings.Contains(msgs[0].Content, "## Session Tree") {
-		t.Fatalf("system prompt should only contain identity and environment, got:\n%s", msgs[0].Content)
+	if !strings.Contains(msgs[0].PlainText(), "Environment:") || strings.Contains(msgs[0].PlainText(), "## Session Tree") {
+		t.Fatalf("system prompt should only contain identity and environment, got:\n%s", msgs[0].PlainText())
 	}
-	if strings.Contains(msgs[0].Content, "Prompt structure policy") {
-		t.Fatalf("system prompt should not narrate prompt layout, got:\n%s", msgs[0].Content)
+	if strings.Contains(msgs[0].PlainText(), "Prompt structure policy") {
+		t.Fatalf("system prompt should not narrate prompt layout, got:\n%s", msgs[0].PlainText())
 	}
 	if msgs[1].Role != "developer" {
 		t.Fatalf("message 1 role=%q", msgs[1].Role)
 	}
-	if !strings.Contains(msgs[1].Content, "# General") || !strings.Contains(msgs[1].Content, "# Autonomy and Persistence") || !strings.Contains(msgs[1].Content, "# Starlark Runtime") {
-		t.Fatalf("first developer message should contain the current developer policy sections and starlark runtime guidance, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "# General") || !strings.Contains(msgs[1].PlainText(), "# Autonomy and Persistence") || !strings.Contains(msgs[1].PlainText(), "# Starlark Runtime") {
+		t.Fatalf("first developer message should contain the current developer policy sections and starlark runtime guidance, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "`10_000_000` abstract Starlark steps") || !strings.Contains(msgs[1].Content, "Use `quota.*` to inspect capped methods or shared quota groups while scripting.") || !strings.Contains(msgs[1].Content, "`dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") || !strings.Contains(msgs[1].Content, "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") || !strings.Contains(msgs[1].Content, "Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`") || !strings.Contains(msgs[1].Content, "Omit `key` entirely when unused; do not pass `None`.") {
-		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "`10_000_000` abstract Starlark steps") || !strings.Contains(msgs[1].PlainText(), "Use `quota.*` to inspect capped methods or shared quota groups while scripting.") || !strings.Contains(msgs[1].PlainText(), "`dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") || !strings.Contains(msgs[1].PlainText(), "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") || !strings.Contains(msgs[1].PlainText(), "Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`") || !strings.Contains(msgs[1].PlainText(), "Omit `key` entirely when unused; do not pass `None`.") {
+		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", msgs[1].PlainText())
 	}
-	if strings.Contains(msgs[1].Content, "## Session Tree") || strings.Contains(msgs[1].Content, "## Return Format") {
-		t.Fatalf("policy message should exclude stable context and return format, got:\n%s", msgs[1].Content)
+	if strings.Contains(msgs[1].PlainText(), "## Session Tree") || strings.Contains(msgs[1].PlainText(), "## Return Format") {
+		t.Fatalf("policy message should exclude stable context and return format, got:\n%s", msgs[1].PlainText())
 	}
 	if msgs[2].Role != "assistant" {
 		t.Fatalf("message 2=%#v", msgs[2])
 	}
-	if !strings.Contains(msgs[1].Content, "### fs") || !strings.Contains(msgs[1].Content, "### web") || !strings.Contains(msgs[1].Content, "web.search(query: str, limit: int = 5, timeout: str = \"20s\") -> (results: list[dict], err: str)") || !strings.Contains(msgs[1].Content, "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
-		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "### fs") || !strings.Contains(msgs[1].PlainText(), "### web") || !strings.Contains(msgs[1].PlainText(), "web.search(query: str, limit: int = 5, timeout: str = \"20s\") -> (results: list[dict], err: str)") || !strings.Contains(msgs[1].PlainText(), "code.apply_patch(content: str) -> (results: list[(path: str, path_exists: bool, err: str)], err: str)") {
+		t.Fatalf("policy message should contain starlark runtime guidance, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "fs.read(path: str, ranges: list[(int, int)]) -> (chunks: list[dict], err: str)") || !strings.Contains(msgs[1].Content, "fs.match_context(path: str, content: str | pattern | list[str | pattern], before: int = 3, after: int = 3, max_matches: int = 20)") || !strings.Contains(msgs[1].Content, "fs.grep(path: str, content: str | pattern | list[str | pattern]") || !strings.Contains(msgs[1].Content, "max_matched_files: int = 100") || !strings.Contains(msgs[1].Content, "matches: dict[str, list[int]]") {
-		t.Fatalf("policy message should document the new fs read/search APIs, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "fs.read(path: str, ranges: list[(int, int)]) -> (chunks: list[dict], err: str)") || !strings.Contains(msgs[1].PlainText(), "fs.match_context(path: str, content: str | pattern | list[str | pattern], before: int = 3, after: int = 3, max_matches: int = 20)") || !strings.Contains(msgs[1].PlainText(), "fs.grep(path: str, content: str | pattern | list[str | pattern]") || !strings.Contains(msgs[1].PlainText(), "max_matched_files: int = 100") || !strings.Contains(msgs[1].PlainText(), "matches: dict[str, list[int]]") {
+		t.Fatalf("policy message should document the new fs read/search APIs, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "### matcher") || !strings.Contains(msgs[1].Content, "matcher.regex(value: str) -> pattern") || !strings.Contains(msgs[1].Content, "matcher.matches(pattern: str | pattern, text: str) -> bool") || !strings.Contains(msgs[1].Content, "matcher.replace(pattern: str | pattern, text: str, repl: str, count: int = -1) -> str") {
-		t.Fatalf("policy message should document matcher helpers, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "### matcher") || !strings.Contains(msgs[1].PlainText(), "matcher.regex(value: str) -> pattern") || !strings.Contains(msgs[1].PlainText(), "matcher.matches(pattern: str | pattern, text: str) -> bool") || !strings.Contains(msgs[1].PlainText(), "matcher.replace(pattern: str | pattern, text: str, repl: str, count: int = -1) -> str") {
+		t.Fatalf("policy message should document matcher helpers, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "### plan") || !strings.Contains(msgs[1].Content, "plan.create(items: list[str]) -> err: str") || !strings.Contains(msgs[1].Content, "plan.update(step: int, status: str) -> err: str") {
-		t.Fatalf("policy message should document the plan library, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "### plan") || !strings.Contains(msgs[1].PlainText(), "plan.create(items: list[str]) -> err: str") || !strings.Contains(msgs[1].PlainText(), "plan.update(step: int, status: str) -> err: str") {
+		t.Fatalf("policy message should document the plan library, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "### quota") || !strings.Contains(msgs[1].Content, "quota.remaining(name: str) -> int | None") {
-		t.Fatalf("policy message should document the quota inspection library, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "### quota") || !strings.Contains(msgs[1].PlainText(), "quota.remaining(name: str) -> int | None") {
+		t.Fatalf("policy message should document the quota inspection library, got:\n%s", msgs[1].PlainText())
 	}
-	if strings.Contains(msgs[1].Content, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") {
-		t.Fatalf("policy message should no longer describe a read_only quota, got:\n%s", msgs[1].Content)
+	if strings.Contains(msgs[1].PlainText(), "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") {
+		t.Fatalf("policy message should no longer describe a read_only quota, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "Do not use keyword-based bulk text replacement to modify structured source code.") || !strings.Contains(msgs[1].Content, "read the full function first, then edit it, and immediately run affected tests or compile/build validation once that target change is complete.") {
-		t.Fatalf("policy message should include the stronger editing constraints, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "Do not use keyword-based bulk text replacement to modify structured source code.") || !strings.Contains(msgs[1].PlainText(), "read the full function first, then edit it, and immediately run affected tests or compile/build validation once that target change is complete.") {
+		t.Fatalf("policy message should include the stronger editing constraints, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "If you implement a new requirement or fix a bug, add or update the corresponding test coverage to prevent regressions.") {
-		t.Fatalf("policy message should require regression-test coverage for new requirements and bug fixes, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "If you implement a new requirement or fix a bug, add or update the corresponding test coverage to prevent regressions.") {
+		t.Fatalf("policy message should require regression-test coverage for new requirements and bug fixes, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].Content, "Before handoff, you must run tests if the project includes them.") {
-		t.Fatalf("policy message should require tests before handoff when available, got:\n%s", msgs[1].Content)
+	if !strings.Contains(msgs[1].PlainText(), "First run relevant tests if the project includes them; prefer focused tests, then broader ones when appropriate.") {
+		t.Fatalf("policy message should require tests before handoff when available, got:\n%s", msgs[1].PlainText())
 	}
-	if strings.Contains(msgs[1].Content, "search and replacing a string across a codebase") || strings.Contains(msgs[1].Content, "Offer logical next steps (tests, commits, build) briefly") || !strings.Contains(msgs[1].Content, "Offer logical next steps (commits, build) briefly") {
-		t.Fatalf("policy message should remove bulk replace guidance and keep tests out of next-step suggestions, got:\n%s", msgs[1].Content)
+	if strings.Contains(msgs[1].PlainText(), "search and replacing a string across a codebase") || strings.Contains(msgs[1].PlainText(), "Offer logical next steps (tests, commits, build) briefly") || !strings.Contains(msgs[1].PlainText(), "Offer logical next steps (commits, build) briefly") {
+		t.Fatalf("policy message should remove bulk replace guidance and keep tests out of next-step suggestions, got:\n%s", msgs[1].PlainText())
 	}
 }
 
@@ -161,13 +162,13 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 	foundUser := false
 	for _, msg := range msgs {
 		switch {
-		case msg.Role == "assistant" && strings.Contains(msg.Content, "older reply transcript"):
+		case msg.Role == "assistant" && strings.Contains(msg.PlainText(), "older reply transcript"):
 			foundAssistantOlder = true
-		case msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output"):
+		case msg.Role == "developer" && strings.HasPrefix(strings.TrimSpace(msg.PlainText()), "# Script Output"):
 			scriptOutputs++
-		case msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered"):
+		case msg.Role == "developer" && strings.Contains(msg.PlainText(), "# Speech Delivered"):
 			t.Fatalf("delivered speech should no longer appear in history, got %#v", msgs)
-		case msg.Role == "user" && msg.Content == "please continue":
+		case msg.Role == "user" && msg.PlainText() == "please continue":
 			foundUser = true
 		}
 	}
@@ -178,7 +179,7 @@ func TestBuildPromptMessages_HistoryUsesScriptBlocksAndIdleNotes(t *testing.T) {
 		t.Fatalf("expected 2 script output developer messages, got %d: %#v", scriptOutputs, msgs)
 	}
 	for _, msg := range msgs {
-		if msg.Role == "developer" && msg.Content == "User did not send a new message and continued waiting for you to finish the task." {
+		if msg.Role == "developer" && msg.PlainText() == "User did not send a new message and continued waiting for you to finish the task." {
 			t.Fatalf("did not expect idle-note developer messages, got %#v", msgs)
 		}
 	}
@@ -215,10 +216,10 @@ func TestBuildConversationHistoryMessages_IncludesDedicatedPatchUpdateSummary(t 
 	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, llmreply.ProtocolXMLReply, nil)
 	foundCombined := false
 	for _, msg := range msgs {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "## Patch Update") {
+		if msg.Role == "developer" && strings.Contains(msg.PlainText(), "# Script Output") && strings.Contains(msg.PlainText(), "## Patch Update") {
 			foundCombined = true
-			if !strings.Contains(msg.Content, "app/handler/auth.go: +2 -1") {
-				t.Fatalf("unexpected patch summary:\n%s", msg.Content)
+			if !strings.Contains(msg.PlainText(), "app/handler/auth.go: +2 -1") {
+				t.Fatalf("unexpected patch summary:\n%s", msg.PlainText())
 			}
 		}
 	}
@@ -248,20 +249,20 @@ func TestBuildConversationHistoryMessages_CurrentTurnParseErrorsReplaceEmptyScri
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "# Reply Parse Errors") {
+		if strings.Contains(msg.PlainText(), "# Reply Parse Errors") {
 			foundParseErrors = true
-			if !strings.Contains(msg.Content, "exactly one `<reply>...</reply>` block") {
-				t.Fatalf("missing correction guidance in:\n%s", msg.Content)
+			if !strings.Contains(msg.PlainText(), "exactly one `<reply>...</reply>` block") {
+				t.Fatalf("missing correction guidance in:\n%s", msg.PlainText())
 			}
-			if !strings.Contains(msg.Content, "putting every protocol tag on its own line at column 0") || !strings.Contains(msg.Content, "`</speak>`") {
-				t.Fatalf("missing standalone-tag guidance in:\n%s", msg.Content)
+			if !strings.Contains(msg.PlainText(), "putting every protocol tag on its own line at column 0") || !strings.Contains(msg.PlainText(), "`</speak>`") {
+				t.Fatalf("missing standalone-tag guidance in:\n%s", msg.PlainText())
 			}
-			if !strings.Contains(msg.Content, "invalid status.state") {
-				t.Fatalf("missing parser error details in:\n%s", msg.Content)
+			if !strings.Contains(msg.PlainText(), "invalid status.state") {
+				t.Fatalf("missing parser error details in:\n%s", msg.PlainText())
 			}
 		}
-		if strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "(empty)") {
-			t.Fatalf("unexpected empty script output fallback in:\n%s", msg.Content)
+		if strings.Contains(msg.PlainText(), "# Script Output") && strings.Contains(msg.PlainText(), "(empty)") {
+			t.Fatalf("unexpected empty script output fallback in:\n%s", msg.PlainText())
 		}
 	}
 	if !foundParseErrors {
@@ -276,11 +277,11 @@ func TestBuildPromptMessages_StatusUpdateAndCurrentStateStaySeparate(t *testing.
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "## Session Tree Update") {
-			statusUpdate = msg.Content
+		if strings.Contains(msg.PlainText(), "## Session Tree Update") {
+			statusUpdate = msg.PlainText()
 		}
-		if strings.Contains(msg.Content, "# Current Durable State") {
-			currentState = msg.Content
+		if strings.Contains(msg.PlainText(), "# Current Durable State") {
+			currentState = msg.PlainText()
 		}
 	}
 	if statusUpdate == "" || currentState == "" {
@@ -330,7 +331,7 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 			TurnBundles: []TurnBundle{
 				{
 					Turn:         1,
-					UserMessages: []TurnUserMessage{{Text: "continue"}},
+					UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("continue")}}},
 					Reply:        parsedReply(reply("<working_memory>\nkeep going\n</working_memory>\n<status>\n<state>working</state>\n<summary>continue</summary>\n</status>\n<speech>continuing</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>\nprint(\"ok\")")),
 					DurableDeltas: []DurableDeltaEntry{{
 						Turn: 1,
@@ -359,14 +360,14 @@ func TestBuildLLMRequest_StatusUpdatesRenderInsideHistoryScriptOutput(t *testing
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "## Durable Update") {
+		if strings.Contains(msg.PlainText(), "## Durable Update") {
 			foundHistoryStatus = true
-			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "## Durable Update") || !strings.Contains(msg.Content, "decision accepted") || !strings.Contains(msg.Content, "decision DEC-1: (accepted) keep history-local status updates") {
-				t.Fatalf("expected durable status update inside script-output history, got:\n%s", msg.Content)
+			if !strings.Contains(msg.PlainText(), "# Script Output") || !strings.Contains(msg.PlainText(), "## Durable Update") || !strings.Contains(msg.PlainText(), "decision accepted") || !strings.Contains(msg.PlainText(), "decision DEC-1: (accepted) keep history-local status updates") {
+				t.Fatalf("expected durable status update inside script-output history, got:\n%s", msg.PlainText())
 			}
 		}
-		if strings.HasPrefix(msg.Content, "# Durable Update") || strings.HasPrefix(msg.Content, "# Plan Update") || strings.HasPrefix(msg.Content, "# Session Tree Update") {
-			t.Fatalf("status updates should not render as standalone developer messages anymore, got:\n%s", msg.Content)
+		if strings.HasPrefix(msg.PlainText(), "# Durable Update") || strings.HasPrefix(msg.PlainText(), "# Plan Update") || strings.HasPrefix(msg.PlainText(), "# Session Tree Update") {
+			t.Fatalf("status updates should not render as standalone developer messages anymore, got:\n%s", msg.PlainText())
 		}
 	}
 	if !foundHistoryStatus {
@@ -441,8 +442,8 @@ func TestBuildPromptMessages_FinalOutputPromptRemainsSeparated(t *testing.T) {
 	msgs := buildPromptFixtureMessages(t)
 	var outputMsg string
 	for _, msg := range msgs {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Output") {
-			outputMsg = msg.Content
+		if msg.Role == "developer" && strings.Contains(msg.PlainText(), "# Output") {
+			outputMsg = msg.PlainText()
 			break
 		}
 	}
@@ -495,7 +496,7 @@ func messagesContain(messages []session.LLMMessage, needles ...string) bool {
 	for _, msg := range messages {
 		match := true
 		for _, needle := range needles {
-			if !strings.Contains(msg.Content, needle) {
+			if !strings.Contains(msg.PlainText(), needle) {
 				match = false
 				break
 			}
@@ -537,8 +538,8 @@ func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T
 	if !llmprompt.HasPendingUserMessages(LocalContext{
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{
-			{Turn: 1, UserMessages: []TurnUserMessage{{Text: "older"}}, Reply: parsedReply(reply("<working_memory>\nolder\n</working_memory>\n<status>\n<state>idle</state>\n<summary>done</summary>\n</status>\n<speech>done</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
-			{Turn: 3, UserMessages: []TurnUserMessage{{Text: "new user input"}}},
+			{Turn: 1, UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("older")}}}, Reply: parsedReply(reply("<working_memory>\nolder\n</working_memory>\n<status>\n<state>idle</state>\n<summary>done</summary>\n</status>\n<speech>done</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
+			{Turn: 3, UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("new user input")}}}},
 		},
 	}) {
 		t.Fatal("expected pending user messages in an unanswered future turn")
@@ -547,8 +548,8 @@ func TestHasPendingUserMessages_OnlyTriggersForUnansweredFutureTurn(t *testing.T
 	if llmprompt.HasPendingUserMessages(LocalContext{
 		CurrentTurn: 2,
 		TurnBundles: []TurnBundle{
-			{Turn: 2, UserMessages: []TurnUserMessage{{Text: "already handled in current turn"}}, Reply: parsedReply(reply("<working_memory>\nhandled\n</working_memory>\n<status>\n<state>idle</state>\n<summary>done</summary>\n</status>\n<speech>done</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
-			{Turn: 3, UserMessages: []TurnUserMessage{{Text: "already answered"}}, Reply: parsedReply(reply("<working_memory>\nanswered\n</working_memory>\n<status>\n<state>idle</state>\n<summary>reply</summary>\n</status>\n<speech>reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
+			{Turn: 2, UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("already handled in current turn")}}}, Reply: parsedReply(reply("<working_memory>\nhandled\n</working_memory>\n<status>\n<state>idle</state>\n<summary>done</summary>\n</status>\n<speech>done</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
+			{Turn: 3, UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("already answered")}}}, Reply: parsedReply(reply("<working_memory>\nanswered\n</working_memory>\n<status>\n<state>idle</state>\n<summary>reply</summary>\n</status>\n<speech>reply</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>"))},
 		},
 	}) {
 		t.Fatal("did not expect answered turns to count as pending user messages")
@@ -566,8 +567,8 @@ func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHis
 			{
 				Turn: 2,
 				UserMessages: []TurnUserMessage{
-					{Text: "first pending"},
-					{Text: "second pending"},
+					{Parts: []content.Part{content.TextPart("first pending")}},
+					{Parts: []content.Part{content.TextPart("second pending")}},
 				},
 			},
 		},
@@ -576,7 +577,7 @@ func TestBuildConversationHistoryMessages_MultiplePendingSayShareOneDeveloperHis
 	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph()}, 1, lc, llmreply.ProtocolXMLReply, nil)
 	joined := ""
 	for _, msg := range msgs {
-		joined += "\n---\n" + msg.Role + "\n" + msg.Content
+		joined += "\n---\n" + msg.Role + "\n" + msg.PlainText()
 	}
 
 	if strings.Count(joined, "# Script Output\n(empty)") > 1 {
@@ -610,8 +611,8 @@ func TestBuildPromptMessages_FirstRequestSkipsRedundantStatusUpdate(t *testing.T
 		if msg.Role != "developer" {
 			continue
 		}
-		if strings.Contains(msg.Content, "## Session Tree Update") || strings.Contains(msg.Content, "## Durable Update") || strings.Contains(msg.Content, "## Plan Update") || strings.Contains(msg.Content, "### Session Tree Status") || strings.Contains(msg.Content, "### Current Child Status") {
-			t.Fatalf("first request should not add a redundant status update block, got:\n%s", msg.Content)
+		if strings.Contains(msg.PlainText(), "## Session Tree Update") || strings.Contains(msg.PlainText(), "## Durable Update") || strings.Contains(msg.PlainText(), "## Plan Update") || strings.Contains(msg.PlainText(), "### Session Tree Status") || strings.Contains(msg.PlainText(), "### Current Child Status") {
+			t.Fatalf("first request should not add a redundant status update block, got:\n%s", msg.PlainText())
 		}
 	}
 	if !a.local.SessionTreePrompted {
@@ -648,10 +649,10 @@ func TestBuildPromptMessages_AfterInitialSessionsPutsStatusUpdatesIntoHistory(t 
 	msgs := assemblePromptMessages(a.overview(), a.sessionID, req)
 	found := false
 	for _, msg := range msgs {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "## Session Tree Update") {
+		if msg.Role == "developer" && strings.Contains(msg.PlainText(), "## Session Tree Update") {
 			found = true
-			if !strings.Contains(msg.Content, "# Script Output") || !strings.Contains(msg.Content, "### Session Tree Status") {
-				t.Fatalf("expected session-tree status update inside history developer message, got:\n%s", msg.Content)
+			if !strings.Contains(msg.PlainText(), "# Script Output") || !strings.Contains(msg.PlainText(), "### Session Tree Status") {
+				t.Fatalf("expected session-tree status update inside history developer message, got:\n%s", msg.PlainText())
 			}
 			break
 		}
@@ -758,8 +759,8 @@ func TestAgentBuildConversationHistoryMessages_UsesAgentPermissionGroups(t *test
 	worker := &Agent{permissionGroups: NewPermissionGroupsWorker()}
 	workerMsgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc, llmreply.ProtocolXMLReply, promptPermissionSnapshotPtr(worker.permissionGroups))
 	for _, msg := range workerMsgs {
-		if strings.Contains(msg.Content, "## Session Tree Update") {
-			t.Fatalf("expected worker history to hide session tree update, got:\n%s", msg.Content)
+		if strings.Contains(msg.PlainText(), "## Session Tree Update") {
+			t.Fatalf("expected worker history to hide session tree update, got:\n%s", msg.PlainText())
 		}
 	}
 
@@ -767,7 +768,7 @@ func TestAgentBuildConversationHistoryMessages_UsesAgentPermissionGroups(t *test
 	supervisorMsgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: g}, 1, lc, llmreply.ProtocolXMLReply, promptPermissionSnapshotPtr(supervisor.permissionGroups))
 	foundSessionTreeUpdate := false
 	for _, msg := range supervisorMsgs {
-		if strings.Contains(msg.Content, "## Session Tree Update") {
+		if strings.Contains(msg.PlainText(), "## Session Tree Update") {
 			foundSessionTreeUpdate = true
 		}
 	}
@@ -1059,7 +1060,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	groups := NewPermissionGroupsDefault()
 
 	actions := llmprompt.RenderAvailableActions(promptPermissionSnapshotPtr(groups), llmreply.ProtocolXMLReply)
-	if !strings.Contains(actions, "# Starlark Runtime") || !strings.Contains(actions, "## Script Rules") {
+	if !strings.Contains(actions, "## Script Rules") || !strings.Contains(actions, "## Nox Built-in Libraries") {
 		t.Fatalf("runtime docs should expose the current top-level sections, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "pattern: str") || !strings.Contains(actions, "ranges: list[(int, int)]") {
@@ -1092,8 +1093,19 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "If a failed call is severe and should stop the script, call `fail(err)` yourself.") || !strings.Contains(actions, "Within the step budget and method quotas, prefer executing as much independent useful work as you can in one script.") {
 		t.Fatalf("starlark runtime docs should describe command semantics, and execution guidance, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is redirected to `log.print(...)` with the same defaults as `log.medium(...)`.") || !strings.Contains(actions, "- `log.print(text: str, head: int = 160, tail: int = 160, delay_drop: bool = False)`: appends script output with explicit head/tail keep hints and an optional flag that delays whole-entry dropping until after non-delayed logs are dropped.") || !strings.Contains(actions, "- `log.long(text: str, head: int = 640, tail: int = 640)`: use for file excerpts, diffs, or larger context blocks that should keep a wider head and tail.") || !strings.Contains(actions, "Quick pick: use `log.short(...)` for brief status, `log.medium(...)` for ordinary progress, `log.long(...)` for file content or multi-line context, and `log.error(...)` for failures or blockers.") {
+	if !strings.Contains(actions, "### log") || !strings.Contains(actions, "`print(...)` is redirected to `log.print(...)` with the same defaults as `log.medium(...)`.") || !strings.Contains(actions, "- `log.print(text: str, head: int = 160, tail: int = 160, delay_drop: bool = False)`: appends script output with explicit head/tail keep hints and an optional flag that delays whole-entry dropping until after non-delayed logs are dropped.") || !strings.Contains(actions, "- `log.long(text: str, head: int = 640, tail: int = 640)`: use for file excerpts, diffs, or larger context blocks that should keep a wider head and tail.") || !strings.Contains(actions, "- `log.attach(name: str, detail: str = \"auto\") -> err: str`: appends an already imported image or PDF from the current session's named assets into this script step's non-text output so the next turn can consume it. For images, `detail` maps to the image detail hint.") || !strings.Contains(actions, "Quick pick: use `log.short(...)` for brief status, `log.medium(...)` for ordinary progress, `log.long(...)` for file content or multi-line context, and `log.error(...)` for failures or blockers.") {
 		t.Fatalf("log docs should explain unified script log truncation controls, got:\n%s", actions)
+	}
+	if !strings.Contains(actions, "### asset") ||
+		!strings.Contains(actions, "Use `asset` when you want to make a workspace PDF or image directly viewable in the conversation, instead of only reading it as plain text or command output.") ||
+		!strings.Contains(actions, "Think of imported assets as session references: import the file once with a stable `name`, then use `log.attach(name=...)` whenever you want to directly look at that PDF or image.") ||
+		!strings.Contains(actions, "asset.import_image(path: str, name: str) -> (meta: dict, err: str)") ||
+		!strings.Contains(actions, "asset.import_pdf(path: str, name: str) -> (meta: dict, err: str)") ||
+		!strings.Contains(actions, "asset.list() -> list[dict]") ||
+		!strings.Contains(actions, "asset.remove(name: str) -> err: str") ||
+		!strings.Contains(actions, "Need to directly look at a PDF: `asset.import_pdf(...)` -> `log.attach(...)`.") ||
+		!strings.Contains(actions, "Need to directly inspect an image: `asset.import_image(...)` -> `log.attach(...)`.") {
+		t.Fatalf("asset docs should describe attachment-first usage guidance, got:\n%s", actions)
 	}
 	if !strings.Contains(actions, "term.exec(terminal_type: str, cmd: str, args: list[str], cwd: str = \".\", env_allowlist: list[str] = [], timeout: str = \"30s\") -> (exit_code: int, stdout: str, stderr: str, timed_out: bool, err: str)") || !strings.Contains(actions, "term.run(terminal_type: str, content: str) -> (pid: int, err: str)") || !strings.Contains(actions, "term.wait(pid: int, duration: str) -> (text: str, running: bool, err: str)") || !strings.Contains(actions, "term.write(pid: int, content: str) -> err: str") || !strings.Contains(actions, "term.tail(pid: int) -> (text: str, running: bool, err: str)") {
 		t.Fatalf("terminal docs should use typed script signature, got:\n%s", actions)
@@ -1282,6 +1294,29 @@ func TestBuildDeveloperCurrentStatePrompt_RendersRestrictedToolsSeparatelyFromRu
 	}
 }
 
+func TestBuildDeveloperCurrentStatePrompt_RendersCurrentDegradedTools(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	rendered := llmprompt.BuildDeveloperCurrentStatePrompt(&session.Overview{Graph: g}, 1, LocalContext{}, []promptstate.ToolAvailabilityStatus{
+		{Name: "log.attach", Tool: "log", Operation: "attach", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeDegraded, RuntimeSummary: "attached images become text markers for the current model"},
+		{Name: "user_attachments", Permission: promptstate.ToolPermissionAllowed, Runtime: promptstate.ToolRuntimeDegraded, RuntimeSummary: "pasted or imported PDFs are delivered as extracted text or text summaries for the current model"},
+		{Name: "term", Permission: promptstate.ToolPermissionDenied, Runtime: promptstate.ToolRuntimeDegraded, RuntimeSummary: "should not render when denied"},
+	}, llmreply.ProtocolXMLReply)
+	if !strings.Contains(rendered, "# Current Degraded Tools") {
+		t.Fatalf("expected degraded-tools block, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "- log.attach: attached images become text markers for the current model") {
+		t.Fatalf("expected log.attach degradation summary, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "- user_attachments: pasted or imported PDFs are delivered as extracted text or text summaries for the current model") {
+		t.Fatalf("expected user_attachments degradation summary, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "should not render when denied") {
+		t.Fatalf("expected denied degraded tools to stay out of degraded block, got:\n%s", rendered)
+	}
+}
+
 func TestPromptToolAvailabilitySnapshotFromRegistry_UsesWebSelfMaintainedAvailability(t *testing.T) {
 	groups := NewPermissionGroupsDefault()
 	groups.Allow(PermissionGroupWeb)
@@ -1366,6 +1401,53 @@ func TestPreparePromptRequest_UsesRuntimeToolRegistryAvailability(t *testing.T) 
 	}
 	if !foundSearch || !foundFetch {
 		t.Fatalf("expected web.search and web.fetch availability in request, got %#v", req.ToolAvailability)
+	}
+}
+
+func TestPreparePromptRequest_MergesRuntimePromptToolAvailability(t *testing.T) {
+	g := session.NewGraph()
+	_ = g.Add(&session.Session{ID: 1, Status: session.StatusRunning, Summary: "focus"})
+
+	rt := newTestAgentRuntimeWithOverview(&session.Overview{Graph: g, AgentStatuses: map[session.ID]llmreply.AgentStatus{}})
+	rt.promptToolAvailabilityFunc = func(sid session.ID, base []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus {
+		if sid != 1 {
+			t.Fatalf("PromptToolAvailability sid=%d want 1", sid)
+		}
+		out := make([]promptstate.ToolAvailabilityStatus, len(base), len(base)+1)
+		copy(out, base)
+		out = append(out, promptstate.ToolAvailabilityStatus{
+			Name:           "log.attach",
+			Tool:           "log",
+			Operation:      "attach",
+			Permission:     promptstate.ToolPermissionAllowed,
+			Runtime:        promptstate.ToolRuntimeDegraded,
+			RuntimeSummary: "attached PDFs are delivered as extracted text or text summaries for the current model",
+		})
+		return out
+	}
+	a := &Agent{
+		sessionID:        1,
+		permissionGroups: NewPermissionGroupsDefault(),
+		local:            LocalContext{},
+		runtime:          rt,
+	}
+
+	req := a.preparePromptRequest(t.Context(), 0)
+	found := false
+	for _, item := range req.ToolAvailability {
+		if item.Name != "log.attach" {
+			continue
+		}
+		found = true
+		if item.Runtime != promptstate.ToolRuntimeDegraded {
+			t.Fatalf("expected runtime degraded log.attach, got %#v", item)
+		}
+		if !strings.Contains(item.RuntimeSummary, "attached PDFs are delivered as extracted text or text summaries") {
+			t.Fatalf("unexpected runtime summary: %#v", item)
+		}
+	}
+	if !found {
+		t.Fatalf("expected runtime-added log.attach availability, got %#v", req.ToolAvailability)
 	}
 }
 
@@ -1514,6 +1596,59 @@ func TestRenderTurnActionUpdates_UsesPersistedScriptOutputsBeforeActionEvents(t 
 	}
 	if strings.Contains(rendered, "old display") || strings.Contains(rendered, "old summary") {
 		t.Fatalf("expected action-event fallback to stay unused when ScriptOutputs exist, got:\n%s", rendered)
+	}
+}
+
+func TestBuildConversationHistoryMessages_KeepsScriptAttachmentsInSameDeveloperMessage(t *testing.T) {
+	lc := LocalContext{
+		TurnBundles: []TurnBundle{{
+			Turn: 1,
+			ActionEvents: []ActionEventEntry{{
+				ActionID:   1,
+				Kind:       string(action.KindScript),
+				Name:       "starlark",
+				Visibility: string(action.VisibilityEphemeral),
+				EventKind:  ActionEventKindResult,
+				Status:     "completed",
+				Summary:    "vision follow-up ready",
+				Display:    "vision.inspect(image[0], question=\"where is the button?\")",
+				Turn:       1,
+				Seq:        1,
+			}},
+			ScriptOutputs: []ScriptOutputEntry{{
+				Turn:     1,
+				Seq:      1,
+				ActionID: 1,
+				Status:   "completed",
+				Summary:  "vision follow-up ready",
+				Display:  "vision.inspect(image[0], question=\"where is the button?\")",
+				Parts: []content.Part{
+					content.ImagePart("sha256:vision-crop", "image/png", "auto", "button-crop.png"),
+					content.TextPart("## Vision Result\nbutton is in the top-right crop"),
+				},
+			}},
+		}},
+	}
+
+	msgs := llmprompt.BuildConversationHistoryMessages(&session.Overview{Graph: session.NewGraph(), AgentStatuses: map[session.ID]llmreply.AgentStatus{}}, 1, lc, llmreply.ProtocolXMLReply, nil)
+	if len(msgs) != 1 {
+		t.Fatalf("expected one developer history message, got %#v", msgs)
+	}
+	msg := msgs[0]
+	if msg.Role != "developer" {
+		t.Fatalf("expected developer history message, got %#v", msg)
+	}
+	if len(msg.Parts) < 3 {
+		t.Fatalf("expected multipart developer history message, got %#v", msg.Parts)
+	}
+	if msg.Parts[0].Type != content.PartTypeText || !strings.Contains(msg.Parts[0].Text, "# Script Output") {
+		t.Fatalf("expected first part to be script output text block, got %#v", msg.Parts[0])
+	}
+	if msg.Parts[1].Type != content.PartTypeImage || msg.Parts[1].AssetID != "sha256:vision-crop" {
+		t.Fatalf("expected image attachment in same developer message, got %#v", msg.Parts)
+	}
+	if msg.Parts[2].Type != content.PartTypeText || !strings.Contains(msg.Parts[2].Text, "## Vision Result") {
+		t.Fatalf("expected follow-up text part after image, got %#v", msg.Parts[2])
 	}
 }
 

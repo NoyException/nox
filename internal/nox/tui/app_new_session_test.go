@@ -14,6 +14,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/bootstrap"
 	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llmreply"
 	runtimepkg "github.com/nox/internal/nox/runtime"
@@ -172,6 +173,15 @@ drainFirstBatch:
 func (c *createSessionCaptureController) SaySession(ctx context.Context, sid session.ID, message string) error {
 	return nil
 }
+func (c *createSessionCaptureController) SaySessionParts(ctx context.Context, sid session.ID, parts []content.Part) error {
+	return nil
+}
+func (c *createSessionCaptureController) ImportSessionAttachment(ctx context.Context, sid session.ID, path string) (content.Part, string, error) {
+	return content.FilePart("asset-test", "text/plain", path), "@attachment-test", nil
+}
+func (c *createSessionCaptureController) DiscardSessionAttachment(ctx context.Context, sid session.ID, refName string) error {
+	return nil
+}
 func (c *createSessionCaptureController) ContinueSession(ctx context.Context, sid session.ID) error {
 	return nil
 }
@@ -224,6 +234,15 @@ func (c *createSessionCaptureController) RejectUserTool(ctx context.Context, sid
 }
 
 func (c *managedExitCaptureController) SaySession(ctx context.Context, sid session.ID, message string) error {
+	return nil
+}
+func (c *managedExitCaptureController) SaySessionParts(ctx context.Context, sid session.ID, parts []content.Part) error {
+	return nil
+}
+func (c *managedExitCaptureController) ImportSessionAttachment(ctx context.Context, sid session.ID, path string) (content.Part, string, error) {
+	return content.FilePart("asset-test", "text/plain", path), "@attachment-test", nil
+}
+func (c *managedExitCaptureController) DiscardSessionAttachment(ctx context.Context, sid session.ID, refName string) error {
 	return nil
 }
 func (c *managedExitCaptureController) ContinueSession(ctx context.Context, sid session.ID) error {
@@ -2023,11 +2042,11 @@ func TestAppRebuildSessionRows_UsesSessionStatusWhenNotRunningEvenIfAgentStatusE
 
 func TestProjectionEventToCmdLogEntries_ShowsDeliveredAndDiscardedUserSayEvents(t *testing.T) {
 	proj := NewProjection(32, 32)
-	deliveredPayload, err := json.Marshal(event.SayRequestedPayload{Message: "123"})
+	deliveredPayload, err := json.Marshal(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("123")}})
 	if err != nil {
 		t.Fatalf("Marshal delivered payload: %v", err)
 	}
-	discardedPayload, err := json.Marshal(event.SayDiscardedPayload{Message: "123"})
+	discardedPayload, err := json.Marshal(event.SayDiscardedPayload{Parts: []content.Part{content.TextPart("123")}})
 	if err != nil {
 		t.Fatalf("Marshal discarded payload: %v", err)
 	}

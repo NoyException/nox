@@ -1,21 +1,48 @@
 package tui
 
 import (
-	"regexp"
 	"strings"
 )
 
-var (
-	tuiEscapePattern   = regexp.MustCompile(`(\[[a-zA-Z0-9_,;: \-\."#]+\[*)\]`)
-	tuiUnescapePattern = regexp.MustCompile(`(\[[a-zA-Z0-9_,;: \-\."#]+\[*)\[\]`)
-)
-
 func tuiEscape(text string) string {
-	return tuiEscapePattern.ReplaceAllString(text, "$1[]")
+	if text == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for _, r := range text {
+		switch r {
+		case '[':
+			b.WriteString("[[]")
+		case ']':
+			b.WriteString("[]")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func tuiUnescape(text string) string {
-	return tuiUnescapePattern.ReplaceAllString(text, "$1]")
+	if text == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		switch {
+		case strings.HasPrefix(text[i:], "[[]"):
+			b.WriteByte('[')
+			i += 3
+		case strings.HasPrefix(text[i:], "[]"):
+			b.WriteByte(']')
+			i += 2
+		default:
+			b.WriteByte(text[i])
+			i++
+		}
+	}
+	return b.String()
 }
 
 func plainTUIViewText(text string) string {

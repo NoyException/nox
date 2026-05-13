@@ -417,7 +417,7 @@ func discardAllPendingUserMessages(lc *LocalContext) []string {
 				kept = append(kept, msg)
 				continue
 			}
-			text := strings.TrimSpace(msg.Text)
+			text := strings.TrimSpace(msg.Summary())
 			if text != "" {
 				discarded = append(discarded, text)
 			}
@@ -438,7 +438,7 @@ func discardUnansweredFutureTurnMessages(lc *LocalContext) []string {
 			continue
 		}
 		for _, msg := range bundle.UserMessages {
-			text := strings.TrimSpace(msg.Text)
+			text := strings.TrimSpace(msg.Summary())
 			if text != "" {
 				discarded = append(discarded, text)
 			}
@@ -471,7 +471,7 @@ func scriptPlanItemsFromState(state PlanState) []action.ScriptPlanItem {
 func nonEmptyPromptMessages(msgs ...session.LLMMessage) []session.LLMMessage {
 	out := make([]session.LLMMessage, 0, len(msgs))
 	for _, msg := range msgs {
-		if strings.TrimSpace(msg.Role) == "" || strings.TrimSpace(msg.Content) == "" {
+		if !msg.HasUsableContent() {
 			continue
 		}
 		out = append(out, msg)
@@ -538,7 +538,7 @@ func nextPendingUserMessage(lc LocalContext) (string, bool) {
 			continue
 		}
 		for _, msg := range bundle.UserMessages {
-			text := strings.TrimSpace(msg.Text)
+			text := strings.TrimSpace(msg.Summary())
 			if text != "" {
 				return text, true
 			}
@@ -562,7 +562,7 @@ func discardNextPendingUserMessage(lc *LocalContext, want string) {
 		dst := lc.TurnBundles[i].UserMessages[:0]
 		removed := false
 		for _, msg := range lc.TurnBundles[i].UserMessages {
-			text := strings.TrimSpace(msg.Text)
+			text := strings.TrimSpace(msg.Summary())
 			if !removed && text == want {
 				removed = true
 				continue
@@ -1078,8 +1078,7 @@ func (a *Agent) processEventLocked(ctx context.Context, e event.Event) loopEffec
 		}
 		var p event.SayRequestedPayload
 		if err := json.Unmarshal(e.Payload, &p); err == nil {
-			msg := strings.TrimSpace(p.Message)
-			appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), msg)
+			appendTurnUserMessage(&a.local, a.reasoningTurnForIncomingUserSay(), p.MessageID, p.Parts)
 			if a.stopRequested && !a.isSafePointLocked() {
 				effects.persist = true
 				break

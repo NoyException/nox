@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 )
 
 func TestUpsertActionEvent_TerminalResultReusePIDMarksOlderResultStale(t *testing.T) {
@@ -79,6 +80,10 @@ func TestUpsertActionEvent_ScriptResultPersistsStructuredScriptOutput(t *testing
 				map[string]any{"text": "first line", "profile": "short", "head_chars": 12, "tail_chars": 8},
 				map[string]any{"text": "second line", "profile": "error", "delay_drop": true},
 			},
+			"parts": []any{
+				map[string]any{"type": "image", "asset_id": "sha256:test-image", "mime_type": "image/png", "name": "crop.png"},
+				map[string]any{"type": "text", "text": "## Observation\nfocus region"},
+			},
 		},
 	})
 
@@ -94,5 +99,11 @@ func TestUpsertActionEvent_ScriptResultPersistsStructuredScriptOutput(t *testing
 	}
 	if !got.Logs[1].DelayDrop || got.Logs[1].Profile != "error" {
 		t.Fatalf("unexpected structured log hints = %#v", got.Logs[1])
+	}
+	if len(got.Parts) != 2 || got.Parts[0].Type != content.PartTypeImage || got.Parts[0].AssetID != "sha256:test-image" {
+		t.Fatalf("unexpected persisted script output parts = %#v", got.Parts)
+	}
+	if got.Parts[1].Type != content.PartTypeText || !strings.Contains(got.Parts[1].Text, "focus region") {
+		t.Fatalf("unexpected persisted text part = %#v", got.Parts[1])
 	}
 }

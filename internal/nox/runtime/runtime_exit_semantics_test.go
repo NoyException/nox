@@ -13,6 +13,7 @@ import (
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/agent"
 	"github.com/nox/internal/nox/bootstrap"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
@@ -89,7 +90,7 @@ func cloneLLMMessages(in []llm.Message) []session.LLMMessage {
 	}
 	out := make([]session.LLMMessage, 0, len(in))
 	for _, msg := range in {
-		out = append(out, session.LLMMessage{Role: msg.Role, Content: msg.Content})
+		out = append(out, session.LLMMessage{Role: msg.Role, Parts: content.CloneParts(msg.Parts)})
 	}
 	return out
 }
@@ -161,7 +162,7 @@ func pendingUndeliveredMessages(local agent.LocalContext) []string {
 			if msg.Delivered {
 				continue
 			}
-			text := strings.TrimSpace(msg.Text)
+			text := strings.TrimSpace(msg.Summary())
 			if text != "" {
 				out = append(out, text)
 			}
@@ -176,7 +177,7 @@ func containsMessage(messages []session.LLMMessage, needle string) bool {
 		return false
 	}
 	for _, msg := range messages {
-		if strings.Contains(msg.Content, needle) {
+		if strings.Contains(msg.PlainText(), needle) {
 			return true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
@@ -48,7 +49,7 @@ sendLLM:
 		t.Fatal("expected agent to enter approval-blocked state when LLM requests direct user approval")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetSessionID: 1, Message: "continue"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetSessionID: 1, Parts: []content.Part{content.TextPart("continue")}})}
 	time.Sleep(100 * time.Millisecond)
 	if !a.blocked || !a.approvalBlocked {
 		t.Fatal("expected SAY not to clear approval blocking")
@@ -92,7 +93,7 @@ func TestAgent_ApprovalAndStatusBlocking_BothMustClearBeforeResume(t *testing.T)
 		t.Fatal("expected both status and approval blocking to be active")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetSessionID: 1, Message: "guidance"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetSessionID: 1, Parts: []content.Part{content.TextPart("guidance")}})}
 	time.Sleep(100 * time.Millisecond)
 	if !a.blocked || a.statusBlocked || !a.approvalBlocked {
 		t.Fatal("expected SAY to clear only status blocking while approval blocking remains")
@@ -119,7 +120,7 @@ func TestAgent_MultipleApprovalRequests_StayBlockedUntilAllResolved(t *testing.T
 	defer cancel()
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetSessionID: 1, Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{TargetSessionID: 1, Parts: []content.Part{content.TextPart("start")}})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 1, Tool: "terminal", Reason: "first"})}
 	a.Mailbox() <- event.Event{Type: event.TypeUserApprovalRequested, Payload: event.MustMarshalPayload(event.UserApprovalRequestedPayload{ActionID: 2, Tool: "terminal", Reason: "second"})}
 

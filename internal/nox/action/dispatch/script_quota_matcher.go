@@ -11,6 +11,8 @@ import (
 func starlarkQuotaMethodNames() []string {
 	return []string{
 		"fs.find", "fs.stat", "fs.grep", "fs.read", "fs.match_context", "fs.exists",
+		"asset.import_image", "asset.import_pdf", "asset.list", "asset.remove",
+		"log.attach",
 		"code.apply_patch", "code.move", "code.transcode",
 		"web.search", "web.fetch",
 		"session.add_child", "session.delete",

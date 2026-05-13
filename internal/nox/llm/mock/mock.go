@@ -31,7 +31,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	text := c.Texts[c.CompleteCalls%len(c.Texts)]
 	c.CompleteCalls += 1
 	for _, msg := range req.Messages {
-		zap.L().Info(msg.Role + ": " + msg.Content)
+		zap.L().Info(msg.Role + ": " + msg.Summary())
 	}
 	return llm.Response{ID: req.ID, Provider: c.ProviderType(), Model: req.Model, Text: text}, nil
 }

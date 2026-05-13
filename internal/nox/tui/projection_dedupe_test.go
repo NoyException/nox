@@ -4,7 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
+	"github.com/nox/internal/nox/session"
 )
 
 func TestProjectionApply_DedupBySeq(t *testing.T) {
@@ -50,5 +52,54 @@ func TestProjectionApplyIfNew_AcceptsUnseenOlderSeqFromLazyLoadedSessionHistory(
 
 	if got := len(p.SnapshotEvents()); got != 2 {
 		t.Fatalf("expected 2 events after loading unseen older history, got %d", got)
+	}
+}
+
+func TestProjectionApply_RemovesPendingSayByMessageIDBeforeSummary(t *testing.T) {
+	p := NewProjection(10, 0)
+	sid := session.ID(7)
+	rawSID := uint64(sid)
+
+	first := event.Event{
+		Seq:       1,
+		ID:        "say-1",
+		Type:      event.TypeSayRequested,
+		SessionID: &rawSID,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
+			MessageID: "m1",
+			Parts:     []content.Part{content.ImagePart("asset-1", "image/png", "auto", "")},
+		}),
+	}
+	second := event.Event{
+		Seq:       2,
+		ID:        "say-2",
+		Type:      event.TypeSayRequested,
+		SessionID: &rawSID,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
+			MessageID: "m2",
+			Parts:     []content.Part{content.ImagePart("asset-2", "image/png", "auto", "")},
+		}),
+	}
+	delivered := event.Event{
+		Seq:       3,
+		ID:        "say-3",
+		Type:      event.TypeSayDelivered,
+		SessionID: &rawSID,
+		Payload: event.MustMarshalPayload(event.SayRequestedPayload{
+			MessageID: "m2",
+			Parts:     []content.Part{content.ImagePart("asset-2", "image/png", "auto", "")},
+		}),
+	}
+
+	p.Apply(first)
+	p.Apply(second)
+	p.Apply(delivered)
+
+	pending := p.SnapshotPendingUserMessages(sid)
+	if len(pending) != 1 {
+		t.Fatalf("expected one pending user message after id-based removal, got %v", pending)
+	}
+	if pending[0] != "[image:asset-1]" {
+		t.Fatalf("expected first pending image to remain, got %v", pending)
 	}
 }

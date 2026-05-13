@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 )
 
@@ -71,7 +72,7 @@ func TestRuntime_HACP_SAY_routes_to_single_child_agent_mailbox(t *testing.T) {
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
 				continue
 			}
-			if p.Message == "hello" {
+			if content.PartsSummary(p.Parts) == "hello" {
 				goto childOK
 			}
 			// Ignore other say_requested (agent local STATUS chatter).
@@ -87,8 +88,8 @@ childOK:
 		if e.Type == event.TypeSayRequested {
 			var p event.SayRequestedPayload
 			_ = json.Unmarshal(e.Payload, &p)
-			if p.Message == "hello" {
-				t.Fatalf("parent should not receive routed SAY, got message %q", p.Message)
+			if content.PartsSummary(p.Parts) == "hello" {
+				t.Fatalf("parent should not receive routed SAY, got message %q", content.PartsSummary(p.Parts))
 			}
 		}
 	default:
@@ -155,8 +156,8 @@ func TestRuntime_HACP_ASK_routes_to_parent_agent_mailbox(t *testing.T) {
 			if err := json.Unmarshal(e.Payload, &p); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
-			if p.Message != "proceed" {
-				t.Fatalf("unexpected say message %q", p.Message)
+			if content.PartsSummary(p.Parts) != "proceed" {
+				t.Fatalf("unexpected say message %q", content.PartsSummary(p.Parts))
 			}
 			return
 		case <-time.After(remain):

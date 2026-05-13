@@ -4,13 +4,12 @@ import (
 	"context"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
+	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/promptstate"
 )
 
-type LLMMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
+type LLMMessage = content.Message
 
 type LLMRequest struct {
 	RequestID string               `json:"request_id,omitempty"`
@@ -77,6 +76,11 @@ type AgentDiagnosticProvider interface {
 	DiagnosticProviderModel(sid ID) (string, string)
 }
 
+type PromptMaterializationEstimator interface {
+	EstimateMaterializedPromptTokens(sid ID, messages []LLMMessage) int
+	MaterializePromptForSession(sid ID, messages []LLMMessage) (llm.MaterializationResult, error)
+}
+
 type AgentRuntime interface {
 	OverviewProvider
 	AgentLLMRequester
@@ -85,4 +89,5 @@ type AgentRuntime interface {
 	AgentPublisher
 	SessionStatePersister
 	AgentDiagnosticProvider
+	PromptMaterializationEstimator
 }

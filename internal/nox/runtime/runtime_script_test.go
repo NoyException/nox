@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -69,6 +70,209 @@ func TestHandleAction_ScriptPrintsIntoActionProgressDisplay(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected script print output in action progress display, events=%#v", evts)
+	}
+}
+
+func TestHandleAction_ScriptAssetImportImageAndAttachEmitImagePart(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	imagePath := filepath.Join(dir, "pixel.png")
+	if err := os.WriteFile(imagePath, mustDecodeBase64(t, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII="), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	script := "meta, err = asset.import_image(path=\"pixel.png\", name=\"pixel\")\nif err:\n    fail(err)\nlog.short(\"image imported\")\nerr = log.attach(name=\"pixel\", detail=\"low\")\nif err:\n    fail(err)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind != string(action.KindScript) {
+			continue
+		}
+		if !strings.Contains(p.Display, "Attached image: pixel.png (detail=low)") {
+			t.Fatalf("expected display to mention attached image, got %q", p.Display)
+		}
+		rawParts, ok := p.Output["parts"].([]any)
+		if !ok || len(rawParts) != 1 {
+			t.Fatalf("expected one attached part, got %#v", p.Output["parts"])
+		}
+		part, ok := rawParts[0].(map[string]any)
+		if !ok {
+			t.Fatalf("attached part = %#v, want map", rawParts[0])
+		}
+		if part["type"] != "image" || part["mime_type"] != "image/png" || part["detail"] != "low" || part["name"] != "pixel.png" {
+			t.Fatalf("unexpected image part = %#v", part)
+		}
+		if strings.TrimSpace(fmt.Sprint(part["asset_id"])) == "" {
+			t.Fatalf("expected non-empty asset_id in %#v", part)
+		}
+		return
+	}
+	t.Fatal("expected script action_progress event")
+}
+
+func TestHandleAction_ScriptAssetImportPDFAndAttachEmitFilePart(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	pdfPath := filepath.Join(dir, "sample.pdf")
+	if err := os.WriteFile(pdfPath, []byte(minimalRuntimeTestPDFPages("hello pdf")), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	tid, err := rt.CreateWorkerSession(context.Background(), "t", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid, err := rt.SpawnAgent(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	script := "meta, err = asset.import_pdf(path=\"sample.pdf\", name=\"spec\")\nif err:\n    fail(err)\nerr = log.attach(name=\"spec\")\nif err:\n    fail(err)"
+	if err := rt.HandleAction(context.Background(), aid, tid, action.NewScriptAction(script)); err != nil {
+		t.Fatalf("HandleAction(script): %v", err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind != string(action.KindScript) {
+			continue
+		}
+		if !strings.Contains(p.Display, "Attached PDF: sample.pdf") {
+			t.Fatalf("expected display to mention attached PDF, got %q", p.Display)
+		}
+		rawParts, ok := p.Output["parts"].([]any)
+		if !ok || len(rawParts) != 1 {
+			t.Fatalf("expected one attached part, got %#v", p.Output["parts"])
+		}
+		part, ok := rawParts[0].(map[string]any)
+		if !ok {
+			t.Fatalf("attached part = %#v, want map", rawParts[0])
+		}
+		if part["type"] != "file" || part["mime_type"] != "application/pdf" || part["name"] != "sample.pdf" {
+			t.Fatalf("unexpected file part = %#v", part)
+		}
+		if strings.TrimSpace(fmt.Sprint(part["asset_id"])) == "" {
+			t.Fatalf("expected non-empty asset_id in %#v", part)
+		}
+		return
+	}
+	t.Fatal("expected script action_progress event")
+}
+
+func TestHandleAction_ScriptAssetListRemoveAndSessionScope(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "events.jsonl")
+	imagePath := filepath.Join(dir, "pixel.png")
+	if err := os.WriteFile(imagePath, mustDecodeBase64(t, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP8sAAAAASUVORK5CYII="), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	rt, err := newRuntimeWithConfigForTest(Config{LogPath: logPath, WorkspaceRoot: dir})
+	if err != nil {
+		t.Fatalf("NewWithConfig: %v", err)
+	}
+	defer func() { _, _ = rt.ForceExit(context.Background(), "cleanup") }()
+
+	sid1, err := rt.CreateWorkerSession(context.Background(), "s1", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid1, err := rt.SpawnAgent(context.Background(), sid1)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	script1 := "meta, err = asset.import_image(path=\"pixel.png\", name=\"pixel\")\nif err:\n    fail(err)\nassets = asset.list()\nprint(\"asset-count\", len(assets), assets[0][\"name\"], assets[0][\"kind\"])\nerr = asset.remove(name=\"pixel\")\nif err:\n    fail(err)\nassets = asset.list()\nprint(\"asset-count-after-remove\", len(assets))"
+	if err := rt.HandleAction(context.Background(), aid1, sid1, action.NewScriptAction(script1)); err != nil {
+		t.Fatalf("HandleAction(script1): %v", err)
+	}
+
+	sid2, err := rt.CreateWorkerSession(context.Background(), "s2", nil)
+	if err != nil {
+		t.Fatalf("CreateWorkerSession: %v", err)
+	}
+	aid2, err := rt.SpawnAgent(context.Background(), sid2)
+	if err != nil {
+		t.Fatalf("SpawnAgent: %v", err)
+	}
+	script2 := "err = log.attach(name=\"pixel\")\nif err:\n    fail(err)"
+	if err := rt.HandleAction(context.Background(), aid2, sid2, action.NewScriptAction(script2)); err != nil {
+		t.Fatalf("HandleAction(script2): %v", err)
+	}
+
+	time.Sleep(120 * time.Millisecond)
+	evts, err := event.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var sawList bool
+	var sawScopeError bool
+	for _, e := range evts {
+		if e.Type != event.TypeActionProgress {
+			continue
+		}
+		var p event.ActionProgressPayload
+		if err := json.Unmarshal(e.Payload, &p); err != nil {
+			t.Fatalf("unmarshal action_progress: %v", err)
+		}
+		if p.Kind != string(action.KindScript) {
+			continue
+		}
+		if strings.Contains(p.Display, "asset-count 1 pixel image") && strings.Contains(p.Display, "asset-count-after-remove 0") {
+			sawList = true
+		}
+		if p.Status == "errored" && strings.Contains(p.Summary, `asset "pixel" not found in session`) {
+			sawScopeError = true
+		}
+	}
+	if !sawList {
+		t.Fatalf("expected asset.list/remove output in script display, events=%#v", evts)
+	}
+	if !sawScopeError {
+		t.Fatalf("expected cross-session attach failure, events=%#v", evts)
 	}
 }
 
@@ -3068,4 +3272,63 @@ func TestHandleAction_ScriptCodeTranscodeRewritesFileToRequestedEncoding(t *test
 	if decoded.Text != "hello\r\nworld\r\n" {
 		t.Fatalf("decoded text = %q", decoded.Text)
 	}
+}
+
+func mustDecodeBase64(t *testing.T, text string) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		t.Fatalf("DecodeString: %v", err)
+	}
+	return data
+}
+
+func minimalRuntimeTestPDFPages(pages ...string) string {
+	if len(pages) == 0 {
+		pages = []string{""}
+	}
+	fontObjectNumber := 3 + len(pages)*2
+	objects := make([]string, 0, fontObjectNumber)
+	objects = append(objects,
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", runtimeTestPageKidsList(len(pages)), len(pages)),
+	)
+	for i, pageText := range pages {
+		pageObjectNumber := 3 + i*2
+		contentObjectNumber := pageObjectNumber + 1
+		objects = append(objects,
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents %d 0 R /Resources << /Font << /F1 %d 0 R >> >> >>", contentObjectNumber, fontObjectNumber),
+			runtimeTestPDFContentStreamObject(pageText),
+		)
+	}
+	objects = append(objects, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+	var b strings.Builder
+	b.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 0, len(objects))
+	for i, obj := range objects {
+		offsets = append(offsets, b.Len())
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	xrefOffset := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n", len(objects)+1)
+	b.WriteString("0000000000 65535 f \n")
+	for _, offset := range offsets {
+		fmt.Fprintf(&b, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Root 1 0 R /Size %d >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xrefOffset)
+	return b.String()
+}
+
+func runtimeTestPageKidsList(pageCount int) string {
+	kids := make([]string, 0, pageCount)
+	for i := 0; i < pageCount; i++ {
+		kids = append(kids, fmt.Sprintf("%d 0 R", 3+i*2))
+	}
+	return strings.Join(kids, " ")
+}
+
+func runtimeTestPDFContentStreamObject(text string) string {
+	escaped := strings.NewReplacer(`\`, `\\`, "(", `\(`, ")", `\)`).Replace(text)
+	stream := "BT\n/F1 24 Tf\n72 72 Td\n(" + escaped + ") Tj\nET\n"
+	return fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(stream), stream)
 }

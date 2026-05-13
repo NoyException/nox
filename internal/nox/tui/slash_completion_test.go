@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v3"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/session"
 )
 
@@ -19,6 +20,21 @@ func (c *slashCompletionControllerStub) SaySession(ctx context.Context, sid sess
 	if c != nil && c.sayCh != nil {
 		c.sayCh <- message
 	}
+	return nil
+}
+
+func (c *slashCompletionControllerStub) SaySessionParts(ctx context.Context, sid session.ID, parts []content.Part) error {
+	if c != nil && c.sayCh != nil {
+		c.sayCh <- content.PartsSummary(parts)
+	}
+	return nil
+}
+
+func (c *slashCompletionControllerStub) ImportSessionAttachment(ctx context.Context, sid session.ID, path string) (content.Part, string, error) {
+	return content.FilePart("asset-test", "text/plain", path), "@attachment-test", nil
+}
+
+func (c *slashCompletionControllerStub) DiscardSessionAttachment(ctx context.Context, sid session.ID, refName string) error {
 	return nil
 }
 

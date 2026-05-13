@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
@@ -21,7 +22,7 @@ func TestAgent_SayAndOverview_DoNotCrash(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "hello from parent"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("hello from parent")}})}
 
 	select {
 	case call := <-requester.ch:
@@ -75,7 +76,7 @@ func TestAgent_Wake_RequestsLLMAfterOverviewAndSay(t *testing.T) {
 
 	go a.RunWithEmit(ctx, func(_ action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "continue"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("continue")}})}
 
 	select {
 	case call := <-requester.ch:
@@ -100,7 +101,7 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 
 	go a.RunWithEmit(ctx, func(_ action.Action) {})
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "start"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("start")}})}
 	var first llmRequestCall
 	select {
 	case first = <-requester.ch:
@@ -108,7 +109,7 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 		t.Fatalf("timed out waiting for first llm request")
 	}
 
-	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Message: "follow-up after in-flight request"})}
+	a.Mailbox() <- event.Event{Type: event.TypeSayRequested, Payload: event.MustMarshalPayload(event.SayRequestedPayload{Parts: []content.Part{content.TextPart("follow-up after in-flight request")}})}
 	time.Sleep(100 * time.Millisecond)
 	if len(requester.Calls()) != 1 {
 		t.Fatalf("follow-up say during in-flight should not issue a second llm request yet, got %d calls", len(requester.Calls()))
@@ -132,10 +133,10 @@ func TestAgent_BuildLLMRequest_OrdersInflightUserSayAfterPreviousAssistantTurn(t
 	assistantIdx := -1
 	userIdx := -1
 	for i, msg := range msgs {
-		if msg.Role == "assistant" && strings.Contains(msg.Content, "first request handled") {
+		if msg.Role == "assistant" && strings.Contains(msg.PlainText(), "first request handled") {
 			assistantIdx = i
 		}
-		if msg.Role == "user" && msg.Content == "follow-up after in-flight request" {
+		if msg.Role == "user" && msg.PlainText() == "follow-up after in-flight request" {
 			userIdx = i
 		}
 	}

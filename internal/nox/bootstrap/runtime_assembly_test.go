@@ -74,7 +74,7 @@ func TestRuntimeBuilderBuildsOnce(t *testing.T) {
 }
 
 func TestNewDefaultLLMRegistry_RegistersBuiltInHuman(t *testing.T) {
-	reg, err := NewDefaultLLMRegistry(noxconfig.DefaultGlobal())
+	reg, err := NewDefaultLLMRegistry(noxconfig.DefaultGlobal(), nil)
 	if err != nil {
 		t.Fatalf("NewDefaultLLMRegistry: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestNewDefaultLLMRegistry_ReturnsDuplicateProviderError(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	_, err := NewDefaultLLMRegistry(noxconfig.DefaultGlobal())
+	_, err := NewDefaultLLMRegistry(noxconfig.DefaultGlobal(), nil)
 	if err == nil {
 		t.Fatal("expected duplicate provider registration to fail")
 	}

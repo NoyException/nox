@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/llmprompt"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/session"
@@ -17,7 +18,7 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 		TurnBundles: []TurnBundle{
 			{
 				Turn:         1,
-				UserMessages: []TurnUserMessage{{Text: "first user " + large}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("first user " + large)}}},
 				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 				ActionEvents: []ActionEventEntry{
 					{ActionID: 1, Kind: string(action.KindFilesystem), EventKind: ActionEventKindResult, Summary: "filesystem.pin a.go lines 1-2"},
@@ -25,23 +26,23 @@ func TestCompressTurnBundleHistory_CompressesOldestFinalizedBundles(t *testing.T
 			},
 			{
 				Turn:         2,
-				UserMessages: []TurnUserMessage{{Text: "second user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("second user")}}},
 				Reply:        parsedReply(reply("<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
 				Turn:         3,
-				UserMessages: []TurnUserMessage{{Text: "third user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("third user")}}},
 				Reply:        parsedReply(reply("<working_memory>\nthree\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
 				Turn:         4,
-				UserMessages: []TurnUserMessage{{Text: "fourth user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("fourth user")}}},
 				Reply:        parsedReply(reply("<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
 	}
 
-	compressTurnBundleHistoryWithThresholds(&lc, 200, 120)
+	compressTurnBundleHistoryWithThresholds(&lc, 200, 120, nil)
 
 	if !lc.TurnBundles[0].Compressed {
 		t.Fatalf("expected oldest bundle to be compressed, got %#v", lc.TurnBundles[0])
@@ -81,12 +82,12 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 			},
 			{
 				Turn:         3,
-				UserMessages: []TurnUserMessage{{Text: "recent user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("recent user")}}},
 				Reply:        parsedReply(reply("<working_memory>\nrecent\n</working_memory>\n<status>\n<state>working</state>\n<summary>recent</summary>\n</status>\n<speech>recent speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
 				Turn:         4,
-				UserMessages: []TurnUserMessage{{Text: "current user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("current user")}}},
 				Reply:        parsedReply(reply("<working_memory>\ncurrent\n</working_memory>\n<status>\n<state>idle</state>\n<summary>current</summary>\n</status>\n<speech>current speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
@@ -96,32 +97,32 @@ func TestBuildConversationHistoryMessages_UsesCompressedOlderBundlesAndKeepsAllR
 	if len(msgs) == 0 {
 		t.Fatal("expected history messages")
 	}
-	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].Content, "## Compressed History 1") || !strings.Contains(msgs[0].Content, "## Patch Update") || !strings.Contains(msgs[0].Content, "## Durable Update") {
+	if msgs[0].Role != "developer" || !strings.Contains(msgs[0].PlainText(), "## Compressed History 1") || !strings.Contains(msgs[0].PlainText(), "## Patch Update") || !strings.Contains(msgs[0].PlainText(), "## Durable Update") {
 		t.Fatalf("expected compressed developer message first, got %#v", msgs)
 	}
-	if !strings.Contains(msgs[0].Content, "decision accepted") || !strings.Contains(msgs[0].Content, "decision DEC-1: (accepted) keep old patch context") {
+	if !strings.Contains(msgs[0].PlainText(), "decision accepted") || !strings.Contains(msgs[0].PlainText(), "decision DEC-1: (accepted) keep old patch context") {
 		t.Fatalf("expected compressed durable history to render from deltas, got %#v", msgs[0])
 	}
-	if strings.Contains(msgs[0].Content, "System facts:") || strings.Contains(msgs[0].Content, "old result") {
+	if strings.Contains(msgs[0].PlainText(), "System facts:") || strings.Contains(msgs[0].PlainText(), "old result") {
 		t.Fatalf("compressed history should now show only update blocks, got %#v", msgs[0])
 	}
 	foundEmptyResults := false
 	foundRecentAssistant := false
 	foundCurrentAssistant := false
 	for _, msg := range msgs {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Script Output") && strings.Contains(msg.Content, "(empty)") {
+		if msg.Role == "developer" && strings.Contains(msg.PlainText(), "# Script Output") && strings.Contains(msg.PlainText(), "(empty)") {
 			foundEmptyResults = true
 		}
-		if msg.Role == "developer" && strings.Contains(msg.Content, "# Speech Delivered") {
+		if msg.Role == "developer" && strings.Contains(msg.PlainText(), "# Speech Delivered") {
 			t.Fatalf("delivered speech should no longer appear in history, got %#v", msgs)
 		}
-		if msg.Role != "assistant" || !strings.Contains(msg.Content, "<state>") {
+		if msg.Role != "assistant" || !strings.Contains(msg.PlainText(), "<state>") {
 			continue
 		}
-		if strings.Contains(msg.Content, "recent speech") {
+		if strings.Contains(msg.PlainText(), "recent speech") {
 			foundRecentAssistant = true
 		}
-		if strings.Contains(msg.Content, "current speech") {
+		if strings.Contains(msg.PlainText(), "current speech") {
 			foundCurrentAssistant = true
 		}
 	}
@@ -143,18 +144,18 @@ func TestCompressTurnBundleHistory_AccountsForFixedPromptMessages(t *testing.T) 
 		TurnBundles: []TurnBundle{
 			{
 				Turn:         1,
-				UserMessages: []TurnUserMessage{{Text: "first user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("first user")}}},
 				Reply:        parsedReply(reply("<working_memory>\none\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
 				Turn:         2,
-				UserMessages: []TurnUserMessage{{Text: "second user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("second user")}}},
 				Reply:        parsedReply(reply("<working_memory>\ntwo\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
 	}
 
-	compressTurnBundleHistoryWithThresholds(&lc, 300, 180, session.LLMMessage{Role: "developer", Content: largeFixed})
+	compressTurnBundleHistoryWithThresholds(&lc, 300, 180, nil, content.NewTextMessage("developer", largeFixed))
 
 	if !lc.TurnBundles[0].Compressed {
 		t.Fatalf("expected fixed prompt budget pressure to compress oldest bundle, got %#v", lc.TurnBundles[0])
@@ -179,7 +180,7 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 		TurnBundles: []TurnBundle{
 			{
 				Turn:         1,
-				UserMessages: []TurnUserMessage{{Text: "first user " + large}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("first user " + large)}}},
 				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>one</summary>\n</status>\n<speech>one speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 				PatchDeltas: []PatchDeltaEntry{{
 					Turn:    1,
@@ -191,17 +192,17 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 			},
 			{
 				Turn:         2,
-				UserMessages: []TurnUserMessage{{Text: "second user " + large}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("second user " + large)}}},
 				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>two</summary>\n</status>\n<speech>two speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
 				Turn:         3,
-				UserMessages: []TurnUserMessage{{Text: "third user " + large}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("third user " + large)}}},
 				Reply:        parsedReply(reply("<working_memory>\n" + large + "\n</working_memory>\n<status>\n<state>working</state>\n<summary>three</summary>\n</status>\n<speech>three speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 			{
 				Turn:         4,
-				UserMessages: []TurnUserMessage{{Text: "fourth user"}},
+				UserMessages: []TurnUserMessage{{Parts: []content.Part{content.TextPart("fourth user")}}},
 				Reply:        parsedReply(reply("<working_memory>\nfour\n</working_memory>\n<status>\n<state>idle</state>\n<summary>four</summary>\n</status>\n<speech>four speech</speech>\n<next_wake>1s</next_wake>\n<cancel>none</cancel>")),
 			},
 		},
@@ -211,7 +212,7 @@ func TestBuildLLMRequest_CompressesOldBundlesBeforePromptAssembly(t *testing.T) 
 	msgs := assemblePromptMessages(a.overview(), a.sessionID, req)
 	foundCompressed := false
 	for _, msg := range msgs {
-		if msg.Role == "developer" && strings.Contains(msg.Content, "## Compressed History 1") {
+		if msg.Role == "developer" && strings.Contains(msg.PlainText(), "## Compressed History 1") {
 			foundCompressed = true
 		}
 	}

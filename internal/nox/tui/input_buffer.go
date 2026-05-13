@@ -2,19 +2,33 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nox/internal/nox/content"
 )
 
 const (
 	largePasteThreshold = 500
 	pastePlaceholderFmt = "[Pasted %d runes]"
+	filePlaceholderFmt  = "[Attached %s]"
+)
+
+type inputSegmentKind uint8
+
+const (
+	inputSegmentKindPlain inputSegmentKind = iota
+	inputSegmentKindPastePlaceholder
+	inputSegmentKindAttachmentPlaceholder
 )
 
 type inputSegment struct {
 	text        string
 	rawText     string
 	placeholder bool
+	kind        inputSegmentKind
 }
 
 func (s inputSegment) visibleText() string {
@@ -45,6 +59,34 @@ type inputPlaceholderSpan struct {
 type inputRenderSegment struct {
 	text        string
 	placeholder bool
+}
+
+type attachmentImportFunc func(path string) (content.Part, string, error)
+
+type attachmentImportError struct {
+	path string
+	err  error
+}
+
+func (e *attachmentImportError) Error() string {
+	if e == nil || e.err == nil {
+		return "attachment import failed"
+	}
+	return e.err.Error()
+}
+
+func (e *attachmentImportError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+func (e *attachmentImportError) Path() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.path)
 }
 
 func newInputBuffer() *inputBuffer {
@@ -104,6 +146,18 @@ func (b *inputBuffer) HasPlaceholder() bool {
 	return false
 }
 
+func (b *inputBuffer) HasAttachmentPlaceholder() bool {
+	if b == nil {
+		return false
+	}
+	for _, seg := range b.segments {
+		if seg.kind == inputSegmentKindAttachmentPlaceholder {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *inputBuffer) SetPlainText(text string) {
 	if b == nil {
 		return
@@ -153,6 +207,10 @@ func (b *inputBuffer) InsertPaste(text string) {
 	if b == nil || text == "" {
 		return
 	}
+	if seg, ok := attachmentPlaceholderSegment(text); ok {
+		b.insertSegment(seg)
+		return
+	}
 	if utf8.RuneCountInString(text) <= largePasteThreshold {
 		b.InsertText(text)
 		return
@@ -162,6 +220,7 @@ func (b *inputBuffer) InsertPaste(text string) {
 		text:        fmt.Sprintf(pastePlaceholderFmt, count),
 		rawText:     text,
 		placeholder: true,
+		kind:        inputSegmentKindPastePlaceholder,
 	})
 }
 
@@ -190,8 +249,7 @@ func (b *inputBuffer) DeleteBackward() bool {
 		return false
 	}
 	if b.segments[index].placeholder {
-		b.deleteSegment(index)
-		b.cursor = start
+		b.deletePlaceholderSegment(index, start, true)
 		return true
 	}
 	seg := b.segments[index]
@@ -216,8 +274,7 @@ func (b *inputBuffer) DeleteForward() bool {
 		return false
 	}
 	if b.segments[index].placeholder {
-		b.deleteSegment(index)
-		b.cursor = start
+		b.deletePlaceholderSegment(index, start, false)
 		return true
 	}
 	seg := b.segments[index]
@@ -293,6 +350,44 @@ func (b *inputBuffer) RenderSegments() []inputRenderSegment {
 		})
 	}
 	return out
+}
+
+func (b *inputBuffer) BuildParts(importAttachment attachmentImportFunc) ([]content.Part, []string, error) {
+	if b == nil || len(b.segments) == 0 {
+		return nil, nil, nil
+	}
+	var (
+		parts    []content.Part
+		refs     []string
+		textBuf  strings.Builder
+		flushBuf = func() {
+			if textBuf.Len() == 0 {
+				return
+			}
+			parts = append(parts, content.TextPart(textBuf.String()))
+			textBuf.Reset()
+		}
+	)
+	for _, seg := range b.segments {
+		if seg.kind == inputSegmentKindAttachmentPlaceholder {
+			if importAttachment == nil {
+				return nil, refs, fmt.Errorf("attachment importer is nil")
+			}
+			flushBuf()
+			part, ref, err := importAttachment(seg.rawText)
+			if err != nil {
+				return nil, refs, &attachmentImportError{path: seg.rawText, err: err}
+			}
+			parts = append(parts, part)
+			if strings.TrimSpace(ref) != "" {
+				refs = append(refs, strings.TrimSpace(ref))
+			}
+			continue
+		}
+		textBuf.WriteString(seg.submitText())
+	}
+	flushBuf()
+	return parts, refs, nil
 }
 
 func (b *inputBuffer) NormalizeCursor(pos int, preferRight bool) int {
@@ -401,6 +496,25 @@ func (b *inputBuffer) insertSegment(seg inputSegment) {
 	}
 	b.cursor += seg.visibleLen()
 	b.compact()
+}
+
+func (b *inputBuffer) deletePlaceholderSegment(index, start int, backward bool) {
+	if b == nil || index < 0 || index >= len(b.segments) {
+		return
+	}
+	seg := b.segments[index]
+	if seg.kind != inputSegmentKindAttachmentPlaceholder {
+		b.deleteSegment(index)
+		b.cursor = start
+		return
+	}
+	replacement := inputSegment{text: seg.rawText, rawText: seg.rawText, kind: inputSegmentKindPlain}
+	b.segments[index] = replacement
+	if backward {
+		b.cursor = start + replacement.visibleLen()
+		return
+	}
+	b.cursor = start
 }
 
 func (b *inputBuffer) segmentAt(pos int) (index, start, end int) {
@@ -604,4 +718,53 @@ func byteIndexToRune(text string, pos int) int {
 		}
 	}
 	return runes
+}
+
+func attachmentPlaceholderSegment(text string) (inputSegment, bool) {
+	raw := text
+	path, ok := detectAttachmentPath(text)
+	if !ok {
+		return inputSegment{}, false
+	}
+	label := filepath.Base(path)
+	if strings.TrimSpace(label) == "" {
+		label = path
+	}
+	return inputSegment{
+		text:        fmt.Sprintf(filePlaceholderFmt, label),
+		rawText:     raw,
+		placeholder: true,
+		kind:        inputSegmentKindAttachmentPlaceholder,
+	}, true
+}
+
+func detectAttachmentPath(text string) (string, bool) {
+	candidate := normalizedAttachmentPathCandidate(text)
+	if candidate == "" {
+		return "", false
+	}
+	info, err := os.Stat(candidate)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	return candidate, true
+}
+
+func normalizedAttachmentPathCandidate(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+		return ""
+	}
+	if len(trimmed) >= 2 {
+		if (trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"') || (trimmed[0] == '\'' && trimmed[len(trimmed)-1] == '\'') {
+			trimmed = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+		}
+	}
+	trimmed = strings.TrimPrefix(trimmed, "file://")
+	trimmed = strings.TrimPrefix(trimmed, "FILE://")
+	if len(trimmed) >= 3 && trimmed[0] == '/' && trimmed[2] == ':' {
+		trimmed = trimmed[1:]
+	}
+	trimmed = strings.TrimSpace(trimmed)
+	return trimmed
 }

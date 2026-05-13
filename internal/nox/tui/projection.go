@@ -11,6 +11,7 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
@@ -30,22 +31,30 @@ type PendingApproval struct {
 }
 
 type LLMCallSnapshot struct {
-	SessionID    session.ID
-	AgentID      uint64
-	RequestID    string
-	Provider     string
-	Model        string
-	Messages     []llm.Message
-	ResponseText string
-	FinishReason string
-	PromptTokens int
-	OutputTokens int
-	TotalTokens  int
-	PromptSize   int
-	ResponseSize int
-	Raw          string
-	FailedReason string
-	ReplyAnomaly []string
+	SessionID          session.ID
+	AgentID            uint64
+	RequestID          string
+	Provider           string
+	Model              string
+	Messages           []llm.Message
+	CanonicalMessages  []llm.Message
+	MaterializationKey string
+	Transforms         []llm.MaterializationTransform
+	ResponseText       string
+	FinishReason       string
+	PromptTokens       int
+	OutputTokens       int
+	TotalTokens        int
+	PromptSize         int
+	ResponseSize       int
+	Raw                string
+	FailedReason       string
+	ReplyAnomaly       []string
+}
+
+type pendingUserMessageEntry struct {
+	MessageID string
+	Summary   string
 }
 
 // Projection is a UI-focused read model built purely from events.
@@ -57,7 +66,7 @@ type Projection struct {
 
 	graph                *session.Graph
 	agentStatusBySession map[session.ID]llmreply.AgentStatus
-	pendingUserMessages  map[session.ID][]string
+	pendingUserMessages  map[session.ID][]pendingUserMessageEntry
 	sessionOrder         []session.ID
 	sessionCreatedAt     map[session.ID]time.Time
 	sessionLastEventAt   map[session.ID]time.Time
@@ -125,7 +134,7 @@ func NewProjection(maxEvents, _ int) *Projection {
 	return &Projection{
 		graph:                session.NewGraph(),
 		agentStatusBySession: map[session.ID]llmreply.AgentStatus{},
-		pendingUserMessages:  map[session.ID][]string{},
+		pendingUserMessages:  map[session.ID][]pendingUserMessageEntry{},
 		sessionOrder:         []session.ID{},
 		sessionCreatedAt:     map[session.ID]time.Time{},
 		sessionLastEventAt:   map[session.ID]time.Time{},
@@ -349,12 +358,15 @@ func (p *Projection) Apply(evt event.Event) {
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		msg := strings.TrimSpace(pl.Message)
+		msg := strings.TrimSpace(content.PartsSummary(pl.Parts))
 		if msg == "" {
 			return
 		}
 		sid := session.ID(*evt.SessionID)
-		p.pendingUserMessages[sid] = append(p.pendingUserMessages[sid], msg)
+		p.pendingUserMessages[sid] = append(p.pendingUserMessages[sid], pendingUserMessageEntry{
+			MessageID: strings.TrimSpace(pl.MessageID),
+			Summary:   msg,
+		})
 	case event.TypeSayDelivered:
 		if evt.SessionID == nil {
 			return
@@ -363,7 +375,7 @@ func (p *Projection) Apply(evt event.Event) {
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		p.removePendingUserMessageLocked(session.ID(*evt.SessionID), strings.TrimSpace(pl.Message))
+		p.removePendingUserMessageLocked(session.ID(*evt.SessionID), strings.TrimSpace(pl.MessageID), strings.TrimSpace(content.PartsSummary(pl.Parts)))
 	case event.TypeSayDiscarded:
 		if evt.SessionID == nil {
 			return
@@ -372,7 +384,7 @@ func (p *Projection) Apply(evt event.Event) {
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
 			return
 		}
-		p.removePendingUserMessageLocked(session.ID(*evt.SessionID), strings.TrimSpace(pl.Message))
+		p.removePendingUserMessageLocked(session.ID(*evt.SessionID), strings.TrimSpace(pl.MessageID), strings.TrimSpace(content.PartsSummary(pl.Parts)))
 	case event.TypeLLMRequested:
 		var pl event.LLMRequestedPayload
 		if err := json.Unmarshal(evt.Payload, &pl); err != nil {
@@ -390,14 +402,18 @@ func (p *Projection) Apply(evt event.Event) {
 			aid = *evt.AgentID
 		}
 		msgs := decodeLLMMessages(pl.Messages)
+		canonical := decodeLLMMessages(pl.CanonicalMessages)
 		p.llmCalls[pl.RequestID] = LLMCallSnapshot{
-			SessionID:  sid,
-			AgentID:    aid,
-			RequestID:  strings.TrimSpace(pl.RequestID),
-			Provider:   strings.TrimSpace(pl.Provider),
-			Model:      strings.TrimSpace(pl.Model),
-			Messages:   msgs,
-			PromptSize: totalLLMMessageSize(msgs),
+			SessionID:          sid,
+			AgentID:            aid,
+			RequestID:          strings.TrimSpace(pl.RequestID),
+			Provider:           strings.TrimSpace(pl.Provider),
+			Model:              strings.TrimSpace(pl.Model),
+			Messages:           msgs,
+			CanonicalMessages:  canonical,
+			MaterializationKey: strings.TrimSpace(pl.MaterializationKey),
+			Transforms:         cloneMaterializationTransforms(pl.Transforms),
+			PromptSize:         totalLLMMessageSize(msgs),
 		}
 	case event.TypeLLMResponded:
 		var pl event.LLMRespondedPayload
@@ -652,7 +668,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	case event.TypeSayDelivered:
 		var pld event.SayRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
-		msg := strings.TrimSpace(pld.Message)
+		msg := strings.TrimSpace(content.PartsSummary(pld.Parts))
 		if msg == "" {
 			return nil
 		}
@@ -666,7 +682,7 @@ func (p *Projection) EventToCmdLogEntries(evt event.Event) []CmdLogEntry {
 	case event.TypeSayDiscarded:
 		var pld event.SayDiscardedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
-		msg := strings.TrimSpace(pld.Message)
+		msg := strings.TrimSpace(content.PartsSummary(pld.Parts))
 		if msg == "" {
 			return nil
 		}
@@ -806,11 +822,11 @@ func (p *Projection) PendingUserMessage(evt event.Event) string {
 	case event.TypeSayDelivered:
 		var pld event.SayRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
-		return strings.TrimSpace(pld.Message)
+		return strings.TrimSpace(content.PartsSummary(pld.Parts))
 	case event.TypeSayDiscarded:
 		var pld event.SayDiscardedPayload
 		_ = json.Unmarshal(evt.Payload, &pld)
-		return strings.TrimSpace(pld.Message)
+		return strings.TrimSpace(content.PartsSummary(pld.Parts))
 	default:
 		return ""
 	}
@@ -826,18 +842,27 @@ func (p *Projection) SnapshotPendingUserMessages(sid session.ID) []string {
 	if len(items) == 0 {
 		return nil
 	}
-	out := make([]string, len(items))
-	copy(out, items)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		text := strings.TrimSpace(item.Summary)
+		if text == "" {
+			continue
+		}
+		out = append(out, text)
+	}
 	return out
 }
 
-func (p *Projection) removePendingUserMessageLocked(sid session.ID, msg string) {
-	if p == nil || sid == 0 || msg == "" {
+func (p *Projection) removePendingUserMessageLocked(sid session.ID, messageID string, summary string) {
+	if p == nil || sid == 0 || (messageID == "" && summary == "") {
 		return
 	}
 	items := p.pendingUserMessages[sid]
 	for i, item := range items {
-		if strings.TrimSpace(item) != msg {
+		if messageID != "" && strings.TrimSpace(item.MessageID) != messageID {
+			continue
+		}
+		if messageID == "" && summary != "" && strings.TrimSpace(item.Summary) != summary {
 			continue
 		}
 		items = append(items[:i], items[i+1:]...)
@@ -1188,11 +1213,11 @@ func payloadMessageSnippet(evt event.Event) string {
 	case event.TypeSayRequested, event.TypeSayDelivered:
 		var p event.SayRequestedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		return strings.TrimSpace(p.Message)
+		return strings.TrimSpace(content.PartsSummary(p.Parts))
 	case event.TypeSayDiscarded:
 		var p event.SayDiscardedPayload
 		_ = json.Unmarshal(evt.Payload, &p)
-		msg := strings.TrimSpace(p.Message)
+		msg := strings.TrimSpace(content.PartsSummary(p.Parts))
 		reason := strings.TrimSpace(p.Reason)
 		if reason == "" {
 			return strings.TrimSpace(msg + " discarded")
@@ -1302,10 +1327,22 @@ func decodeLLMMessages(raws []json.RawMessage) []llm.Message {
 	return out
 }
 
+func cloneMaterializationTransforms(items []llm.MaterializationTransform) []llm.MaterializationTransform {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]llm.MaterializationTransform, len(items))
+	copy(out, items)
+	for i := range out {
+		out[i].ToParts = content.CloneParts(items[i].ToParts)
+	}
+	return out
+}
+
 func totalLLMMessageSize(msgs []llm.Message) int {
 	total := 0
 	for _, msg := range msgs {
-		total += len(msg.Role) + len(msg.Content)
+		total += msg.ApproxCharCount()
 	}
 	return total
 }
@@ -1322,7 +1359,7 @@ func formatLLMPrompt(msgs []llm.Message) string {
 		b.WriteString("[")
 		b.WriteString(strings.TrimSpace(msg.Role))
 		b.WriteString("]\n")
-		b.WriteString(strings.TrimSpace(msg.Content))
+		b.WriteString(strings.TrimSpace(msg.Summary()))
 	}
 	return b.String()
 }
@@ -1369,6 +1406,10 @@ func formatLLMCallMeta(call LLMCallSnapshot) string {
 		b.WriteString("\nfailed_reason: ")
 		b.WriteString(strings.TrimSpace(call.FailedReason))
 	}
+	if strings.TrimSpace(call.MaterializationKey) != "" {
+		b.WriteString("\nmaterialization_key: ")
+		b.WriteString(strings.TrimSpace(call.MaterializationKey))
+	}
 	if len(call.ReplyAnomaly) > 0 {
 		b.WriteString("\nreply_status: abnormal")
 		b.WriteString("\nreply_anomalies:")
@@ -1380,6 +1421,35 @@ func formatLLMCallMeta(call LLMCallSnapshot) string {
 			b.WriteString("\n- ")
 			b.WriteString(item)
 		}
+	}
+	if len(call.Transforms) > 0 {
+		b.WriteString("\ntransforms:")
+		for _, item := range call.Transforms {
+			summary := strings.TrimSpace(content.PartsSummary(item.ToParts))
+			if summary == "" {
+				summary = "(empty)"
+			}
+			b.WriteString("\n- message ")
+			b.WriteString(strconv.Itoa(item.MessageIndex))
+			b.WriteString(" part ")
+			b.WriteString(strconv.Itoa(item.PartIndex))
+			b.WriteString(": ")
+			b.WriteString(string(item.FromType))
+			b.WriteString(" -> ")
+			b.WriteString(summary)
+			if reason := strings.TrimSpace(item.Reason); reason != "" {
+				b.WriteString(" | ")
+				b.WriteString(reason)
+			}
+		}
+	}
+	if len(call.CanonicalMessages) > 0 {
+		b.WriteString("\n\ncanonical_prompt:\n")
+		b.WriteString(formatLLMPrompt(call.CanonicalMessages))
+	}
+	if len(call.Messages) > 0 {
+		b.WriteString("\n\neffective_prompt:\n")
+		b.WriteString(formatLLMPrompt(call.Messages))
 	}
 	return b.String()
 }

@@ -15,6 +15,10 @@ type toolRegistryProvider interface {
 	ToolRegistry() *tool.Registry
 }
 
+type promptToolAvailabilityProvider interface {
+	PromptToolAvailability(sid session.ID, base []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus
+}
+
 const (
 	historyCompressionTriggerTokenBudget = 192000
 	historyCompressionTargetTokenBudget  = 20000
@@ -43,11 +47,12 @@ func compressTurnBundleHistory(lc *LocalContext, fixedMessages ...session.LLMMes
 		lc,
 		historyCompressionTriggerTokenBudget,
 		historyCompressionTargetTokenBudget,
+		nil,
 		fixedMessages...,
 	)
 }
 
-func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, targetBudget int, fixedMessages ...session.LLMMessage) {
+func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, targetBudget int, estimator func([]session.LLMMessage) int, fixedMessages ...session.LLMMessage) {
 	if lc == nil || triggerBudget <= 0 || targetBudget <= 0 || len(lc.TurnBundles) == 0 {
 		return
 	}
@@ -57,7 +62,7 @@ func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, ta
 	bundles := sortedTurnBundles(lc.TurnBundles)
 	latestAssistantTurn := latestAssistantBundleTurn(bundles)
 	updated := cloneTurnBundles(bundles)
-	if estimatePromptTokenUsage(fixedMessages, updated) <= triggerBudget {
+	if estimatePromptTokenUsage(fixedMessages, updated, estimator) <= triggerBudget {
 		return
 	}
 
@@ -69,7 +74,7 @@ func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, ta
 		}
 		updated[i] = compressTurnBundle(bundle)
 		changed = true
-		if estimatePromptTokenUsage(fixedMessages, updated) <= targetBudget {
+		if estimatePromptTokenUsage(fixedMessages, updated, estimator) <= targetBudget {
 			break
 		}
 	}
@@ -79,7 +84,7 @@ func compressTurnBundleHistoryWithThresholds(lc *LocalContext, triggerBudget, ta
 	}
 }
 
-func compressTurnBundleHistoryToTarget(lc *LocalContext, targetBudget int, fixedMessages ...session.LLMMessage) {
+func compressTurnBundleHistoryToTarget(lc *LocalContext, targetBudget int, estimator func([]session.LLMMessage) int, fixedMessages ...session.LLMMessage) {
 	if lc == nil || targetBudget <= 0 || len(lc.TurnBundles) == 0 {
 		return
 	}
@@ -88,7 +93,7 @@ func compressTurnBundleHistoryToTarget(lc *LocalContext, targetBudget int, fixed
 	updated := cloneTurnBundles(bundles)
 	changed := false
 	for i := 0; i < len(updated); i++ {
-		if estimatePromptTokenUsage(fixedMessages, updated) <= targetBudget {
+		if estimatePromptTokenUsage(fixedMessages, updated, estimator) <= targetBudget {
 			break
 		}
 		bundle := updated[i]
@@ -128,20 +133,20 @@ func compressTurnBundle(bundle TurnBundle) TurnBundle {
 	}
 }
 
-func estimatePromptTokenUsage(fixedMessages []session.LLMMessage, bundles []TurnBundle) int {
-	totalChars := 0
-	totalMsgs := 0
-	for _, msg := range fixedMessages {
-		totalChars += len(msg.Role) + len(msg.Content)
-		totalMsgs++
+func estimatePromptTokenUsage(fixedMessages []session.LLMMessage, bundles []TurnBundle, estimator func([]session.LLMMessage) int) int {
+	allMessages := make([]session.LLMMessage, 0, len(fixedMessages)+len(bundles)*3)
+	allMessages = append(allMessages, fixedMessages...)
+	allMessages = append(allMessages, buildHistoryMessagesFromBundles(nil, 0, LocalContext{TurnBundles: bundles}, nil)...)
+	if estimator != nil {
+		return estimator(allMessages)
 	}
-	for _, msg := range buildHistoryMessagesFromBundles(nil, 0, LocalContext{TurnBundles: bundles}, nil) {
-		totalChars += len(msg.Role) + len(msg.Content)
-		totalMsgs++
+	totalTokens := 0
+	for _, msg := range allMessages {
+		totalTokens += msg.ApproxPromptTokenCost()
 	}
-	estimated := totalChars / 4
-	estimated += totalMsgs * historyCompressionMessageOverhead
-	return estimated
+	totalMsgs := len(allMessages)
+	totalTokens += totalMsgs * historyCompressionMessageOverhead
+	return totalTokens
 }
 
 func buildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID, lc LocalContext, permissionGroups *PermissionGroups) []session.LLMMessage {
@@ -167,19 +172,29 @@ func compressedTurnPatchDeltas(bundle TurnBundle) []PatchDeltaEntry {
 func (a *Agent) preparePromptRequest(ctx context.Context, manualTarget int) promptstate.Request {
 	a.refreshPermissionGroups()
 	a.refreshPendingActions(ctx)
+	var estimator func([]session.LLMMessage) int
+	if a != nil && a.runtime != nil {
+		estimator = func(messages []session.LLMMessage) int {
+			return a.runtime.EstimateMaterializedPromptTokens(a.sessionID, messages)
+		}
+	}
 	if manualTarget > 0 {
-		compressTurnBundleHistoryToTarget(&a.local, manualTarget)
+		compressTurnBundleHistoryToTarget(&a.local, manualTarget, estimator)
 	} else {
-		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget())
+		compressTurnBundleHistoryWithThresholds(&a.local, a.historyCompressionTriggerBudget(), a.historyCompressionTargetBudget(), estimator)
 	}
 	var registry *tool.Registry
 	if provider, ok := a.runtime.(toolRegistryProvider); ok {
 		registry = provider.ToolRegistry()
 	}
+	availability := promptToolAvailabilitySnapshotFromRegistry(ctx, a.permissionGroups, registry)
+	if provider, ok := a.runtime.(promptToolAvailabilityProvider); ok {
+		availability = provider.PromptToolAvailability(a.sessionID, availability)
+	}
 	return promptstate.Request{
 		LocalContext:     promptstate.CloneLocalContext(a.local),
 		Permissions:      promptPermissionSnapshot(a.permissionGroups),
-		ToolAvailability: promptToolAvailabilitySnapshotFromRegistry(ctx, a.permissionGroups, registry),
+		ToolAvailability: availability,
 	}
 }
 

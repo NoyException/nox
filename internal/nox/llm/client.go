@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/nox/internal/nox/content"
 )
 
 // ProviderType is a named LLM backend ("mock", "openai", "deepseek", ...).
@@ -21,16 +23,13 @@ var (
 	ErrUnsupported = errors.New("llm: unsupported")
 )
 
-// Message is a minimal chat message.
-// Content is plain text for now; later we can extend to multimodal/tool calls.
-type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
+type Message = content.Message
 
-func (m Message) MarshalJSON() ([]byte, error) {
-	type alias Message
-	return json.Marshal(alias(m))
+type MediaCapabilities struct {
+	Images             bool `json:"images,omitempty"`
+	Files              bool `json:"files,omitempty"`
+	NativePDF          bool `json:"native_pdf,omitempty"`
+	StreamingWithMedia bool `json:"streaming_with_media,omitempty"`
 }
 
 // Request is the normalized request shape used by runtime.
@@ -86,4 +85,8 @@ type Client interface {
 	ProviderType() ProviderType
 	Complete(ctx context.Context, req Request) (Response, error)
 	Stream(ctx context.Context, req Request) (Stream, error)
+}
+
+type MediaCapabilityProvider interface {
+	MediaCapabilities(req Request) MediaCapabilities
 }

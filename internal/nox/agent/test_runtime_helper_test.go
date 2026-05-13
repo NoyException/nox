@@ -5,24 +5,27 @@ import (
 
 	"github.com/nox/internal/nox/action"
 	"github.com/nox/internal/nox/action/tool"
+	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
+	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
 )
 
 type testAgentRuntime struct {
-	overviewProvider          session.OverviewProvider
-	toolRegistry              *tool.Registry
-	requestLLMFunc            func(context.Context, session.ID, session.LLMRequest) error
-	emitActionFunc            func(context.Context, session.ID, action.Action) error
-	updateDetachedActionFunc  func(context.Context, uint64, map[string]any) (session.DetachedActionState, session.DetachedActionRender, error)
-	cancelDetachedActionFunc  func(context.Context, uint64, map[string]any) error
-	emitAgentSpeechFunc       func(session.ID, string) error
-	emitSessionInfoFunc       func(session.ID, string) error
-	emitSayDeliveredFunc      func(session.ID, string) error
-	emitSayDiscardedFunc      func(session.ID, string, string) error
-	emitContinueDeliveredFunc func(session.ID) error
-	persistSessionStateFunc   func(session.ID) error
-	diagnosticProviderFunc    func(session.ID) (string, string)
+	overviewProvider           session.OverviewProvider
+	toolRegistry               *tool.Registry
+	requestLLMFunc             func(context.Context, session.ID, session.LLMRequest) error
+	emitActionFunc             func(context.Context, session.ID, action.Action) error
+	updateDetachedActionFunc   func(context.Context, uint64, map[string]any) (session.DetachedActionState, session.DetachedActionRender, error)
+	cancelDetachedActionFunc   func(context.Context, uint64, map[string]any) error
+	emitAgentSpeechFunc        func(session.ID, string) error
+	emitSessionInfoFunc        func(session.ID, string) error
+	emitSayDeliveredFunc       func(session.ID, string) error
+	emitSayDiscardedFunc       func(session.ID, string, string) error
+	emitContinueDeliveredFunc  func(session.ID) error
+	persistSessionStateFunc    func(session.ID) error
+	diagnosticProviderFunc     func(session.ID) (string, string)
+	promptToolAvailabilityFunc func(session.ID, []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus
 }
 
 func newTestAgentRuntime() *testAgentRuntime {
@@ -197,6 +200,43 @@ func (r *testAgentRuntime) DiagnosticProviderModel(sid session.ID) (string, stri
 		return r.diagnosticProviderFunc(sid)
 	}
 	return "", ""
+}
+
+func (r *testAgentRuntime) EstimateMaterializedPromptTokens(sid session.ID, messages []session.LLMMessage) int {
+	_ = sid
+	total := 0
+	for _, msg := range messages {
+		total += msg.ApproxPromptTokenCost()
+	}
+	total += len(messages) * 12
+	return total
+}
+
+func (r *testAgentRuntime) MaterializePromptForSession(sid session.ID, messages []session.LLMMessage) (llm.MaterializationResult, error) {
+	_ = sid
+	effective := make([]llm.Message, 0, len(messages))
+	for _, msg := range messages {
+		if !msg.HasUsableContent() {
+			continue
+		}
+		effective = append(effective, llm.Message{
+			Role:  msg.Role,
+			Parts: msg.Parts,
+		})
+	}
+	return llm.MaterializationResult{
+		CanonicalMessages: effective,
+		EffectiveMessages: effective,
+	}, nil
+}
+
+func (r *testAgentRuntime) PromptToolAvailability(sid session.ID, base []promptstate.ToolAvailabilityStatus) []promptstate.ToolAvailabilityStatus {
+	if r != nil && r.promptToolAvailabilityFunc != nil {
+		return r.promptToolAvailabilityFunc(sid, base)
+	}
+	out := make([]promptstate.ToolAvailabilityStatus, len(base))
+	copy(out, base)
+	return out
 }
 
 func (r *testAgentRuntime) ToolRegistry() *tool.Registry {

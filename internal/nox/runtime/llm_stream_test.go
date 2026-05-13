@@ -14,6 +14,7 @@ import (
 	"github.com/nox/internal/nox/action/tool"
 	"github.com/nox/internal/nox/agent"
 	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/promptstate"
@@ -26,7 +27,7 @@ func promptRequestWithUserText(text string) session.LLMRequest {
 			LocalContext: promptstate.LocalContext{
 				TurnBundles: []promptstate.TurnBundle{{
 					Turn:         1,
-					UserMessages: []promptstate.TurnUserMessage{{Text: text}},
+					UserMessages: []promptstate.TurnUserMessage{{Parts: []content.Part{content.TextPart(text)}}},
 				}},
 			},
 		},
@@ -664,11 +665,13 @@ func newStreamRuntimeForTest(t *testing.T, client llm.Client, stream bool) (*Run
 type recordingLLMClient struct {
 	providerType llm.ProviderType
 	stream       llm.Stream
+	mediaCaps    llm.MediaCapabilities
 
 	mu             sync.Mutex
 	streamCalls    int
 	completeCalls  int
 	completeErrors []error
+	requests       []llm.Request
 }
 
 func (c *recordingLLMClient) ProviderType() llm.ProviderType {
@@ -683,6 +686,7 @@ func (c *recordingLLMClient) Complete(_ context.Context, req llm.Request) (llm.R
 	if callIndex <= len(c.completeErrors) {
 		err = c.completeErrors[callIndex-1]
 	}
+	c.requests = append(c.requests, cloneRecordedRequest(req))
 	c.mu.Unlock()
 	if err != nil {
 		return llm.Response{}, err
@@ -695,11 +699,16 @@ func (c *recordingLLMClient) Complete(_ context.Context, req llm.Request) (llm.R
 	}, nil
 }
 
-func (c *recordingLLMClient) Stream(_ context.Context, _ llm.Request) (llm.Stream, error) {
+func (c *recordingLLMClient) Stream(_ context.Context, req llm.Request) (llm.Stream, error) {
 	c.mu.Lock()
 	c.streamCalls++
+	c.requests = append(c.requests, cloneRecordedRequest(req))
 	c.mu.Unlock()
 	return c.stream, nil
+}
+
+func (c *recordingLLMClient) MediaCapabilities(_ llm.Request) llm.MediaCapabilities {
+	return c.mediaCaps
 }
 
 func (c *recordingLLMClient) StreamCalls() int {
@@ -712,6 +721,37 @@ func (c *recordingLLMClient) CompleteCalls() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.completeCalls
+}
+
+func (c *recordingLLMClient) Requests() []llm.Request {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.requests) == 0 {
+		return nil
+	}
+	out := make([]llm.Request, len(c.requests))
+	copy(out, c.requests)
+	for i := range out {
+		out[i].Messages = cloneRecordedMessages(c.requests[i].Messages)
+	}
+	return out
+}
+
+func cloneRecordedRequest(req llm.Request) llm.Request {
+	cloned := req
+	cloned.Messages = cloneRecordedMessages(req.Messages)
+	return cloned
+}
+
+func cloneRecordedMessages(messages []llm.Message) []llm.Message {
+	if len(messages) == 0 {
+		return nil
+	}
+	out := make([]llm.Message, len(messages))
+	for i := range messages {
+		out[i] = cloneOneLLMMessage(messages[i])
+	}
+	return out
 }
 
 type blockingLLMClient struct {

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nox/internal/nox/action"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/llmreply"
 	"github.com/nox/internal/nox/promptstate"
 	"github.com/nox/internal/nox/session"
@@ -108,23 +109,28 @@ func BuildHistoryMessagesFromBundles(overview *session.Overview, sid session.ID,
 	for _, bundle := range sorted {
 		if bundle.Compressed {
 			if rendered := RenderCompressedTurnBundleWithContext(bundle, lc); rendered != "" {
-				msgs = append(msgs, session.LLMMessage{Role: "developer", Content: rendered})
+				msgs = append(msgs, content.NewTextMessage("developer", rendered))
 			}
 			continue
 		}
 		for _, userMsg := range bundle.UserMessages {
-			content := strings.TrimSpace(userMsg.Text)
-			if content != "" {
-				msgs = append(msgs, session.LLMMessage{Role: "user", Content: content})
+			if userMsg.HasContent() {
+				msgs = append(msgs, session.LLMMessage{
+					Role:  "user",
+					Parts: content.CloneParts(userMsg.Parts),
+				})
 			}
 		}
 		if transcript, role := renderTurnTranscript(bundle, replyProtocol); transcript != "" {
-			msgs = append(msgs, session.LLMMessage{Role: role, Content: transcript})
+			msgs = append(msgs, content.NewTextMessage(role, transcript))
 		}
 		historyLC := lc
 		historyLC.TurnBundles = sorted
-		if updates := renderTurnHistoryUpdates(overview, sid, bundle, historyLC, permissionGroups); updates != "" {
-			msgs = append(msgs, session.LLMMessage{Role: "developer", Content: updates})
+		if updates := renderTurnHistoryUpdateParts(overview, sid, bundle, historyLC, permissionGroups); content.HasUsableParts(updates) {
+			msgs = append(msgs, session.LLMMessage{
+				Role:  "developer",
+				Parts: content.CloneParts(updates),
+			})
 		}
 	}
 	return msgs
@@ -320,20 +326,20 @@ func Assemble(overview *session.Overview, sid session.ID, req promptstate.Reques
 
 	msgs := make([]session.LLMMessage, 0, 6+len(history))
 	if strings.TrimSpace(sys) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "system", Content: sys})
+		msgs = append(msgs, content.NewTextMessage("system", sys))
 	}
 	if strings.TrimSpace(devPolicy) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devPolicy})
+		msgs = append(msgs, content.NewTextMessage("developer", devPolicy))
 	}
 	if strings.TrimSpace(devContext) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devContext})
+		msgs = append(msgs, content.NewTextMessage("developer", devContext))
 	}
 	msgs = append(msgs, history...)
 	if strings.TrimSpace(currentState) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: currentState})
+		msgs = append(msgs, content.NewTextMessage("developer", currentState))
 	}
 	if strings.TrimSpace(devReturn) != "" {
-		msgs = append(msgs, session.LLMMessage{Role: "developer", Content: devReturn})
+		msgs = append(msgs, content.NewTextMessage("developer", devReturn))
 	}
 	return msgs, nil
 }

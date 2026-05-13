@@ -2,8 +2,10 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"github.com/gdamore/tcell/v3"
 
 	noxconfig "github.com/nox/internal/nox/config"
+	"github.com/nox/internal/nox/content"
 	"github.com/nox/internal/nox/event"
 	"github.com/nox/internal/nox/session"
 )
@@ -1718,6 +1721,10 @@ func (a *App) syncPendingInputsFromProjection(sid session.ID) {
 }
 
 func (a *App) submitInput(ctx context.Context) {
+	if a.inputBuf.HasAttachmentPlaceholder() {
+		a.submitInputWithAttachments(ctx)
+		return
+	}
 	text := strings.TrimSpace(a.inputBuf.SubmitText())
 	if text == "" {
 		return
@@ -1767,6 +1774,81 @@ func (a *App) submitInput(ctx context.Context) {
 			errText:      errText,
 		}})
 	}(ctx, cmd, queuePending)
+}
+
+func (a *App) submitInputWithAttachments(ctx context.Context) {
+	if a == nil || a.inputBuf == nil {
+		return
+	}
+	if a.ctrl == nil {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: "no controller connected"})
+		return
+	}
+	if a.selectedSession == 0 {
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: "no session selected"})
+		return
+	}
+	parts, refs, err := a.inputBuf.BuildParts(func(path string) (content.Part, string, error) {
+		return a.ctrl.ImportSessionAttachment(ctx, a.selectedSession, path)
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			var importErr *attachmentImportError
+			if errors.As(err, &importErr) && strings.TrimSpace(importErr.Path()) != "" {
+				a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: fmt.Sprintf("attachment file no longer exists: %s", strings.TrimSpace(importErr.Path()))})
+			} else {
+				a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: "attachment file no longer exists"})
+			}
+			a.inputBuf.Clear()
+			a.refreshSlashCompletion()
+			return
+		}
+		a.appendCmdLog(CmdLogEntry{Kind: CmdLogError, SID: a.selectedSession, Text: err.Error()})
+		return
+	}
+	if !content.HasUsableParts(parts) {
+		return
+	}
+	type sessionInputPartDescriber interface {
+		DescribeSessionInputParts(ctx context.Context, sid session.ID, parts []content.Part) ([]string, error)
+	}
+	if describer, ok := a.ctrl.(sessionInputPartDescriber); ok {
+		hints, hintErr := describer.DescribeSessionInputParts(ctx, a.selectedSession, parts)
+		if hintErr == nil {
+			for _, line := range hints {
+				a.appendCmdLog(CmdLogEntry{Kind: CmdLogHint, SID: a.selectedSession, Text: line})
+			}
+		}
+	}
+	cmd := Command{
+		Kind: CmdSAY,
+		SID:  a.selectedSession,
+		Text: strings.TrimSpace(content.PartsSummary(parts)),
+	}
+	queuePending := a.shouldQueuePendingInput(cmd)
+	if queuePending {
+		a.setPendingInput(cmd)
+	}
+	if a.proj != nil {
+		a.proj.TouchSessionOrder(cmd.SID)
+		a.rebuildSessionRows()
+	}
+	a.inputBuf.Clear()
+	a.refreshSlashCompletion()
+	go func(callCtx context.Context, submitted Command, queued bool, sendParts []content.Part, cleanupRefs []string) {
+		errText := ""
+		if err := a.ctrl.SaySessionParts(callCtx, submitted.SID, sendParts); err != nil {
+			errText = err.Error()
+			for _, ref := range cleanupRefs {
+				_ = a.ctrl.DiscardSessionAttachment(context.Background(), submitted.SID, ref)
+			}
+		}
+		a.postUpdate(appUpdate{command: &commandResultUpdate{
+			cmd:          submitted,
+			queuePending: queued,
+			errText:      errText,
+		}})
+	}(ctx, cmd, queuePending, content.CloneParts(parts), append([]string(nil), refs...))
 }
 
 func (a *App) invokeCommand(ctx context.Context, cmd Command) string {

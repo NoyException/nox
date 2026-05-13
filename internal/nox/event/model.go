@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nox/internal/nox/content"
+	"github.com/nox/internal/nox/llm"
 	"github.com/nox/internal/nox/llmreply"
 )
 
@@ -199,8 +201,9 @@ type AskRequestedPayload struct {
 }
 
 type SayRequestedPayload struct {
-	TargetSessionID uint64 `json:"target_session_id,omitempty"`
-	Message         string `json:"message"`
+	TargetSessionID uint64         `json:"target_session_id,omitempty"`
+	MessageID       string         `json:"message_id,omitempty"`
+	Parts           []content.Part `json:"parts,omitempty"`
 }
 
 type ContinueRequestedPayload struct {
@@ -208,9 +211,10 @@ type ContinueRequestedPayload struct {
 }
 
 type SayDiscardedPayload struct {
-	TargetSessionID uint64 `json:"target_session_id,omitempty"`
-	Message         string `json:"message,omitempty"`
-	Reason          string `json:"reason,omitempty"`
+	TargetSessionID uint64         `json:"target_session_id,omitempty"`
+	MessageID       string         `json:"message_id,omitempty"`
+	Parts           []content.Part `json:"parts,omitempty"`
+	Reason          string         `json:"reason,omitempty"`
 }
 
 type StopRequestedPayload struct {
@@ -279,6 +283,10 @@ type LLMRequestedPayload struct {
 	Model     string            `json:"model"`
 	Stream    bool              `json:"stream"`
 	Messages  []json.RawMessage `json:"messages"`
+
+	CanonicalMessages  []json.RawMessage              `json:"canonical_messages,omitempty"`
+	MaterializationKey string                         `json:"materialization_key,omitempty"`
+	Transforms         []llm.MaterializationTransform `json:"transforms,omitempty"`
 
 	Temperature float64 `json:"temperature,omitempty"`
 	TopP        float64 `json:"top_p,omitempty"`
