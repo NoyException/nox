@@ -15,31 +15,50 @@ import (
 )
 
 func main() {
-	// Subcommand dispatch (keep existing flags for default run mode).
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "tui":
-			os.Exit(runTUI(os.Args[2:]))
-		}
+	os.Exit(runMain(os.Args[1:]))
+}
+
+func runMain(args []string) int {
+	if headlessArgs, ok := headlessRunArgs(args); ok {
+		return runHeadless(headlessArgs)
 	}
+	return runTUI(tuiArgs(args))
+}
+
+func tuiArgs(args []string) []string {
+	if len(args) > 0 && args[0] == "tui" {
+		return args[1:]
+	}
+	return args
+}
+
+func headlessRunArgs(args []string) ([]string, bool) {
+	if len(args) > 0 && args[0] == "run" {
+		return args[1:], true
+	}
+	return nil, false
+}
+
+func runHeadless(args []string) int {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
 
 	var (
-		logPath     = flag.String("log", defaultPersistentLogPath(), "path to events.jsonl")
-		replayPath  = flag.String("replay", "", "replay from an events.jsonl")
-		continueLog = flag.String("continue-log", "", "if set with -replay, continue running and append new events here")
+		logPath     = fs.String("log", defaultPersistentLogPath(), "path to events.jsonl")
+		replayPath  = fs.String("replay", "", "replay from an events.jsonl")
+		continueLog = fs.String("continue-log", "", "if set with -replay, continue running and append new events here")
 
-		graphPath   = flag.String("graph", "", "path to a session graph file (.json array or .jsonl). If set, sessions are created from this file")
-		rootSummary = flag.String("root-summary", "satisfy user request", "summary for the auto-created root session when starting with an empty graph")
+		graphPath   = fs.String("graph", "", "path to a session graph file (.json array or .jsonl). If set, sessions are created from this file")
+		rootSummary = fs.String("root-summary", "satisfy user request", "summary for the auto-created root session when starting with an empty graph")
 
-		ticks     = flag.Int("ticks", 10, "number of ticks to run")
-		tickSleep = flag.Duration("tick-sleep", 100*time.Millisecond, "sleep between ticks")
-		dumpState = flag.Bool("dump", false, "dump state (sessions/agents) as json")
-		timeout   = flag.Duration("timeout", 5*time.Second, "overall timeout")
+		ticks     = fs.Int("ticks", 10, "number of ticks to run")
+		tickSleep = fs.Duration("tick-sleep", 100*time.Millisecond, "sleep between ticks")
+		dumpState = fs.Bool("dump", false, "dump state (sessions/agents) as json")
+		timeout   = fs.Duration("timeout", 5*time.Second, "overall timeout")
 
-		createDemoSession = flag.Bool("demo", false, "create demo sessions when not replaying (ignored when -graph is set)")
+		createDemoSession = fs.Bool("demo", false, "create demo sessions when not replaying (ignored when -graph is set)")
 	)
-	runtimeFlags := bindRuntimeConfigFlags(flag.CommandLine)
-	flag.Parse()
+	runtimeFlags := bindRuntimeConfigFlags(fs)
+	fs.Parse(args)
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -90,7 +109,7 @@ func main() {
 		}
 
 		if *continueLog == "" {
-			return
+			return 0
 		}
 
 		globalCfg, err = runtimeFlags.Global(*continueLog)
@@ -115,7 +134,7 @@ func main() {
 			time.Sleep(*tickSleep)
 		}
 		fmt.Printf("continued. wrote %s\n", *continueLog)
-		return
+		return 0
 	}
 
 	globalCfg, err := runtimeFlags.Global(*logPath)
@@ -184,6 +203,7 @@ func main() {
 	}
 
 	fmt.Printf("done. wrote %s\n", *logPath)
+	return 0
 }
 
 func getenvDefault(k, def string) string {

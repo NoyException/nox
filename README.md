@@ -22,16 +22,16 @@ The main entrypoint is `cmd/noxd`.
 Run the TUI:
 
 ```powershell
-go run .\cmd\noxd tui
+go run .\cmd\noxd
 ```
 
 Run the non-interactive CLI loop:
 
 ```powershell
-go run .\cmd\noxd
+go run .\cmd\noxd run
 ```
 
-If `tui` is started without `-log`, it creates a new run directory under `runs/` and stores `events.jsonl` there.
+`go run .\cmd\noxd tui` remains supported as an explicit spelling of the same TUI mode. If the TUI is started without `-log`, it uses `.nox/events.jsonl` in the working directory.
 
 ## LLM Providers
 
@@ -71,7 +71,7 @@ $env:NOX_TERMINAL_WHITELIST_FILE = '.\terminal-whitelist.yaml'
 Then run:
 
 ```powershell
-go run .\cmd\noxd tui
+go run .\cmd\noxd
 ```
 
 ### CLI Flags
@@ -79,18 +79,18 @@ go run .\cmd\noxd tui
 OpenAI example:
 
 ```powershell
-go run .\cmd\noxd -llm-provider openai -llm-model gpt-4o-mini -openai-key your_api_key
+go run .\cmd\noxd run -llm-provider openai -llm-model gpt-4o-mini -openai-key your_api_key
 ```
 
 DeepSeek example:
 
 ```powershell
-go run .\cmd\noxd -llm-provider deepseek -llm-model deepseek-chat -deepseek-key your_api_key
+go run .\cmd\noxd run -llm-provider deepseek -llm-model deepseek-chat -deepseek-key your_api_key
 ```
 
 ## Main CLI Flags
 
-Common `noxd` flags:
+Common `noxd run` flags:
 
 - `-log`: path to `events.jsonl`
 - `-graph`: bootstrap sessions from `.json` or `.jsonl`
@@ -110,7 +110,7 @@ Common `noxd` flags:
 Example:
 
 ```powershell
-go run .\cmd\noxd -ticks 20 -tick-sleep 200ms -log .\events.jsonl
+go run .\cmd\noxd run -ticks 20 -tick-sleep 200ms -log .\events.jsonl
 ```
 
 Example `terminal-whitelist.yaml`:
@@ -152,13 +152,13 @@ APPROVE 1 ALL
 Replay an existing log:
 
 ```powershell
-go run .\cmd\noxd -replay .\events.jsonl -dump
+go run .\cmd\noxd run -replay .\events.jsonl -dump
 ```
 
 Replay and continue into a new log:
 
 ```powershell
-go run .\cmd\noxd -replay .\events.jsonl -continue-log .\events-continued.jsonl
+go run .\cmd\noxd run -replay .\events.jsonl -continue-log .\events-continued.jsonl
 ```
 
 ## Notes

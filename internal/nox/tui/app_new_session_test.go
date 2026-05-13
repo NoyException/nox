@@ -170,6 +170,20 @@ drainFirstBatch:
 	}
 }
 
+func TestTUIHeaderText_ShowsWorkingDirectoryAndCurrentSession(t *testing.T) {
+	got := tuiHeaderText(`C:\work\nox`, session.ID(42))
+	want := `nox  wd=C:\work\nox  session=42`
+	if got != want {
+		t.Fatalf("tuiHeaderText = %q, want %q", got, want)
+	}
+
+	got = tuiHeaderText("   ", 0)
+	want = "nox  wd=(unknown)  session=0"
+	if got != want {
+		t.Fatalf("tuiHeaderText blank wd = %q, want %q", got, want)
+	}
+}
+
 func (c *createSessionCaptureController) SaySession(ctx context.Context, sid session.ID, message string) error {
 	return nil
 }

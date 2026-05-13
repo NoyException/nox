@@ -3,8 +3,44 @@ package main
 import (
 	"flag"
 	"os"
+	"reflect"
 	"testing"
 )
+
+func TestMainDispatch_DefaultsToTUIArgs(t *testing.T) {
+	if got := tuiArgs(nil); len(got) != 0 {
+		t.Fatalf("tuiArgs(nil) = %#v, want empty", got)
+	}
+
+	args := []string{"-log", "events.jsonl"}
+	if got := tuiArgs(args); !reflect.DeepEqual(got, args) {
+		t.Fatalf("tuiArgs(%#v) = %#v, want same args", args, got)
+	}
+}
+
+func TestMainDispatch_StripsExplicitTUISubcommand(t *testing.T) {
+	args := []string{"tui", "-log", "events.jsonl"}
+	want := []string{"-log", "events.jsonl"}
+	if got := tuiArgs(args); !reflect.DeepEqual(got, want) {
+		t.Fatalf("tuiArgs(%#v) = %#v, want %#v", args, got, want)
+	}
+}
+
+func TestMainDispatch_RunSubcommandUsesHeadlessArgs(t *testing.T) {
+	args := []string{"run", "-ticks", "1"}
+	want := []string{"-ticks", "1"}
+	got, ok := headlessRunArgs(args)
+	if !ok {
+		t.Fatalf("headlessRunArgs(%#v) ok=false, want true", args)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("headlessRunArgs(%#v) = %#v, want %#v", args, got, want)
+	}
+
+	if got, ok := headlessRunArgs([]string{"-ticks", "1"}); ok || got != nil {
+		t.Fatalf("headlessRunArgs without run = %#v, %v; want nil, false", got, ok)
+	}
+}
 
 func TestTUIFlags_DefaultLLMProviderFromEnv(t *testing.T) {
 	t.Setenv("NOX_LLM_PROVIDER", "deepseek")

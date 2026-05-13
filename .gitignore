@@ -4,4 +4,5 @@ runs/
 .gotmp/
 .tmp*/
 test/
+bin/
 .nox/

@@ -254,6 +254,7 @@ type App struct {
 	updateCh chan appUpdate
 
 	minRuntimeLevel LogLevel
+	workDir         string
 	selectedSession session.ID
 	sessionRows     []sessionListItem
 	sessionCursor   int
@@ -318,6 +319,10 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 	if proj == nil {
 		proj = NewProjection(300, 0)
 	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		workDir = "(unknown)"
+	}
 	a := &App{
 		ctrl:       ctrl,
 		proj:       proj,
@@ -327,6 +332,7 @@ func NewApp(ctrl Controller, proj *Projection) *App {
 		inputBuf:   newInputBuffer(),
 		focus:      focusInput,
 		logCursor:  0,
+		workDir:    workDir,
 	}
 	if proj != nil {
 		a.selectedSession = proj.SelectedSession()
@@ -768,7 +774,7 @@ func (a *App) redraw() {
 	a.rebuildSessionRows()
 	a.clampSessionCursor()
 
-	header := fmt.Sprintf("nox  focus=%s  selected=%d  sessions=%d  approvals=%d", a.focusLabel(), a.selectedSession, len(a.sessionRows), len(a.proj.SnapshotPendingApprovals()))
+	header := tuiHeaderText(a.workDir, a.selectedSession)
 	drawText(screen, 0, 0, w, sanitizePreviewText(header), styleForFocus(a.focus == focusInput))
 
 	layout := a.layoutForSize(w, h)
@@ -798,6 +804,14 @@ func (a *App) redraw() {
 		a.drawPreview(screen, w, h)
 	}
 	screen.Show()
+}
+
+func tuiHeaderText(workDir string, currentSession session.ID) string {
+	workDir = strings.TrimSpace(workDir)
+	if workDir == "" {
+		workDir = "(unknown)"
+	}
+	return fmt.Sprintf("nox  wd=%s  session=%d", workDir, currentSession)
 }
 
 func (a *App) drawSessions(screen tcell.Screen, x, y, width, height int) {
