@@ -114,7 +114,7 @@ func TestBuildPromptMessages_FixedPromptSections(t *testing.T) {
 	if !strings.Contains(msgs[1].PlainText(), "# General") || !strings.Contains(msgs[1].PlainText(), "# Autonomy and Persistence") || !strings.Contains(msgs[1].PlainText(), "# Starlark Runtime") {
 		t.Fatalf("first developer message should contain the current developer policy sections and starlark runtime guidance, got:\n%s", msgs[1].PlainText())
 	}
-	if !strings.Contains(msgs[1].PlainText(), "`10_000_000` abstract Starlark steps") || !strings.Contains(msgs[1].PlainText(), "Use `quota.*` to inspect capped methods or shared quota groups while scripting.") || !strings.Contains(msgs[1].PlainText(), "`dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") || !strings.Contains(msgs[1].PlainText(), "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") || !strings.Contains(msgs[1].PlainText(), "Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`") || !strings.Contains(msgs[1].PlainText(), "Omit `key` entirely when unused; do not pass `None`.") {
+	if !strings.Contains(msgs[1].PlainText(), "`10_000_000` abstract Starlark steps") || !strings.Contains(msgs[1].PlainText(), "Use `quota.*` to inspect capped methods or shared quota groups while scripting.") || !strings.Contains(msgs[1].PlainText(), "`dangerous`: limit `4`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") || !strings.Contains(msgs[1].PlainText(), "If there is no new user message, continue advancing the task from the current state until you are blocked, finished, or need a decision.") || !strings.Contains(msgs[1].PlainText(), "Use `sorted(iterable, key=<callable>, reverse=False) -> list` instead of `list.sort()`") || !strings.Contains(msgs[1].PlainText(), "Omit `key` entirely when unused; do not pass `None`.") {
 		t.Fatalf("policy message should contain starlark step and quota guidance, got:\n%s", msgs[1].PlainText())
 	}
 	if strings.Contains(msgs[1].PlainText(), "## Session Tree") || strings.Contains(msgs[1].PlainText(), "## Return Format") {
@@ -1119,7 +1119,7 @@ func TestRenderAvailableActions_TerminalExamplesUseDirectInputFields(t *testing.
 	if !strings.Contains(actions, "Prefer `term.exec(...)` for one-shot non-interactive commands.") || !strings.Contains(actions, "Always choose and pass the terminal type explicitly.") {
 		t.Fatalf("terminal docs should require explicit terminal_type selection, got:\n%s", actions)
 	}
-	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") {
+	if !strings.Contains(actions, "When any command in a quota group pushes that shared usage past the group's limit, that command fails immediately with a quota error.") || !strings.Contains(actions, "`dangerous`: limit `4`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`") {
 		t.Fatalf("quota docs should describe the shared dangerous group, got:\n%s", actions)
 	}
 	if strings.Contains(actions, "`read_only`: limit `16`; shared by `fs.read`, and `fs.match_context`.") || strings.Contains(actions, "`quota.groups() -> list[str]`: returns shared quota groups such as `read_only`") {

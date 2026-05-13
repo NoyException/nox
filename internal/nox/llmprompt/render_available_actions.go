@@ -179,7 +179,7 @@ func RenderAvailableActions(permissionGroups *PermissionGroups, replyProtocol ll
 		b.WriteString("- `edit`: limit `8`; shared by all `code.*` methods\n")
 		b.WriteString("- `session_graph`: limit `6`; shared by all `session.*` methods\n")
 		b.WriteString("- `durable_memory`: limit `8`; shared by all `durable.*` methods\n")
-		b.WriteString("- `dangerous`: limit `3`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`\n")
+		b.WriteString("- `dangerous`: limit `4`; shared by `web.search`, `web.fetch`, `term.exec`, `term.run`, and `term.write`\n")
 		b.WriteString("- `control`: limit `4`; shared by all `control.*` methods\n")
 		b.WriteString("- Unlimited: `fs.find`, `fs.stat`, `fs.grep`, `fs.read`, `fs.match_context`, `fs.exists`, `log.*`, `plan.*`, `matcher.*`, `quota.*`, plus `term.wait`, `term.tail`, `term.status`, and `term.cancel`\n")
 	}

@@ -118,9 +118,13 @@ Example `terminal-whitelist.yaml`:
 ```yaml
 prefixes:
   - [go, version]
+  - [gofmt]
   - [go, env]
   - [git, status]
-  - [git, diff, --stat]
+  - [git, diff]
+  - [git, log]
+  - [git, show]
+  - [git, ls-files]
 ```
 
 ## TUI Commands
@@ -164,7 +168,7 @@ go run .\cmd\noxd run -replay .\events.jsonl -continue-log .\events-continued.js
 ## Notes
 
 - Use `mock` for local development when you do not need a real model.
-- By default, `term.exec` allows a small built-in safe whitelist for read-only and version-check commands such as `go version`, `go env`, and `git status`.
+- By default, `term.exec` allows a small built-in safe whitelist for read-only and version-check commands such as `go version`, `go env`, `gofmt`, `git status`, and `git diff`.
 - `openai` uses the Chat Completions API at `.../chat/completions`.
 - The configured OpenAI base URL should already include any required version prefix, usually `https://api.openai.com/v1`.
 - Detached tools, approvals, and agent states are all recorded through the event log and can be replayed.
